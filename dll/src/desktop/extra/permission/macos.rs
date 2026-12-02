@@ -1,26 +1,14 @@
 //! macOS permission backend.
 //!
-//! macOS shares its permission surfaces with iOS — camera / mic / GPS /
-//! photos route through the same `AVCaptureDevice` / `CLLocationManager` /
-//! `PHPhotoLibrary` class methods, so `probe_status` mirrors the iOS
-//! backend (minus `ATTrackingManager`, which is iOS-only). Differences
-//! that matter later:
-//!
-//! - macOS adds the `TCC` (Transparency, Consent, Control) database; the first prompt is OS-modal,
-//!   subsequent reads come from the cache.
-//! - Grant is keyed to the *responsible process*: for a bundled app that's the bundle ID; for a
-//!   bare binary launched from a terminal it's the terminal app — which CAN be granted camera/mic
-//!   access, so unsigned demo binaries still get a working prompt.
-//! - Screen capture has a macOS-only preflight (`CGPreflightScreenCaptureAccess`), wired in
-//!   `probe_status` via a runtime `dlopen` of CoreGraphics.
-//!
-//! The async request path (`handle_event`) needs ObjC completion blocks
-//! (`requestAccessForMediaType:completionHandler:`) which the old `objc`
-//! crate used below has no support for — camera/mic requests route through
-//! the objc2-based `camera::avf_auth` helper instead (fire-and-forget, the
-//! completion block just logs; the next `probe_status` poll observes the new
-//! state). Classes are resolved with `Class::get` so a missing framework
-//! degrades to `NotDetermined` rather than aborting.
+//! Shares `AVCaptureDevice`, `CLLocationManager`, and `PHPhotoLibrary` probing with
+//! iOS (excluding iOS-only `ATTrackingManager`), with macOS-specific behaviors:
+//! - TCC database prompts once and caches per responsible process (bundle ID or
+//!   host terminal for bare binaries).
+//! - Screen capture uses `CGPreflightScreenCaptureAccess` via runtime `dlopen` of
+//!   CoreGraphics.
+//! - Camera/mic async prompts route through the `objc2`-based `camera::avf_auth`
+//!   helper because the `objc` crate lacks block support; classes are resolved with
+//!   `Class::get` so unlinked frameworks fall back to `NotDetermined`.
 
 use azul_layout::managers::permission::{
     AsyncPermissionResults, Capability, PermissionDiffEvent, PermissionQuality, PermissionState,
@@ -34,11 +22,8 @@ use objc::{msg_send, sel, sel_impl};
 pub fn handle_event(event: &PermissionDiffEvent, results: &AsyncPermissionResults) {
     match event {
         PermissionDiffEvent::Subscribe { capability, .. } => {
-            // MWA-C-permission: seed the manager with the CURRENT TCC state
-            // on every Subscribe (probe_status was implemented but had zero
-            // callers — dead code while the manager cache stayed
-            // NotDetermined). Non-prompting reads only; skip NotDetermined
-            // so an unknown probe never regresses a live state.
+            // Seed the manager with current non-prompting TCC state on Subscribe
+            // while skipping `NotDetermined` so unknown probes never regress live state.
             let probed = probe_status(*capability);
             if probed != PermissionState::NotDetermined {
                 results.push((*capability, probed));
@@ -46,44 +31,28 @@ pub fn handle_event(event: &PermissionDiffEvent, results: &AsyncPermissionResult
             match capability {
                 Capability::Camera => request_av_capture_access(true, results),
                 Capability::Microphone => request_av_capture_access(false, results),
-                // 9f-i-a-i: THE APP ASKING IS THE WHOLE POINT. The HID
-                // backend probes with `IOHIDCheckAccess` and never prompts,
-                // because enumerating devices must not raise a privacy dialog
-                // - but an explicit subscribe to this capability IS the app
-                // requesting, exactly as it is for Camera above.
+                // The HID backend only checks `IOHIDCheckAccess` during enumeration;
+                // an explicit `Subscribe` is where the app requests Input Monitoring access.
                 Capability::InputMonitoring => request_input_monitoring(),
-                // Geolocation: the CLLocationManager prompt is owned by the
-                // parallel geolocation backend (extra/geolocation/macos.rs);
-                // its auth-change delegate pushes async results. Seeding
-                // above keeps get_permission_status truthful meanwhile.
-                // ScreenCapture: preflight seeded above; the prompt fires
-                // from the screencap backend on first use (which now pushes
-                // its outcome too).
-                // PhotoLibrary etc.: probe-seeded; prompt wiring lands with
-                // the matching widgets.
+                // Geolocation prompts are owned by `extra/geolocation/macos.rs`;
+                // ScreenCapture prompts on first capture use; PhotoLibrary is probe-only.
                 _ => {}
             }
         }
-        // Release / Reconfigure: the capture sessions are owned by the
-        // camera / mic worker threads (torn down via their close paths), so
-        // there is nothing to release on the permission side.
+        // Capture sessions are owned by worker threads and closed on their teardown paths.
         PermissionDiffEvent::Release { .. } | PermissionDiffEvent::Reconfigure { .. } => {}
     }
 }
 
-/// Fire-and-forget `requestAccessForMediaType:completionHandler:` for camera
-/// (`video == true`) / mic. Routed through the objc2-based
-/// [`crate::desktop::extra::camera::avf_auth`] helper because the old `objc`
-/// crate used in this file has no block support. Non-blocking — safe from the
-/// frame loop; the completion block just logs, and the next `probe_status`
-/// poll picks up the new state.
+/// Fire-and-forget `requestAccessForMediaType:completionHandler:` for camera (`video == true`)
+/// or mic, routed via `objc2`-based [`crate::desktop::extra::camera::avf_auth`] (since the `objc`
+/// crate lacks block support). Non-blocking; subsequent `probe_status` polls observe updates.
 #[cfg(all(target_os = "macos", feature = "objc2-av-foundation"))]
 fn request_av_capture_access(video: bool, results: &AsyncPermissionResults) {
     crate::desktop::extra::camera::avf_auth::request_av_access_nonblocking(video, results);
 }
 
-/// Without the AVFoundation backend there is no request path — log so the
-/// silence is explainable, and let `probe_status` keep reporting the state.
+/// Logs when the AVFoundation backend is disabled and lets `probe_status` report state.
 #[cfg(not(all(target_os = "macos", feature = "objc2-av-foundation")))]
 fn request_av_capture_access(video: bool, _results: &AsyncPermissionResults) {
     crate::plog_warn!(
@@ -114,12 +83,9 @@ pub fn probe_status(capability: Capability) -> PermissionState {
     }
 }
 
-/// Input Monitoring, from the same `IOHIDCheckAccess` the HID backend uses.
-///
-/// UNKNOWN maps to `NotDetermined` and DENIED to `Denied`, and keeping those
-/// apart is what makes the capability useful: an app may prompt for the first
-/// and must not for the second. Collapsing both to "no" would make every
-/// machine look permanently refused.
+/// Probes Input Monitoring via `IOHIDCheckAccess`, keeping `NotDetermined`
+/// (`kIOHIDAccessTypeUnknown`) distinct from `Denied` (`kIOHIDAccessTypeDenied`)
+/// so callers know whether prompting is still valid.
 #[cfg(all(target_os = "macos", feature = "libloading"))]
 fn input_monitoring_status() -> PermissionState {
     use crate::desktop::extra::hid::macos::InputMonitoringAccess;
@@ -132,7 +98,7 @@ fn input_monitoring_status() -> PermissionState {
     }
 }
 
-/// Without the HID backend there is nothing to probe.
+/// Fallback when the HID `libloading` backend is disabled.
 #[cfg(all(target_os = "macos", not(feature = "libloading")))]
 fn input_monitoring_status() -> PermissionState {
     PermissionState::NotDetermined
@@ -158,8 +124,8 @@ pub fn probe_status(capability: Capability) -> PermissionState {
     PermissionState::NotDetermined
 }
 
-/// Non-panicking class lookup — returns `None` (→ `NotDetermined`) when the
-/// owning framework isn't linked, rather than aborting like `class!`.
+/// Non-panicking class lookup -- returns `None` (-> `NotDetermined`) when the
+/// owning framework is not linked, instead of aborting like `class!`.
 #[cfg(target_os = "macos")]
 fn lookup(name: &str) -> Option<&'static Class> {
     Class::get(name)
@@ -180,7 +146,7 @@ unsafe fn ns_string(s: &str) -> *mut Object {
     msg_send![cls, stringWithUTF8String: cstr.as_ptr()]
 }
 
-/// `[AVCaptureDevice authorizationStatusForMediaType:]` → `PermissionState`.
+/// `[AVCaptureDevice authorizationStatusForMediaType:]` -> `PermissionState`.
 #[cfg(target_os = "macos")]
 fn av_media_status(media_four_cc: &str) -> PermissionState {
     let cls = match lookup("AVCaptureDevice") {
@@ -243,7 +209,7 @@ unsafe fn cl_quality(mgr: *mut Object) -> PermissionQuality {
     }
 }
 
-/// `[PHPhotoLibrary authorizationStatusForAccessLevel:]` → `PermissionState`.
+/// `[PHPhotoLibrary authorizationStatusForAccessLevel:]` -> `PermissionState`.
 /// `limited` (Selected Photos) maps to `Granted { Reduced }`.
 #[cfg(target_os = "macos")]
 fn ph_status(access_level: isize) -> PermissionState {
@@ -266,15 +232,11 @@ fn ph_status(access_level: isize) -> PermissionState {
     }
 }
 
-/// `CGPreflightScreenCaptureAccess()` (macOS 10.15+), resolved at runtime
-/// via `dlopen` of CoreGraphics so a missing symbol (pre-10.15) degrades to
-/// `NotDetermined` rather than failing to link.
+/// Calls `CGPreflightScreenCaptureAccess()` (macOS 10.15+) via runtime `dlopen`
+/// of CoreGraphics, degrading to `NotDetermined` when unavailable.
 ///
-/// `false` from the preflight means "not currently granted" — TCC does not
-/// distinguish never-asked from user-denied on this path, and a request
-/// (`CGRequestScreenCaptureAccess`) may still produce a prompt. So `false`
-/// maps to `NotDetermined` (keeps `could_re_prompt()` true) rather than
-/// `Denied`.
+/// Maps `false` to `NotDetermined` (preserving `could_re_prompt()`) because TCC
+/// does not distinguish never-asked from user-denied in this preflight.
 #[cfg(all(target_os = "macos", feature = "libloading"))]
 fn screen_capture_status() -> PermissionState {
     // Resolved once (probes can run per-frame); the Library is leaked so the
@@ -304,7 +266,7 @@ fn screen_capture_status() -> PermissionState {
     }
 }
 
-/// No `libloading` → no runtime CoreGraphics lookup; report `NotDetermined`.
+/// Fallback when `libloading` is disabled: cannot look up CoreGraphics, returns `NotDetermined`.
 #[cfg(all(target_os = "macos", not(feature = "libloading")))]
 fn screen_capture_status() -> PermissionState {
     PermissionState::NotDetermined

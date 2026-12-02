@@ -19,14 +19,7 @@ use crate::{
 /// Win32 window class name
 pub const CLASS_NAME: &str = "AzulWindowClass";
 
-/// Decode a Win32 `GetLastError()` code into its system message.
-///
-/// The logs carried the bare number ("failed with error: 2000"), which needs
-/// a lookup table and a browser to act on. `FormatMessageW` is the same
-/// lookup the OS uses, so the log can carry the text directly.
-///
-/// Returns `"<code N>"` when the OS has no message for the code, so callers
-/// can always print something.
+/// Decode a Win32 `GetLastError()` code via `FormatMessageW`, falling back to `"<code N>"`.
 pub(crate) fn win32_error_string(code: u32) -> String {
     use winapi::um::winbase::{
         FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -109,11 +102,8 @@ pub fn create_hwnd(
 
         let parent = parent_hwnd.unwrap_or(ptr::null_mut());
 
-        // Calculate initial window size.
-        // For `size_to_content`, create with a 1×1 placeholder. The window is
-        // created hidden (no WS_VISIBLE in `style`); the shell will run the
-        // first layout, call `set_window_size` to fit content, then
-        // `ShowWindow(SW_SHOWNORMAL)`.
+        // For `size_to_content`, create a hidden 1x1 placeholder; the shell
+        // sizes it after the first layout before calling `ShowWindow`.
         let (width, height) = if options.size_to_content {
             (1, 1)
         } else {
@@ -156,29 +146,16 @@ pub fn create_hwnd(
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
             }
             WindowDecorations::None => {
-                // Frameless — but NOT a bare `WS_POPUP`. The DWM only draws a
-                // shadow, Windows 11 rounded corners and the snap-layouts
-                // affordance for a window that HAS a frame, and only lets
-                // `SC_SIZE` resize one that has `WS_THICKFRAME`; on a bare
-                // popup `DwmExtendFrameIntoClientArea` below returns S_OK and
-                // draws nothing, and the CSD resize edges do nothing. So keep
-                // every frame style and remove the non-client AREA instead,
-                // in `WM_NCCALCSIZE` (returns 0 for a frameless window, so
-                // the client rect is the whole window). That is the recipe
-                // Chromium, Electron and every borderless-window sample use.
-                // `WS_CAPTION` must stay for `SW_MAXIMIZE` to respect the
-                // taskbar's work area; without it a maximize covers the
-                // screen like fullscreen.
+                // Keep frame styles so DWM still provides shadows, snap layouts,
+                // `WS_THICKFRAME` resizing, and `WS_CAPTION` maximize work-area bounds;
+                // `WM_NCCALCSIZE` removes the non-client border area afterward.
                 WS_POPUP | WS_THICKFRAME | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
             }
         };
 
-        // An OWNED popup (a transient window, a fallback menu: WS_POPUP with a
-        // parent HWND as its owner) stays above its owner, hides and minimises
-        // with it, and must not get a taskbar button of its own.
+        // Owned popups stay above and minimize with their owner without a taskbar button.
         let owned_popup = !parent.is_null() && style == WS_POPUP;
-        // An owned FRAMED window (a dialog window) keeps its caption and, owned,
-        // gets no taskbar button either - unless WS_EX_APPWINDOW asked for one.
+        // Owned framed windows (dialogs) also omit `WS_EX_APPWINDOW` to stay off the taskbar.
         let style_ex = if owned_popup {
             super::dlopen::constants::WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES
         } else if !parent.is_null() {
@@ -186,12 +163,8 @@ pub fn create_hwnd(
         } else {
             WS_EX_APPWINDOW | WS_EX_ACCEPTFILES
         };
-        // A popup that LEAVES focus on its invoker (a combobox's list) must
-        // never become the active window: a click in it does not activate it
-        // (and `Win32Window::show_command` shows it without activation), so
-        // the owner keeps every key and forwards the list's navigation keys
-        // (`common::transient::parent_key_route`). Activated, it took the
-        // keys typed while it was open, and they were lost.
+        // Non-activating popups (e.g. combobox lists) use `WS_EX_NOACTIVATE`
+        // so clicks leave focus on the owner, which forwards navigation keys.
         let style_ex = if owned_popup
             && !crate::desktop::shell2::common::transient::popup_takes_focus(
                 &options.window_state,
@@ -220,24 +193,10 @@ pub fn create_hwnd(
             return Err(WindowError::PlatformError("Failed to create HWND".into()));
         }
 
-        // Restore the drop shadow, the Windows 11 rounded corners and the
-        // snap-layouts affordance for a frameless window: the frame styles
-        // above give the DWM a frame to draw, `WM_NCCALCSIZE` hands the
-        // frame's area to the client, and this extends the (now invisible)
-        // frame one pixel into the client so the DWM keeps compositing the
-        // shadow and corners for it.
-        //
-        // This must happen HERE as well as in sync_window_state, because that
-        // one is diff-gated on `previous.flags.decorations != current` — and a
-        // window CREATED frameless never trips that diff. It is the same shape
-        // as the maximize flag: a state that is applied on CHANGE is not
-        // applied at BIRTH unless someone says so.
-        //
-        // Electron does not expose this either; Chromium calls it internally
-        // for every frameless window, which is why `frame: false` still looks
-        // like a real window. One-pixel top margin rather than -1: the "sheet
-        // of glass" form composites the entire client area as frame and shows
-        // through wherever the app draws with alpha.
+        // Extend the DWM frame 1 px at the top (instead of `-1` glass sheet) so
+        // frameless windows keep shadows and rounded corners without making alpha
+        // regions transparent. Needed at creation time because `sync_window_state`
+        // is diff-gated on decoration changes.
         if matches!(
             options.window_state.flags.decorations,
             WindowDecorations::None
@@ -644,8 +603,7 @@ pub fn create_gl_context(
         );
     }
 
-    // NOTE: We do NOT release the DC here - it needs to stay valid for the GL context.
-    // The DC will be released when the window is destroyed.
+    // Keep the DC valid for the GL context; it is released on window destruction.
 
     log_trace!(
         LogCategory::Rendering,
@@ -687,14 +645,10 @@ pub fn get_client_rect(hwnd: HWND, win32: &Win32Libraries) -> Result<(u32, u32),
     }
 }
 
-/// Resize a window so its CLIENT area is `client_w` × `client_h` PHYSICAL px.
+/// Resize a window so its client area matches `client_w` x `client_h` physical pixels.
 ///
-/// `CreateWindowExW`/`SetWindowPos` size the OUTER frame; callers holding a
-/// client size (azul's logical `size.dimensions` × DPI scale) must add the
-/// frame delta or the client area comes out smaller by the border + title
-/// bar. The delta is measured from the live window (`GetWindowRect` −
-/// `GetClientRect`) so it is correct for any style/DPI without needing
-/// `AdjustWindowRectExForDpi`; for `WS_POPUP` (no frame) it is zero.
+/// Measures the live border/title delta (`GetWindowRect` - `GetClientRect`)
+/// rather than `AdjustWindowRectExForDpi` to handle any style or DPI.
 pub fn set_client_size(
     hwnd: HWND,
     client_w: i32,

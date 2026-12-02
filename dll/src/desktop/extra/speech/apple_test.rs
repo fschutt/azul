@@ -1,6 +1,5 @@
-//! What the system's recognizer reports, and what is made of it: the words of the final report
-//! carry the times and the confidences (the partial ones carry zeros), also when the final text is
-//! the one the last partial report had.
+//! Tests for Apple speech recognizer report handling: final reports supply word timestamps and
+//! confidences (partial reports supply zeros), even when the text matches the last partial report.
 
 use std::time::{Duration, Instant};
 
@@ -44,7 +43,7 @@ fn a_changed_text_takes_its_words_and_its_moment_and_a_failure_ends_the_task() {
     hearing.update(Some("the speech".to_string()), false, segments(&[("the", 0.0, 0.0, 0.0), ("speech", 0.0, 0.0, 0.0)]), None, next);
     assert_eq!((hearing.text.as_str(), hearing.segments.len(), hearing.changed_at), ("the speech", 2, Some(next)));
     assert!(!hearing.done && hearing.error.is_none());
-    // An empty report changes nothing; a failure is the end.
+    // Empty reports leave prior state unchanged; an error ends the session.
     hearing.update(None, false, Vec::new(), None, next);
     assert_eq!(hearing.text, "the speech");
     hearing.update(None, false, Vec::new(), Some("no speech detected".to_string()), next);

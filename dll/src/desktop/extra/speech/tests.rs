@@ -1,15 +1,12 @@
-//! The speech module's own tests: the language tags the engines get, SAPI's markup, and the
-//! headless stand-in (what a headless run says and hears). The platform engines are not
-//! reached: a test must not talk.
+//! Unit tests for speech language-tag normalization, SAPI XML markup, and headless speech hooks.
 
 use super::{
     backend_for, headless, language_tag, listen_with, sapi_text, say_with, Backend, HeardStatus,
     SpeechStatus,
 };
 
-/// Which engine a run speaks through follows its hooks: a headless / E2E TEST run (hooks of a
-/// build with the cargo feature `test-hooks`) logs and says nothing, every other run - a shipped
-/// build whatever its environment holds - uses the platform's engines.
+/// Speech backend selection uses `TestHooks` (logging silently in headless tests and using
+/// platform engines in normal builds).
 #[test]
 fn only_the_hooks_of_a_test_run_stand_in_for_the_speech_engines() {
     use azul_core::run_mode::TestHooks;

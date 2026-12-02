@@ -1,37 +1,13 @@
-//! macOS global hotkeys: Carbon's `RegisterEventHotKey` (HIToolbox).
+//! macOS global hotkeys via Carbon's `RegisterEventHotKey` (HIToolbox).
 //!
-//! # Why Carbon, in 2026
+//! Dynamically loads `HIToolbox` (`RegisterEventHotKey` requires no Accessibility or Input
+//! Monitoring TCC permission and can consume matching shortcuts, unlike `CGEventTap` or
+//! `NSEvent` global monitors). Hotkeys arrive as `NSEventTypeSystemDefined`, dispatch via
+//! `[NSApp sendEvent:]` to the application event target handler on the main thread, and enqueue
+//! presses into [`HotkeySink`].
 //!
-//! It is the only API for this that needs NO permission. The alternatives
-//! both sit behind a TCC gate: a `CGEventTap` or `NSEvent`'s
-//! `addGlobalMonitorForEventsMatchingMask:` need Accessibility / Input
-//! Monitoring - the permission that lets an app read every keystroke
-//! system-wide, which is a heavy ask for one shortcut, and a global monitor
-//! cannot even CONSUME the key. `RegisterEventHotKey` is what Alfred,
-//! Raycast, Rectangle and Electron's `globalShortcut` use.
-//!
-//! Most of Carbon is deprecated; the hot-key calls are not formally
-//! deprecated in the HIToolbox headers (CarbonEvents.h), still ship in the
-//! 64-bit HIToolbox on every macOS and have no Cocoa replacement. They are
-//! dlopen'd rather than linked, like MediaPlayer beside them: a macOS that
-//! ever drops them degrades to "unavailable" instead of failing to launch.
-//!
-//! # How a press reaches us
-//!
-//! The hot key arrives as an `NSEventTypeSystemDefined` event in the app's
-//! queue; dispatching it (`[NSApp sendEvent:]`, which both run loops call)
-//! runs the Carbon handler installed on the APPLICATION event target, on the
-//! main thread. The handler reaches this backend's [`HotkeySink`] through
-//! its `user_data` (not a static) and only parks the press there - the run
-//! loop's hotkey pump runs the callback, outside AppKit's dispatch.
-//!
-//! # Exclusive
-//!
-//! Registered with `kEventHotKeyExclusive`, so a combination another process
-//! holds exclusively fails with `eventHotKeyExistsErr` instead of silently
-//! never firing - that is `TakenByAnotherApp`. System shortcuts owned by the
-//! WindowServer (Cmd+Tab, Cmd+Space for Spotlight, ...) may still register
-//! and simply never fire; macOS reports nothing for those.
+//! Registered with `kEventHotKeyExclusive` so shortcuts held by another app fail with
+//! `TakenByAnotherApp`; system shortcuts owned by WindowServer may register without firing.
 
 use std::{
     collections::BTreeMap,
@@ -56,8 +32,7 @@ struct EventTypeSpec {
     event_kind: u32,
 }
 
-/// `struct EventHotKeyID { OSType signature; UInt32 id; }` - passed BY VALUE
-/// to `RegisterEventHotKey`, 8 bytes.
+/// `struct EventHotKeyID { OSType signature; UInt32 id; }` (8 bytes, passed by value).
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct EventHotKeyId {
@@ -202,10 +177,8 @@ fn carbon() -> Option<&'static Carbon> {
         .as_ref()
 }
 
-/// The Carbon handler, called on the main thread inside AppKit's dispatch.
-/// `user_data` is the owning backend's boxed [`HotkeySink`]; the handler
-/// parks the press there and returns. Never unwinds (the sink recovers a
-/// poisoned lock).
+/// Carbon event handler invoked on the main thread during AppKit dispatch; forwards matching
+/// presses into the boxed [`HotkeySink`] `user_data`.
 unsafe extern "C" fn hot_key_handler(
     _call: EventHandlerCallRef,
     event: EventRef,
@@ -243,10 +216,7 @@ unsafe extern "C" fn hot_key_handler(
     NO_ERR
 }
 
-/// The macOS virtual keycode (`kVK_*`) for `key`: the inverse of the mapping
-/// the window's own `keyDown:` uses, so a hot key and an in-window shortcut
-/// name the same key - the one the active keyboard layout prints `key` on
-/// (Cmd+Shift+Z is the key that prints z, wherever the layout puts it).
+/// Resolves the macOS virtual keycode (`kVK_*`) for `key` under the active keyboard layout.
 fn keycode_of(key: azul_core::window::VirtualKeyCode) -> Option<u32> {
     (0u16..0x80)
         .find(|code| {
@@ -408,8 +378,7 @@ impl GlobalHotkeyBackend for CarbonBackend {
 }
 
 impl Drop for CarbonBackend {
-    /// Dropping the App (or replacing the backend) releases every grab and
-    /// removes the handler, so nothing outlives the manager that owned it.
+    /// Unregisters all hotkeys and removes the Carbon event handler so no callbacks outlive the manager.
     fn drop(&mut self) {
         let Some(carbon) = carbon() else {
             return;

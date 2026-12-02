@@ -1,26 +1,20 @@
-//! Which recognizer is asked first. The chain tries its recognizers in order and falls through on
-//! a refusal, so the order decides who answers when both could. The rule, from what was measured
-//! on this Mac (24 clips of real read speech; 12 TTS-voice sentences with a vocabulary):
+//! Recognizer selection order. The chain tries recognizers sequentially and falls back on refusal.
 //!
-//! | what | system's recognizer | built-in model (Whistle) |
-//! |------|---------------------|--------------------------|
-//! | English word error rate | 10.0 % | **5.8 %** |
-//! | German word error rate | **7.8 %** | 12.6 % |
-//! | `CssError` in the vocabulary, written as spelt | 3 of 3 voices | 0 of 3 |
-//! | `DataTableCell` in the vocabulary, written as spelt | 2 of 3 voices | 1 of 3 |
+//! Measured benchmarks (24 read-speech clips; 12 TTS sentences with vocabulary):
+//! - English WER: 5.8% built-in (Whistle) vs. 10.0% system recognizer.
+//! - German WER: 7.8% system recognizer vs. 12.6% built-in.
+//! - Vocabulary identifiers (`CssError`, `DataTableCell`): system recognizer spelled 3/3 and 2/3 vs. 0/3 and 1/3 built-in.
 //!
-//! So [`Preference::Automatic`] asks the built-in model first for English, the system's recognizer
-//! first for every other language and for the system's own (an empty language), and the system's
-//! recognizer first whenever the vocabulary holds an identifier ([`super::vocabulary`]); the
-//! built-in model is never first on its own when it is not set up. An explicit preference
-//! is obeyed (a refusal still falls through to the other recognizer). std only.
+//! [`Preference::Automatic`] selects the built-in model first for English, and the system recognizer
+//! first for other languages, empty (system) language, unconfigured built-in models, or vocabularies
+//! containing identifiers ([`super::vocabulary`]). Explicit preferences still fall back on refusal. `std` only.
 
 use super::recognizer::Kind;
 
 /// What an app may ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Preference {
-    /// By the language and the vocabulary, as measured (see the module's table).
+    /// By language and active vocabulary, as measured (see module header).
     #[default]
     Automatic,
     /// The system's recognizer first, the built-in model when it refuses.

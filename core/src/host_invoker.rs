@@ -1,42 +1,9 @@
-//! Host-language callback invoker registry.
+//! Host-language callback invoker registry for managed FFI bindings.
 //!
-//! Managed-FFI bindings (Lua, Ruby, Perl, PHP, OCaml, Node, C#, Java, …) can't
-//! generate C-ABI trampolines for callback typedefs that take aggregate args
-//! by value — that's a libffi / LuaJIT FFI / ruby-ffi limitation we can't fix
-//! at the host. This module provides the alternative the user's analysis
-//! settled on: each language registers **one** generic invoker function at
-//! module load time, plus a releaser that fires when a host-language handle
-//! goes out of use.
-//!
-//! Every callback the host registers becomes a `Callback { cb, ctx }` pair
-//! whose `cb` is a *static thunk* in libazul (so by-value args land on a
-//! native frame the way the framework already expects), and whose `ctx` is
-//! a `RefAny` payload that carries an opaque host-language `u64` handle.
-//! The thunk reads `info.get_ctx()`, extracts the handle, and dispatches to
-//! the registered per-kind invoker — which, on the host side, looks up the
-//! callable by id in a host-managed table and runs it. When the RefAny's
-//! refcount drops to zero, the destructor calls back through the registered
-//! releaser so the host can drop its table entry, mirroring Python's
-//! `Py<PyAny>` lifetime story without making libazul link against any host
-//! runtime.
-//!
-//! ## API surface
-//!
-//! - [`AzApp_setHostHandleReleaser`] — register the host's "drop this id" callback once per
-//!   process. Fires when a host-handle [`RefAny`] is collected.
-//! - Per callback kind, [`crate::impl_managed_callback!`] expands to:
-//!   - A static thunk (`extern "C" fn`) compiled into libazul.
-//!   - A `<Wrapper>::create_from_host_handle(u64)` constructor.
-//!   - An `AzApp_set<Kind>Invoker(...)` setter for the host-side per-kind pointer-arg invoker.
-//!
-//! ## Why a single shared releaser
-//!
-//! Per-kind invokers are necessarily distinct — each callback typedef has
-//! a different signature, so the host has to register a libffi closure per
-//! typedef anyway. The releaser, on the other hand, has the same signature
-//! for every kind (`extern "C" fn(u64)`), so we can share one slot across
-//! all callbacks; the host registers it once and every kind's destructor
-//! routes through it.
+//! Bindings that cannot emit C-ABI trampolines for by-value aggregate arguments register
+//! static-thunk handle releasers ([`AzApp_setHostHandleReleaser`]) and either per-kind invokers
+//! via [`crate::impl_managed_callback!`] or a fallback [`AzApp_setGenericInvoker`]. Host
+//! callables are carried as opaque `u64` handle IDs inside [`RefAny`] and released on drop.
 
 use core::{
     ffi::c_void,
@@ -56,9 +23,8 @@ use crate::refany::RefAny;
 /// spell `'H','S','T','H'` so the value reads `0xA20A_4853_5448_5F44`.
 pub const AZ_HOST_HANDLE_RTTI_ID: u64 = 0xA20A_4853_5448_5F44;
 
-/// Heap payload stored inside the [`RefAny`] returned by
-/// [`host_handle_to_refany`]. Just the opaque host-language id — the actual
-/// host callable lives on the host side keyed by this id.
+/// Heap payload stored inside the [`RefAny`] returned by [`host_handle_to_refany`],
+/// holding the opaque host-language ID for the callable stored on the host side.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct HostHandlePayload {
@@ -91,7 +57,7 @@ impl InvokerSlot {
     ///
     /// `SeqCst` because the slot is read on every callback fire and we
     /// don't want any stale-pointer windows after the host swaps invokers
-    /// (rare but legal — e.g. unloading a Lua module that registered).
+    /// (rare but legal, e.g. unloading a Lua module that registered).
     pub fn set(&self, ptr: usize) {
         self.fn_ptr.store(ptr, Ordering::SeqCst);
     }
@@ -118,11 +84,10 @@ pub static HOST_HANDLE_RELEASER: InvokerSlot = InvokerSlot::new();
 
 /// Process-global slot for the host's *generic* invoker.
 ///
-/// Set via
-/// [`AzApp_setGenericInvoker`]. Used as a fallback in macro-generated
+/// Set via [`AzApp_setGenericInvoker`]. Used as a fallback in macro-generated
 /// per-kind thunks when the per-kind invoker is not registered, and as
 /// the **only** dispatch path for user-defined custom callback kinds in
-/// libffi-restricted hosts (Lua, PHP, koffi, …) that can't easily ship
+/// libffi-restricted hosts (Lua, PHP, koffi, ...) that cannot easily ship
 /// an upstream `impl_managed_callback!` invocation.
 ///
 /// Signature on the host side:
@@ -138,13 +103,12 @@ pub static HOST_HANDLE_RELEASER: InvokerSlot = InvokerSlot::new();
 /// extern void AzApp_setGenericInvoker(AzGenericInvoker);
 /// ```
 ///
-/// The args array carries pointers into the framework's by-value frame
-/// — host code must not retain them past the call. The host decides what
-/// to do per kind from the `kind` string (which matches the wrapper
-/// struct name, e.g. `"Callback"`, `"LayoutCallback"`,
+/// The `args` array carries pointers into the framework's by-value frame;
+/// host code must not retain them past the call. The host dispatches from the `kind` string
+/// (matching the wrapper struct name, e.g. `"Callback"`, `"LayoutCallback"`,
 /// `"ButtonOnClickCallback"`).
 ///
-/// Process-wide because the C ABI forces it: see [`HOST_HANDLE_RELEASER`].
+/// Process-wide because the C ABI forces it (see [`HOST_HANDLE_RELEASER`]).
 pub static GENERIC_INVOKER: InvokerSlot = InvokerSlot::new();
 
 /// Type alias for the generic invoker callable. Hosts cast a libffi
@@ -161,9 +125,9 @@ pub type AzGenericInvoker = extern "C" fn(
 /// or as a fallback for per-kind dispatch. Called once at module load;
 /// subsequent registrations replace the previous slot.
 ///
-/// Safety: `invoker` must be a valid [`AzGenericInvoker`] function
-/// pointer for the lifetime of any callback that might be dispatched
-/// through it — typically the whole process.
+/// Safety: `invoker` must remain a valid [`AzGenericInvoker`] function
+/// pointer for the lifetime of any callback dispatched through it
+/// (typically the whole process).
 #[no_mangle]
 pub extern "C" fn AzApp_setGenericInvoker(invoker: AzGenericInvoker) {
     GENERIC_INVOKER.set(invoker as usize);
@@ -174,14 +138,12 @@ pub extern "C" fn AzApp_setGenericInvoker(invoker: AzGenericInvoker) {
 ///
 /// `releaser` will be invoked as `releaser(id)` whenever a host-handle
 /// `RefAny` (the kind built by [`host_handle_to_refany`]) drops its last
-/// reference. The host should remove `id` from whatever id→callable table
-/// it maintains.
+/// reference so the host can remove `id` from its `id -> callable` table.
 ///
-/// Safety: `releaser` must be a valid `extern "C" fn(u64)` for the lifetime
-/// of any host-handle [`RefAny`] that may still be alive — typically the
-/// whole process. Passing a function pointer that becomes invalid (e.g.,
-/// from an unloaded library) without first re-registering will cause a
-/// crash on the next collection.
+/// Safety: `releaser` must remain a valid `extern "C" fn(u64)` for the lifetime
+/// of any live host-handle [`RefAny`] (typically the whole process). Passing a
+/// function pointer that becomes invalid (e.g., from an unloaded library) without
+/// re-registering will crash on the next collection.
 #[no_mangle]
 pub extern "C" fn AzApp_setHostHandleReleaser(releaser: extern "C" fn(u64)) {
     HOST_HANDLE_RELEASER.set(releaser as usize);
@@ -208,10 +170,8 @@ extern "C" fn host_handle_destructor(ptr: *mut c_void) {
     // `releaser as usize` in `AzApp_setHostHandleReleaser`, where `releaser`
     // is an `extern "C" fn(u64)`.
     let releaser: extern "C" fn(u64) = unsafe { core::mem::transmute(releaser_addr) };
-    // AUDIT: this destructor is `extern "C"` and the host releaser is arbitrary
-    // (often a Rust closure via libffi). A panic escaping it would unwind across
-    // the FFI boundary (UB), so contain it. `catch_unwind` needs `std`; `no_std`
-    // builds use `panic = "abort"` where unwinding cannot occur.
+    // Catch panics because this `extern "C"` destructor invokes arbitrary host code
+    // (often via libffi) and unwinding across FFI is UB (`no_std` uses `panic = "abort"`).
     #[cfg(feature = "std")]
     {
         drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -266,13 +226,9 @@ pub fn refany_to_host_handle(refany: &RefAny) -> Option<u64> {
 
 /// C-ABI: build a [`RefAny`] wrapping a host-language id.
 ///
-/// Lets managed-FFI
-/// bindings use the same machinery for user data that callbacks already use
-/// — one releaser, one id-keyed table, one lifetime story.
-///
-/// The returned `RefAny`'s destructor fires the releaser registered via
-/// [`AzApp_setHostHandleReleaser`] once the last clone drops, so the host
-/// can drop its `id → value` entry.
+/// Shares the same releaser mechanism as callbacks for user-data lifetime tracking:
+/// the destructor fires the releaser registered via [`AzApp_setHostHandleReleaser`]
+/// once the last clone drops so the host can release its `id -> value` entry.
 #[no_mangle]
 pub extern "C" fn AzRefAny_newHostHandle(id: u64) -> RefAny {
     host_handle_to_refany(id)
@@ -281,10 +237,9 @@ pub extern "C" fn AzRefAny_newHostHandle(id: u64) -> RefAny {
 /// C-ABI: read the host-language id from a [`RefAny`] previously built via
 /// [`AzRefAny_newHostHandle`] (or any other host-handle constructor).
 ///
-/// Returns `0` if `refany` is null or wasn't a host handle. Host bindings
-/// must reserve `0` as "no value" — [`host_handle_to_refany`] never produces
-/// `0` if the host's id allocator starts at `1` (the convention used by
-/// every binding in this repo).
+/// Returns `0` if `refany` is null or not a host handle. Host bindings must
+/// reserve `0` as "no value" ([`host_handle_to_refany`] never produces `0`
+/// when host id allocation starts at `1`).
 #[no_mangle]
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // SAFETY/FFI: `*const T` is the C-ABI signature; the fn
                                            // null-checks then derefs under the documented caller
@@ -300,39 +255,29 @@ pub extern "C" fn AzRefAny_getHostHandle(refany: *const RefAny) -> u64 {
     refany_to_host_handle(r).unwrap_or(0)
 }
 
-/// Implemented by every `info` type a host-invoked callback kind receives
+/// Implemented by every `info` type passed to a host-invoked callback kind
 /// (`CallbackInfo`, `LayoutCallbackInfo`, `VirtualViewCallbackInfo`,
 /// `ThreadSender`, ...).
 ///
-/// `install_host_ctx` makes a wrapper's host ctx visible to the per-kind
-/// thunk (which reads `info.get_ctx()`) when the ENGINE invokes that wrapper
-/// from inside another callback: widget-internal handlers (`CheckBox`'s
-/// on-toggle, `TextInput`'s on-text-input, `DropDown`, `ColorInput`, ...)
-/// forward the user's typed callback with the `info` they themselves
-/// received, whose ctx is the internal handler's (`None`). Before this
-/// existed every non-`Button` widget callback silently returned the kind's
-/// default for EVERY managed language (found 2026-09-19 via the Node binding).
-/// The macro-generated `<Wrapper>::invoke` installs the ctx and is the only
-/// way engine code should call a managed-kind wrapper.
+/// [`install_host_ctx`](Self::install_host_ctx) exposes a wrapper's host context to
+/// the per-kind thunk when engine or widget code invokes a user callback from inside
+/// another handler whose own `info` carries a different context. Engine code must
+/// invoke managed wrappers via `<Wrapper>::invoke`.
 pub trait HostCtxCarrier {
     fn install_host_ctx(&mut self, ctx: &crate::refany::OptionRefAny);
 }
 
-/// The return type of a host-invoked callback kind, as the host writes it:
-/// through an out-pointer, with a plain C copy that never drops what `out`
-/// held before.
+/// Return type of a host-invoked callback kind, written by the host via an
+/// out-pointer without dropping prior contents.
 ///
-/// So what the thunk pre-fills `out` with must own nothing - a default that
-/// owns memory (a `RefAny` clone, an image) would leak on every call the host
-/// answers. The kind's own fallback (`default_ret`) is only built when the
-/// host is missing, panics, or leaves `out` [`is_unwritten`](Self::is_unwritten).
+/// The thunk pre-fills `out` with a non-owning sentinel ([`unwritten`](Self::unwritten))
+/// so host writes never leak memory; the kind's own fallback (`default_ret`) is built
+/// only if the host is absent, panics, or leaves `out` [`is_unwritten`](Self::is_unwritten).
 pub trait HostOut: Sized {
-    /// `out` before the host writes it. Must own nothing.
+    /// Sentinel written into `out` before invoking the host; must be non-owning.
     fn unwritten() -> Self;
-    /// Whether `out` still holds [`unwritten`](Self::unwritten), i.e. the
-    /// host did not answer and the thunk returns the kind's fallback (the
-    /// unwritten value is then never dropped). `false` for a type any of
-    /// whose values the host may legitimately return.
+    /// Returns `true` if `out` still holds the [`unwritten`](Self::unwritten) sentinel,
+    /// causing the thunk to return the kind's fallback without dropping `out`.
     fn is_unwritten(&self) -> bool {
         false
     }
@@ -398,7 +343,7 @@ impl HostOut for AzString {
 }
 
 impl HostOut for RefAny {
-    /// A handle to nothing: a null `RefCount` never touches memory on drop.
+    /// Non-owning sentinel: a null `RefCount` never accesses memory on drop.
     fn unwritten() -> Self {
         Self {
             sharing_info: crate::refany::RefCount {
@@ -414,7 +359,7 @@ impl HostOut for RefAny {
 }
 
 impl HostOut for crate::resources::ImageRef {
-    /// A handle to nothing, never dropped (`ImageRef`'s drop dereferences
+    /// Non-owning sentinel, never dropped (`ImageRef`'s drop dereferences
     /// `copies`).
     fn unwritten() -> Self {
         Self {
@@ -442,10 +387,7 @@ impl HostOut for crate::events::CustomE2eOpResult {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The invocation slot: how a callee finds the context of the wrapper that
-// invoked it when no argument of its kind carries one.
-// ---------------------------------------------------------------------------
+// Thread-local invocation slot for callback kinds whose arguments carry no context.
 
 /// The data argument of a callback kind: a `RefAny` by value (every kind but
 /// one) or `&mut RefAny` (`MarginBoxCallback`). Either way the host invoker
@@ -564,9 +506,7 @@ pub unsafe extern "C" fn AzApp_getInvocationCtxByref(
     }
 }
 
-/// Macro that expands to the per-callback-kind boilerplate:
-///
-/// a static thunk
+/// Macro that expands to the per-callback-kind boilerplate: a static thunk
 /// (compiled into libazul) that the framework calls with by-value args, a
 /// `<Wrapper>::create_from_host_handle(u64)` constructor, an
 /// `AzApp_set<Kind>Invoker` setter the host calls once at module load, and
@@ -578,7 +518,7 @@ pub unsafe extern "C" fn AzApp_getInvocationCtxByref(
 /// every form: every binding without struct-by-value support links it for
 /// every kind.
 ///
-/// The per-kind invoker receives the host handle, then EVERY argument of the
+/// The per-kind invoker receives the host handle, then every argument of the
 /// callback by pointer in declared order, then an out-pointer for the return
 /// value - the signature `managed_host_invoker::invoker_c_arg_list` declares
 /// for every binding.
@@ -591,7 +531,7 @@ pub unsafe extern "C" fn AzApp_getInvocationCtxByref(
 ///   context: in the invocation slot ([`invocation_ctx`]) `invoke` sets.
 ///
 /// Every `invoke` also sets the invocation slot, so a binding's own C
-/// trampoline can read the context of ANY kind through
+/// trampoline can read the context of any kind through
 /// [`AzApp_getInvocationCtx`].
 ///
 /// `default_ret` is returned when the context is not a host handle, no
@@ -837,11 +777,9 @@ macro_rules! impl_managed_callback {
             // dispatch table keys on.
             const KIND_STR: &str = concat!(stringify!($wrapper), "\0");
 
-            // AUDIT: this thunk is `extern "C"` and dispatches into arbitrary
-            // host code (via a transmuted invoker pointer). A panic escaping it
-            // would unwind across the FFI boundary (UB), so the body runs
-            // inside `catch_unwind`, with `default_ret` on a panic. The body
-            // BORROWS the arguments, so `default_ret` can still read them.
+            // Contain panics across this `extern "C"` boundary via `catch_unwind`
+            // (falling back to `default_ret`); arguments remain borrowed so `default_ret`
+            // can still inspect them.
             let body = || -> $ret {
                 let ctx = $crate::impl_managed_callback!(@thunk_ctx [ $( $ctx_from )* ] $thunk_fn);
                 let handle = match ctx {
@@ -890,9 +828,8 @@ macro_rules! impl_managed_callback {
                 // SAFETY: $invoker_static only ever holds a value that came from
                 // `invoker as usize` in `$setter_fn`, typed `$invoker_ty`.
                 let invoker: $invoker_ty = unsafe { core::mem::transmute(invoker_addr) };
-                // Pre-filled with a value that owns nothing (the host overwrites
-                // it without dropping it), held in `ManuallyDrop` until the host
-                // returned: an unwritten sentinel may not be droppable.
+                // Pre-filled with a non-owning sentinel overwritten by the host without
+                // dropping, held in `ManuallyDrop` until the host returns.
                 let mut out = core::mem::ManuallyDrop::new(
                     <$ret as $crate::host_invoker::HostOut>::unwritten(),
                 );
@@ -937,10 +874,7 @@ macro_rules! impl_managed_callback {
                 }
             }
 
-            /// What this kind returns when its callee cannot answer (no host
-            /// handle, no invoker, a host exception): the host-invoker thunk's
-            /// own fallback, for bindings whose C trampolines need the same
-            /// answer.
+            /// Returns the fallback value for this callback kind when the host cannot answer.
             #[allow(unused_variables)]
             // The body is each kind's `default_ret`; few of those are const.
             #[allow(clippy::missing_const_for_fn)]
@@ -954,7 +888,7 @@ macro_rules! impl_managed_callback {
             /// Invoke the wrapped callback with this wrapper's context where
             /// the callee looks for it: the invocation slot, and the info
             /// argument for kinds that have one (see
-            /// [`$crate::host_invoker::HostCtxCarrier`]). Engine code MUST
+            /// [`$crate::host_invoker::HostCtxCarrier`]). Engine code must
             /// call a wrapper through this, never `(self.cb)(..)`: a
             /// managed-language callback reached any other way sees no
             /// context and returns its default without calling the host.
@@ -977,12 +911,9 @@ macro_rules! impl_managed_callback {
             <$wrapper>::create_from_host_handle(handle)
         }
 
-        /// Out-pointer twin of the `from_handle_fn` export, for FFIs that
-        /// cannot receive a union-bearing struct by value (purego,
-        /// cffi-lua, ...). The bindings call it for EVERY host-invoker kind,
-        /// so the macro requires its name: it used to be optional, and two
-        /// widget kinds (`TreeViewOnNodeToggleCallback`,
-        /// `OnVideoStatusCallback`) shipped without it.
+        /// Out-pointer twin of `from_handle_fn` for FFIs that cannot receive
+        /// union-bearing structs by value (purego, cffi-lua, ...); required
+        /// uniformly for every host-invoker kind.
         #[no_mangle]
         #[doc(hidden)]
         pub unsafe extern "C" fn $from_handle_byref_fn(handle: u64, out: *mut $wrapper) { unsafe {
@@ -1024,9 +955,7 @@ mod tests {
 
     // The invoker/releaser slots are process-global; serialize tests that
     // touch them so parallel test threads don't clobber each other.
-    // `pub(super)` so `autotest_generated` below locks the SAME mutex — a
-    // second, independent lock would not serialize the two modules against
-    // each other.
+    // `pub(super)` so `autotest_generated` shares the same mutex.
     pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     // Records the id the releaser was called with, so we can assert the
@@ -1134,7 +1063,7 @@ mod host_invoker_test;
 ///
 /// # Safety
 ///
-/// `out` is null (nothing is written) or valid for writing one [`RefAny`].
+/// `out` is null (no-op) or valid for writing one [`RefAny`].
 /// Whatever it held is overwritten without being dropped.
 #[no_mangle]
 pub unsafe extern "C" fn AzRefAny_newHostHandleByref(id: u64, out: *mut RefAny) { unsafe {

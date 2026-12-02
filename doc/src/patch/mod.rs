@@ -6,7 +6,7 @@ use serde_derive::{Deserialize, Serialize};
 
 use crate::api::{
     ApiData, CallbackDefinition, ClassData, ConstantData, EnumVariantData, FieldData, FunctionData,
-    ModuleData, TypeAliasInfo, VersionData,
+    ModuleData, ReturnTypeData, TypeAliasInfo, VersionData,
 };
 
 // Source code parsing and retrieval modules
@@ -32,6 +32,9 @@ pub struct VersionPatch {
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct ModulePatch {
+    /// Module-level documentation
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<Vec<String>>,
     /// Patches for specific classes
     #[serde(default)]
     pub classes: BTreeMap<String, ClassPatch>,
@@ -133,6 +136,36 @@ pub struct ClassPatch {
     /// For Vec types: the element type (e.g., "StringPair" for StringPairVec)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vec_element_type: Option<String>,
+    /// Per-field documentation updates (`[]` clears existing doc)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_docs: Option<BTreeMap<String, Vec<String>>>,
+    /// Per-variant documentation updates (`[]` clears existing doc)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_docs: Option<BTreeMap<String, Vec<String>>>,
+    /// Per-constructor documentation updates (`[]` clears existing doc)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constructor_docs: Option<BTreeMap<String, Vec<String>>>,
+    /// Per-constructor argument documentation updates (`ctor_name` -> `arg_name` -> lines, `[]` clears)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constructor_arg_docs: Option<BTreeMap<String, BTreeMap<String, Vec<String>>>>,
+    /// Per-constructor return-type documentation updates (`[]` clears existing doc)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constructor_return_docs: Option<BTreeMap<String, Vec<String>>>,
+    /// Per-function documentation updates (`[]` clears existing doc)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_docs: Option<BTreeMap<String, Vec<String>>>,
+    /// Per-function argument documentation updates (`fn_name` -> `arg_name` -> lines, `[]` clears)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_arg_docs: Option<BTreeMap<String, BTreeMap<String, Vec<String>>>>,
+    /// Per-function return-type documentation updates (`[]` clears existing doc)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_return_docs: Option<BTreeMap<String, Vec<String>>>,
+    /// Per-callback_typedef argument documentation updates (`arg_index` -> lines)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_arg_docs: Option<BTreeMap<usize, Vec<String>>>,
+    /// callback_typedef return documentation update (`[]` clears existing doc)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_return_doc: Option<Vec<String>>,
     /// Add note about patch application
     #[serde(skip)]
     pub _patched: bool,
@@ -220,6 +253,16 @@ impl ClassPatch {
             && self.callback_typedef.is_none()
             && self.constructors.is_none()
             && self.functions.is_none()
+            && self.field_docs.is_none()
+            && self.variant_docs.is_none()
+            && self.constructor_docs.is_none()
+            && self.constructor_arg_docs.is_none()
+            && self.constructor_return_docs.is_none()
+            && self.function_docs.is_none()
+            && self.function_arg_docs.is_none()
+            && self.function_return_docs.is_none()
+            && self.callback_arg_docs.is_none()
+            && self.callback_return_doc.is_none()
     }
 }
 
@@ -1102,6 +1145,7 @@ fn apply_version_patch(version_data: &mut VersionData, patch: &VersionPatch) -> 
     for (module_name, module_patch) in &patch.modules {
         // Skip patches that only contain moves (already processed)
         let non_move_patches: ModulePatch = ModulePatch {
+            doc: module_patch.doc.clone(),
             classes: module_patch
                 .classes
                 .iter()
@@ -1110,7 +1154,7 @@ fn apply_version_patch(version_data: &mut VersionData, patch: &VersionPatch) -> 
                 .collect(),
         };
 
-        if non_move_patches.classes.is_empty() {
+        if non_move_patches.doc.is_none() && non_move_patches.classes.is_empty() {
             continue;
         }
 
@@ -1182,6 +1226,15 @@ fn apply_module_patch(
 ) -> Result<usize> {
     let mut patches_applied = 0;
 
+    if let Some(doc) = &patch.doc {
+        module_data.doc = if doc.is_empty() {
+            None
+        } else {
+            Some(doc.clone())
+        };
+        patches_applied += 1;
+    }
+
     for (class_name, class_patch) in &patch.classes {
         // Handle removal patches first
         if class_patch.is_removal() {
@@ -1234,6 +1287,81 @@ fn apply_module_patch(
     Ok(patches_applied)
 }
 
+fn apply_member_arg_docs(
+    members: &mut Option<IndexMap<String, FunctionData>>,
+    updates: &BTreeMap<String, BTreeMap<String, Vec<String>>>,
+) -> usize {
+    let Some(map) = members.as_mut() else {
+        return 0;
+    };
+    let mut applied = 0;
+    for (member_name, arg_updates) in updates {
+        let Some(mdata) = map.get_mut(member_name) else {
+            continue;
+        };
+        let mut merged = mdata.arg_docs.take().unwrap_or_default();
+        for (arg_name, doc) in arg_updates {
+            if doc.is_empty() {
+                merged.shift_remove(arg_name);
+            } else {
+                merged.insert(arg_name.clone(), doc.clone());
+            }
+            applied += 1;
+        }
+        // Keep `arg_docs` ordered like `fn_args` so serialized `api.json` diffs stay stable.
+        let mut ordered = IndexMap::new();
+        for arg_map in &mdata.fn_args {
+            for arg_name in arg_map.keys() {
+                if let Some(doc) = merged.shift_remove(arg_name) {
+                    ordered.insert(arg_name.clone(), doc);
+                }
+            }
+        }
+        for (k, v) in merged {
+            ordered.insert(k, v);
+        }
+        mdata.arg_docs = if ordered.is_empty() {
+            None
+        } else {
+            Some(ordered)
+        };
+    }
+    applied
+}
+
+fn apply_member_return_docs(
+    members: &mut Option<IndexMap<String, FunctionData>>,
+    updates: &BTreeMap<String, Vec<String>>,
+    implicit_return_type: Option<&str>,
+) -> usize {
+    let Some(map) = members.as_mut() else {
+        return 0;
+    };
+    let mut applied = 0;
+    for (member_name, rdoc) in updates {
+        let Some(mdata) = map.get_mut(member_name) else {
+            continue;
+        };
+        if let Some(ret) = &mut mdata.returns {
+            ret.doc = if rdoc.is_empty() {
+                None
+            } else {
+                Some(rdoc.clone())
+            };
+            applied += 1;
+        } else if let Some(ret_type) = implicit_return_type {
+            if !rdoc.is_empty() {
+                mdata.returns = Some(ReturnTypeData {
+                    r#type: ret_type.to_string(),
+                    doc: Some(rdoc.clone()),
+                });
+                applied += 1;
+            }
+        }
+    }
+    applied
+}
+
 fn apply_class_patch(
     class_data: &mut ClassData,
     patch: &ClassPatch,
@@ -1258,8 +1386,121 @@ fn apply_class_patch(
             "  [NOTE] Patching {}.{}: documentation",
             module_name, class_name
         );
-        class_data.doc = Some(new_doc.clone());
+        class_data.doc = if new_doc.is_empty() {
+            None
+        } else {
+            Some(new_doc.clone())
+        };
         patches_applied += 1;
+    }
+
+    if let Some(field_docs) = &patch.field_docs {
+        if let Some(sf_maps) = &mut class_data.struct_fields {
+            for (fname, fdoc) in field_docs {
+                for sf_map in sf_maps.iter_mut() {
+                    if let Some(fdata) = sf_map.get_mut(fname) {
+                        fdata.doc = if fdoc.is_empty() {
+                            None
+                        } else {
+                            Some(fdoc.clone())
+                        };
+                        patches_applied += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(variant_docs) = &patch.variant_docs {
+        if let Some(ef_maps) = &mut class_data.enum_fields {
+            for (vname, vdoc) in variant_docs {
+                for ef_map in ef_maps.iter_mut() {
+                    if let Some(vdata) = ef_map.get_mut(vname) {
+                        vdata.doc = if vdoc.is_empty() {
+                            None
+                        } else {
+                            Some(vdoc.clone())
+                        };
+                        patches_applied += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ctor_docs) = &patch.constructor_docs {
+        if let Some(ctors) = &mut class_data.constructors {
+            for (cname, cdoc) in ctor_docs {
+                if let Some(cdata) = ctors.get_mut(cname) {
+                    cdata.doc = if cdoc.is_empty() {
+                        None
+                    } else {
+                        Some(cdoc.clone())
+                    };
+                    patches_applied += 1;
+                }
+            }
+        }
+    }
+
+    if let Some(ctor_arg_docs) = &patch.constructor_arg_docs {
+        patches_applied += apply_member_arg_docs(&mut class_data.constructors, ctor_arg_docs);
+    }
+
+    if let Some(ctor_ret_docs) = &patch.constructor_return_docs {
+        patches_applied +=
+            apply_member_return_docs(&mut class_data.constructors, ctor_ret_docs, Some(class_name));
+    }
+
+    if let Some(fn_docs) = &patch.function_docs {
+        if let Some(fns) = &mut class_data.functions {
+            for (fname, fdoc) in fn_docs {
+                if let Some(fdata) = fns.get_mut(fname) {
+                    fdata.doc = if fdoc.is_empty() {
+                        None
+                    } else {
+                        Some(fdoc.clone())
+                    };
+                    patches_applied += 1;
+                }
+            }
+        }
+    }
+
+    if let Some(fn_arg_docs) = &patch.function_arg_docs {
+        patches_applied += apply_member_arg_docs(&mut class_data.functions, fn_arg_docs);
+    }
+
+    if let Some(fn_ret_docs) = &patch.function_return_docs {
+        patches_applied += apply_member_return_docs(&mut class_data.functions, fn_ret_docs, None);
+    }
+
+    if let Some(cb_arg_docs) = &patch.callback_arg_docs {
+        if let Some(cb) = &mut class_data.callback_typedef {
+            for (idx, adoc) in cb_arg_docs {
+                if let Some(arg) = cb.fn_args.get_mut(*idx) {
+                    arg.doc = if adoc.is_empty() {
+                        None
+                    } else {
+                        Some(adoc.clone())
+                    };
+                    patches_applied += 1;
+                }
+            }
+        }
+    }
+
+    if let Some(cb_ret_doc) = &patch.callback_return_doc {
+        if let Some(cb) = &mut class_data.callback_typedef {
+            if let Some(ret) = &mut cb.returns {
+                ret.doc = if cb_ret_doc.is_empty() {
+                    None
+                } else {
+                    Some(cb_ret_doc.clone())
+                };
+                patches_applied += 1;
+            }
+        }
     }
 
     if let Some(new_derive) = &patch.derive {
@@ -1726,6 +1967,7 @@ pub fn generate_patch_template(
                 modules: BTreeMap::from([(
                     module.to_string(),
                     ModulePatch {
+                        doc: None,
                         classes: BTreeMap::from([(
                             class.to_string(),
                             ClassPatch {
@@ -1811,6 +2053,7 @@ mod tests {
                     modules: BTreeMap::from([(
                         "test_module".to_string(),
                         ModulePatch {
+                            doc: None,
                             classes: BTreeMap::from([(
                                 "TestClass".to_string(),
                                 ClassPatch {
@@ -1933,6 +2176,7 @@ mod tests {
                     modules: BTreeMap::from([(
                         "test_module".to_string(),
                         ModulePatch {
+                            doc: None,
                             classes: BTreeMap::from([(
                                 "TestClass".to_string(),
                                 ClassPatch {

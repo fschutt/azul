@@ -12,10 +12,10 @@ use azul_core::{
     OrderedMap,
 };
 
-// Flat-DOM test wrapper — these tests don't model parent/sibling pointers, so
+// Flat-DOM test wrapper - these tests don't model parent/sibling pointers, so
 // `reconcile_dom` runs against empty hierarchy slices. The reconciliation-key
 // tier degrades to `(node_type discriminant + classes)` with no structural
-// nesting, which matches the pre-hierarchy test expectations.
+// nesting, matching the pre-hierarchy test expectations.
 fn reconcile_dom_flat(
     old_data: &[NodeData],
     new_data: &[NodeData],
@@ -133,7 +133,7 @@ fn test_reorder_by_hash() {
         .any(|m| m.old_node_id == NodeId::new(0) && m.new_node_id == NodeId::new(1)));
 }
 
-// ========== EDGE CASE TESTS ==========
+// Edge case tests
 
 #[test]
 fn test_empty_to_empty() {
@@ -763,9 +763,7 @@ fn test_shuffle_three() {
         .any(|m| m.old_node_id == NodeId::new(2) && m.new_node_id == NodeId::new(1)));
 }
 
-// =========================================================================
-// MERGE CALLBACK / STATE MIGRATION TESTS
-// =========================================================================
+// Merge callback / state migration tests
 
 use azul_core::{
     dom::DatasetMergeCallbackType,
@@ -833,7 +831,7 @@ fn test_transfer_states_basic() {
 
 #[test]
 fn test_transfer_states_no_callback_no_transfer() {
-    // If no merge callback is set, nothing should happen
+    // Without a merge callback, state does not transfer
 
     let old_state = VideoPlayerState {
         url: "movie.mp4".into(),
@@ -907,7 +905,7 @@ fn test_transfer_states_no_old_dataset() {
 
 #[test]
 fn test_transfer_states_no_new_dataset() {
-    // If new node has merge callback but no dataset, nothing should happen
+    // With a merge callback but no dataset on the new node, state does not transfer
 
     let old_state = VideoPlayerState {
         url: "movie.mp4".into(),
@@ -1255,7 +1253,7 @@ fn test_reconcile_then_transfer_integration() {
         new_data
     }
 
-    // OLD DOM: one node with key "main" and handle=999
+    // Old DOM: one node with key "main" and handle=999
     let old_state = AppState {
         name: "old".into(),
         heavy_handle: Some(999),
@@ -1310,7 +1308,7 @@ fn test_reconcile_then_transfer_integration() {
     }
 }
 
-// ========== CURSOR RECONCILIATION TESTS ==========
+// Cursor reconciliation tests
 
 #[test]
 fn test_cursor_reconcile_identical_text() {

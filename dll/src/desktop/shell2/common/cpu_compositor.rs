@@ -1,7 +1,4 @@
-//! CPU compositor stub.
-//!
-//! Placeholder for a CPU-based software renderer. Currently only clears
-//! the framebuffer to white — no actual rasterization is implemented yet.
+//! CPU compositor stub clearing the framebuffer to white (rasterization not yet implemented).
 
 use azul_core::geom::PhysicalSizeU32;
 use azul_layout::solver3::display_list::DisplayList;
@@ -49,8 +46,7 @@ impl CpuCompositor {
 
     /// Rasterize display list to framebuffer.
     fn rasterize(&mut self, _display_list: &DisplayList) {
-        // TODO: Implement actual rasterization
-        // For now, just clear to white
+        // TODO: Implement actual display-list rasterization; currently clears to white.
         self.clear(255, 255, 255, 255);
     }
 }
@@ -90,7 +86,7 @@ impl Compositor for CpuCompositor {
     }
 
     fn flush(&mut self) {
-        // Nothing to flush for CPU rendering
+        // CPU rendering writes directly into `self.framebuffer`; no GPU flush needed.
     }
 
     fn present(&mut self) -> Result<(), CompositorError> {

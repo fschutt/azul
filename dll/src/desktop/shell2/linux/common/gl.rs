@@ -1,10 +1,7 @@
-//! Common GL function loading for Linux (X11 and Wayland).
+//! Shared OpenGL function loader for Linux X11 and Wayland backends.
 //!
-//! The main type is [`GlFunctions`], which wraps all OpenGL function pointers
-//! in an `Rc<GenericGlContext>`. Call [`GlFunctions::initialize`] with a loaded
-//! [`Egl`](super::super::x11::dlopen::Egl) instance to resolve symbols via
-//! `eglGetProcAddress` (with `libGL.so.1` as a fallback). Used by both the
-//! X11 and Wayland shell backends.
+//! [`GlFunctions::initialize`] resolves GL pointers via `eglGetProcAddress` with `libGL.so.1`
+//! fallback into an `Rc<GenericGlContext>`.
 
 use std::{
     ffi::{c_void, CString},
@@ -52,11 +49,8 @@ impl GlFunctions {
             std::ptr::null_mut()
         });
 
-        // This function has no error path (the callers' "GL function loading
-        // failed → CPU fallback" branches can never fire), so a context whose
-        // symbols all resolved to null flows on and GL fails much later with
-        // no cause on record. Announce the degraded state here, where the two
-        // load sources (eglGetProcAddress + libGL) are still known.
+        // Log degraded GL state here while eglGetProcAddress + libGL status is known, since
+        // initialize() has no error fallback path.
         if context.glCreateShader.is_null() || context.glGetString.is_null() {
             crate::plog_warn!(
                 "[GL] core GL entry points did not resolve via eglGetProcAddress (libGL.so.1 {}) \

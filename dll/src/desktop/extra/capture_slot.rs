@@ -1,25 +1,12 @@
-//! The producer → consumer hand-off of the macOS capture backends: the
-//! AVFoundation camera and the ScreenCaptureKit screen share publish frames
-//! from their dispatch queues, the widget's worker thread takes them.
+//! Producer-to-consumer frame handoff for the macOS capture backends
+//! (AVFoundation camera and ScreenCaptureKit screen share).
 //!
-//! THE CLASS this exists for — "six full-resolution passes per frame"
-//!: each backend's callback
-//! used to `vec![0u8; w * h * 4]` on EVERY frame (8 MB of freshly zeroed
-//! pages at 1080p, freed again when the next frame replaced it), swizzle it
-//! with a scalar bounds-checked per-pixel loop, and the worker's `read()`
-//! polled the slot every 8 ms. Both backends carried a copy of that code.
-//! One slot now: the buffer is REUSED across frames, and the reader sleeps on
-//! a condvar the callback signals.
-//!
-//! A frame is published in the format the platform handed out, not
-//! converted: BGRA rows as they are ([`CaptureSlot::publish_packed`]) or
-//! both NV12 planes ([`CaptureSlot::publish_nv12`]) — the only copy is the
-//! one out of the locked (padded) platform buffer. [`CaptureSlot::take_newer`]
-//! hands the frame over by SWAPPING buffers with the reader, so it is never
-//! copied a second time. (`publish_bgra` + `read_newer` are the older
-//! RGBA-converting pair.)
-//!
-//! Plain `std`, no Objective-C: the Linux CI compiles and tests it.
+//! Reuses slot buffers across frames and wakes readers via a condvar. Frames are
+//! published in native platform format--packed BGRA ([`CaptureSlot::publish_packed`])
+//! or bi-planar NV12 ([`CaptureSlot::publish_nv12`])--and delivered by swapping
+//! buffers in [`CaptureSlot::take_newer`] so each frame is copied only once out of
+//! the locked platform buffer (`publish_bgra` + `read_newer` are the RGBA-converting
+//! fallback pair). Uses plain `std` with no Objective-C so Linux CI tests it directly.
 
 use std::{
     sync::{Arc, Condvar, Mutex},
@@ -35,10 +22,8 @@ pub const CV_PIXEL_FORMAT_420V: u32 = 0x3432_3076;
 /// kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ('420f'): NV12, full range.
 pub const CV_PIXEL_FORMAT_420F: u32 = 0x3432_3066;
 
-/// The CoreVideo pixel format of a buffer holding frames in `format`: NV12
-/// ('420v', or '420f' for a full-range format) or 32-BGRA (BGRA8, RGBA8 and
-/// everything else). One rule for the Apple capture outputs and the
-/// VideoToolbox sessions (an encoder's source buffers, a decoder's output).
+/// CoreVideo pixel format for `format`: NV12 (`420v`, or `420f` for full-range)
+/// or 32-BGRA, shared across Apple capture outputs and VideoToolbox sessions.
 #[must_use]
 pub const fn cv_pixel_format_for(format: RawImageFormat) -> u32 {
     if format.is_nv12() {
@@ -104,7 +89,7 @@ impl CaptureSlot {
     }
 
     /// Publish one frame from a locked BGRA pixel buffer, converted to RGBA8.
-    /// Returns `true` for the very first frame (callers log that one — the
+    /// Returns `true` for the very first frame (callers log that one -- the
     /// callback is hot).
     ///
     /// # Safety
@@ -132,9 +117,8 @@ impl CaptureSlot {
     }
 
     /// Publish one frame of 4-byte pixels (`format`: BGRA8 or RGBA8) from a
-    /// locked pixel buffer AS IT IS: the rows are copied out of the padded
-    /// platform buffer, nothing is converted. Returns `true` for the very
-    /// first frame.
+    /// locked pixel buffer without conversion, copying rows out of the padded
+    /// platform buffer. Returns `true` for the first frame.
     ///
     /// # Safety
     /// As [`Self::publish_bgra`]: `h` readable rows of `stride` bytes, each
@@ -220,10 +204,9 @@ impl CaptureSlot {
         self.finish_publish(slot, w, h, format)
     }
 
-    /// Wait up to `timeout` for a frame newer than `*last_seq` and hand it
-    /// over by SWAPPING buffers with `out` (the slot writes its next frame
-    /// into `out`'s old allocation), returning its size and format. `None`
-    /// when no newer frame arrived in time or the lock is poisoned.
+    /// Wait up to `timeout` for a frame newer than `*last_seq` and transfer it
+    /// by swapping buffers with `out` (reusing `out`'s previous allocation),
+    /// returning its size and format, or `None` on timeout or lock poison.
     pub fn take_newer(
         &self,
         last_seq: &mut u64,
@@ -274,9 +257,8 @@ impl CaptureSlot {
         }
     }
 
-    /// The last published frame, whatever its sequence (the screen-share
-    /// idle path: a desktop that does not change emits nothing, and
-    /// returning "no frame" would read as end-of-stream).
+    /// Returns the last published frame regardless of sequence (for idle
+    /// screen-share paths where an unchanged desktop emits no new frames).
     pub fn read_last(&self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
         let slot = self.inner.lock().ok()?;
         if slot.width == 0 {
@@ -288,8 +270,8 @@ impl CaptureSlot {
     }
 }
 
-/// One row: packed BGRA → packed RGBA, alpha forced opaque (every capture
-/// source is opaque; a real alpha would be premultiplied junk anyway).
+/// Converts one row from packed BGRA to packed RGBA with opaque alpha
+/// (capture sources are opaque and platform alpha may carry premultiplied noise).
 fn swizzle_bgra_row_to_rgba(src: &[u8], dst: &mut [u8]) {
     for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
         d[0] = s[2];
@@ -303,7 +285,7 @@ fn swizzle_bgra_row_to_rgba(src: &[u8], dst: &mut [u8]) {
 mod tests {
     use super::*;
 
-    /// A 2×2 BGRA plane with 4 bytes of row padding (stride 12).
+    /// A 2x2 BGRA plane with 4 bytes of row padding (stride 12).
     fn plane() -> Vec<u8> {
         let mut p = Vec::new();
         for row in 0..2u8 {

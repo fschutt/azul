@@ -1,12 +1,5 @@
-//! Global window registry for multi-window support on Linux
-//!
-//! Similar to the Windows and macOS registries, this allows us to look up
-//! window pointers by their window ID, enabling proper event dispatching
-//! across multiple windows.
-//!
-//! Window IDs are platform-specific:
-//! - X11: the X11 Window ID (`u64`)
-//! - Wayland: the `wl_surface` pointer cast to `u64` (unique per window)
+//! Thread-local Linux window registry mapping platform window IDs (`u64` X11 Window ID or
+//! `wl_surface` pointer) to `*mut LinuxWindow` for multi-window event dispatch.
 
 use std::{cell::RefCell, collections::HashMap};
 

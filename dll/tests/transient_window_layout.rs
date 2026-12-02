@@ -1,14 +1,8 @@
-//! `<transient-window>`, end to end through the headless shell: the engine's
-//! popup set becomes a child window, the child lays out to exactly what the
-//! parent measured, content changes reach it through the mailbox, and both
-//! ways of closing — the app flipping `open`, the user dismissing — tear it
-//! down and tell the right party.
+//! End-to-end `<transient-window>` tests through the headless shell.
 //!
-//! Everything here runs the real `PlatformWindow::regenerate_layout` and
-//! `process_window_events`, the same code every backend calls; the only thing
-//! headless lacks is a native surface, so a "created popup" is the
-//! `WindowCreateOptions` left in `pending_window_creates` — which this test
-//! then turns into a SECOND headless window, exactly as `run.rs` would.
+//! Exercises real `PlatformWindow::regenerate_layout` and `process_window_events`: popup
+//! creation from `pending_window_creates`, parent-measured sizing, mailbox updates, and
+//! dismissal/close signaling.
 
 use std::{
     cell::RefCell,
@@ -42,7 +36,7 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// App state: whether the popup is open, and what colour the panel shows.
+/// App state: whether the popup is open and what color the panel shows.
 struct PickerState {
     open: bool,
     label: &'static str,
@@ -65,10 +59,8 @@ extern "C" fn on_dismissed(mut data: RefAny, _info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
-/// A swatch with a popup anchored to it. The popup's content is a sized box
-/// holding a bare text node — deliberately not a `<p>`, whose 1em top margin
-/// would collapse through the box and shift it down 16px (correct CSS, and
-/// the popup would rightly be 176 tall), which only muddies the number below.
+/// Anchors a popup to a swatch; uses a bare text node instead of `<p>` so its 1em top
+/// margin does not collapse through the box and skew the measured height.
 extern "C" fn picker_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     let (open, label, dismiss) = data
         .downcast_ref::<PickerState>()
@@ -178,7 +170,7 @@ fn take_queued_popup(parent: &mut HeadlessWindow) -> WindowCreateOptions {
     parent.pending_window_creates.pop().unwrap()
 }
 
-/// `request_window_close` only REQUESTS; the run loop performs the close.
+/// `request_window_close` only requests closing; the run loop performs the close.
 fn close_requested(window: &HeadlessWindow) -> bool {
     window.get_current_window_state().flags.close_requested
 }
@@ -204,9 +196,8 @@ fn a_closed_transient_window_opens_nothing() {
     );
 }
 
-/// An open popup is laid out as its own dom, anchored to its parent, sized to
-/// its content — and a child window of exactly that size is queued, which
-/// itself lays the same content out at the same size.
+/// Verifies an open popup lays out its own DOM anchored to its parent and queues a child
+/// window of the exact measured size.
 #[test]
 fn an_open_transient_window_becomes_a_child_window_of_its_measured_size() {
     let mut parent = make_parent(true, TransientDismiss::Outside);
@@ -278,9 +269,8 @@ fn an_open_transient_window_becomes_a_child_window_of_its_measured_size() {
     let _ = content_dom;
 }
 
-/// Flipping `open` across rebuilds opens, KEEPS, then closes the window — a
-/// still-open popup is never re-created, a content change reaches it through
-/// the mailbox, and closing tells the popup to close itself.
+/// Verifies flipping `open` across rebuilds opens, reuses via mailbox updates, and closes
+/// the popup window without recreating it while open.
 #[test]
 fn toggling_open_across_rebuilds_opens_keeps_refreshes_and_closes() {
     let mut parent = make_parent(false, TransientDismiss::Outside);
@@ -298,8 +288,7 @@ fn toggling_open_across_rebuilds_opens_keeps_refreshes_and_closes() {
         .open_windows()[0]
         .content_dom;
 
-    // Rebuild with it still open and unchanged: same window, nothing queued,
-    // mailbox untouched.
+    // Rebuild unchanged while open: same window, no queued creation, mailbox untouched.
     relayout(&mut parent);
     assert!(
         parent.pending_window_creates.is_empty(),
@@ -362,10 +351,8 @@ fn toggling_open_across_rebuilds_opens_keeps_refreshes_and_closes() {
     );
 }
 
-/// The user presses in the PARENT while an `outside`-dismissable popup is
-/// open: the popup closes, the node is held closed although the app still
-/// says `open`, the app's `Dismissed` handler runs and drops the flag, and
-/// only a fresh false→true on `open` reopens it.
+/// Verifies pressing in the parent closes an `outside`-dismissible popup, fires `Dismissed`,
+/// and requires a fresh `false -> true` transition on `open` to reopen.
 #[test]
 fn a_press_in_the_parent_dismisses_an_outside_popup_once() {
     let mut parent = make_parent(true, TransientDismiss::Outside);
@@ -402,7 +389,7 @@ fn a_press_in_the_parent_dismisses_an_outside_popup_once() {
     };
     assert_eq!(app_open, Some(false), "the app dropped its flag");
 
-    // ...and nothing was re-created in the process.
+    // ...and no new popup was created in the process.
     assert!(parent.pending_window_creates.is_empty());
 
     // The app dropped its flag, so a later `open=true` is a fresh edge: it
@@ -425,9 +412,8 @@ fn a_press_in_the_parent_dismisses_an_outside_popup_once() {
     );
 }
 
-/// An app that IGNORES `Dismissed` and keeps saying `open=true` gets no
-/// zombie popup: the dismissal is edge-triggered on the node, so it stays
-/// closed across rebuilds until `open` goes false and true again.
+/// Verifies a dismissed node stays closed across rebuilds even if the app ignores `Dismissed`
+/// and leaves `open = true` until `open` resets to `false`.
 #[test]
 fn a_dismissed_node_stays_closed_while_the_app_still_says_open() {
     let mut parent = make_parent_with(true, TransientDismiss::Outside, false);
@@ -445,7 +431,7 @@ fn a_dismissed_node_stays_closed_while_the_app_still_says_open() {
         .open_windows()
         .is_empty());
 
-    // Still open=true in the app; rebuild twice: nothing reopens.
+    // With `open = true` still set, rebuilding twice must not reopen the popup.
     relayout(&mut parent);
     relayout(&mut parent);
     assert!(
@@ -550,9 +536,7 @@ fn escape_in_the_popup_dismisses_it_and_reaches_the_parent() {
     let _ = MouseButton::Left;
 }
 
-// ---------------------------------------------------------------------------
-// The real widget: ColorInput's swatch opens its picker through the engine
-// ---------------------------------------------------------------------------
+// ColorInput swatch opening its picker popup
 
 /// The showcase's layout: one `ColorInput` in a body, as the demo builds it.
 extern "C" fn picker_widget_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
@@ -578,11 +562,8 @@ fn click_at(window: &mut HeadlessWindow, pos: azul_core::geom::LogicalPosition) 
     let _ = window.process_window_events(0);
 }
 
-/// Clicking a `ColorInput`'s swatch opens its picker popup — no `open` flag
-/// in the app, no layout-callback plumbing: the widget asks the engine to
-/// hold the node open, the next pass reconciles, a popup window is queued.
-/// A second click closes it. The popup is the picker panel, laid out at a
-/// real size.
+/// Verifies clicking a `ColorInput` swatch toggles its picker popup window at the measured
+/// panel size without app-level `open` plumbing.
 #[test]
 fn clicking_a_color_input_opens_and_closes_its_picker_popup() {
     let app_data = Arc::new(RefCell::new(RefAny::new(0u8)));
@@ -700,9 +681,7 @@ fn clicking_a_color_input_opens_and_closes_its_picker_popup() {
     );
     assert!(parent.pending_window_creates.is_empty());
 
-    // And a press elsewhere in the parent while it is open dismisses it, after
-    // which the widget's own Dismissed handler has reset its toggle: the next
-    // click OPENS (not "closes" a popup that is already gone).
+    // Pressing elsewhere in the parent dismisses the popup and resets the widget's toggle so the next click opens it.
     click_at(&mut parent, swatch);
     parent.regenerate_layout().expect("open again");
     let _ = take_queued_popup(&mut parent);
@@ -733,10 +712,8 @@ fn clicking_a_color_input_opens_and_closes_its_picker_popup() {
     let _ = take_queued_popup(&mut parent);
 }
 
-/// Pointer capture: a press on the picker's plane captures the pointer, so
-/// a move that ends far outside the plane still drives the drag — the
-/// colour follows the clamped position instead of the drag dying the moment
-/// the cursor leaves the hit area. Release ends the capture.
+/// Verifies pointer capture keeps dragging the picker plane even when the cursor moves outside
+/// the hit area, clamping to the plane bounds until release.
 #[test]
 fn a_drag_on_the_plane_keeps_following_the_pointer_outside_it() {
     use azul_layout::widgets::color_input::ColorPickerData;
@@ -813,9 +790,7 @@ fn a_drag_on_the_plane_keeps_following_the_pointer_outside_it() {
     );
     let after_press = picker_color(&popup);
 
-    // ...then move far OUTSIDE the plane (below the whole popup) with the
-    // button held: the plane must still receive the move and pick the
-    // clamped bottom-right = the darkest value, not keep the press colour.
+    // Move outside the plane with the button held; clamped bottom-right yields the darkest color.
     let far = azul_core::geom::LogicalPosition::new(
         plane.origin.x + plane.size.width + 200.0,
         plane.origin.y + plane.size.height + 400.0,
@@ -845,8 +820,7 @@ fn a_drag_on_the_plane_keeps_following_the_pointer_outside_it() {
     );
 }
 
-/// Escape pressed in the PARENT (the popup may not hold keyboard focus on
-/// every platform) dismisses its popups too.
+/// Verifies Escape pressed in the parent also dismisses open popups.
 #[test]
 fn escape_in_the_parent_dismisses_its_popups() {
     let mut parent = make_parent(true, TransientDismiss::Outside);
@@ -870,9 +844,7 @@ fn escape_in_the_parent_dismisses_its_popups() {
     assert_eq!(dismissed_calls(&parent), 1);
 }
 
-// ---------------------------------------------------------------------------
-// Tear-off (plan §5): the grip drag, dock back, zones, the API
-// ---------------------------------------------------------------------------
+// Tear-off grip drag, re-docking, zones, and API
 
 use azul_core::{geom::LogicalPosition, transient::TransientTearoff, window::WindowType};
 
@@ -963,10 +935,8 @@ fn mailbox(opts_state: &azul_layout::window_state::FullWindowState) -> Transient
     snapshot
 }
 
-/// The colour picker's grip: dragging it off the swatch turns the popup into
-/// a frameless (Menu-type) torn panel titled "Colour" at the drop point;
-/// dragging its grip back over the swatch docks it — a popup again, fresh id
-/// each way, the old window told to close each way.
+/// Verifies dragging the color picker grip tears off into a frameless `Menu` window ("Colour")
+/// and dragging the grip back over the swatch re-docks it as a popup.
 #[test]
 fn dragging_the_grip_tears_the_picker_off_and_dragging_it_back_docks_it() {
     let app_data = Arc::new(RefCell::new(RefAny::new(0u8)));
@@ -1055,8 +1025,7 @@ fn dragging_the_grip_tears_the_picker_off_and_dragging_it_back_docks_it() {
         "same content, same size"
     );
 
-    // The toplevel lays the same panel out. It is FRAMELESS (no OS close
-    // button), so Escape is what closes it — the only affordance it has.
+    // Frameless panel has no OS close button, so Escape closes it.
     let mut top = headless(top_opts.clone(), app_data.clone());
     top.regenerate_layout().expect("toplevel layout");
     top.snapshot_window_state_baseline("t.escape");
@@ -1141,10 +1110,7 @@ extern "C" fn on_docked(mut data: RefAny, info: CallbackInfo) -> Update {
 
 /// Press on the "float" button inside the popup: tear the window off by API.
 extern "C" fn on_float_clicked(_data: RefAny, mut info: CallbackInfo) -> Update {
-    // The button lives in the POPUP's dom; the node to tear off is in the
-    // parent's. The test drives the parent-side API directly instead (see
-    // `set_transient_window_torn_tears_off_and_docks_with_events`); this
-    // handler only proves a popup callback runs.
+    // Drive the parent-side tear-off API directly because the button resides in the popup DOM.
     let _ = &mut info;
     Update::DoNothing
 }
@@ -1403,7 +1369,7 @@ fn set_transient_window_torn_tears_off_and_docks_with_events() {
     );
     assert_eq!(*events.lock().unwrap(), vec!["torn-off"]);
 
-    // Again: nothing.
+    // Again: no-op.
     assert!(!parent
         .get_layout_window_mut()
         .unwrap()
@@ -1466,11 +1432,9 @@ fn closing_a_torn_off_toplevel_dismisses_the_node() {
     assert!(parent.pending_window_creates.is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// The eyedropper: pick_screen_color from the picker, the answer routed back
-// ---------------------------------------------------------------------------
+// Eyedropper screen color picking
 
-/// The app side of the eyedropper scenario: the colour the widget reported.
+/// App state recording the color reported by the eyedropper widget.
 struct EyedropperApp {
     reported: Arc<std::sync::Mutex<Vec<azul_css::props::basic::color::ColorU>>>,
 }
@@ -1500,12 +1464,8 @@ extern "C" fn eyedropper_layout(data: RefAny, _info: LayoutCallbackInfo) -> Dom 
     )
 }
 
-/// Clicking the picker's eyedropper issues a pick on the POPUP's window;
-/// headless has no screen, so the shell answers "cancelled" at once (the
-/// widget ignores that). A real answer - pushed the way the loupe window
-/// or the system sampler pushes it - reaches the popup's `ScreenColorPicked`
-/// callback on its next pass: the picker adopts the RGB (keeping its
-/// alpha) and the app's `on_value_change` hears the new colour.
+/// Verifies clicking the eyedropper issues a screen pick on the popup window and routes a
+/// `ScreenColorPicked` RGB result back into the picker and `on_value_change` while preserving alpha.
 #[test]
 fn the_eyedropper_answer_is_routed_to_the_picker_that_asked() {
     use azul_css::props::basic::color::ColorU;
@@ -1555,7 +1515,7 @@ fn the_eyedropper_answer_is_routed_to_the_picker_that_asked() {
         "a cancelled pick reports nothing"
     );
 
-    // 2. A second pick, answered with a real colour the way a backend does.
+    // 2. Second pick answered with a sampled color.
     click_at(
         &mut popup,
         LogicalPosition::new(
@@ -1598,8 +1558,7 @@ fn the_eyedropper_answer_is_routed_to_the_picker_that_asked() {
         "reported: {got:?}"
     );
 
-    // The swatch in the PARENT follows on its next pass (RefreshDomAllWindows
-    // from the pick wakes it; the app stores the colour).
+    // The swatch in the parent updates on the next pass after RefreshDomAllWindows.
     relayout(&mut parent);
     let swatch_bg = {
         let lw = parent.get_layout_window().unwrap();
@@ -1613,12 +1572,10 @@ fn the_eyedropper_answer_is_routed_to_the_picker_that_asked() {
                 .map(|n| n.get_style().clone())
         )
     };
-    let _ = swatch_bg; // the app-side colour is what matters; the dom follows from it
+    let _ = swatch_bg; // App-side color is verified; DOM updates from it.
 }
 
-// ---------------------------------------------------------------------------
-// Transparent + shaped windows: the frame carries alpha, the shape follows it
-// ---------------------------------------------------------------------------
+// Transparent and shaped popup windows
 
 /// A popup whose node asks for `material="transparent"`; its panel has
 /// rounded corners (12px radius) on a white background.
@@ -1642,8 +1599,7 @@ extern "C" fn rounded_popup_layout(mut data: RefAny, _info: LayoutCallbackInfo) 
     Dom::create_body().with_child(anchor)
 }
 
-/// A popup whose node carries a CLIP MASK (the DOM's own mask): that implies
-/// a transparent window - the mask is the window's shape.
+/// Popup node with a clip mask, producing a transparent shaped window.
 extern "C" fn masked_popup_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     use azul_core::{
         geom::{LogicalRect, LogicalSize as LS},
@@ -1702,11 +1658,8 @@ fn transparent_parent(cb: extern "C" fn(RefAny, LayoutCallbackInfo) -> Dom) -> H
     headless(options, app_data)
 }
 
-/// The popup window is created with the transparent material; laid out and
-/// rendered headless through the shared CPU path, its frame is cleared to
-/// alpha 0 where the rounded panel does not paint, and the shape computed
-/// from it is NOT one full rectangle (the corners are cut) - with every
-/// opaque pixel inside it and every corner pixel outside.
+/// Verifies a transparent rounded popup clears alpha to 0 outside its panel and computes a
+/// non-rectangular window shape excluding corners.
 #[test]
 fn a_transparent_popup_renders_alpha_and_a_non_rectangular_shape() {
     use azul_core::window::WindowBackgroundMaterial;
@@ -1796,9 +1749,7 @@ fn a_clip_mask_on_the_node_is_the_popups_shape() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// dock="inline": a panel that is CONTENT of its zone, torn off and re-docked
-// ---------------------------------------------------------------------------
+// Inline docking (`dock="inline"`): tear-off and re-docking across zones
 
 /// A workspace: a home column holding the panel, two dock zones, all three
 /// matching `.dock`. The panel is `dock="inline" tearoff="zone:.dock"`.
@@ -1893,12 +1844,8 @@ fn inside(inner: azul_core::geom::LogicalRect, outer: azul_core::geom::LogicalRe
         && inner.max_y() <= outer.max_y() + 0.5
 }
 
-/// `dock="inline"`: the panel is laid out as content of its column on the
-/// very first frame (no popup window); dragging its grip into the open
-/// tears it off into a toplevel and removes it from the flow; dragging
-/// the toplevel's grip onto zone B docks it INLINE in B (grafted - the
-/// app's DOM still has it under the home column); dragging its grip from
-/// B to C moves it to C; each dock fires `Docked`.
+/// Verifies `dock="inline"` renders in-flow on frame 1, tears off into a toplevel when dragged
+/// outside, re-docks inline into zone B, moves to zone C, and fires `Docked` on each transition.
 #[test]
 fn an_inline_docked_panel_is_content_of_its_zone_and_moves_between_zones() {
     use azul_core::window::WindowType;
@@ -1919,7 +1866,7 @@ fn an_inline_docked_panel_is_content_of_its_zone_and_moves_between_zones() {
     let mut parent = headless(options, app_data.clone());
     parent.regenerate_layout().expect("layout");
 
-    // 1. Inline at home, first frame, nothing queued.
+    // 1. Inline at home on first frame with no popup queued.
     let home = rect_of(&parent, "home").expect("home column");
     let zone_b = rect_of(&parent, "zone-b").expect("zone b");
     let zone_c = rect_of(&parent, "zone-c").expect("zone c");
@@ -1983,7 +1930,7 @@ fn an_inline_docked_panel_is_content_of_its_zone_and_moves_between_zones() {
         "the toplevel opens where the panel's box was dragged to: {top_origin:?}"
     );
 
-    // 3. The toplevel's grip dragged onto zone B: docked INLINE in B.
+    // 3. Drag the toplevel's grip onto zone B to dock inline.
     let mut top = headless(top_opts.clone(), app_data.clone());
     top.regenerate_layout().expect("toplevel layout");
     let tgrip = rect_of(&top, "grip").expect("grip in the toplevel");
@@ -2021,8 +1968,7 @@ fn an_inline_docked_panel_is_content_of_its_zone_and_moves_between_zones() {
         assert!(w.is_inline() && w.anchor_override.is_some());
     }
 
-    // 3b. Content, not a popup: a press elsewhere in the parent and Escape
-    //     dismiss nothing (the demo lost its panel to the first press).
+    // 3b. Inline panels are in-flow content, so parent clicks and Escape do not dismiss them.
     click_at(&mut parent, LogicalPosition::new(100.0, 400.0));
     parent.snapshot_window_state_baseline("t.escape");
     parent.common.keyboard_state_mut().pressed_virtual_keycodes =
@@ -2061,7 +2007,7 @@ fn an_inline_docked_panel_is_content_of_its_zone_and_moves_between_zones() {
         vec!["torn-off", "docked-on-zone", "docked-on-zone"]
     );
 
-    // 5. A drag released inside its own zone changes nothing.
+    // 5. Dragging within the same zone is a no-op.
     let grip = rect_of(&parent, "grip").expect("grip in C");
     let grip_mid = LogicalPosition::new(grip.origin.x + 100.0, grip.origin.y + 8.0);
     drag_by(&mut parent, grip_mid, LogicalPosition::new(0.0, 200.0));
@@ -2089,12 +2035,8 @@ extern "C" fn counting_workspace_layout(mut data: RefAny, info: LayoutCallbackIn
     workspace_layout(data, info)
 }
 
-/// A panel the window's FIRST DOM opens inline is grafted by the pass that found it (its config says
-/// `dock="inline"`, `open`: `TransientDocks::is_inline` draws a node the manager has not met by that):
-/// the first layout is ONE pass. The reconcile that registers the panel afterwards counted as a docking
-/// change, so the window laid itself out a second time, cold, before its first frame (the startup
-/// timeline of 2026-11-26: the AzWidgets gallery's "Tools" panel, 46 ms on macOS, 168 ms on a Linux
-/// runner).
+/// Verifies an inline panel opened on the first DOM grafts during the initial layout pass
+/// without triggering a redundant second layout pass.
 #[test]
 fn an_inline_panel_the_first_dom_opens_costs_one_layout_pass() {
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2144,9 +2086,7 @@ fn an_inline_panel_the_first_dom_opens_costs_one_layout_pass() {
     assert_eq!(again, panel, "an identical rebuild leaves the panel where the first pass put it");
 }
 
-// ---------------------------------------------------------------------------
-// The keyboard across the picker popup (focus and arrows, 2026-09-26)
-// ---------------------------------------------------------------------------
+// Keyboard focus and arrow navigation across the picker popup
 
 use azul_core::{dom::DomNodeId, window::OptionVirtualKeyCode};
 use azul_layout::widgets::color_input::{ColorPickerData, Hsv};
@@ -2213,9 +2153,7 @@ fn focused(window: &HeadlessWindow) -> Option<DomNodeId> {
         .and_then(|lw| lw.focus_manager.get_focused_node().copied())
 }
 
-/// The colour the picker holds, as HSV, read through the plane's own
-/// callback: the one `RefAny` the parent's swatch and the popup's controls
-/// share. Read off the RGB colour, so a 1% step shows up within rounding.
+/// Reads the current picker color in HSV via the shared `RefAny` and RGB conversion.
 fn picker_hsv(window: &HeadlessWindow) -> Hsv {
     let plane = node_with_class(window, "color_picker_plane");
     let lw = window.get_layout_window().unwrap();
@@ -2264,12 +2202,8 @@ fn open_picker_by_click() -> (HeadlessWindow, HeadlessWindow) {
     (parent, popup)
 }
 
-/// P0-0: the engine half of "arrows move the colour". A key delivered to the
-/// POPUP (what macOS, Win32 and Wayland do: the popup holds the keyboard)
-/// reaches the autofocused plane's `Focus(VirtualKeyDown)` handler: Right
-/// adds 1% saturation, the primary modifier + Right adds 10%. The widget's
-/// own unit test only re-implemented the arithmetic; this drives the real
-/// pass end to end.
+/// Verifies arrow keys delivered to the autofocused picker popup adjust saturation
+/// (`Right` +1%, primary modifier + `Right` +10%) end to end.
 #[test]
 fn an_arrow_in_the_picker_popup_moves_saturation_by_one_percent() {
     let (_parent, mut popup) = open_picker_by_click();
@@ -2354,11 +2288,8 @@ fn ringed_picker_parent(app_data: Arc<RefCell<RefAny>>) -> HeadlessWindow {
     parent
 }
 
-/// REPORT 1: open the picker from the KEYBOARD (Tab to the swatch, Space),
-/// then let the popup take the keyboard the way macOS / Win32 / Wayland do:
-/// the parent resigns, the popup autofocuses its plane with the inherited
-/// ring. Exactly ONE ring may be on screen - the popup's. The parent kept
-/// painting its own ring on the swatch, so the two were out of sync.
+/// Verifies opening the picker via keyboard (`Tab`, `Space`) resigns parent focus ring and
+/// moves the single visible focus ring to the popup's autofocused plane.
 #[test]
 fn a_keyboard_opened_picker_leaves_exactly_one_ring() {
     let app_data = Arc::new(RefCell::new(RefAny::new(0u8)));
@@ -2416,11 +2347,8 @@ fn a_keyboard_opened_picker_leaves_exactly_one_ring() {
     );
 }
 
-/// P1-6: Escape that reaches the PARENT (X11, where the override-redirect
-/// popup never gets the keyboard) closes the picker - and that is all it
-/// does. The same key used to run the parent's own default too, `ClearFocus`,
-/// so the app saw the swatch blur and, a pass later, focus again (the owed
-/// focus restore), with a window focusing nothing in between.
+/// Verifies Escape arriving at the parent (X11 override-redirect model) closes the picker
+/// without running `ClearFocus` on the parent's focused swatch.
 #[test]
 fn escape_in_the_parent_closes_the_picker_without_blurring_the_swatch() {
     let (mut parent, _popup) = open_picker_by_click();
@@ -2449,15 +2377,8 @@ fn escape_in_the_parent_closes_the_picker_without_blurring_the_swatch() {
     keys_up(&mut parent, "t.escape.up");
 }
 
-/// P0-2, REPORT 2 ON X11: the picker is open, but the popup is an
-/// override-redirect window that never gets the input focus, so every key
-/// lands in the PARENT - which ran its own default (spatial navigation from
-/// the swatch, onto the Slider hidden under the popup) while the plane the
-/// popup rings did nothing. The parent must hand a key it receives while a
-/// focus-taking popup is open to that popup, keep its own focus on the
-/// invoker, and not ring the invoker while the popup holds the keyboard.
-/// Backend-neutral: the headless parent stays the active window, exactly as
-/// an X11 parent does.
+/// Verifies keys sent to an active parent while a focus-taking popup is open forward to the
+/// popup without moving or ringing parent focus (X11 override-redirect model).
 #[test]
 fn a_key_the_parent_receives_while_its_picker_is_open_drives_the_picker() {
     let app_data = Arc::new(RefCell::new(RefAny::new(0u8)));
@@ -2480,7 +2401,7 @@ fn a_key_the_parent_receives_while_its_picker_is_open_drives_the_picker() {
         "premise: the popup autofocused its plane"
     );
 
-    // Right arrives at the PARENT; the popup's next pass is its wake-up.
+    // Right arrives at the parent and wakes the popup for its next pass.
     let s0 = picker_hsv(&popup).s;
     key_down(&mut parent, VirtualKeyCode::Right, &[], "t.right");
     let _ = popup.process_window_events(0);
@@ -2516,11 +2437,8 @@ extern "C" fn combobox_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     )
 }
 
-/// P0-3: not every popup takes the keyboard. A combobox's list follows the
-/// WAI-ARIA combobox pattern: DOM focus STAYS on the field (typing keeps
-/// editing it) and the list is only its popup. Every transient popup used to
-/// autofocus its first tab stop, so opening the list moved focus onto the
-/// first option - where typed text had no handler.
+/// Verifies a combobox popup follows the WAI-ARIA pattern by leaving DOM focus on the text
+/// field instead of autofocusing the option list.
 #[test]
 fn a_combobox_list_popup_does_not_take_focus() {
     let app_data = Arc::new(RefCell::new(RefAny::new(0u8)));
@@ -2569,9 +2487,7 @@ fn a_combobox_list_popup_does_not_take_focus() {
     assert_eq!(focused(&parent), Some(field), "the field keeps its focus");
 }
 
-/// A FOCUSABLE swatch whose popup follows the app's `open` flag - the
-/// documented primary API ("the app never touches a window, it toggles
-/// `open`"), which reaches no callback seam.
+/// Focusable swatch whose popup is driven by the app-controlled `open` flag.
 extern "C" fn focusable_swatch_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     let open = data
         .downcast_ref::<PickerState>()
@@ -2591,11 +2507,8 @@ extern "C" fn focusable_swatch_layout(mut data: RefAny, _info: LayoutCallbackInf
     Dom::create_body().with_child(swatch)
 }
 
-/// P1-7: a popup the APP opened through its `open` attribute owes focus
-/// back exactly like one a widget opened with `set_transient_window_open`.
-/// Only that callback seam recorded where focus was, so an attribute-opened
-/// popup dismissed with Escape (or an outside press that cleared focus)
-/// handed nothing back.
+/// Verifies a popup opened via the `open` attribute restores focus to its invoker on
+/// Escape or outside dismissal just like callback-opened popups.
 #[test]
 fn a_popup_opened_by_its_attribute_owes_focus_back_on_dismissal() {
     let app_data = Arc::new(RefCell::new(RefAny::new(PickerState {
@@ -2690,11 +2603,8 @@ extern "C" fn blur_probe_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> 
     Dom::create_body().with_child(swatch)
 }
 
-/// P1-8: a popup that closes takes its focused control's `FocusLost` with
-/// it. The picker's hex field COMMITS on focus loss, so typing `#00ff00`
-/// and then clicking back into the parent (a light dismiss) dropped the
-/// value: the popup window was destroyed with its `FocusManager`, and no
-/// Blur ever reached the field. A close is not a cancel.
+/// Verifies closing a popup delivers `FocusLost` to its focused control (so the hex input
+/// commits rather than dropping edits on light dismiss).
 #[test]
 fn a_light_dismiss_blurs_the_popups_focused_field_before_it_closes() {
     let blurs = Arc::new(AtomicUsize::new(0));
@@ -2785,10 +2695,8 @@ fn open_picker_between_stops_from_the_keyboard() -> (HeadlessWindow, HeadlessWin
     (parent, popup, swatch)
 }
 
-/// USER RULING (open question 2): Escape CLOSES the picker - no colour
-/// restore - and hands focus AND a visible ring back to the swatch, so the
-/// next Tab continues from it. Escape delivered to the POPUP, as macOS and
-/// Win32 deliver it (the popup is the key window).
+/// Verifies Escape delivered to the popup closes the picker without restoring the old color
+/// and returns focus and a visible ring to the swatch so `Tab` advances cleanly.
 #[test]
 fn escape_in_the_picker_closes_it_and_tab_moves_on_from_the_swatch() {
     let (mut parent, mut popup, swatch) = open_picker_between_stops_from_the_keyboard();
@@ -2819,9 +2727,8 @@ fn escape_in_the_picker_closes_it_and_tab_moves_on_from_the_swatch() {
     );
 }
 
-/// The same ruling with Escape delivered to the PARENT, as X11 delivers it
-/// (the override-redirect popup never has the keyboard): the picker closes,
-/// focus and ring stay on the swatch, Shift+Tab goes to the stop before it.
+/// Verifies Escape delivered to the parent (X11 model) closes the picker and keeps focus and
+/// ring on the swatch so `Shift+Tab` moves to the preceding stop.
 #[test]
 fn escape_in_the_parent_closes_the_picker_and_shift_tab_moves_back_from_the_swatch() {
     let (mut parent, _popup, swatch) = open_picker_between_stops_from_the_keyboard();
@@ -2861,18 +2768,8 @@ fn escape_in_the_parent_closes_the_picker_and_shift_tab_moves_back_from_the_swat
     );
 }
 
-/// The user ruling (2026-09-28) along the path a device takes on macOS and
-/// Win32, where the picker is the KEY window: the parent RESIGNS the
-/// keyboard when the picker opens, Escape goes to the picker, the picker
-/// closes, and the parent becomes key again - its activation (WindowFocusIn)
-/// arriving BEFORE it reads the picker's dismissal. Through that whole round
-/// trip focus must come back to the swatch, ringed, and the next Tab must go
-/// to the stop AFTER it - on the device it restarted at the first stop.
-///
-/// This drives the engine's half of that path; if it holds and a device
-/// still restarts at 0, the backend's own activation handling is the
-/// suspect: run it with `AZ_FOCUS_TRACE=1` (every KeyDown's window, focus
-/// and default action, every popup focus decision).
+/// Verifies focus restoration on the macOS/Win32 key-window path where parent `WindowFocusIn`
+/// arrives before reading the popup dismissal (`AZ_FOCUS_TRACE=1` traces focus decisions).
 #[test]
 fn escape_in_the_key_window_picker_returns_focus_through_the_activation_round_trip() {
     let (mut parent, mut popup, swatch) = open_picker_between_stops_from_the_keyboard();
@@ -2889,7 +2786,7 @@ fn escape_in_the_key_window_picker_returns_focus_through_the_activation_round_tr
     key_down(&mut popup, VirtualKeyCode::Escape, &[], "t.escape");
     assert!(close_requested(&popup), "premise: Escape closed the picker");
 
-    // The parent is key again BEFORE it reads the dismissal...
+    // Parent becomes key again before reading the dismissal...
     parent.snapshot_window_state_baseline("t.reactivate");
     parent
         .common
@@ -2916,8 +2813,7 @@ fn escape_in_the_key_window_picker_returns_focus_through_the_activation_round_tr
     );
 }
 
-/// An app that keeps the picked colour and rebuilds on every change - what
-/// the widgets demo does (`on_color`: store, `RefreshDom`).
+/// App state that stores the picked color and triggers `RefreshDom` on change.
 struct SwatchApp {
     color: azul_css::props::basic::color::ColorU,
 }
@@ -2956,13 +2852,8 @@ extern "C" fn rebuilding_swatch_layout(mut data: RefAny, _info: LayoutCallbackIn
         .with_child(stop("stop-after"))
 }
 
-/// The ruling once more, with the widgets demo's app: every colour the
-/// arrows set in the picker REBUILDS the parent (the swatch repaints in the
-/// new colour). The swatch must survive those rebuilds as the same element -
-/// its focus and the focus the picker owes back to it follow the node - so
-/// that Escape still lands on it and Tab still moves on from it. If the
-/// rebuild lost the swatch, Escape would hand focus back to nothing and the
-/// next Tab would restart at the first stop: the device report.
+/// Verifies focus restoration survives parent DOM rebuilds triggered by picker color changes
+/// so Escape still returns to the swatch and Tab continues to the next stop.
 #[test]
 fn escape_after_the_picker_changed_the_colour_and_the_app_rebuilt_still_returns_to_the_swatch() {
     let app_data = Arc::new(RefCell::new(RefAny::new(SwatchApp {
@@ -2996,7 +2887,7 @@ fn escape_after_the_picker_changed_the_colour_and_the_app_rebuilt_still_returns_
     popup.regenerate_layout().expect("popup layout");
     let _ = popup.process_window_events(0);
 
-    // Two arrows in the picker: each changes the colour, the app rebuilds.
+    // Send two arrow keys in the picker; each changes the color and rebuilds the app.
     for site in ["t.right1", "t.right2"] {
         key_down(&mut popup, VirtualKeyCode::Right, &[], site);
         keys_up(&mut popup, site);
@@ -3034,11 +2925,8 @@ fn escape_after_the_picker_changed_the_colour_and_the_app_rebuilt_still_returns_
     );
 }
 
-/// P2-11: a popup autofocuses its first control ONCE. The autofocus re-armed
-/// on every pass while nothing was focused, so a click on a non-focusable
-/// spot of the picker (its padding) - which clears focus, as a click on
-/// nothing does - was undone on the very next pass: the plane was focused
-/// again, with the keyboard ring the popup inherited when it opened.
+/// Verifies a popup autofocuses its first control only once, so clicking non-focusable panel
+/// padding clears focus without re-arming autofocus on the next pass.
 #[test]
 fn a_popup_autofocuses_only_once() {
     let (_parent, mut popup, _swatch) = open_picker_between_stops_from_the_keyboard();
@@ -3049,7 +2937,7 @@ fn a_popup_autofocuses_only_once() {
         "premise: the popup autofocused its plane"
     );
     let plane_rect = rect_of_class(&popup, "color_picker_plane");
-    // The panel's padding, left of the plane: nothing focusable is there.
+    // Click non-focusable panel padding to the left of the plane.
     let padding = LogicalPosition::new(
         plane_rect.origin.x - 4.0,
         plane_rect.origin.y + plane_rect.size.height / 2.0,
@@ -3125,8 +3013,7 @@ fn nodes_classed(window: &HeadlessWindow, class: &str) -> Vec<DomNodeId> {
 const COMBOBOX_OPTION: &str = "__azul-native-combobox-option";
 const COMBOBOX_OPTION_ACTIVE: &str = "__azul-native-combobox-option-active";
 
-/// The options the list SHOWS as active (the widget's marker class), as
-/// indices into the list.
+/// Returns indices of list options marked with the active CSS class.
 fn active_options(popup: &HeadlessWindow) -> Vec<usize> {
     let active = nodes_classed(popup, COMBOBOX_OPTION_ACTIVE);
     nodes_classed(popup, COMBOBOX_OPTION)
@@ -3137,8 +3024,7 @@ fn active_options(popup: &HeadlessWindow) -> Vec<usize> {
         .collect()
 }
 
-/// The options the list ANNOUNCES as selected (their accessibility state),
-/// as indices into the list.
+/// Returns indices of list options exposed as selected in accessibility state.
 fn announced_options(popup: &HeadlessWindow) -> Vec<usize> {
     let lw = popup.get_layout_window().unwrap();
     let root = lw.layout_results.get(&DomId::ROOT_ID).unwrap();
@@ -3179,9 +3065,7 @@ fn combobox_state(parent: &HeadlessWindow) -> azul_layout::widgets::combobox::Co
     wrapper.inner.clone()
 }
 
-/// One key typed in the PARENT while the list is open, the popup running a
-/// pass after each transition - the parent forwards the list's keys, the
-/// popup replays them (X11 delivers at once; headless drives it here).
+/// Sends a key to the parent while the list is open and pumps a popup pass after each transition.
 fn type_into_combobox(
     parent: &mut HeadlessWindow,
     popup: &mut HeadlessWindow,
@@ -3194,12 +3078,8 @@ fn type_into_combobox(
     let _ = popup.process_window_events(0);
 }
 
-/// WAI-ARIA combobox (items 1 + 2 of the focus leftovers): DOM focus never
-/// leaves the field. A navigation key typed while the list is open moves
-/// the list's ACTIVE option - shown, and announced as the selected one -
-/// while the field keeps focus (so typing keeps editing it) and the list
-/// window takes none. The first navigation key used to move REAL focus into
-/// the list's first option.
+/// Verifies WAI-ARIA combobox navigation moves the list's active/selected option while keeping
+/// DOM focus on the input field.
 #[test]
 fn down_in_the_field_makes_an_option_active_and_focus_stays_on_the_field() {
     let (mut parent, mut popup, field) = open_combobox();
@@ -3235,8 +3115,7 @@ fn a_navigation_key_the_list_window_receives_moves_its_active_option_not_focus()
     assert_eq!(active_options(&popup), vec![0], "the first option is active");
 }
 
-/// Enter picks the ACTIVE option, like a click on it: the field's value
-/// becomes that option's, and the list closes.
+/// Verifies Enter selects the active option, updates the field value, and closes the list.
 #[test]
 fn enter_in_the_field_picks_the_active_option_and_closes_the_list() {
     let (mut parent, mut popup, field) = open_combobox();
@@ -3251,8 +3130,7 @@ fn enter_in_the_field_picks_the_active_option_and_closes_the_list() {
     assert_eq!(focused(&parent), Some(field), "the field keeps focus");
 }
 
-/// Down on a CLOSED combobox opens its list - the keyboard's way to what a
-/// click on the field does - and focus stays on the field.
+/// Verifies Down arrow on a closed combobox opens its list while keeping focus on the field.
 #[test]
 fn down_on_a_closed_combobox_opens_its_list() {
     let (mut parent, _) = combobox_parent();
@@ -3277,9 +3155,7 @@ fn down_on_a_closed_combobox_opens_its_list() {
     assert_eq!(focused(&parent), Some(field), "focus stayed on the field");
 }
 
-/// The list is not the active window (nothing would dismiss it for losing
-/// focus it never had), so it closes with its PARENT's deactivation - the
-/// user went to another window or app, as a native list does.
+/// Verifies a non-focus-taking list popup closes when the parent window loses focus.
 #[test]
 fn a_list_popup_closes_when_its_parent_window_is_deactivated() {
     let (mut parent, _popup, _field) = open_combobox();
@@ -3299,8 +3175,7 @@ fn a_list_popup_closes_when_its_parent_window_is_deactivated() {
     );
 }
 
-/// GUARD for the rule above: a popup that TAKES focus (the picker) makes
-/// its parent resign the keyboard to it - that is no reason to close it.
+/// Verifies a focus-taking popup stays open when the parent resigns keyboard focus to it.
 #[test]
 fn a_focus_taking_popup_survives_its_parent_resigning_the_keyboard() {
     let (mut parent, _popup) = open_picker_by_click();
@@ -3321,9 +3196,7 @@ fn a_focus_taking_popup_survives_its_parent_resigning_the_keyboard() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The date grid across months (roving-tabindex leftover, 2026-09-28)
-// ---------------------------------------------------------------------------
+// Date grid navigation across month boundaries
 
 use azul_layout::widgets::date_picker::{DatePicker, DatePickerState};
 
@@ -3381,11 +3254,8 @@ fn a11y_name_of(window: &HeadlessWindow, node: DomNodeId) -> String {
         .unwrap_or_default()
 }
 
-/// WAI-ARIA APG date grid, end to end: Right on the last day of the shown
-/// month turns the calendar to the next month (the app keeps the date and
-/// rebuilds) and focus lands on that month's first day - the day the arrow
-/// aimed at - not on whatever cell sat in the old day's slot. The arrow used
-/// to be swallowed at the edge of the month.
+/// Verifies WAI-ARIA date grid navigation advances to the next month on `Right` from the last
+/// day and focuses the new month's first day across the DOM rebuild.
 #[test]
 fn an_arrow_off_the_last_day_turns_the_month_and_focus_lands_on_the_day_it_aimed_at() {
     let app_data = Arc::new(RefCell::new(RefAny::new(DateApp {
@@ -3453,10 +3323,7 @@ fn an_arrow_off_the_last_day_turns_the_month_and_focus_lands_on_the_day_it_aimed
     );
 }
 
-// ---------------------------------------------------------------------------
-// The widgets demo's Popover (device report 2026-09-28: "the popover cannot
-// be closed again")
-// ---------------------------------------------------------------------------
+// Popover toggle behavior
 
 /// The demo's toggle handler: it ignores the new state and asks for a
 /// rebuild, as `examples/azul-widgets` does (`bump` returns `RefreshDom`).
@@ -3556,9 +3423,7 @@ fn the_widgets_demo_popover_closes_again_on_a_second_click() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// `dismiss="outside-only"`: light dismiss by the engine, Escape by the content
-// ---------------------------------------------------------------------------
+// `dismiss="outside-only"`: light dismiss outside, Escape handled by content
 
 /// An `outside-only` popup leaves Escape to its content (a dialog answers it
 /// with a cancelable `cancel` first), but an outside press still light-
@@ -3622,9 +3487,7 @@ fn an_outside_only_popup_leaves_escape_to_its_content_but_closes_on_an_outside_p
     let _ = parent.process_window_events(0);
 }
 
-// ---------------------------------------------------------------------------
-// Dialog: HTML `<dialog>` on a transient window (the 2026-09-28 remodel)
-// ---------------------------------------------------------------------------
+// Dialog: HTML `<dialog>` on a transient window
 
 use azul_layout::widgets::dialog::{
     Dialog, DialogClosedBy, DialogOnCancelCallbackType, DialogOnCloseCallbackType, DialogState,
@@ -3753,10 +3616,8 @@ fn show_probe_dialog(parent: &mut HeadlessWindow) -> (HeadlessWindow, WindowCrea
     (popup, popup_opts)
 }
 
-/// `showModal()`: the dialog's window (a dialog window of its own, see
-/// below) takes the focus (its first control). Escape runs `cancel`, then
-/// closes it: the app hears `close` with an empty return value, and the
-/// parent's focus is where it was.
+/// Verifies `showModal()` focuses the dialog's first control, Escape triggers `cancel` then
+/// closes with an empty return value, and parent focus is preserved.
 #[test]
 fn escape_in_a_modal_dialog_runs_cancel_then_closes_it_and_hands_focus_back() {
     let mut parent = dialog_parent(DialogClosedBy::Auto, false);
@@ -3819,11 +3680,8 @@ fn a_press_inside_a_modal_dialog_never_closes_it() {
     }
 }
 
-/// The dialog answers Escape with a WINDOW key handler, and the parent lays
-/// out the same node (the `<transient-window>` template). An Escape pressed
-/// in the parent while the dialog holds the keyboard is forwarded to the
-/// dialog's window; the parent's copy must never run `cancel` itself - that
-/// would be a second `cancel` against the same app state.
+/// Verifies Escape forwarded from the parent to the modal dialog does not also trigger
+/// `cancel` on the parent's copy of the `<transient-window>` template.
 #[test]
 fn an_escape_in_the_parent_does_not_reach_the_dialog_it_shows() {
     let mut parent = dialog_parent(DialogClosedBy::Auto, false);
@@ -3866,9 +3724,7 @@ fn a_control_inside_the_dialog_closes_it_with_its_return_value() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Modal: reopening after its close button closed it
-// ---------------------------------------------------------------------------
+// Modal reopening after close button
 
 /// The app behind the modal scenario: whether it shows the modal, and how
 /// often the modal told it it closed.
@@ -4001,13 +3857,8 @@ fn a_modal_the_app_reopens_after_its_close_button_closed_it_shows_again() {
     assert!(modal_shown(&parent), "the reopened modal shows again");
 }
 
-/// An Escape that reaches the OWNER of an open popup whose window is the
-/// owner's child (headless spawns every popup as one) closes the popup
-/// THROUGH ITS NODE, so the app hears `Dismissed`. A popup window shares the
-/// `Menu` window type with a window-based menu, and the owner's sweep of its
-/// window-based menus closed the popup's window behind the node's back: the
-/// node stayed open and the app was never told (AzMaps' About box: Escape
-/// closed its window, and the app still said `open`, 2026-10-06).
+/// Verifies Escape reaching the owner of a popup child window closes it through its node so
+/// the app receives `Dismissed` (not just sweeping the `Menu` window).
 #[test]
 fn an_escape_at_the_owner_of_a_popup_child_window_tells_the_app_it_was_dismissed() {
     let mut parent = make_parent(true, TransientDismiss::Escape);
@@ -4037,14 +3888,8 @@ fn an_escape_at_the_owner_of_a_popup_child_window_tells_the_app_it_was_dismissed
     assert_eq!(dismissed_calls(&parent), 1, "the app heard Dismissed once");
 }
 
-/// A key that reaches the OWNER while its modal dialog holds the keyboard is
-/// forwarded to the dialog (`forward_keys_to_popup`), and headless spawns
-/// the dialog's window as the owner's child - so the owner runs the child's
-/// pass at once, as macOS and X11 run their popup's
-/// (`deliver_forwarded_keys`). Headless ran none: the key sat in the
-/// dialog's mailbox until the child's own next input, which a script typing
-/// into the app's (first) window never sends (AzMaps' About box stayed open
-/// on Escape, 2026-10-06).
+/// Verifies keys forwarded from the owner to a modal dialog child window execute immediately
+/// via `deliver_forwarded_keys` rather than waiting for direct child input.
 #[test]
 fn an_escape_at_the_owner_reaches_its_modal_dialogs_child_window_at_once() {
     let mut parent = dialog_parent(DialogClosedBy::Auto, false);
@@ -4071,16 +3916,10 @@ fn an_escape_at_the_owner_reaches_its_modal_dialogs_child_window_at_once() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// A modal dialog is a dialog window of its own over an inert parent
-// ---------------------------------------------------------------------------
+// Modal dialog as an independent titled window over an inert parent
 
-/// `showModal()` opens the dialog the way every desktop shows a modal dialog:
-/// a window of its own with the system's title bar (the dialog's title) and
-/// close box, sized to the dialog and centred over its parent, kept above the
-/// parent but not above every other program. Not a window covering the parent
-/// with a dimmed backdrop, which reads as an overlay inside the app's window
-/// (the user's report).
+/// Verifies `showModal()` opens an independent titled `Dialog` window sized to its content,
+/// centered over its parent, and not always-on-top globally.
 #[test]
 fn a_modal_dialog_opens_in_a_titled_window_of_its_own_centred_over_its_parent() {
     let mut parent = dialog_parent(DialogClosedBy::Auto, false);
@@ -4119,9 +3958,7 @@ fn a_modal_dialog_opens_in_a_titled_window_of_its_own_centred_over_its_parent() 
     );
 }
 
-/// While a modal dialog is open its parent is inert (HTML: the rest of the
-/// document is): a click on a control of the parent's reaches nothing - here
-/// it does not focus the parent's focusable box.
+/// Verifies clicks in the parent window while a modal dialog is open do not focus parent controls.
 #[test]
 fn a_press_in_the_parent_of_a_modal_dialog_reaches_nothing_there() {
     let mut parent = dialog_parent(DialogClosedBy::Auto, false);
@@ -4178,12 +4015,8 @@ extern "C" fn fresh_payload_layout(mut data: RefAny, _info: LayoutCallbackInfo) 
     )
 }
 
-/// A rebuild that only makes fresh callback payloads is no content change: the popup looks the
-/// same, so the mailbox keeps its generation - nothing re-places or re-measures it, and no window
-/// is woken for it - yet it carries the fresh callbacks for the popup's next pass. Compared by
-/// the payloads' identity, every rebuild of an app that makes its payloads in its layout was a
-/// change that woke every other window; a dialog owning a popup of its own then woke its parent,
-/// whose rebuild woke the dialog again, and a real window relaid out without end.
+/// Verifies DOM rebuilds that only allocate fresh callback payloads preserve the popup mailbox
+/// generation (avoiding spurious relayout/wake loops) while delivering the updated callbacks.
 #[test]
 fn a_rebuild_that_only_makes_fresh_callback_payloads_is_no_content_change() {
     let app_data = Arc::new(RefCell::new(RefAny::new(FreshPayloads { made: Vec::new() })));
@@ -4229,10 +4062,7 @@ fn a_rebuild_that_only_makes_fresh_callback_payloads_is_no_content_change() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// A popover opened and light-dismissed again and again (AzDrive's branch
-// switcher): the lifecycle of the window behind it
-// ---------------------------------------------------------------------------
+// Repeated popover open and light-dismiss window lifecycle
 
 /// The app behind the branch switcher: a chip whose popover the user opens
 /// and closes with a press outside it, over and over.
@@ -4301,13 +4131,8 @@ fn settle(parent: &mut HeadlessWindow) {
     }
 }
 
-/// AzDrive's branch switcher is shown and closed by a press outside again and
-/// again. Each showing is a window of its own, and each close takes exactly
-/// that window down, once, at the shell's safe point. Eight times over: every
-/// showing opens exactly one NEW window (its mailbox fresh, every earlier one
-/// closed), every press outside closes it - its close protocol runs once, the
-/// app hears `close` once - and the closed window is gone, never pumped or
-/// shown again.
+/// Verifies repeatedly opening and outside-dismissing a non-modal popover opens a fresh
+/// window, runs close protocol once, fires `close` once, and drops the closed window.
 #[test]
 fn a_popover_opened_and_dismissed_by_a_press_outside_eight_times_closes_its_window_each_time() {
     let close_requests = Arc::new(AtomicUsize::new(0));

@@ -1,5 +1,4 @@
-//! The style discovery reads the platform lookups its app took at its start (`PlatformEnv`),
-//! never the process: every test below hands it a `MapEnv`'s snapshot and a directory of its own.
+//! Tests for Linux system-style discovery using isolated `MapEnv` snapshots and temp directories.
 
 use std::path::{Path, PathBuf};
 
@@ -155,7 +154,7 @@ fn the_theme_watcher_connects_to_the_bus_the_app_read_and_to_nothing_else() {
     );
 }
 
-// ── The kernel version comes from the kernel's release text, not from a `uname` process ────────
+// Kernel version parsing
 
 #[test]
 fn a_kernel_release_text_names_the_os_version() {

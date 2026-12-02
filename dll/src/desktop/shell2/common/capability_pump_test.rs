@@ -1,8 +1,5 @@
-//! The flows of a protected secret through the whole engine path of a headless run, on every
-//! host: a callback's request in the app's channel, the pump handing it to the keyring (the
-//! stand-in of a debug or test build), the answer folded into the manager the callback reads
-//! with `get_keyring_result`, and the biometric gate answered by the scripted user - the same
-//! path a phone's e2e scenario runs, with no sheet and no sensor.
+//! Headless integration tests for protected keyring and biometric capability flows through the
+//! engine pump, exercising callback channels, keyring manager, and scripted biometric outcomes.
 
 use azul_core::keyring::{
     KeyringNamespace, KeyringProtection, KeyringPrompt, KeyringRequest, KeyringResult,
@@ -77,14 +74,14 @@ fn a_protected_secret_goes_through_the_whole_engine_path_with_every_answer_told_
     let user = lw.app_services.biometric.user.clone();
     let vault = key("vault");
 
-    // Nothing enrolled: the level cannot be met and nothing is stored.
+    // With no enrollment, the protection level cannot be satisfied and no secret is stored.
     assert_eq!(
         ask(&mut lw, store(&vault, "s3cr3t", KeyringProtection::Biometric)),
         KeyringResult::NotEnrolled
     );
     assert_eq!(ask(&mut lw, get(&vault)), KeyringResult::NotFound);
 
-    // The user enrols a finger and a passcode; now it is stored, and a get never opens it.
+    // The user enrolls a finger and a passcode; now it is stored, and a get never opens it.
     user.enroll(true, true);
     assert_eq!(
         ask(&mut lw, store(&vault, "s3cr3t", KeyringProtection::Biometric)),
@@ -172,9 +169,8 @@ fn the_standalone_gate_and_the_availability_follow_the_same_scripted_user() {
     let mut lw = window();
     let user = lw.app_services.biometric.user.clone();
 
-    // Nothing enrolled: the sensor is not there and the prompt answers Unavailable. Only a run
-    // with the test hooks asks the stand-in; any other run would ask the machine's own sensor
-    // (and show its sheet), which a test never does.
+    // With no enrollment, the prompt returns `Unavailable`. Only test-hook runs hit the stand-in;
+    // normal runs would query the host sensor.
     let in_a_test_run = azul_core::run_mode::test_hooks().no_biometric;
     if in_a_test_run {
         lw.app_services.biometric.requests.push(BiometricPrompt::default());
@@ -197,7 +193,7 @@ fn the_standalone_gate_and_the_availability_follow_the_same_scripted_user() {
 fn a_permission_that_may_ask_waits_for_the_users_gesture_and_a_decided_one_is_not_asked() {
     use azul_layout::managers::permission::{Admission, Capability, PermissionState};
     let mut lw = window();
-    // An app that asked nothing and mounted nothing: the pump reads nothing and sets no state.
+    // With no requests or mounted permissions, `pump` leaves capability state empty.
     pump(&mut lw);
     assert!(lw.permission_manager.capabilities_in_use().is_empty());
     let manager = &mut lw.permission_manager;

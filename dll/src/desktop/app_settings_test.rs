@@ -13,9 +13,7 @@ fn the_default_is_the_empty_environment_of_every_part() {
     assert_eq!(none.core, azul_core::settings::CoreSettings::default());
 }
 
-/// The layout engine's switches are read from the SAME environment as the shell's: a variable of
-/// the solver and one of the text group arrive in the carrier, where the windows and the app's
-/// font manager take them from.
+/// Layout solver and text switches share the same environment lookup as shell settings.
 #[test]
 fn the_layout_settings_are_built_from_the_one_environment() {
     use azul_layout::settings::DenseTextMode;

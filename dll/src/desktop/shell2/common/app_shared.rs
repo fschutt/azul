@@ -1,23 +1,10 @@
-//! What the app shares with every window of it.
+//! Per-app state shared across every window ([`AppShared`]).
 //!
-//! An app makes a few choices that belong to no window: its light / dark mode (`AppConfig::mode`,
-//! switched at run time by `CallbackInfo::set_mode`), its language (`CallbackInfo::set_locale`),
-//! and the platform's natural-scrolling preference. A window that opens AFTER a switch has to
-//! start in what the app chose, and window creation has no path back to the window whose
-//! callback switched - so the choice lives in one [`AppShared`] that the app creates
-//! (`AppInternal::create`) and hands to every window it builds, next to the undo manager.
-//!
-//! These used to be process-wide statics of the layout crate (`set_app_mode`, `set_app_locale`,
-//! ...), which made every test that switched one race every other test of the process, and made a
-//! process that ran two apps share them. Now each app - and each test - owns its own.
-//!
-//! The other half of what a new window takes from its app is [`AppShared::seed_window`]: the
-//! settings of the config and the choices as they stand now, in ONE place for every shell.
-//!
-//! The app also owns what the ENVIRONMENT asked of it, read once at its start
-//! ([`AppSettings`], `App::create`): every window reaches it through its `AppShared`
-//! ([`AppShared::settings`], `window.common.app.settings()`) and no layer below asks the process
-//! environment again.
+//! Stores app-wide runtime choices (light/dark mode via `CallbackInfo::set_mode`, locale via
+//! `CallbackInfo::set_locale`, natural-scroll preference), process environment settings
+//! ([`AppSettings`], read once at startup so lower layers never re-read the environment), and
+//! GPU driver provisioning hooks. [`AppShared::seed_window`] applies all of these uniformly when
+//! a new window is constructed.
 
 use std::sync::{
     atomic::{AtomicU8, Ordering},
@@ -32,12 +19,8 @@ use azul_layout::{appenv::GpuProvisionHooks, window::LayoutWindow};
 
 use crate::desktop::{app_settings::AppSettings, startup_timeline::StartupTimeline};
 
-/// What the app chose and configured that every window of it reads: the light / dark mode and the
-/// language it chose (and may switch), the platform's natural-scrolling preference, the two
-/// config flags the platform layers read at an event, and the GPU provisioning hooks.
-///
-/// Shared as `Arc<AppShared>`: one per [`App`](crate::desktop::app::App), cloned into every
-/// window the run loop builds (`CommonWindowState::app`).
+/// Shared app-wide state (mode, locale, natural-scroll preference, config flags, and GPU
+/// provisioning hooks), cloned as `Arc<AppShared>` into each window (`CommonWindowState::app`).
 #[derive(Debug)]
 pub struct AppShared {
     /// The mode: `0` follows the desktop, `1` pins light, `2` pins dark.
@@ -83,10 +66,8 @@ const fn mode_code(mode: OptionDarkLightMode) -> u8 {
 }
 
 impl AppShared {
-    /// The state of an app from its config alone: the mode it starts in, the two flags, no
-    /// language chosen yet, no natural-scrolling preference known, no GPU hooks, and the empty
-    /// environment's settings. Nothing is read from the platform, so a test that builds windows
-    /// from a config reads nothing of the machine it runs on.
+    /// Creates an [`AppShared`] purely from `config` with default environment settings and no
+    /// platform queries (used by tests).
     #[must_use]
     pub fn new(config: &AppConfig) -> Self {
         Self::with_settings(config, AppSettings::default())
@@ -120,10 +101,8 @@ impl AppShared {
         }
     }
 
-    /// The state of a RUNNING app ([`Self::with_settings`], with the `settings` its environment
-    /// asked for, read once by `App::create`), plus what only a running app has: the platform's
-    /// natural-scrolling preference when the config asks for it (`NaturalScroll::System`), read
-    /// once here, and the GPU provisioning hooks.
+    /// Creates an [`AppShared`] for a running app from [`Self::with_settings`], querying the
+    /// system natural-scroll preference (when `NaturalScroll::System`) and GPU provisioning hooks.
     #[must_use]
     pub fn for_app(config: &AppConfig, settings: AppSettings) -> Self {
         let startup = startup_timeline_of(&settings);
@@ -236,11 +215,8 @@ impl AppShared {
         self.expose_system_media_controls
     }
 
-    /// Everything a window takes from its app when it is built, in one place for every shell:
-    /// the layout settings the environment asked for, the settings of the config (localization,
-    /// system animations, natural-scroll mode, the snapshot the engine services read, E2E hooks,
-    /// node identity), the GPU hooks, and the app's choices as they stand now (the mode, the
-    /// language, the natural-scrolling preference).
+    /// Applies app-level environment settings, config options, GPU hooks, and current runtime
+    /// choices (mode, locale, natural-scroll preference) to a newly constructed `LayoutWindow`.
     pub fn seed_window(&self, layout_window: &mut LayoutWindow, config: &AppConfig) {
         // What the environment asked of the layout engine (the solver's switches, the text's,
         // the traces), once for every window the app builds: before its first pass.
@@ -260,10 +236,9 @@ impl AppShared {
     }
 }
 
-/// The driver-provisioning entry points the CPU dialogs call. They live in the dll
-/// (`video_codec::provision`) and the dialogs live BELOW it in azul-layout, so the dll hands
-/// fn pointers rather than the type. `check` is inspection only; `remediate` is the
-/// consent-gated, pkexec-elevated repair.
+/// Function pointers for GPU driver provisioning (`video_codec::provision`), passed into
+/// `azul-layout` dialogs without a reverse crate dependency. `check` inspects only;
+/// `remediate` runs consent-gated `pkexec`-elevated repair.
 fn gpu_provision_hooks() -> GpuProvisionHooks {
     GpuProvisionHooks {
         check: || {

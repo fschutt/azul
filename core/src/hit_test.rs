@@ -128,23 +128,15 @@ pub type PipelineSourceId = u32;
 
 /// Information about a scroll frame, given to the user by the framework.
 ///
-/// The two rects are NOT in the same coordinate space — never subtract one
-/// origin from the other. That silent ambiguity put the scrollbar thumb
-/// partway down the track for every container not at the window origin.
-/// See `ScrollManager::get_scroll_states_for_dom` for the producer.
+/// The two rects use different coordinate spaces (do not subtract one origin from the other).
+/// Produced by `ScrollManager::get_scroll_states_for_dom`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd)]
 pub struct ScrollPosition {
-    /// The scroll container's border box in ABSOLUTE window coordinates.
-    /// `size` is the scrollport ("how big is the parent container", so
-    /// "scroll to left edge" can be implemented); `origin` is where that
-    /// container sits on screen and is only meaningful to scroll-into-view.
+    /// Scroll container border box in absolute window coordinates.
+    /// `size` is the scrollport extent; `origin` is its on-screen position for scroll-into-view.
     pub parent_rect: LogicalRect,
-    /// `size` = the scrollable content ("the union of all children", or the
-    /// `VirtualView` virtual size when one was reported).
-    /// `origin` = the SCROLL OFFSET ITSELF — distance already scrolled from
-    /// the scroll origin, normally clamped to `[0, content − container]`.
-    /// It is NOT an absolute position and NOT relative to
-    /// `parent_rect.origin`; content paints at `position − origin`.
+    /// Scrollable content extent (`size`) and scroll offset (`origin`), clamped to
+    /// `[0, content - container]` relative to the scroll origin (content paints at `position - origin`).
     pub children_rect: LogicalRect,
 }
 
@@ -198,26 +190,10 @@ pub struct HitTestItem {
     /// The viewport is the scroll node formed by the root reference frame of the display item's
     /// pipeline.
     pub point_in_viewport: LogicalPosition,
-    /// The hit point relative to this node's static CONTENT-box origin, with
-    /// the node's own scroll offset NOT applied.
+    /// Hit point relative to this node's static content-box origin without its scroll offset.
     ///
-    /// ## Why this space, and why it is typed
-    ///
-    /// The two hosts used to disagree here. `WebRender` reports the point
-    /// relative to the hit RECT, which azul pushes before the scroll frame —
-    /// i.e. [`BorderBoxLocal`](crate::spaces::BorderBoxLocal) — while the CPU
-    /// tester used in headless E2E subtracted `padding + border` and reported
-    /// [`ContentBoxLocal`]. Same click, two answers, differing by exactly the
-    /// node's content inset. It stayed latent only because the default
-    /// `TextInput`'s value `<p>` sets neither padding nor border; it goes live
-    /// for any padded editable.
-    ///
-    /// Both producers now emit `ContentBoxLocal`, because that is the space
-    /// the consumer that cares (`UnifiedLayout::hittest_cursor`, via
-    /// `LayoutWindow::ifc_local_point`) actually needs. Consumers wanting the
-    /// border-box-relative point the public
-    /// `CallbackInfo::get_cursor_relative_to_node` promises convert back with
-    /// [`ContentBoxLocal::to_border_box_local`].
+    /// Both WebRender and the CPU hit-tester emit [`ContentBoxLocal`]; callers needing
+    /// border-box-relative coordinates can convert with [`ContentBoxLocal::to_border_box_local`].
     ///
     /// [`ContentBoxLocal`]: crate::spaces::ContentBoxLocal
     /// [`ContentBoxLocal::to_border_box_local`]: crate::spaces::ContentBoxLocal::to_border_box_local
@@ -240,14 +216,11 @@ pub struct ScrollHitTestItem {
     /// The viewport is the scroll node formed by the root reference frame of the display item's
     /// pipeline.
     pub point_in_viewport: LogicalPosition,
-    /// The hit point relative to the container's static BORDER-box origin,
-    /// with its own scroll NOT applied — i.e. where in its scrollPORT the
-    /// pointer is.
+    /// Hit point relative to the container's static border-box origin without its scroll offset
+    /// (pointer location within the scrollport).
     ///
-    /// Deliberately a different space from [`HitTestItem::point_relative_to_item`]:
-    /// this one is about the scroll box's chrome (which edge is the pointer
-    /// near, is it over the scrollbar gutter), not about its text content, and
-    /// scroll geometry is measured against the border box everywhere else.
+    /// Uses border-box coordinates (unlike [`HitTestItem::point_relative_to_item`]) to match
+    /// scroll chrome and gutter geometry.
     pub point_relative_to_item: crate::spaces::BorderBoxLocal,
     /// If this hit is a `VirtualView` node, stores the `VirtualViews` `DomId` + the origin of the
     /// `VirtualView`
@@ -300,12 +273,9 @@ impl ScrollStates {
     }
 }
 
-/// Compute the maximum scrollable range for a scroll node.
+/// Compute the maximum scrollable range (`content - viewport`, clamped to `>= 0`) for a scroll node.
 ///
-/// The maximum scroll offset is `content − viewport` (`child_rect − parent_rect`),
-/// clamped to `>= 0`. Previously the scroll position was clamped to the full
-/// content size, which let the content scroll entirely out of view. The returned
-/// rect keeps `child_rect.origin` and stores the max offset in `size`.
+/// Keeps `child_rect.origin` and stores the max scroll offset in `size`.
 fn max_scroll_rect(node: &OverflowingScrollNode) -> LogicalRect {
     LogicalRect::new(
         node.child_rect.origin,
@@ -339,8 +309,8 @@ impl ScrollState {
 
     /// Add a scroll X / Y onto the existing scroll state.
     ///
-    /// `max_scroll_rect` is the *scroll range* rect: its size is the maximum
-    /// scrollable offset (`content − viewport`, clamped to `>= 0`), NOT the full
+    /// `max_scroll_rect` is the scroll range rect: its size is the maximum
+    /// scrollable offset (`content - viewport`, clamped to `>= 0`), not the full
     /// content size. See [`ScrollStates::scroll_node`]. Clamping via `.max(0.0)`
     /// first also collapses any NaN input to `0.0` (`f32::max` returns the
     /// non-NaN operand), so a NaN delta can never poison the scroll position.
@@ -378,26 +348,10 @@ pub struct FullHitTest {
 }
 
 impl FullHitTest {
-    /// Every node under the pointer, FRONT TO BACK (9g-ii-e).
+    /// Every regular hit-tested node under the pointer, ordered front to back by `hit_depth`.
     ///
-    /// # Why this exists rather than the struct being exposed
-    ///
-    /// `FullHitTest` is a `BTreeMap` of `DomId` to a `HitTest` that is itself
-    /// four more maps. Exposing that shape across the C ABI needs five map
-    /// types nothing else would use, and no application wants the shape - it
-    /// wants the ANSWER: what is under the cursor, nearest first. So the
-    /// accessors return that, the same trade `get_hid_reports` makes by
-    /// returning an owned vec rather than a borrowed slice.
-    ///
-    /// Ordered by `hit_depth`, which `WebRender` and the CPU tester both fill
-    /// with a real z-order (0 = frontmost). That is a stronger ordering than
-    /// the `NodeId` one some call sites use as a proxy: two overlapping
-    /// absolutely-positioned nodes can have any id relationship, and the one
-    /// on top is the one with the lower depth.
-    ///
-    /// Only the REGULAR hits: scroll frames, scrollbar parts and cursor areas
-    /// are hit-tested separately and are not nodes an app would call "under
-    /// the pointer" - a scrollbar is not the content beneath it.
+    /// Orders overlapping nodes by z-order (`hit_depth == 0` is frontmost) and excludes
+    /// scroll frames, scrollbar parts, and cursor areas.
     #[must_use]
     pub fn hovered_node_ids(&self) -> Vec<DomNodeId> {
         let mut with_depth: Vec<(u32, DomNodeId)> = Vec::new();
@@ -421,10 +375,9 @@ impl FullHitTest {
         with_depth.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// The node nearest the user, or `None` when the pointer is over nothing.
+    /// Topmost regular hit-tested node under the pointer, or `None` if no node is hit.
     ///
-    /// What an app almost always means by "the hit test": the topmost regular
-    /// hit. Cheaper than [`Self::hovered_node_ids`] because it does not sort.
+    /// Faster than [`Self::hovered_node_ids`] because it avoids sorting.
     #[must_use]
     pub fn topmost_node(&self) -> Option<DomNodeId> {
         let mut best: Option<(u32, DomNodeId)> = None;
@@ -436,7 +389,7 @@ impl FullHitTest {
                         *node_id,
                     )),
                 };
-                // STRICTLY less, so the first node at the frontmost depth wins
+                // Strictly less, so the first node at the frontmost depth wins
                 // and the answer does not flip between frames for a tie.
                 if best.is_none_or(|(d, _)| item.hit_depth < d) {
                     best = Some((item.hit_depth, candidate));
@@ -476,16 +429,7 @@ pub struct CursorTypeHitTest {
     pub cursor_icon: MouseCursorType,
 }
 
-// ============================================================================
-// Type-safe hit-test tag system (merged from the former `hit_test_tag` module).
-//
-// Encodes WebRender's ItemTag = (u64, u16): the tag *type* lives in the upper
-// byte of tag.1 (DOM node / scrollbar / selection / cursor / scroll-container),
-// keeping tag types free of bit-level conflicts. See the TAG_TYPE_* constants.
-// ============================================================================
-// ============================================================================
-// Tag Type Markers (stored in upper byte of ItemTag.1)
-// ============================================================================
+// Type-safe hit-test tag encoding for WebRender `ItemTag = (u64, u16)` (upper byte of `tag.1`).
 
 /// Marker for DOM node tags (regular UI elements with callbacks, focus, etc.)
 pub const TAG_TYPE_DOM_NODE: u16 = 0x0100;
@@ -493,14 +437,9 @@ pub const TAG_TYPE_DOM_NODE: u16 = 0x0100;
 /// Marker for scrollbar component tags
 pub const TAG_TYPE_SCROLLBAR: u16 = 0x0200;
 
-/// Marker for text selection hit-test areas (determines text selection regions)
+/// Marker for text selection hit-test areas (`HitTestTag::Selection`).
 ///
-/// These are pushed for text runs to enable text selection without affecting
-/// other hit-test logic. Selection may trigger re-rendering.
-///
-/// NOTE: Text selection hit-testing currently uses `TAG_TYPE_CURSOR` (0x0400).
-/// This constant is used by the `HitTestTag::Selection` variant for encoding
-/// selection-specific tags (e.g., text run selection areas).
+/// Text selection hit-testing currently uses `TAG_TYPE_CURSOR` (`0x0400`).
 pub const TAG_TYPE_SELECTION: u16 = 0x0300;
 
 /// Marker for cursor hit-test areas (determines which cursor icon to show)
@@ -515,9 +454,7 @@ pub const TAG_TYPE_CURSOR: u16 = 0x0400;
 /// Scroll containers push this tag so the scroll manager can find them during wheel events.
 pub const TAG_TYPE_SCROLL_CONTAINER: u16 = 0x0500;
 
-// ============================================================================
-// Scrollbar Component Types (stored in lower byte of ItemTag.1 for scrollbar tags)
-// ============================================================================
+// Scrollbar component types (stored in lower byte of ItemTag.1)
 
 /// Scrollbar component type identifier.
 ///
@@ -559,28 +496,15 @@ impl ScrollbarComponent {
     }
 }
 
-// ============================================================================
-// WebRender Hit-Test Tag (unified type-safe representation)
-// ============================================================================
+// WebRender hit-test tag
 
-/// Unified, type-safe representation of a `WebRender` hit-test tag.
+/// Unified, type-safe representation of a `WebRender` `(u64, u16)` `ItemTag`.
 ///
-/// This enum represents all possible types of hit-test targets. Each variant
-/// can be encoded to and decoded from `WebRender`'s `(u64, u16)` `ItemTag` format.
-///
-/// ## Namespace Separation
-///
-/// Different tag types are kept in separate namespaces to:
-/// - Enable efficient hit-test queries (only iterate over relevant tags)
-/// - Get automatic depth sorting from `WebRender` per namespace
-/// - Prevent accidental collisions between different hit-test purposes
-///
-/// | Namespace | Purpose                              |
-/// |-----------|--------------------------------------|
-/// | 0x0100    | DOM nodes (callbacks, focus, hover)  |
-/// | 0x0200    | Scrollbar components                 |
-/// | 0x0300    | Selection areas (text selection)     |
-/// | 0x0400    | Cursor areas (cursor icon display)     |
+/// Tag kinds occupy separate upper-byte namespaces for depth sorting and collision-free queries:
+/// - `0x0100`: DOM nodes (callbacks, focus, hover)
+/// - `0x0200`: Scrollbar components
+/// - `0x0300`: Selection areas (text selection)
+/// - `0x0400`: Cursor areas (cursor icon display)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum HitTestTag {
     /// A regular DOM node (button, div, text container, etc.)
@@ -735,12 +659,8 @@ impl HitTestTag {
                 container_node_id,
                 text_run_index,
             } => {
-                // tag.0 = DomId (upper 16 bits) | NodeId (middle 32 bits) | text_run_index (lower
-                // 16 bits) AUDIT: mask each field to its bit width so an
-                // out-of-range DomId / NodeId can never bleed into an adjacent
-                // field (silent cross-field corruption). Masking clamps
-                // consistently in debug and release — a >16-bit DomId is absurd but
-                // must degrade gracefully, not panic.
+                // tag.0 = DomId (16 bits) | NodeId (32 bits) | text_run_index (16 bits).
+                // Mask each field to its bit width so out-of-range IDs clamp instead of corrupting neighbors.
                 let dom_bits = (dom_id.inner as u64) & 0xFFFF;
                 let node_bits = (container_node_id.index() as u64) & 0xFFFF_FFFF;
                 let tag_value = (dom_bits << 48) | (node_bits << 16) | u64::from(*text_run_index);
@@ -811,9 +731,7 @@ impl HitTestTag {
                 })
             }
             _ => {
-                // Unknown tag type - could be a legacy tag or corruption
-                // For backwards compatibility, treat tags with tag_type == 0
-                // as legacy DOM node tags (old format before type markers)
+                // Treat `tag_type == 0` as legacy DOM node tags for backwards compatibility.
                 if tag_type == 0 {
                     Some(Self::DomNode {
                         tag_id: TagId { inner: tag_value },

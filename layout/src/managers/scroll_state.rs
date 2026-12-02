@@ -791,13 +791,7 @@ pub struct ScrollAnimation {
     easing: EasingFunction,
 }
 
-/// Read-only snapshot of a scroll node's state, returned by `CallbackInfo` queries.
-///
-/// Provides all the information a timer callback needs to compute scroll physics
-/// without requiring mutable access to the `ScrollManager`.
-/// `#[repr(C)]` because this is returned THROUGH the C API by
-/// `CallbackInfo::get_scroll_node_info` - without it the layout is undefined
-/// across the boundary and the generated bindings read garbage fields.
+/// Read-only `#[repr(C)]` snapshot of a scroll node's state returned across the C API by `CallbackInfo::get_scroll_node_info` for physics timer callbacks without mutably borrowing `ScrollManager`.
 #[derive(Copy, Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct ScrollNodeInfo {

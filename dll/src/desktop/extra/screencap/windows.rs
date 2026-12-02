@@ -1,7 +1,7 @@
-//! Windows screen capture: DXGI desktop duplication of one monitor, read back through a staging
-//! texture. `dxgi.dll` and `d3d11.dll` are loaded at runtime. A window capture crops that window's
-//! frame out of its monitor; this process's own windows are hidden from the capture with
-//! `WDA_EXCLUDEFROMCAPTURE` while it runs.
+//! Windows screen capture via DXGI Desktop Duplication (`dxgi.dll` and `d3d11.dll` loaded at runtime).
+//!
+//! Window captures crop the target window's rect from its monitor while hiding this process's own
+//! windows with `WDA_EXCLUDEFROMCAPTURE`.
 
 use core::ffi::c_void;
 use std::time::{Duration, Instant};
@@ -152,9 +152,8 @@ fn own_windows() -> Vec<HWND> {
     list.1
 }
 
-/// Keeps each of `windows` out of captures that is not out of them already, and gives back the ones it changed:
-/// the ones the capture shows again when it stops. A window the app keeps out of captures itself
-/// (`WindowFlags::exclude_from_capture`) stays out.
+/// Applies `WDA_EXCLUDEFROMCAPTURE` to any window in `windows` not already excluded, returning
+/// the handles modified so capture teardown can restore them (leaving `exclude_from_capture` windows excluded).
 fn keep_out_of_capture(windows: &[HWND]) -> Vec<HWND> {
     let Some(win32) = Win32Libraries::shared() else {
         return Vec::new();

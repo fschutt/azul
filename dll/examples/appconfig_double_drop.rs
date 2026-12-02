@@ -1,19 +1,9 @@
-//! Regression repro for the `IconProviderHandle` codegen double-drop (issue #16/#29).
+//! Regression repro for `IconProviderHandle` double-drop inside `AzAppConfig`.
 //!
-//! `AzAppConfig` nests an `AzIconProviderHandle` field (`icon_provider`). Dropping an
-//! `AzAppConfig` by value runs `drop_in_place::<AzAppConfig>`, which first invokes the
-//! wrapper's `Drop` (`AzAppConfig_delete` -> `drop_in_place` of the real `AppConfig`,
-//! freeing `IconProviderHandle.inner`) and THEN the drop-glue drops the wrapper's own
-//! `icon_provider: AzIconProviderHandle` field, whose `Drop` re-runs `_delete` ->
-//! `drop_in_place::<IconProviderHandle>` on the SAME bytes.
+//! Dropping `AzAppConfig` runs `AzAppConfig_delete` and then field drop-glue on `icon_provider`,
+//! which requires `run_destructor` / `ManuallyDrop` gating on `IconProviderHandle` to avoid freeing twice.
 //!
-//! Before adding `run_destructor` + `ManuallyDrop` gating to `IconProviderHandle`
-//! (core/src/icon.rs), that freed the inner `Box<IconProviderInner>` twice -> double
-//! free. Same class as the SIGSEGV-proven CssPropertyCachePtr / GlContextPtr / InstantPtr
-//! cases.
-//!
-//! Run:
-//!     cargo run --release -p azul-dll --example appconfig_double_drop --features link-static
+//! Run: `cargo run --release -p azul-dll --example appconfig_double_drop --features link-static`
 
 use azul::prelude::AppConfig;
 

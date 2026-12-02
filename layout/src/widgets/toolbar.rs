@@ -210,12 +210,33 @@ impl ToolbarItem {
 
     /// A command button `id` showing `icon` (named `label`; without an
     /// icon the label shows).
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `icon` - Icon string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ToolbarItem` instance initialized via `create_button` (for example `ToolbarItem::create_button(...)`).
     #[must_use]
     pub const fn create_button(id: AzString, label: AzString, icon: AzString) -> Self {
         Self::of_kind(ToolbarItemKind::Button, id, label, icon)
     }
 
     /// A toggle button `id`, on or off.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `icon` - Icon string (for example `"Hello"`).
+    /// * `pressed` - Boolean flag controlling `pressed` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ToolbarItem` instance initialized via `create_toggle` (for example `ToolbarItem::create_toggle(...)`).
     #[must_use]
     pub const fn create_toggle(id: AzString, label: AzString, icon: AzString, pressed: bool) -> Self {
         let mut item = Self::of_kind(ToolbarItemKind::Toggle, id, label, icon);
@@ -224,6 +245,17 @@ impl ToolbarItem {
     }
 
     /// A drop-down button `id` that offers `choices`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `icon` - Icon string (for example `"Hello"`).
+    /// * `choices` - Choices parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ToolbarItem` instance initialized via `create_menu_button` (for example `ToolbarItem::create_menu_button(...)`).
     #[must_use]
     pub fn create_menu_button(id: AzString, label: AzString, icon: AzString, choices: StringVec) -> Self {
         let mut item = Self::of_kind(ToolbarItemKind::MenuButton, id, label, icon);
@@ -232,6 +264,10 @@ impl ToolbarItem {
     }
 
     /// A separator.
+    ///
+    /// # Returns
+    ///
+    /// A new `ToolbarItem` instance initialized via `create_separator` (for example `ToolbarItem::create_separator(...)`).
     #[must_use]
     pub const fn create_separator() -> Self {
         Self::of_kind(
@@ -243,6 +279,10 @@ impl ToolbarItem {
     }
 
     /// A spacer: the items after it go to the right end.
+    ///
+    /// # Returns
+    ///
+    /// A new `ToolbarItem` instance initialized via `create_spacer` (for example `ToolbarItem::create_spacer(...)`).
     #[must_use]
     pub const fn create_spacer() -> Self {
         Self::of_kind(
@@ -255,6 +295,17 @@ impl ToolbarItem {
 
     /// An app control `id` (`content`, `width` px wide), named `label` in
     /// the "more" menu.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `width` - Horizontal size in logical pixels (for example `320.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ToolbarItem` instance initialized via `create_custom` (for example `ToolbarItem::create_custom(...)`).
     #[must_use]
     pub fn create_custom(id: AzString, label: AzString, content: Dom, width: f32) -> Self {
         let mut item = Self::of_kind(ToolbarItemKind::Custom, id, label, AzString::from_const_str(""));
@@ -268,7 +319,7 @@ impl ToolbarItem {
         self.show_label = show_label;
     }
 
-    /// [`Self::set_show_label`] for the builder chain.
+    /// Builder method for `set_show_label`.
     #[must_use]
     pub const fn with_show_label(mut self, show_label: bool) -> Self {
         self.set_show_label(show_label);
@@ -280,7 +331,7 @@ impl ToolbarItem {
         self.tooltip = tooltip;
     }
 
-    /// [`Self::set_tooltip`] for the builder chain.
+    /// Builder method for `set_tooltip`.
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: AzString) -> Self {
         self.set_tooltip(tooltip);
@@ -292,7 +343,7 @@ impl ToolbarItem {
         self.disabled_reason = reason;
     }
 
-    /// [`Self::set_disabled`] for the builder chain.
+    /// Builder method for `set_disabled`.
     #[must_use]
     pub fn with_disabled(mut self, reason: AzString) -> Self {
         self.set_disabled(reason);
@@ -304,7 +355,7 @@ impl ToolbarItem {
         self.pressed = pressed;
     }
 
-    /// [`Self::set_pressed`] for the builder chain.
+    /// Builder method for `set_pressed`.
     #[must_use]
     pub const fn with_pressed(mut self, pressed: bool) -> Self {
         self.set_pressed(pressed);
@@ -316,7 +367,7 @@ impl ToolbarItem {
         self.never_overflow = never_overflow;
     }
 
-    /// [`Self::set_never_overflow`] for the builder chain.
+    /// Builder method for `set_never_overflow`.
     #[must_use]
     pub const fn with_never_overflow(mut self, never_overflow: bool) -> Self {
         self.set_never_overflow(never_overflow);
@@ -410,6 +461,16 @@ pub struct ToolbarEvent {
 
 impl ToolbarEvent {
     /// A `kind` event on item `index` (named `id`).
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`ToolbarEventKind`, passed as `ToolbarEventKind`).
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    /// * `id` - Id string (for example `"main-panel"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ToolbarEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: ToolbarEventKind, index: usize, id: AzString) -> Self {
         Self {
@@ -425,6 +486,16 @@ impl ToolbarEvent {
 }
 
 /// Callback invoked for an action in the toolbar.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ToolbarEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ToolbarOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, ToolbarEvent) -> Update;
 impl_widget_callback!(
     ToolbarOnEvent,
@@ -460,8 +531,7 @@ pub struct Toolbar {
     /// The width the bar may take, px: the items that do not fit go into
     /// the "more" menu. 0 = no limit.
     pub available_width: f32,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The items' widths as the bar last measured them (a `Resize` event's
     /// `widths`), whole px by item index; 0 or missing: the estimate.
@@ -470,6 +540,14 @@ pub struct Toolbar {
 
 impl Toolbar {
     /// An empty toolbar a screen reader calls `accessibility_name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `accessibility_name` - Accessibility name string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Toolbar` instance ready for configuration or use.
     #[must_use]
     pub const fn create(accessibility_name: AzString) -> Self {
         Self {
@@ -487,7 +565,7 @@ impl Toolbar {
         self.measured_widths = widths;
     }
 
-    /// [`Self::set_measured_widths`] for the builder chain.
+    /// Builder method for `set_measured_widths`.
     #[must_use]
     pub fn with_measured_widths(mut self, widths: U32Vec) -> Self {
         self.set_measured_widths(widths);
@@ -502,7 +580,7 @@ impl Toolbar {
         self.items = ToolbarItemVec::from_vec(items);
     }
 
-    /// [`Self::add_item`] for the builder chain.
+    /// Builder method for `add_item`.
     #[must_use]
     pub fn with_item(mut self, item: ToolbarItem) -> Self {
         self.add_item(item);
@@ -514,7 +592,7 @@ impl Toolbar {
         self.items = items;
     }
 
-    /// [`Self::set_items`] for the builder chain.
+    /// Builder method for `set_items`.
     #[must_use]
     pub fn with_items(mut self, items: ToolbarItemVec) -> Self {
         self.set_items(items);
@@ -526,7 +604,7 @@ impl Toolbar {
         self.available_width = if width.is_finite() { width.max(0.0) } else { 0.0 };
     }
 
-    /// [`Self::set_available_width`] for the builder chain.
+    /// Builder method for `set_available_width`.
     #[must_use]
     pub const fn with_available_width(mut self, width: f32) -> Self {
         self.set_available_width(width);
@@ -534,6 +612,11 @@ impl Toolbar {
     }
 
     /// Every action in the bar.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ToolbarOnEventCallback` invoked by `Toolbar::set_on_event` (`ToolbarOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<ToolbarOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = OptionToolbarOnEvent::Some(ToolbarOnEvent {
             refany: data,
@@ -541,7 +624,16 @@ impl Toolbar {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ToolbarOnEventCallback` invoked by `Toolbar::with_on_event` (`ToolbarOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Toolbar` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<ToolbarOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -553,7 +645,7 @@ impl Toolbar {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -568,7 +660,12 @@ impl Toolbar {
         s
     }
 
-    /// The toolbar's DOM, in the look of its theme (pinned, or the app's).
+    /// The toolbar's DOM, in the pinned theme's look or both looks merged
+    /// (built once).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Toolbar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = look_for(self.theme);

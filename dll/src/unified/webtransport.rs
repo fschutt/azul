@@ -1,10 +1,9 @@
 //! Unified `WebTransport` handle. See [`crate::unified`].
 //!
 //! Native re-exports the real engine; wasm gets a repr-C-identical no-op stub
-//! (no QUIC/thread backend yet — the `web-transport-wasm` engine is a follow-up).
-//! The wasm POD types MUST stay byte-compatible with
-//! `crate::desktop::extra::webtransport` (the codegen memtest checks the native
-//! side; keep the two in sync).
+//! (no QUIC/thread backend yet -- `web-transport-wasm` is not yet implemented).
+//! The wasm POD types must stay byte-compatible with
+//! `crate::desktop::extra::webtransport` (verified on native by the codegen memtest).
 
 #[cfg(az_desktop)]
 pub use crate::desktop::extra::webtransport::*;

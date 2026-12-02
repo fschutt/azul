@@ -1,20 +1,14 @@
-//! Media keys that do not arrive through the keyboard.
+//! Out-of-band media-key transport and now-playing metadata backends.
 //!
-//! - **Linux**: MPRIS over D-Bus, for the (usual) case where the desktop has grabbed the media row.
-//!   Opt-in via `AppConfig::expose_mpris_media_controls`.
-//! - **Android**: `MediaSession`, which is BOTH halves at once - the same object receives the
-//!   transport buttons and carries the metadata.
-//! - **Windows**: `WM_APPCOMMAND` delivers the keys, and SMTC (`SystemMediaTransportControls`) is
-//!   what the app publishes INTO. Both can report the same press; see `windows.rs` for why that is
-//!   safe.
-//! - **macOS and iOS**: `MPRemoteCommandCenter` plus `MPNowPlayingInfoCenter`, one file for both
-//!   because the API is the same one - it needs NO permission (unlike a CGEventTap) but does
-//!   require becoming the "now playing" app. Same opt-in flag as Linux.
+//! - **Linux**: MPRIS over D-Bus (opt-in via `AppConfig::expose_mpris_media_controls`).
+//! - **Android**: `MediaSession` handles both transport callbacks and metadata.
+//! - **Windows**: `WM_APPCOMMAND` delivers keys and SMTC (`SystemMediaTransportControls`)
+//!   receives metadata (see `windows.rs` for deduplication).
+//! - **macOS and iOS**: `MPRemoteCommandCenter` + `MPNowPlayingInfoCenter` (requires
+//!   no special permission, gated by the opt-in flag).
 //!
-//! The transport is only half of it. The same platform object also PUBLISHES
-//! what the app is playing - `publish_now_playing` below - because on Linux and
-//! macOS alike an app becomes eligible to receive the keys by declaring a
-//! session. See `azul_core::media_session`.
+//! Both halves share one session via `publish_now_playing` because Linux and macOS
+//! only route media keys to an active now-playing session (see `azul_core::media_session`).
 
 #[cfg(target_os = "android")]
 pub mod android;
@@ -27,21 +21,12 @@ pub mod windows;
 
 use azul_layout::managers::{app_services::AppServices, media_keys::MediaKeyQueues};
 
-/// Start any out-of-band media-key transport this platform has.
+/// Starts any out-of-band media-key transport supported by this platform.
 ///
-/// `window` is the app's own top-level window handle. Only Windows needs it -
-/// SMTC attaches to a WINDOW rather than to a process - and it is passed in
-/// rather than guessed with `GetForegroundWindow`, which would attach the
-/// session to whatever the user happened to be looking at when the app
-/// started.
-///
-/// `exposed` is `AppConfig::expose_system_media_controls` as the calling window's app holds it
-/// (`AppShared::expose_system_media_controls`): an app that did not ask to be a media player is
-/// not registered as one, and nothing here starts.
-///
-/// `services` is the app's: the transport's thread, handler blocks or system callbacks park the
-/// keys, seeks and raise requests in its queues (`media_keys`, `raise`). Android's JNI entry
-/// points carry no context and read them where `App::run` put them (`process_app`).
+/// `window` is used on Windows where SMTC attaches to a specific window rather
+/// than `GetForegroundWindow`. When `exposed` (`AppShared::expose_system_media_controls`)
+/// is false, registration is skipped. Callbacks push into `services` (`media_keys`,
+/// `raise`), which Android reads via `process_app`.
 pub fn ensure_started(
     window: azul_core::window::RawWindowHandle,
     exposed: bool,
@@ -75,8 +60,7 @@ pub fn ensure_started(
     let _ = services;
 }
 
-/// The same id `PlatformWindow::registry_window_id` derives - what a raise
-/// request names (9h-i-a-ii).
+/// Derives the same window identifier as `PlatformWindow::registry_window_id` for raise requests.
 #[cfg(target_os = "linux")]
 fn registry_id_of(window: azul_core::window::RawWindowHandle) -> u64 {
     use azul_core::window::RawWindowHandle;
@@ -96,20 +80,12 @@ fn hwnd_of(window: azul_core::window::RawWindowHandle) -> isize {
     }
 }
 
-/// Publish what the app is playing to the platform's media session.
+/// Publishes now-playing metadata to the platform media session.
 ///
-/// The app-facing half of the same object: on every platform an app becomes
-/// eligible to RECEIVE `Play`/`Next` by declaring what it is PLAYING, so this
-/// and `ensure_started` drive one registration and not two.
-///
-/// Starting is idempotent and flag-gated, so calling it here costs nothing and
-/// closes the ordering hole: an app that publishes before its first media key
-/// would otherwise have no session to publish into.
-///
-/// Platforms with no session API (Windows, and the mobile shells) ignore this
-/// rather than failing - see 9h-i-a-i-b/c in the ledger.
-///
-/// `exposed` is `AppConfig::expose_system_media_controls` ([`ensure_started`]).
+/// Idempotently ensures the session is started when `exposed` is true so metadata
+/// published before the first media-key event still creates a session. Platforms
+/// without a session API (Windows and mobile stubs) ignore this cleanly.
+/// `exposed` matches `AppConfig::expose_system_media_controls` ([`ensure_started`]).
 pub fn publish_now_playing(
     info: &azul_core::media_session::NowPlayingInfo,
     window: azul_core::window::RawWindowHandle,
@@ -117,9 +93,7 @@ pub fn publish_now_playing(
     services: &AppServices,
 ) {
     if !exposed {
-        // Not an error, but silently doing nothing when an app asked for
-        // something visible is exactly the kind of gap this whole backlog is
-        // about, so say so - once, because a player republishes constantly.
+        // Warn once if an app publishes metadata without enabling system media controls.
         static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         if WARNED.set(()).is_ok() {
             crate::plog_info!(
@@ -149,14 +123,8 @@ pub fn publish_now_playing(
     let _ = info;
 }
 
-// ---------------------------------------------------------------------------
-// Android media keycodes.
-//
-// Here rather than in `android.rs` for the same reason `sensors/units.rs`
-// exists: that file is cfg-gated to a target this machine never runs tests on,
-// and a mapping table is exactly the thing that goes wrong silently. This
-// module is compiled everywhere, so the tests below actually run.
-// ---------------------------------------------------------------------------
+// Android media keycode mapping lives here rather than in `cfg(target_os = "android")`
+// so host unit tests always compile and verify it.
 
 use azul_core::window::VirtualKeyCode;
 
@@ -168,14 +136,10 @@ const KEYCODE_MEDIA_PREVIOUS: i32 = 88;
 const KEYCODE_MEDIA_PLAY: i32 = 126;
 const KEYCODE_MEDIA_PAUSE: i32 = 127;
 
-/// Map an Android media keycode onto the ordinary key every other media-key
-/// producer delivers.
+/// Maps an Android media keycode to the corresponding [`VirtualKeyCode`].
 ///
-/// `PLAY` and `PAUSE` both become `PlayPause`, matching the keysym table, the
-/// `WM_APPCOMMAND` arm and SMTC: a keyboard's play button is a toggle, and an
-/// app that bound the toggle must not miss a headset's separate buttons.
-/// Anything else maps to nothing rather than to a wrong key - a headset sends
-/// plenty of codes this app never asked for.
+/// Both `KEYCODE_MEDIA_PLAY` and `KEYCODE_MEDIA_PAUSE` map to `PlayPause` to match
+/// keysyms, `WM_APPCOMMAND`, and SMTC; unrecognized codes return `None`.
 pub(crate) fn media_keycode_to_key(keycode: i32) -> Option<VirtualKeyCode> {
     Some(match keycode {
         KEYCODE_MEDIA_PLAY_PAUSE | KEYCODE_MEDIA_PLAY | KEYCODE_MEDIA_PAUSE => {
@@ -192,9 +156,8 @@ pub(crate) fn media_keycode_to_key(keycode: i32) -> Option<VirtualKeyCode> {
 mod tests {
     use super::*;
 
-    /// PLAY and PAUSE are separate buttons on a headset and both mean the
-    /// toggle here, matching every other backend. A code this app never asked
-    /// for maps to nothing rather than to a wrong key.
+    /// Dedicated play and pause keycodes both map to `PlayPause`, matching other
+    /// backends; unrelated keycodes return `None`.
     #[test]
     fn the_media_keycodes_map_the_way_every_other_backend_does() {
         assert_eq!(
@@ -246,27 +209,20 @@ mod tests {
     }
 }
 
-/// The app reported a position that is not the continuation of the last one
-/// (9h-i-a-i-a): tell the platform so its scrubber re-syncs. MPRIS has the
-/// `Seeked` signal for exactly this; SMTC and the Apple command centre read
-/// the position back from the published session, so they need nothing here.
+/// Notifies the platform of a non-linear position jump (`Seeked` signal on MPRIS;
+/// SMTC and Apple's command center read the position from the published session).
 #[allow(unused_variables)]
 pub fn announce_seeked(position_us: i64) {
     #[cfg(target_os = "linux")]
     linux::announce_seeked(position_us);
 }
 
-/// Take over (or release) the system audio (9h-i-a-i-d-i).
+/// Requests or releases exclusive system audio focus.
 ///
-/// `Some(true)` = the app owns it now, `Some(false)` = refused, `None` =
-/// the platform will answer later through the app's `queues`
-/// (`MediaKeyQueues::push_system_audio_change`; Android's delayed focus
-/// grant, whose JNI callback reads them from `process_app`). Desktop mixers
-/// share, so there is nothing to take and the answer is `Some(true)`; the
-/// SMTC and MPRIS controls work without any of this. macOS (9h-i-a-i-d-i-a)
-/// runs the same `AVAudioSession` path as iOS and answers `Some(true)`
-/// wherever a piece of AVFAudio is missing, so a Mac without it is the
-/// desktop case above.
+/// Returns `Some(true)` if active, `Some(false)` if refused, or `None` if resolved
+/// asynchronously via [`MediaKeyQueues::push_system_audio_change`] (Android). Desktop
+/// mixers share output and return `Some(true)` directly; macOS uses `AVAudioSession`
+/// like iOS and falls back to `Some(true)` when AVFAudio is unavailable.
 #[allow(unused_variables)]
 pub fn set_system_audio_takeover(active: bool, queues: &MediaKeyQueues) -> Option<bool> {
     #[cfg(any(target_os = "ios", target_os = "macos"))]

@@ -1,8 +1,6 @@
-//! `text-wrap`, `text-rendering` and `font-variant-position` are typed, inherited properties:
-//! each keyword is its value, a name finds its type, `auto` of `text-rendering` is its own
-//! initial value (not the generic keyword, which an inherited `optimizeSpeed` would survive), and
-//! a keyword of another property is no value (`none` and `auto` are left out of those: the parser
-//! reads them as the generic keywords for every property that has no typed one).
+//! Tests for the typed, inherited properties `text-wrap`, `text-rendering`, and
+//! `font-variant-position`, including `text-rendering: auto` preservation and
+//! cross-property keyword rejection.
 
 use azul_css::{
     css::CssPropertyValue,

@@ -6,8 +6,7 @@ fn pinned(mode: DarkLightMode) -> AppConfig {
     config
 }
 
-/// An app's state starts from its config alone: the mode it pins, the two flags, and nothing
-/// chosen, reported or hooked yet.
+/// Verifies initial `AppShared::new` state reflects only the provided config defaults.
 #[test]
 fn a_state_made_from_a_config_holds_what_the_config_says_and_nothing_else() {
     let shared = AppShared::new(&pinned(DarkLightMode::Dark));
@@ -25,8 +24,7 @@ fn a_state_made_from_a_config_holds_what_the_config_says_and_nothing_else() {
     assert!(shared.expose_system_media_controls());
 }
 
-/// The platform's natural-scrolling preference is read for a RUNNING app only, and only when the
-/// config asks for it: a config alone never reads the machine it runs on.
+/// Verifies platform preferences (`NaturalScroll::System`) and GPU provisioning apply only to running apps.
 #[test]
 fn only_a_running_app_reads_the_platform_and_gets_the_hooks() {
     let mut config = AppConfig::default();
@@ -39,8 +37,7 @@ fn only_a_running_app_reads_the_platform_and_gets_the_hooks() {
     assert!(running.gpu_provision.is_some(), "a running app's dialogs can provision the GPU");
 }
 
-/// Two apps - or two tests - share nothing: a choice made in one is never seen by the other,
-/// which is what the process-wide statics this replaces could not give.
+/// Verifies per-app isolation between independent `AppShared` instances.
 #[test]
 fn what_one_app_chooses_the_other_never_sees() {
     let (a, b) = (AppShared::new(&AppConfig::default()), AppShared::new(&AppConfig::default()));
@@ -56,8 +53,7 @@ fn what_one_app_chooses_the_other_never_sees() {
     assert_eq!(b.system_natural_scroll(), None);
 }
 
-/// The language the app chose is kept as a tag without its padding, and an empty one (or none)
-/// goes back to the system's.
+/// Verifies `set_locale` trims whitespace and treats blank or `None` tags as system default.
 #[test]
 fn an_empty_language_goes_back_to_the_system() {
     let shared = AppShared::new(&AppConfig::default());
@@ -88,9 +84,7 @@ fn the_mode_and_the_preference_round_trip() {
     }
 }
 
-/// A window built from an app takes the app's choices as they stand NOW - the mode, the language
-/// and the natural-scrolling preference - and the settings of the config; a window of another
-/// app takes none of them.
+/// Verifies `seed_window` copies the owning app's mode, locale, and natural-scroll settings.
 #[test]
 fn a_seeded_window_starts_in_what_its_app_chose() {
     let config = pinned(DarkLightMode::Light);
@@ -115,10 +109,7 @@ fn a_seeded_window_starts_in_what_its_app_chose() {
     assert_eq!(stranger.scroll_manager.system_natural_scroll(), None);
 }
 
-/// What the environment asked of the layout engine reaches every window of the app through the
-/// ONE place that seeds a window (`seed_window`): the layout passes' options, the window's own
-/// copy and its font manager's text settings. A window of an app that asked for nothing has the
-/// defaults, which is the behaviour of an empty environment.
+/// Verifies `seed_window` propagates environment-parsed `AppSettings` to the window and font manager.
 #[test]
 fn a_window_is_seeded_with_the_layout_settings_its_app_read_from_the_environment() {
     use azul_css::env::MapEnv;
@@ -143,7 +134,7 @@ fn a_window_is_seeded_with_the_layout_settings_its_app_read_from_the_environment
     assert!(!window.font_manager.settings.hinting, "AZ_TEXT_HINTING=0 reached the font manager");
     assert!(window.font_manager.settings.trace_font_gc, "so did the font trace");
 
-    // the window of an app that asked for nothing, and of one made for a test
+    // Default-configured app and test app.
     for shared in [AppShared::new(&config), AppShared::for_app(&config, AppSettings::default())] {
         let mut other =
             LayoutWindow::new(rust_fontconfig::FcFontCache::default()).expect("a window");
@@ -153,8 +144,7 @@ fn a_window_is_seeded_with_the_layout_settings_its_app_read_from_the_environment
     }
 }
 
-/// An app that never read the process holds the empty environment's settings; a running app holds
-/// what its environment asked, and a window reads it through the app it was built for.
+/// Verifies `AppShared::new` keeps default settings while `AppShared::for_app` retains environment settings.
 #[test]
 fn the_app_owns_what_its_environment_asked_and_a_test_app_holds_the_empty_one() {
     use azul_css::env::MapEnv;
@@ -172,10 +162,7 @@ fn the_app_owns_what_its_environment_asked_and_a_test_app_holds_the_empty_one() 
     assert!(tested.settings().shell.hit_debug);
 }
 
-/// A window is handed the layout settings of the app that builds it, whatever it started with
-/// (`LayoutWindow::set_settings`): the e2e machinery of the window (`AZ_E2E_SHOT_DIR`,
-/// `AZ_E2E_RECORD`, ...) and the solver's switches read them from there, and a window nobody
-/// seeded has the empty environment's.
+/// Verifies `seed_window` transfers app layout/e2e/solver settings regardless of prior window state.
 #[test]
 fn a_seeded_window_holds_the_layout_settings_of_its_app() {
     let config = AppConfig::default();

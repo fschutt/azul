@@ -1,7 +1,4 @@
-//! The microphone the built-in recognizer and the system's recognizer listen to, per platform: the Mac's and the iPhone's through an
-//! `AVAudioEngine` tap (the same stack the system's recognizer uses, so the same permission
-//! rules), Linux's through ALSA at 16 kHz mono. Where there is none, the built-in recognizer
-//! says so instead of listening to nothing.
+//! Platform microphone capture source for speech recognition: `AVAudioEngine` tap on macOS/iOS and 16 kHz mono ALSA on Linux.
 
 use super::builtin::MicrophoneSource;
 

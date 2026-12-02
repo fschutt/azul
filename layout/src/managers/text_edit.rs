@@ -800,13 +800,10 @@ impl TextEditManager {
         self.multi_cursor.as_ref().map(|mc| mc.block)
     }
 
-    /// Get the primary cursor position (last-added cursor).
-    #[must_use]
-    /// The selected text, for an IME that asks (`getSelectedText`).
+    /// Returns the selected text for an IME query (`getSelectedText`), or `None` if no selection exists.
     ///
-    /// `None` when there is no selection at all. An IME distinguishes that from
-    /// an EMPTY selection — the latter means "a range exists and is empty" and
-    /// changes how it offers replacements — so the two must not collapse.
+    /// Preserves the distinction between an empty selection range and no selection at all.
+    #[must_use]
     pub fn selected_text_for_ime(&self) -> Option<String> {
         // The preedit is the composing text, which is the closest thing to a
         // live selection the IME itself put there; a real document selection
@@ -814,6 +811,7 @@ impl TextEditManager {
         self.preedit_text.clone()
     }
 
+    /// Returns the primary cursor position (the most recently added cursor).
     pub fn get_primary_cursor(&self) -> Option<TextCursor> {
         self.multi_cursor
             .as_ref()

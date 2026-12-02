@@ -243,14 +243,9 @@ pub struct CpuCounterState {
     pub since_reset: CpuFrameCounters,
 }
 
-/// What the scans of one window did with the text halos: the numbers of the last
-/// scan (`TextHaloStore::within_halo_budget`, one per frame that registers its images), the
-/// sums since the window's store was made and what is kept now
-/// (`TextHaloStore::text_halo_stats`, `LayoutWindow::text_halo_stats`).
+/// Per-window text halo cache statistics reporting last-scan counts (`TextHaloStore::within_halo_budget`), cumulative totals, and current cache residency (`TextHaloStore::text_halo_stats`, `LayoutWindow::text_halo_stats`).
 ///
-/// The frame recorder of an app reads it per frame: `created` and `pending` fall
-/// to 0 a few frames after a view changed, `evicted` counts pictures of earlier
-/// frames only, and `frame_halos` / `frame_box_bytes` say what one frame needs.
+/// Read per frame by frame recorders: `created` and `pending` settle to `0` shortly after a view stabilizes, `evicted` tracks older-frame images, and `frame_halos` / `frame_box_bytes` measure single-frame demand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct TextHaloStats {
@@ -276,9 +271,7 @@ pub struct TextHaloStats {
     pub previews: u64,
     /// The last scan: the kept pictures it used, each counted once ...
     pub frame_halos: u64,
-    /// ... and the bytes they would hold as the whole boxes their glyphs can reach
-    /// (what was kept before a picture was cut to its ink: a cache of 32 MB and
-    /// 1,024 pictures held a frame only while these two stayed under that).
+    /// Total byte size of the full glyph bounding boxes for kept halo images used in the last scan (compared against the 32 MB and 1,024-image cache limits).
     pub frame_box_bytes: u64,
     /// The pictures kept now.
     pub kept: u64,

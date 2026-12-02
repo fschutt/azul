@@ -1,13 +1,8 @@
-//! A frame a shell rasters on the CPU (or WebRender draws on the GPU) is put on its window's frame
-//! report, pinned in the source of the shells, which a test binary on one host cannot run (the phone
-//! shells, and the X11, Wayland and Windows ones: ledger E45; the macOS and headless shells have their
-//! own tests).
+//! Source-level invariant tests verifying that all CPU and WebRender shell backends record
+//! rendered frames on the window's frame report (`record_last_frame_on` / `record_frame`).
 //!
-//! The e2e counters read the report, not the backend: `assert_idle_stable`, `assert_work_bounded`
-//! and `assert_state_machines_idle` fail with "NO FRAME was rendered since the last reset" when
-//! `frames_since_reset` is 0, and a shell that never called `CpuBackend::record_last_frame_on` after
-//! its `render_frame` left it at 0 for the life of the window: `mount_damage_smoke` was red on the
-//! Android emulator with hundreds of frames rendered, the same file that passes on the desktop.
+//! E2E idle and damage assertions rely on `frames_since_reset` in the frame report rather than
+//! backend internals, so shells built only on other targets are checked statically here.
 
 const SHELLS: &[(&str, &str)] = &[
     ("android", include_str!("android/mod.rs")),

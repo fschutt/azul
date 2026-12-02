@@ -1,40 +1,12 @@
-//! The ONE allocator of `wl_shm` memory in the Wayland backend, and the layout
-//! law of a pool of equal buffers.
+//! Shared `wl_shm` allocator and buffer-pool layout for the Wayland backend.
 //!
-//! Every `wl_shm` client buffer we hand a compositor comes from here: the
-//! window / popup backbuffer pool (`CpuFallbackState`), the tooltip buffer and
-//! the screen-capture destination. They used to carry three copies of the same
-//! memfd-then-`shm_open` code.
-//!
-//! # Why the layout matters (WAYLAND8, 2026-10-03)
-//!
-//! KWin (Plasma 6.7, MR !9178 "allow importing shm buffers through udmabuf")
-//! no longer has to copy a CPU-rendered client's frame on its main thread and
-//! upload it to the GPU: it wraps the client's memfd pages with the kernel's
-//! `udmabuf` driver into a dma-buf and samples them directly (zero copies) when
-//! the GPU accepts the row pitch, falling back to the old copy otherwise. Qt
-//! 6.11.2 changed its client allocation to qualify. The import only works when
-//! the CLIENT allocated the memory a particular way - it is checked in two
-//! places:
-//!
-//! * KWin: the buffer's `offset` inside the pool is a multiple of the page size;
-//!   it asks for `align_up(height * stride, page)` bytes from there.
-//! * the kernel (`drivers/dma-buf/udmabuf.c`, `check_memfd_seals` and
-//!   `memfd_pin_folios`): the file is a memfd (shmem) carrying `F_SEAL_SHRINK`
-//!   and NOT `F_SEAL_WRITE` / `F_SEAL_FUTURE_WRITE`; offset and size are
-//!   page-aligned; the range lies entirely inside the file.
-//!
-//! [`udmabuf_importable`] is that rule as one predicate, [`pool_layout`] lays a
-//! pool out so every buffer in it passes, and [`create_shm_file`] makes a file
-//! that carries the seal. None of it needs a compositor, so it is tested here.
-//!
-//! The row pitch is the row rounded up to [`GPU_PITCH_ALIGN`] (256) bytes - the
-//! LINEAR pitch every common GPU samples, so the udmabuf is used in place
-//! instead of copied. There is no protocol to learn the compositor GPU's real
-//! rule; Qt uses the same 256. Widths divisible by 64 px need no padding. The
-//! CPU renderer draws straight into a slot through a pixmap `pitch / 4` pixels
-//! wide (`AzulPixmap`'s width is its pitch); the padding columns are drawn
-//! into by full repaints and never shown (the `wl_buffer` is `width` wide).
+//! All Wayland `wl_shm` pools (window/popup backbuffers, tooltips, screencap) allocate here.
+//! To allow KWin/compositor zero-copy `udmabuf` import instead of CPU upload:
+//! - Each buffer's offset and byte size are page-aligned (`align_up(height * stride, page)`).
+//! - Each row stride is aligned to [`GPU_PITCH_ALIGN`] (256 bytes) for linear GPU sampling
+//!   (`AzulPixmap` renders with width `pitch / 4`; `wl_buffer` exposes logical `width`).
+//! - The backing memfd carries `F_SEAL_SHRINK` without `F_SEAL_WRITE` or `F_SEAL_FUTURE_WRITE`
+//!   ([`udmabuf_importable`], [`pool_layout`], [`create_shm_file`]).
 
 use std::{ffi::CString, time::Duration};
 
@@ -99,14 +71,9 @@ pub(crate) fn page_size() -> usize {
     }
 }
 
-/// Lay out a pool of `count` buffers of `width` x `height` pixels (clamped to
-/// at least 1 x 1). `None` when the pool would not fit the protocol's `int32`
-/// size.
-///
-/// Every buffer starts on a `page` boundary and owns a whole number of pages
-/// (its pixels, rounded up), so each one passes [`udmabuf_importable`] - the
-/// padding is less than one page per buffer. Each row is padded to
-/// [`GPU_PITCH_ALIGN`] bytes (see the module docs).
+/// Computes a page-aligned layout for `count` buffers of `width` x `height` pixels (clamped >= 1x1),
+/// with each row padded to [`GPU_PITCH_ALIGN`] bytes so every slot satisfies [`udmabuf_importable`].
+/// Returns `None` if the total size overflows `i32`.
 pub(crate) fn pool_layout(
     width: i32,
     height: i32,
@@ -170,12 +137,9 @@ pub(crate) fn create_shm_file(name: &str, size: usize) -> Result<libc::c_int, &'
         return Err("shared memory size out of range");
     }
     let cname = CString::new(name).unwrap_or_default();
-    // memfd_create (Linux 3.17+) through the raw syscall: glibc only grew the
-    // wrapper in 2.27. MFD_ALLOW_SEALING so the file can carry F_SEAL_SHRINK
-    // (the udmabuf import refuses an unsealed memfd). MFD_NOEXEC_SEAL first
-    // (6.3+): it implies sealing, silences the kernel's "neither MFD_EXEC nor
-    // MFD_NOEXEC_SEAL" warning and is REQUIRED under vm.memfd_noexec=2; older
-    // kernels reject the unknown flag with EINVAL, then plain sealing is used.
+    // Call `memfd_create` via raw syscall (for glibc < 2.27 compatibility) with `MFD_ALLOW_SEALING`
+    // (required for `udmabuf`); try `MFD_NOEXEC_SEAL` (Linux 6.3+, `vm.memfd_noexec=2`) first and
+    // fall back on `EINVAL`.
     let memfd = |flags: libc::c_uint| -> libc::c_int {
         // SAFETY: a NUL-terminated name that outlives the call, plain flags.
         unsafe {
@@ -212,12 +176,8 @@ pub(crate) fn create_shm_file(name: &str, size: usize) -> Result<libc::c_int, &'
             libc::close(fd);
             return Err("ftruncate failed");
         }
-        // Seal AFTER sizing: the file may never shrink (the udmabuf rule; it
-        // also lets libwayland-server skip its SIGBUS guard for this pool), and
-        // F_SEAL_SEAL keeps anyone holding the fd - the compositor included -
-        // from adding F_SEAL_WRITE / F_SEAL_FUTURE_WRITE later. Growing stays
-        // allowed. Best effort: the shm_open fallback cannot be sealed and
-        // still works as a plain (copied) wl_shm pool.
+        // Seal against shrinking (`udmabuf` requirement; also avoids `SIGBUS` guards in libwayland-server)
+        // and lock seals (`F_SEAL_SEAL`) so peers cannot add write seals; ignores `shm_open` fallback.
         let _ = libc::fcntl(
             fd,
             libc::F_ADD_SEALS,
@@ -227,8 +187,7 @@ pub(crate) fn create_shm_file(name: &str, size: usize) -> Result<libc::c_int, &'
     Ok(fd)
 }
 
-/// How long a window must have presented nothing before its spare buffer is
-/// given back (user, 2026-10-03: "an idle window holds ONE buffer").
+/// Idle duration after which an unused spare buffer in a two-buffer pool is released.
 pub(crate) const SPARE_IDLE_RELEASE: Duration = Duration::from_secs(1);
 
 /// Which buffer of a two-buffer pool the next frame draws into.
@@ -243,12 +202,9 @@ pub(crate) enum SlotPlan {
     Wait,
 }
 
-/// The ownership law of a two-buffer pool. `busy[i]`: the compositor holds
-/// buffer `i` (no `wl_buffer.release` yet) - writing into it is a protocol
-/// violation. `released[i]`: buffer `i` was given back while idle. The buffer
-/// that already holds the newest frame (`active`) is preferred, then the
-/// other live one; a released buffer is only re-created when no live buffer
-/// is free.
+/// Chooses the next target buffer in a two-buffer pool (`busy[i]` = compositor still holds buffer;
+/// `released[i]` = freed while idle). Prefers `active`, then the other live buffer, recreating a
+/// released buffer only if no live buffer is free.
 pub(crate) fn plan_slot(active: usize, busy: [bool; 2], released: [bool; 2]) -> SlotPlan {
     let a = active & 1;
     let b = 1 - a;
@@ -275,15 +231,11 @@ pub(crate) enum IdleSpare {
     Release(usize),
     /// Not yet: wake up after this long and ask again.
     WakeIn(Duration),
-    /// Nothing to do: the spare is already released, or the compositor still
-    /// holds it (its `wl_buffer.release` will wake the loop).
+    /// Keep current buffers (spare already released or still held by compositor until `wl_buffer.release`).
     Nothing,
 }
 
-/// The spare-buffer rule for a window that has presented nothing for
-/// `idle_for`. Only the buffer that does NOT hold the newest frame (`1 -
-/// active`) is ever given back, and only while the compositor does not hold
-/// it.
+/// Evaluates whether the idle spare buffer (`1 - active`) should be released after `idle_for` without presents.
 pub(crate) fn idle_spare(
     active: usize,
     busy: [bool; 2],

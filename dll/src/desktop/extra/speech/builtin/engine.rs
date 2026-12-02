@@ -1,13 +1,8 @@
-//! The engine seam: what the built-in recognizer needs from a speech model runtime, and the one
-//! implementation, the Cactus engine (`cactus.h`, 13 functions, the four of them the recognizer
-//! calls), reached in one of two ways: loaded at run time from a shared library with `libloading`
-//! ([`CactusEngine`]: nothing links it, a program that never registers the library never has it, and
-//! a missing or wrong library is a status, not a crash), or linked into the program as the vendor's
-//! static library (`LinkedEngine`, the cargo feature `speech-engine-static`, off in every shipped
-//! build).
+//! Runtime seam for the built-in speech recognizer (`cactus.h`).
 //!
-//! The engine owns one process-global model: two recognizers must not use it at the same time (an
-//! app has one dictation). Calls on one recognizer are serialised by the session.
+//! Loaded dynamically at runtime via `libloading` ([`CactusEngine`]) or statically via the
+//! `speech-engine-static` feature (`LinkedEngine`, off in shipped builds). The engine owns a single
+//! process-global model; calls on one recognizer are serialized by the session.
 
 // The items are `pub` for the tests and for the parts of the module that are re-exported.
 #![allow(unreachable_pub)]
@@ -25,7 +20,7 @@ pub trait Engine: Send {
     fn set_threads(&mut self, threads: u32);
 
     /// Transcribes 16 kHz mono samples. `language` is a two-letter code or empty to detect it,
-    /// `keywords` the words to favour, one a line, or empty. Answers the engine's JSON.
+    /// `keywords` are newline-separated words to favor (or empty). Returns the engine's JSON.
     ///
     /// # Errors
     ///
@@ -36,8 +31,7 @@ pub trait Engine: Send {
 /// Why an engine library could not be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineError {
-    /// The library could not be loaded (nothing there, not a library for this system, a
-    /// dependency missing): where it was looked for and what the system said.
+    /// Library could not be loaded (missing file, incompatible ABI, or missing dependency).
     NotLoaded { path: String, why: String },
     /// The library loaded but is not a compatible Cactus engine: `symbol` is missing.
     Incompatible { symbol: &'static str },
@@ -56,9 +50,8 @@ impl EngineError {
     }
 }
 
-/// The four functions of the engine's C ABI the recognizer calls, wherever they come from (a library
-/// opened at run time, or the static library the program links), and what the recognizer does with
-/// them: the one place that knows how the arguments are laid out and how an answer is read.
+/// Wraps the four C ABI entry points (from dynamic loading or static linkage) and handles
+/// argument layout and response decoding.
 #[cfg(any(
     target_os = "linux",
     target_os = "windows",
@@ -283,9 +276,8 @@ mod cactus {
     }
 }
 
-/// The engine linked into the program: the vendor's static library (`libcactus.a`, linked by the
-/// build script of this crate when the cargo feature `speech-engine-static` is on, which no shipped
-/// build turns on). Nothing is looked up at run time, so it works where no library can be opened (iOS).
+/// Statically linked Cactus engine (`libcactus.a` via the `speech-engine-static` feature,
+/// off in shipped builds), usable on targets without dynamic loading (iOS).
 #[cfg(feature = "speech-engine-static")]
 mod linked {
     use std::ffi::{c_char, c_int};

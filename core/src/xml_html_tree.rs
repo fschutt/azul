@@ -1,25 +1,10 @@
-//! The tree construction (`azul_core::xml::html`): the HTML Living Standard's 13.2.6, run
-//! from the rule tables of `xml_html_rules.rs`.
+//! HTML/XML tree construction (`azul_core::xml::html`), driving HTML Living Standard 13.2.6
+//! from the rule tables in `xml_html_rules.rs`.
 //!
-//! Two ways to build:
-//!
-//! - [`TreeRules::Html`] (the lenient loaders) builds into a tree of its own, where nodes can
-//!   still move - foster parenting puts content misplaced in a table in front of it, the
-//!   adoption agency moves a block out of a misnested formatting element - and hands the
-//!   finished tree to the [`TreeSink`] at [`TreeBuilder::finish`]. The document's phases
-//!   (initial ... after head) are a [`Phase`]; in the body, the insertion mode is the one the
-//!   open elements decide (13.2.4.1, kept per open element).
-//! - [`TreeRules::Xml`] / [`TreeRules::XmlFolded`] (the strict loaders) stream into the sink
-//!   as they go, with the XML conveniences of the body's rules (void elements, implied end
-//!   tags, end tags matched within their scope) - the same rows, the HTML-only steps off -
-//!   and the simplified misnesting of formatting elements (`<b><p>x</b>`: the `<b>` closes
-//!   when the block inside it does).
-//!
-//! What is simplified (see also the rule tables): comments are not nodes (text across a
-//! comment stays one run); `select` content is body content (as in Chrome's current,
-//! customizable-select parser, but without "in select"'s own end tag rules); `frameset` is
-//! not modelled; SVG names are not case-adjusted (`lineargradient`); quirks mode only
-//! changes what the standard's tree construction changes (`<table>` in an open `<p>`).
+//! - [`TreeRules::Html`]: builds an internal tree supporting foster parenting and adoption-agency
+//!   reparenting, then emits to [`TreeSink`] on [`TreeBuilder::finish`].
+//! - [`TreeRules::Xml`] / [`TreeRules::XmlFolded`]: streams directly into [`TreeSink`] with
+//!   void-element and implied-end-tag conveniences (comments are ignored; `<select>` uses body rules).
 
 use alloc::{
     borrow::Cow,
@@ -42,11 +27,8 @@ use super::{
 /// Which repairs a [`TreeBuilder`] makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TreeRules {
-    /// XML as written (the tree loader, `parse_xml_string`): names keep
-    /// their case; the HTML conveniences every loader has - void elements,
-    /// implied end tags, an end tag closing only within its element's
-    /// scope; `<x/>` is an empty element; an element left open is reported
-    /// by [`TreeBuilder::finish`].
+    /// Case-preserving XML mode (`parse_xml_string`) with void elements, implied end tags,
+    /// scoped end tags, self-closing `<x/>`, and unclosed-element reporting on [`TreeBuilder::finish`].
     Xml,
     /// The same with the element names lower-cased (the document loader,
     /// `parse_xml_to_fast_dom`).
@@ -96,9 +78,7 @@ fn ruled_attributes(mut attributes: Vec<(String, String)>) -> Vec<(String, Strin
     attributes
 }
 
-// ============================================================================
 // The tree HTML builds
-// ============================================================================
 
 /// What a node of the [`Tree`] is.
 #[derive(Debug)]
@@ -300,9 +280,7 @@ impl Tree {
     }
 }
 
-// ============================================================================
-// The builder's state
-// ============================================================================
+// Builder state
 
 /// An element the builder has open (13.2.4.2 "the stack of open elements").
 #[derive(Debug, Clone)]
@@ -324,7 +302,7 @@ struct OpenElement {
 /// An entry of the list of active formatting elements (13.2.4.3; HTML only).
 #[derive(Debug, Clone)]
 enum Formatting {
-    /// A cell (or caption ...) opened: nothing before it is reopened in it.
+    /// Fence marker inserted for table cells and captions so earlier formatting elements are not reopened inside them.
     Marker,
     /// A formatting element: reopened, with these attributes, wherever text
     /// or inline content comes while it is not open.
@@ -444,7 +422,7 @@ impl TreeBuilder {
         })
     }
 
-    // ---- the stack ----
+    // Open-element stack
 
     const fn html(&self) -> bool {
         self.rules.html()
@@ -606,7 +584,7 @@ impl TreeBuilder {
         }
     }
 
-    // ---- the steps both rule sets share (13.2.6.4.7) ----
+    // Shared steps (13.2.6.4.7)
 
     /// "Close a p element" if one is open in button scope.
     fn close_p(&mut self, sink: &mut dyn TreeSink) {
@@ -781,7 +759,7 @@ impl TreeBuilder {
         }
     }
 
-    // ---- XML ----
+    // XML
 
     fn xml_start_tag(
         &mut self,
@@ -830,7 +808,7 @@ impl TreeBuilder {
         self.pop_to(sink, i);
     }
 
-    // ---- HTML: where nodes go ----
+    // HTML: insertion placement
 
     /// 13.2.6.1 "the appropriate place for inserting a node": the end of the current node
     /// (or of the override target, a stack index) - but in front of the table when foster
@@ -918,7 +896,7 @@ impl TreeBuilder {
             .is_some_and(|e| !e.foreign && rules::content(&e.key) != ContentModel::Markup)
     }
 
-    // ---- HTML: the list of active formatting elements (13.2.4.3) ----
+    // HTML: active formatting elements (13.2.4.3)
 
     fn last_marker_end(&self) -> usize {
         self.active
@@ -1182,7 +1160,7 @@ impl TreeBuilder {
         (last_node, bookmark, entry)
     }
 
-    // ---- HTML: start tags ----
+    // HTML: start tags
 
     /// A start tag, by the document's phase (13.2.6.4.1 - 13.2.6.4.6) and in the body by
     /// the insertion mode.
@@ -1493,7 +1471,7 @@ impl TreeBuilder {
         false
     }
 
-    // ---- HTML: end tags ----
+    // HTML: end tags
 
     /// An end tag, by the document's phase and in the body by the insertion mode; `true`:
     /// reprocess.
@@ -1743,7 +1721,7 @@ impl TreeBuilder {
         }
     }
 
-    // ---- HTML: text ----
+    // HTML: text
 
     /// Text, by the document's phase and in the body by the insertion mode.
     fn html_text(&mut self, sink: &mut dyn TreeSink, text: &str) {
@@ -1755,7 +1733,7 @@ impl TreeBuilder {
             }
             match self.phase {
                 Phase::Initial | Phase::BeforeHtml | Phase::BeforeHead => {
-                    // White space before the document is nothing.
+                    // Ignore leading whitespace before the document root.
                     let (_, rest) = split_space(text);
                     if rest.is_empty() {
                         return;
@@ -1841,7 +1819,7 @@ impl TreeBuilder {
         }
     }
 
-    // ---- the tokens ----
+    // Token handlers
 
     /// A start tag `<name ...>` (`self_closing`: `<name ... />`), its attribute values (already
     /// decoded) read by the input rule.
@@ -1897,9 +1875,8 @@ impl TreeBuilder {
         }
     }
 
-    /// A comment: dropped (HTML: also a bogus one); XML keeps one inside a `<style>`
-    /// (`<style><!-- .. --></style>`, how Outlook writes every stylesheet) as part of the
-    /// sheet - HTML reads a `<style>`'s content as raw text anyway.
+    /// Handles a comment token: ignored in HTML (where `<style>` is raw text), while XML
+    /// preserves comments inside `<style>` (`<style><!-- .. --></style>`) as stylesheet content.
     pub fn comment(&mut self, _sink: &mut dyn TreeSink, text: &str) {
         self.skip_newline = false;
         if !self.html() && self.current() == Some("style") {
@@ -1909,8 +1886,8 @@ impl TreeBuilder {
         }
     }
 
-    /// A CDATA section: HTML reads one only in SVG / `MathML`, as text; XML keeps its text
-    /// inside a `<style>`, else drops it.
+    /// Handles a CDATA section: treated as text in HTML SVG/`MathML`, and preserved only
+    /// inside `<style>` in XML.
     pub fn cdata(&mut self, sink: &mut dyn TreeSink, text: &str) {
         let ruled = normalize_input_text(text);
         let text: &str = &ruled;
@@ -1926,8 +1903,8 @@ impl TreeBuilder {
         }
     }
 
-    /// A `<!DOCTYPE>`: at the start of an HTML document it decides quirks mode (13.2.6.4.1);
-    /// anywhere else, and in XML, it is nothing.
+    /// Processes a `<!DOCTYPE>` token: sets quirks mode at the start of an HTML document (13.2.6.4.1),
+    /// and is ignored elsewhere and in XML.
     pub fn doctype(&mut self, doctype: &Doctype) {
         self.skip_newline = false;
         if self.html() && self.phase == Phase::Initial {

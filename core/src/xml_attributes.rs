@@ -1,21 +1,9 @@
-//! ONE table: which XML attribute sets what on a node.
+//! Unified mapping from XML/HTML attributes to [`NodeSetting`] values.
 //!
-//! Every XML → DOM builder (`apply_xml_node_attributes` in this crate, and
-//! azul-layout's streaming loader) reads an element's attributes through
-//! [`setting_of`] / [`node_settings`] and lands them with [`apply_settings`];
-//! the code generator (`azul_core::codegen::dom`, `codegen` feature) writes
-//! the builder call that sets the same [`NodeSetting`]. One entry, both
-//! directions: the loaders and the generated code cannot disagree.
-//!
-//! **Extensible.** An app, a component library or a widget adds an entry with
-//! [`register_xml_attribute`]; a registered entry is looked up before the
-//! builtin ones, so it may also change what a builtin attribute sets. An
-//! attribute no entry takes keeps today's behaviour: it is ignored.
-//!
-//! Not in the table: what an attribute does to an element's TYPE or geometry
-//! (`<img src width height>`, the SVG presentation and geometry attributes,
-//! `<transient-window>`'s configuration). Those are the element's own
-//! reading, not a setting any element can carry.
+//! Shared by XML-to-DOM loaders (`apply_xml_node_attributes`, `azul-layout`'s streaming loader)
+//! and `azul_core::codegen::dom` via [`setting_of`], [`node_settings`], and [`apply_settings`].
+//! Apps can override or extend entries via [`register_xml_attribute`]; element-specific
+//! attributes (such as `<img>` or SVG geometry) are handled by their element parsers.
 
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::{self, Write as _};
@@ -33,9 +21,8 @@ use azul_css::{
 use super::{parse_bool, XmlNode};
 use crate::dom::{AttributeNameValue, AttributeType, IdOrClass, NodeData, TabIndex};
 
-/// What an XML attribute sets on a node: the one vocabulary the XML → DOM
-/// builders apply ([`apply_settings`]) and the code generator writes as a
-/// builder call.
+/// Parsed setting produced from an XML attribute; shared by XML-to-DOM builders
+/// ([`apply_settings`]) and the code generator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeSetting {
     /// `id`: every whitespace-separated id (`.with_id(..)`).
@@ -51,15 +38,14 @@ pub enum NodeSetting {
     Editable,
     /// A typed attribute the node carries: `.with_attribute(AttributeType::..)`.
     Attribute(AttributeType),
-    /// The writing direction (`dir`): a `direction` declaration, BEFORE the
-    /// `style` attribute's.
+    /// The writing direction (`dir`): a `direction` declaration applied before the
+    /// `style` attribute's declarations.
     Direction(StyleDirection),
     /// The `style` attribute: its declarations, last (an author's inline
     /// style wins).
     Style(AzString),
-    /// Something the XML → DOM builders do themselves, or nothing, and that
-    /// generated code cannot say yet (a localized text, a callback named in
-    /// markup): why. The code generator writes it into the item's doc.
+    /// Handled directly by XML-to-DOM builders (or ignored) and not emitted by codegen
+    /// (for example, localized text or markup-named callbacks), carrying the reason string.
     NotExported(AzString),
 }
 
@@ -87,12 +73,11 @@ impl AttributeScope {
     }
 }
 
-/// The form controls: the elements whose HTML attributes (`type`, `value`,
-/// `min`, `checked` ...) land as the typed attributes a
-/// `Dom::create_input(..).with_attribute(..)` would carry.
+/// Returns `true` for form control elements whose HTML attributes (`type`, `value`, `min`,
+/// `checked`, ...) map to typed `AttributeType` attributes.
 ///
-/// `<button>` is here for its `type` / `name` / `value` / `disabled`: a
-/// `type="reset"` button is recognised by its `InputType` attribute alone.
+/// Includes `<button>` (`type`, `name`, `value`, `disabled`), where `type="reset"` is
+/// recognized by its `InputType` attribute.
 #[must_use]
 pub fn is_form_control_tag(tag: &str) -> bool {
     [
@@ -113,9 +98,8 @@ pub struct XmlAttribute {
     /// them in this order (a later tab index wins; within one order the
     /// document's order, e.g. a form control's attributes).
     pub order: u8,
-    /// What `value` sets. `name` is the attribute's own lowercase name (for
-    /// a prefix entry the full name). `None`: nothing (an unparsable number,
-    /// `required="false"`).
+    /// Parses `value` into a [`NodeSetting`] (`name` is lowercase, or the full name for a prefix
+    /// entry). Returns `None` if invalid or disabled (e.g., `required="false"`).
     pub setting: fn(name: &str, value: &str) -> Option<NodeSetting>,
 }
 
@@ -140,7 +124,7 @@ impl XmlAttribute {
     }
 }
 
-// ── the builtin entries ──
+// Builtin entries
 
 fn words(value: &str) -> Vec<AzString> {
     value.split_whitespace().map(AzString::from).collect()
@@ -176,9 +160,8 @@ fn tabindex(_: &str, value: &str) -> Option<NodeSetting> {
 }
 
 fn contenteditable(_: &str, value: &str) -> Option<NodeSetting> {
-    // An explicit `false` is NOT "no attribute": inside an editable host it
-    // walls its subtree off (HTML's inheritance rule) and keeps that subtree
-    // out of the host's edit buffer. Both loaders used to disagree here.
+    // Explicit `false` still emits `ContentEditable(false)` so nested subtrees opt out
+    // of an editable host per HTML inheritance rules.
     parse_bool(value).map(|b| {
         if b {
             NodeSetting::Editable
@@ -221,10 +204,9 @@ fn dir(_: &str, value: &str) -> Option<NodeSetting> {
     }
 }
 
-/// `lang` / `xml:lang`: the element's content language (a BCP 47 tag), for
-/// its subtree - `hyphens: auto` picks its hyphenation resource by it (CSS
-/// Text 3 5.4), the accessibility tree reports it. Kept as written, an empty
-/// value too: `lang=""` says "unknown" and hides an ancestor's language.
+/// `lang` / `xml:lang`: BCP 47 content language for the element subtree (`hyphens: auto`
+/// hyphenation and accessibility). Preserved verbatim, including `lang=""` to clear an
+/// ancestor's language.
 // A parser of the attribute table: `fn(&str, &str) -> Option<NodeSetting>`.
 #[allow(clippy::unnecessary_wraps)]
 fn lang(_: &str, value: &str) -> Option<NodeSetting> {
@@ -237,12 +219,9 @@ fn style(_: &str, value: &str) -> Option<NodeSetting> {
     Some(NodeSetting::Style(value.into()))
 }
 
-/// A presentational attribute (`<table width cellpadding bgcolor ..>`): kept
-/// on the node verbatim, as HTML keeps it in the DOM. What it means for
-/// rendering is the cascade's to say ([`presentational_css`], applied by
-/// [`apply_presentational_hints`] when the DOM is styled), so an app that
-/// builds `Dom::create_td().with_attribute(..)` gets the same result as
-/// markup, and an app reads the attribute like any other.
+/// Presentational HTML attribute (`<table width cellpadding bgcolor ...>`), stored verbatim on
+/// the node and resolved during styling via [`presentational_css`] and
+/// [`apply_presentational_hints`].
 // A parser of the attribute table: `fn(&str, &str) -> Option<NodeSetting>`.
 #[allow(clippy::unnecessary_wraps)]
 fn presentational(name: &str, value: &str) -> Option<NodeSetting> {
@@ -254,10 +233,8 @@ fn presentational(name: &str, value: &str) -> Option<NodeSetting> {
     )))
 }
 
-/// The elements each presentational attribute applies to (HTML's
-/// rendering section, "tables" and "flow content"; `webview` is azul's
-/// iframe, whose `width` / `height` map to the dimension properties ignoring
-/// zero - "attributes for embedded content and images", 15.4.3).
+/// Element tag allowlists for HTML presentational attributes (tables, flow content, and
+/// `webview` whose `width`/`height` map to dimensions while ignoring zero).
 static HINT_WIDTH_TAGS: &[&str] = &["table", "td", "th", "col", "colgroup", "webview"];
 static HINT_HEIGHT_TAGS: &[&str] = &["table", "td", "th", "tr", "webview"];
 static HINT_BGCOLOR_TAGS: &[&str] = &["body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"];
@@ -269,9 +246,10 @@ static HINT_ALIGN_TAGS: &[&str] = &[
 ];
 static HINT_VALIGN_TAGS: &[&str] = &["thead", "tbody", "tfoot", "tr", "td", "th", "col", "colgroup"];
 
-/// A form control's HTML attribute as its typed `AttributeType`; one with no
-/// typed variant as `Custom`. Boolean attributes follow HTML - PRESENT means
-/// on, whatever the value - except that an explicit `"false"` means off.
+/// Maps a form control's HTML attribute to its typed `AttributeType` (or `Custom`).
+///
+/// Boolean attributes follow HTML semantics: presence enables them regardless of value,
+/// except explicit `"false"` disables them.
 fn form_control(name: &str, value: &str) -> Option<NodeSetting> {
     use AttributeType as A;
     let on = !value.trim().eq_ignore_ascii_case("false");
@@ -429,8 +407,8 @@ static BUILTIN: &[XmlAttribute] = &[
     entry("valign", Tags(HINT_VALIGN_TAGS), 8, presentational),
     entry("nowrap", Tags(HINT_CELL_TAGS), 8, presentational),
     entry("dir", AnyElement, 9, dir),
-    // `xml:lang` after `lang`: given both, it is the node's LAST `Lang`, the
-    // one its readers take (HTML: the XML-namespace attribute wins).
+    // `xml:lang` follows `lang` so when both appear it becomes the node's last `Lang`
+    // (HTML XML-namespace precedence).
     entry("lang", AnyElement, 9, lang),
     entry("xml:lang", AnyElement, 10, lang),
     entry("style", AnyElement, 10, style),
@@ -445,18 +423,15 @@ pub fn builtin_attributes() -> &'static [XmlAttribute] {
     BUILTIN
 }
 
-// Process-wide because it is a registry of extensions an app adds once at startup: every XML -> DOM
-// builder and the code generator read it (`setting_of`), none of which is handed a context to carry
-// one (an owner would be the builders' own context, which the parsers do not have).
+// Process-wide extension registry read by XML-to-DOM builders and codegen (`setting_of`),
+// which take no context argument.
 #[cfg(feature = "std")]
 static REGISTERED: std::sync::RwLock<Vec<XmlAttribute>> = std::sync::RwLock::new(Vec::new());
 
-/// Add an entry to the table: every XML → DOM builder and the code generator
-/// take it from now on.
+/// Registers a custom [`XmlAttribute`] entry for XML-to-DOM builders and codegen.
 ///
-/// It is looked up before the builtin ones (a later registration of the same
-/// name replaces an earlier one), so it may also change what a builtin
-/// attribute sets.
+/// Checked before builtin entries (later registrations of the same name replace earlier ones),
+/// allowing overrides of builtin attributes.
 #[cfg(feature = "std")]
 pub fn register_xml_attribute(entry: XmlAttribute) {
     let mut r = REGISTERED
@@ -466,8 +441,8 @@ pub fn register_xml_attribute(entry: XmlAttribute) {
     r.push(entry);
 }
 
-/// What `name="value"` sets on a `tag` element, with its entry's order;
-/// `None` if no entry takes the attribute (it is ignored) or it sets nothing.
+/// Resolves `name="value"` on a `tag` element along with its entry order.
+/// Returns `None` if ignored or if the attribute produces no setting.
 #[must_use]
 pub fn setting_of(tag: &str, name: &str, value: &str) -> Option<(u8, NodeSetting)> {
     let key = name.trim().to_ascii_lowercase();
@@ -506,15 +481,12 @@ pub fn node_settings(xml_node: &XmlNode, tag: &str) -> Vec<NodeSetting> {
     )
 }
 
-/// Land an element's `settings` ([`node_settings`] / [`setting_of`] +
-/// [`ordered`]) on `node`, the way every XML → DOM builder does.
+/// Applies resolved `settings` ([`node_settings`] / [`setting_of`] + [`ordered`]) to `node`
+/// for XML-to-DOM builders.
 ///
-/// Ids and classes together, the typed attributes after the node's own, a later
-/// tab index over an earlier one, and ONE inline style - `intrinsic` (the
-/// element's own sizing, e.g. an `<svg>`'s), then the writing direction, then
-/// the `style` attribute (the author's inline style wins). `css_key_map`: the
-/// parser's key map if the caller has one (else it is built when a `style`
-/// needs it). `intern` makes an id / class string (a loader may share them).
+/// Appends IDs, classes, and typed attributes (keeping the latest `tab_index`), and merges
+/// `intrinsic` sizing, writing direction, and inline `style` declarations in precedence order.
+/// Uses `css_key_map` when present and builds ID/class strings with `intern`.
 pub fn apply_settings(
     node: &mut NodeData,
     settings: Vec<NodeSetting>,
@@ -550,10 +522,8 @@ pub fn apply_settings(
         all.extend(attributes);
         node.set_attributes(all.into());
     }
-    // The element's presentational hints (what its attributes say about its
-    // style - `width`, `font-size`, `dir`) are the weakest author rules: any
-    // stylesheet rule and the `style` attribute beat them. They used to be
-    // stored as inline style, which beats every stylesheet.
+    // Presentational hints (width, font-size, dir) have lowest author priority so
+    // stylesheet rules and inline `style` declarations override them.
     let mut hints = intrinsic;
     if let Some(d) = direction {
         hints.push(CssPropertyWithConditions::simple(CssProperty::Direction(
@@ -591,12 +561,10 @@ pub fn apply_settings(
 #[must_use]
 pub fn style_declarations(style: &str, css_key_map: &CssKeyMap) -> Vec<CssPropertyWithConditions> {
     let mut parsed = Vec::new();
-    // Declarations end at a TOP-LEVEL `;`: one inside parentheses or a quoted
-    // string is part of a value (`url(data:image/png;base64,...)`, which a
-    // plain `split(';')` cut in two and lost).
+    // Declarations end at a top-level `;` (ignoring semicolons inside parens/quotes
+    // such as `url(data:image/png;base64,...)`).
     for decl in azul_css::props::basic::parse::split_top_level(style, |b| b == b';') {
-        // The key ends at the FIRST colon; the value keeps every later one
-        // (`font-family: system:ui`, `url(https://...)`).
+        // Key ends at the first colon; value keeps later colons (`url(https://...)`).
         let Some((key, value)) = decl.split_once(':') else {
             continue;
         };
@@ -631,19 +599,11 @@ pub fn direction_css(d: StyleDirection) -> String {
     format!("direction: {v};")
 }
 
-// ── presentational hints ──
+// Presentational hints
 //
-// HTML's rendering section maps the legacy attributes of some elements to
-// CSS ("presentational hints"): `<table width="600" cellpadding="0"
-// bgcolor="#fff">`, `<td align="center" valign="top" nowrap>`. The attribute
-// table keeps them on the node verbatim ([`presentational`]); here is what
-// they mean, and the pass that lands them when a DOM is styled.
-//
-// Precedence: the declarations are put in FRONT of the element's inline
-// style, so its `style` attribute still wins. HTML ranks hints below every
-// author stylesheet rule as well; azul's inline declarations outrank the
-// stylesheet, so a stylesheet rule cannot override a hint yet (a cascade
-// layer for hints would; see scripts/TABLE_A_2026_10_01.md).
+// Maps legacy HTML attributes (`<table width="600" cellpadding="0" bgcolor="#fff">`,
+// `<td align="center" valign="top" nowrap>`) kept verbatim on the node to CSS declarations
+// prepended before inline `style` (though inline priority still outranks stylesheet rules).
 
 /// The value of attribute `name` (case-insensitive) in `attributes`, the
 /// first one if it repeats (HTML keeps the first).
@@ -684,11 +644,8 @@ fn parse_html_non_negative(value: &str) -> Option<i64> {
     parse_html_integer(value).filter(|n| *n >= 0)
 }
 
-/// HTML's "rules for parsing dimension values" as a CSS length: digits
-/// (optionally with a fraction) then `%` for a percentage, anything else
-/// (`px`, nothing, garbage after the digits) a length in pixels. No sign is
-/// allowed. With `ignore_zero` a zero is no value ("maps to the dimension
-/// property (ignoring zero)").
+/// Parses HTML dimension values into a CSS length (`%` if suffixed with `%`, otherwise `px`).
+/// Rejects signed values and treats `0` as `None` when `ignore_zero` is `true`.
 fn parse_html_dimension(value: &str, ignore_zero: bool) -> Option<String> {
     let s = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
     let int_end = s
@@ -721,10 +678,8 @@ fn parse_html_dimension(value: &str, ignore_zero: bool) -> Option<String> {
     })
 }
 
-/// HTML's "rules for parsing a legacy colour value": a named colour as
-/// itself, `#rgb` expanded, and everything else through the legacy
-/// algorithm that makes `ff0000` (no `#`) red and `#1c3d5a` itself. As a CSS
-/// colour (`red`, `#rrggbb`); `None` for an empty value or `transparent`.
+/// Parses an HTML legacy color value into CSS (`red`, `#rrggbb`), returning `None` for empty
+/// strings or `transparent`.
 fn parse_html_legacy_color(value: &str) -> Option<String> {
     let s = value.trim_matches(|c: char| c.is_ascii_whitespace());
     if s.is_empty() || s.eq_ignore_ascii_case("transparent") {
@@ -826,25 +781,16 @@ fn table_border_width(table: &[(&str, &str)]) -> Option<i64> {
     hint_attr(table, "border").map(|v| parse_html_non_negative(v).unwrap_or(1))
 }
 
-/// The CSS declarations (`prop: value; ...`) HTML's rendering section maps the
-/// presentational attributes of a `tag` element to.
+/// Maps presentational HTML attributes of `tag` (plus enclosing `table` attributes for cells)
+/// into CSS declarations (`prop: value; ...`), returning an empty string if none apply.
 ///
-/// `attributes` are the element's own, `table` the attributes of the nearest
-/// enclosing `table` (what its `cellpadding` / `border` / `bordercolor` give a
-/// `td` / `th`; empty for other elements). Empty when nothing applies.
-///
-/// - `width` / `height` (table, cells, `col`): the dimension properties,
-///   ignoring zero (a row's `height` keeps zero).
-/// - `bgcolor`: `background-color`, by the legacy colour rules.
-/// - `border` (table): `border-*-width` (an unparsable value is 1px) and,
-///   when not zero, `outset` borders (`solid` with a `bordercolor`); the
-///   table's cells then get a 1px `inset` (`solid`) border.
-/// - `bordercolor` (table): `border-*-color`, on the table and its cells.
-/// - `cellspacing`: `border-spacing`. `cellpadding`: the cells' padding.
-/// - `align`: on a table `float: left|right` or auto margins (`center`); on
-///   a caption `caption-side` (`top` / `bottom`) or `text-align`; elsewhere
-///   `text-align`. `valign`: `vertical-align`. `nowrap`: `white-space:
-///   nowrap`.
+/// - `width` / `height` (table, cells, `col`): dimensions, ignoring zero (row `height` keeps zero).
+/// - `bgcolor`: `background-color` via legacy color rules.
+/// - `border` (table): `border-*-width` (unparsable defaults to 1px) and `outset`/`inset` borders.
+/// - `bordercolor` (table): `border-*-color` on the table and its cells.
+/// - `cellspacing` / `cellpadding`: `border-spacing` and cell padding.
+/// - `align` / `valign` / `nowrap`: table `float` or auto margins, caption/text alignment,
+///   `vertical-align`, and `white-space: nowrap`.
 #[must_use]
 pub fn presentational_css(
     tag: &str,
@@ -977,14 +923,8 @@ fn custom_attributes(node: &NodeData) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Land the presentational hints of every element of a DOM about to be styled.
-///
-/// Each element's [`presentational_css`] (with its nearest enclosing table's
-/// attributes for a cell) goes in as inline declarations IN FRONT of its own
-/// inline style. `node_data` and `hierarchy` are the flat arena of the DOM
-/// (pre-order: a parent before its children). Called once per styled DOM
-/// (`StyledDom` creation); a DOM without presentational attributes costs one
-/// scan.
+/// Prepends presentational hint declarations in front of each element's inline style
+/// across a pre-order DOM arena (`node_data`, `hierarchy`).
 pub fn apply_presentational_hints(
     node_data: &mut [NodeData],
     hierarchy: &[crate::styled_dom::NodeHierarchyItem],
@@ -1066,10 +1006,7 @@ mod tests {
 
     #[test]
     fn an_accessible_name_lands_on_any_element_and_a_label_keeps_its_for() {
-        // HTML gives every element `aria-label` and `title`, an image its
-        // `alt` and a label its `for`. The table took the first three on
-        // form controls only, so `<img alt>`, `<div aria-label>` and
-        // `<label for>` reached the accessibility tree with no name at all.
+        // `aria-label` and `title` apply to any element, `alt` to `<img>`, and `for` to `<label>`.
         assert_eq!(
             setting_of("div", "aria-label", "Menu").map(|(_, s)| s),
             Some(NodeSetting::Attribute(AttributeType::AriaLabel("Menu".into())))
@@ -1094,10 +1031,8 @@ mod tests {
 
     #[test]
     fn a_lang_attribute_lands_on_its_node_as_the_content_language() {
-        // CSS Text 3 5.4: `hyphens: auto` hyphenates in the CONTENT
-        // LANGUAGE, which markup states with `lang` (`xml:lang` in XML). The
-        // table had no entry for either, so every loader dropped `lang="en"`
-        // and nothing downstream could read it (pdfocr engine issue 3).
+        // CSS Text 3 5.4: `hyphens: auto` reads the element's content language from
+        // `lang` or `xml:lang`, which must map to `AttributeType::Lang`.
         for name in ["lang", "LANG", "xml:lang"] {
             assert_eq!(
                 setting_of("div", name, "en-GB").map(|(_, s)| s),
@@ -1111,9 +1046,8 @@ mod tests {
 
     #[test]
     fn a_data_url_in_a_style_attribute_keeps_its_base64_payload() {
-        // `style.split(';')` cut the declaration at the `;` inside
-        // `url(data:image/png;base64,...)`: the background was dropped (SYSUI8).
-        // A `;` inside parentheses or a quoted string separates nothing.
+        // Semicolons inside parentheses or quoted strings (such as `url(data:...)`)
+        // must not split CSS declarations.
         let map = azul_css::props::property::get_css_key_map();
         let declarations = style_declarations(
             "background-image: url(data:image/png;base64,iVBORw0KGgo=); color: red",

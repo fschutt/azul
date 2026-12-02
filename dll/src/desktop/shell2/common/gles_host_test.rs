@@ -1,21 +1,12 @@
-//! The GPU renderer on OpenGL ES, on a host: WebRender over an OpenGL ES 3 context that Mesa makes on EGL's surfaceless
-//! platform (llvmpipe, no window system, no GPU), and the CPU renderer's picture of the same display list.
+//! Host-side OpenGL ES 3 tests comparing WebRender over surfaceless Mesa EGL (llvmpipe) against
+//! the CPU renderer on identical display lists (`mobile_qa.py` tolerances: >24/255 channel delta,
+//! <3% differing pixels, <2.0 mean diff; grayscale text).
 //!
-//! This is the whole GLES path of the phone shells except the window: the EGL binding (`egl_gles`), the function table
-//! with its extension aliases, the probe, the bring-up (`gpu_renderer::init_webrender`), the GLES branches of the vendored
-//! device (the depth clear), and every WebRender shader compiled as `#version 300 es`. What it cannot show is a real
-//! phone driver: Adreno, Mali and PowerVR are what the emulator and a device run are for.
+//! Exercises `egl_gles`, extension-aliased GL functions, GPU probe, `init_webrender`, GLES device
+//! paths, and `#version 300 es` shaders without requiring a device emulator.
 //!
-//! The comparison uses the limits of the phone QA (`scripts/ci/mobile_qa.py`: a pixel differs when a channel is off by
-//! more than 24 of 255; the pictures agree below 3 % differing pixels and a mean difference below 2): the same
-//! words that judge the emulator's two pictures judge these. Both renderers draw grayscale text, as a phone's two
-//! renderers do (`gpu_renderer::webrender_text_aa`, `TextAaSettings::grayscale`). The reason the limits are not tighter is the one
-//! the QA states: the two renderers rasterise glyphs and curves with different coverage. A page that is mostly large text
-//! (`page`) cannot keep under 3 %: it is judged by [`assert_same_text_page`], which also holds everything above the text to
-//! almost no difference at all.
-//!
-//! With no OpenGL ES on the machine a test says so on stderr and returns; with `AZ_REQUIRE_GLES` set it fails instead.
-//! The runner script sets it: a run that skipped is not a pass.
+//! Skips with a message on stderr when `AZ_GLES_HOST_TESTS` is unset or no GLES context exists;
+//! set `AZ_REQUIRE_GLES=1` (as `scripts/ci/gles_host.sh` does) to treat missing GLES as a failure.
 
 use std::{
     rc::Rc,
@@ -56,13 +47,11 @@ const MAX_DIFFERING_SHARE: f64 = 0.03;
 /// ... and below this mean difference per channel (of 255): `MAX_MEAN_DIFF` of the phone QA.
 const MAX_MEAN_DIFF: f64 = 2.0;
 
-/// The limits for the showcase, a page of many kinds of shape with text of four sizes, a blur and a rotated box: two rasterisers (and two
-/// blurs) differ a little on every curve and glyph; the QA's own limits are judged on the emulator's two pictures.
+/// Pixel-difference ratio limit for the multi-feature showcase (accommodating minor blur and rasterizer differences).
 const SHOWCASE_MAX_SHARE: f64 = 0.05;
 /// ... and the mean difference per channel.
 const SHOWCASE_MAX_MEAN: f64 = 3.0;
-/// The limits for a page that is mostly large text: the share of differing pixels is the glyph edges of two rasterisers (FreeType
-/// against the CPU renderer's outlines), 3 to 6 % of such a page and nothing else.
+/// Pixel-difference ratio limit for text-heavy pages (FreeType vs. CPU outline rasterizer edges are ~3-6%).
 const TEXT_PAGE_MAX_SHARE: f64 = 0.08;
 /// ... and the mean difference per channel.
 const TEXT_PAGE_MAX_MEAN: f64 = 4.0;
@@ -77,17 +66,15 @@ pub(super) fn phone_text() -> GpuTextRendering {
 /// The variable that turns "no OpenGL ES here" from a skip into a failure.
 pub(super) const REQUIRE: &str = "AZ_REQUIRE_GLES";
 
-/// The variable that turns the GLES host tests on. They make real EGL contexts and compile WebRender's programs on a software GL (seconds
-/// each, every core), which a whole `cargo test -p azul-dll --lib` running its tests on parallel threads must not do: `scripts/ci/gles_host.sh`
-/// runs them, one process each, with this variable (and `AZ_REQUIRE_GLES`) set. Without it a test says so on stderr and passes.
+/// Env var enabling GLES host tests (off by default during parallel `cargo test`; `scripts/ci/gles_host.sh` runs each process with it set).
 pub(super) const ENABLE: &str = "AZ_GLES_HOST_TESTS";
 
-/// Whether the GLES host tests are asked for (`AZ_GLES_HOST_TESTS` or `AZ_REQUIRE_GLES` is set).
+/// Returns `true` when GLES host tests are enabled via `AZ_GLES_HOST_TESTS` or `AZ_REQUIRE_GLES`.
 pub(super) fn enabled() -> bool {
     std::env::var_os(ENABLE).is_some() || std::env::var_os(REQUIRE).is_some()
 }
 
-/// The first line of a GLES host test: `true` (and a note on stderr) when the tests are not asked for and this one must return.
+/// Logs a skip notice and returns `true` if GLES host tests were not requested.
 pub(super) fn not_asked_for(test: &str) -> bool {
     if enabled() {
         return false;
@@ -145,7 +132,7 @@ fn gles_or_skip(test: &str) -> Option<OffscreenGles> {
     }
 }
 
-/// A colour and a depth buffer WebRender draws into: it takes the framebuffer bound when a frame begins as its own.
+/// Offscreen color + depth framebuffer bound as WebRender's render target.
 struct Framebuffer {
     gl: Rc<GenericGlContext>,
     fbo: u32,
@@ -389,7 +376,7 @@ impl Drop for GpuSession<'_> {
 struct Difference {
     /// The share of pixels with a channel off by more than [`PIXEL_TOLERANCE`].
     share: f64,
-    /// The mean absolute difference per colour channel (of 255).
+    /// Mean absolute difference per color channel (out of 255).
     mean_abs: f64,
     /// The largest difference of any channel.
     max_abs: u8,
@@ -480,9 +467,8 @@ fn top_rows(picture: &AzulPixmap, rows: u32) -> AzulPixmap {
     out
 }
 
-/// Fails with the numbers when the two pictures of a page that is mostly text are not the same page: the whole picture within
-/// [`TEXT_PAGE_MAX_SHARE`] and [`TEXT_PAGE_MAX_MEAN`], and the `shapes_rows` rows above the text (device pixels) within
-/// [`SHAPES_MAX_SHARE`]. Says whether the QA's own limits would have passed it too.
+/// Asserts that text-page GPU and CPU renders agree within `TEXT_PAGE_MAX_SHARE` /
+/// `TEXT_PAGE_MAX_MEAN`, and that the top `shapes_rows` rows match within `SHAPES_MAX_SHARE`.
 pub(super) fn assert_same_text_page(name: &str, gpu: &AzulPixmap, cpu: &AzulPixmap, shapes_rows: u32) {
     keep(name, gpu, cpu);
     let d = difference(gpu, cpu);
@@ -598,11 +584,9 @@ fn checker_image() -> azul_core::resources::ImageRef {
     .expect("a well-formed picture")
 }
 
-/// What a phone UI is made of, in one page: a gradient app bar with bold text, chips (round borders), a card with a soft shadow and
-/// text of four sizes (the glyph atlas), linear and radial gradients, a picture, a scroll container (a clip), a translucent group
-/// of overlapping shapes (a render target), a rotated box (another spatial node) and a blurred one. The families of WebRender's
-/// shader set that Android's AzWidgets showcase hits: solid and gradient quads, rounded clips, box shadows (blur), text, images,
-/// groups and transforms.
+/// Builds a representative mobile UI showcase exercising WebRender's shader families (gradients,
+/// rounded clips, box shadows, grayscale text, images, scroll containers, opacity groups, transforms,
+/// and blur).
 pub(super) fn showcase() -> Dom {
     let chip = |text: &str, colour: &str| {
         Dom::create_div_with_text(text).with_css(
@@ -677,8 +661,8 @@ pub(super) fn showcase() -> Dom {
         ))
 }
 
-/// The page WebRender draws over OpenGL ES 3 is the page the CPU renderer draws: every shader of the first frame compiled
-/// as `#version 300 es`, the depth cleared through `glClearBufferfv`, the buffers and textures of the ES device layer.
+/// Verifies WebRender over OpenGL ES 3 matches the CPU render on a basic page with `#version 300 es`
+/// shaders and `glClearBufferfv` depth clears.
 #[test]
 fn webrender_over_gles_draws_the_page_the_cpu_renderer_draws() {
     let Some(gles) = gles_or_skip("webrender_over_gles_draws_the_page_the_cpu_renderer_draws") else {
@@ -699,11 +683,8 @@ fn webrender_over_gles_draws_the_page_the_cpu_renderer_draws() {
     assert!(red[0] > 180 && red[1] < 90 && red[2] < 90, "the first square is red, not {red:?}");
 }
 
-/// What a phone UI is made of (`showcase`): every family of WebRender's shaders the AzWidgets showcase hits, over OpenGL ES 3,
-/// against the CPU renderer's picture of the same display list, under the thresholds of the phone QA (24/255 per pixel, 3 % of the
-/// pixels, mean 2/255; this test's own limits are a little wider, the log says whether the QA's hold). The text of two renderers
-/// is antialiased by two rasterisers and a blur is two blurs: the numbers in the log and the pictures kept in `AZ_GPU_PIXELS_DIR`
-/// (the GL one, the CPU one, the difference) show what differs.
+/// Verifies WebRender over OpenGL ES 3 matches the CPU render across all showcase shader families;
+/// writes comparison images to `AZ_GPU_PIXELS_DIR` when set.
 #[test]
 fn webrender_over_gles_draws_the_widget_showcase_the_cpu_renderer_draws() {
     let Some(gles) = gles_or_skip("webrender_over_gles_draws_the_widget_showcase_the_cpu_renderer_draws") else {
@@ -716,8 +697,7 @@ fn webrender_over_gles_draws_the_widget_showcase_the_cpu_renderer_draws() {
     assert_same_picture_within("showcase", &gpu, &cpu, SHOWCASE_MAX_SHARE, SHOWCASE_MAX_MEAN);
 }
 
-/// A second frame of another page leaves nothing of the first: the render targets are cleared (colour and depth) at the
-/// start of every frame, and the opaque pass is not rejected by the depth of the last one.
+/// Verifies color and depth targets clear between frames so previous frame state does not leak.
 #[test]
 fn a_second_frame_shows_its_own_page_and_nothing_of_the_first() {
     let Some(gles) = gles_or_skip("a_second_frame_shows_its_own_page_and_nothing_of_the_first") else {
@@ -752,8 +732,8 @@ fn a_second_frame_shows_its_own_page_and_nothing_of_the_first() {
     assert!(corner.iter().all(|c| *c > 240), "the corner of the second frame is white, not {corner:?}");
 }
 
-/// A stage that is made to fail (`AZ_GPU_FAIL`) ends the bring-up with that stage and leaves nothing behind: a bring-up
-/// made after each failure, on the same context, works.
+/// Verifies `AZ_GPU_FAIL` stage injection reports the failing stage cleanly and leaves the EGL
+/// context usable for subsequent initialization attempts.
 #[test]
 fn a_failure_at_each_stage_of_the_bring_up_names_it_and_leaves_the_context_usable() {
     let Some(gles) = gles_or_skip("a_failure_at_each_stage_of_the_bring_up_names_it") else {
@@ -784,7 +764,7 @@ fn a_failure_at_each_stage_of_the_bring_up_names_it_and_leaves_the_context_usabl
         assert_eq!(failure.stage.name(), stage);
         assert!(failure.cause.contains("AZ_GPU_FAIL"), "{failure:?}");
     }
-    // Nothing failed on purpose: the same context brings WebRender up after four failed attempts.
+    // Verify the same context initializes WebRender cleanly after four injected failures.
     let parts = attempt("").expect("the bring-up after the failures");
     let GpuParts { renderer, render_api, gl_context_ptr, .. } = parts;
     drop(render_api);
@@ -826,7 +806,7 @@ fn the_bring_up_reports_the_driver_it_ran_on() {
     eprintln!("driver: {:?}", parts.info);
     assert!(parts.gles.major >= 3, "{:?}", parts.gles);
     assert!(!parts.info.renderer.is_empty() && !parts.info.version.is_empty());
-    // The directory the shell gave is the one in use (one folder per renderer and version under it), and a cold start read nothing.
+    // Confirm the cache directory was created under `cache_base` and started empty.
     let used = parts.shader_cache.dir.as_ref().expect("the cache directory in use");
     assert!(used.starts_with(&cache_base), "{used:?} is not under {cache_base:?}: {:?}", parts.shader_cache);
     assert_eq!(parts.shader_cache.loaded, 0, "no program was cached yet");

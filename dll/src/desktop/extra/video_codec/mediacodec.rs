@@ -1,32 +1,15 @@
-//! H.264 encode and decode through the NDK's MediaCodec (`AMediaCodec` / `AMediaFormat`): the
-//! codec of an Android phone, hardware where the SoC has one, Google's software codec where not
-//! (the emulator).
+//! H.264 encode and decode via Android NDK `MediaCodec` (`libmediandk.so`, loaded at runtime).
 //!
-//! `libmediandk.so` is opened at run time (`dlopen`, like `audio/aaudio.rs`): no new link-time
-//! dependency, and a device without the library says "unavailable" with a reason instead of the
-//! whole app failing to load. Every entry point the backend calls is API 21 except two optional
-//! ones it checks for: `AMediaCodec_setParameters` (API 26: a key frame on demand, a new bitrate
-//! without a restart) and `AMediaCodec_getName` / `getInputFormat` (API 28: the codec's name, so
-//! hardware or software, and the stride its input wants). minSdk is 24, so the codecs run in the
-//! synchronous mode (dequeue with a timeout) on the codec thread of the handle
-//! (`CodecThread`): the asynchronous callbacks are API 28.
+//! Uses API 21 entry points synchronously on [`CodecThread`] (minSdk 24), with optional API 26
+//! (`AMediaCodec_setParameters`) and API 28 (`AMediaCodec_getName` / `getInputFormat`) symbols.
 //!
-//! Decoder: Annex-B access units in (one per input buffer, split from whatever chunk the app
-//! hands over), the pictures out as the engine's [`VideoFrame`]: tightly packed NV12 where the
-//! app asked for it, RGBA8 (the default) or BGRA8 otherwise. The codec is configured for the size
-//! the stream's SPS says; its output buffers are read through the layout the output format gives
-//! (stride, slice height, crop, colour format, or the `image-data` of a flexible format), and the
-//! format-changed event updates it.
+//! - Decoder: accepts Annex-B access units, configures from SPS dimensions and output format
+//!   layout, and outputs tightly packed NV12, RGBA8, or BGRA8 [`VideoFrame`]s.
+//! - Encoder: accepts NV12, RGBA8, or BGRA8 frames and outputs Annex-B packets with SPS/PPS
+//!   prepended to keyframes (`request-sync` on API 26+, codec restart earlier).
 //!
-//! Encoder: NV12, RGBA8 or BGRA8 frames in, Annex-B packets out. The SPS and PPS come from the
-//! codec's CODEC_CONFIG buffer and are put in front of every key frame; a key frame on demand is
-//! `request-sync` (API 26; before that the codec is restarted, whose first frame is one).
-//!
-//! Nothing here panics on a codec error. A call that fails answers a [`MediaCodecError`]; the
-//! engine says it once in logcat (tag `azul-video`), makes the codec again (flush / stop / delete
-//! and a new one) up to [`plan::MAX_CONSECUTIVE_FAILURES`] times in a row, and then stays closed:
-//! the handle keeps answering nothing, which is what `EncoderHealth` of an app reads as "inert".
-//! Every wait has a bound and every queue a cap.
+//! Failures log once to `azul-video` and recreate the codec up to [`plan::MAX_CONSECUTIVE_FAILURES`]
+//! times before entering an inert closed state; no codec error panics.
 
 use core::ffi::{c_char, c_int, c_long, c_void, CStr};
 use std::{
@@ -87,9 +70,7 @@ struct BufferInfo {
     flags: u32,
 }
 
-// ---------------------------------------------------------------------------
-// Logging and the system property of the API level
-// ---------------------------------------------------------------------------
+// Logging and system API level
 
 #[cfg(target_os = "android")]
 fn android_log(priority: c_int, message: &str) {
@@ -133,9 +114,7 @@ fn system_api_level() -> Option<u32> {
     None
 }
 
-// ---------------------------------------------------------------------------
-// libmediandk.so
-// ---------------------------------------------------------------------------
+// libmediandk.so dynamic bindings
 
 /// The entry points of `libmediandk.so` the backend calls, resolved once per codec handle and
 /// shared by everything that handle makes (no global). The library stays loaded as long as one
@@ -266,9 +245,7 @@ fn no_codec() -> MediaCodecError {
     MediaCodecError::NoCodec { encoder: false }
 }
 
-// ---------------------------------------------------------------------------
 // AMediaFormat
-// ---------------------------------------------------------------------------
 
 /// An `AMediaFormat`, deleted when it goes.
 struct Format {
@@ -346,9 +323,7 @@ impl Format {
         unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned()
     }
 
-    /// What this decoder output format says of the buffers. The crop window is the `crop` rect
-    /// (what the codec's own format has; Java's `crop-left` ... keys are made from it), else the
-    /// four integers if a vendor's format has those.
+    /// Reads buffer layout from the output format (using `crop`, or fallback `crop-*` integer keys).
     fn output_layout(&self) -> RawOutputFormat {
         let (crop_left, crop_top, crop_right, crop_bottom) = match self.get_rect(c"crop") {
             Some((l, t, r, b)) => (Some(l), Some(t), Some(r), Some(b)),
@@ -385,9 +360,7 @@ impl Drop for Format {
     }
 }
 
-// ---------------------------------------------------------------------------
 // AMediaCodec
-// ---------------------------------------------------------------------------
 
 /// What a dequeue of an output buffer answered.
 enum Dequeued {
@@ -621,9 +594,7 @@ impl Drop for Codec {
     }
 }
 
-// ---------------------------------------------------------------------------
-// What the capability probes ask
-// ---------------------------------------------------------------------------
+// Capability probes
 
 /// Whether the NDK's media library is here with everything the backend calls (cheap: what
 /// `VideoDecoder::open` / `VideoEncoder::open` check before they make a codec).
@@ -639,9 +610,7 @@ pub(super) fn prove(encoder: bool) -> Result<String, String> {
     Ok(plan::engine_label(codec.name().as_deref()))
 }
 
-// ---------------------------------------------------------------------------
-// The decoder
-// ---------------------------------------------------------------------------
+// Decoder
 
 /// An H.264 decoder on a MediaCodec. Made and used on one thread (the handle's codec thread).
 pub(super) struct MediaCodecDecoder {
@@ -662,7 +631,7 @@ pub(super) struct MediaCodecDecoder {
     /// Access units queued whose picture is not out yet.
     in_flight: u32,
     next_pts_us: i64,
-    /// Nothing is fed until a key frame: a picture without its reference is garbage.
+    /// Waits for an IDR keyframe before feeding decoder input.
     need_key: bool,
     /// Access units queued and pictures given out since the decoder was made (the log line at
     /// the end of a stream).
@@ -777,8 +746,7 @@ impl MediaCodecDecoder {
                 self.parameter_sets = sets;
             }
         }
-        // Without an SPS there is nothing to configure a codec for: the stream starts at its
-        // first key frame with parameter sets.
+        // Defer codec configuration until the first keyframe provides SPS parameter sets.
         let Some(size) = self.sps.as_ref().map(|sps| (sps.width, sps.height)) else {
             return Ok(());
         };
@@ -802,10 +770,8 @@ impl MediaCodecDecoder {
         self.queue_unit(&bytes, frames)
     }
 
-    /// Configures (and starts) a codec for a stream of `size`: the output colour formats of
-    /// [`plan::DECODER_OUTPUT_HINTS`] in turn, the first the codec takes. The codec that was there
-    /// (it ran another stream, or was only made) is deleted: a codec that failed to configure
-    /// cannot be configured again, and every try is a new one.
+    /// Recreates and starts a decoder codec for `size`, trying [`plan::DECODER_OUTPUT_HINTS`] in order.
+    /// Existing codecs are dropped because a failed codec cannot be reconfigured.
     fn configure(&mut self, (width, height): (u32, u32)) -> Result<(), MediaCodecError> {
         plan::check_decode_size(width, height)?;
         self.codec = None;
@@ -841,8 +807,7 @@ impl MediaCodecDecoder {
         Err(first_error.unwrap_or(MediaCodecError::NoCodec { encoder: false }))
     }
 
-    /// A new codec, configured for `size` with the output colour format `hint` (none: the codec's
-    /// own) and started.
+    /// Creates and starts a new codec configured for `size` with optional output color format `hint`.
     fn start_codec(
         &self,
         (width, height): (u32, u32),
@@ -1137,9 +1102,7 @@ impl MediaCodecDecoder {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The encoder
-// ---------------------------------------------------------------------------
+// Encoder
 
 /// An H.264 encoder on a MediaCodec. Made and used on one thread (the handle's codec thread).
 pub(super) struct MediaCodecEncoder {
@@ -1177,9 +1140,7 @@ impl core::fmt::Debug for MediaCodecEncoder {
 }
 
 impl MediaCodecEncoder {
-    /// Opens an encoder for `width` x `height` pictures at `bitrate_kbps`. `Err` says why there
-    /// is none: no codec, a size no encoder takes, a format every colour layout of which the
-    /// codec refused.
+    /// Opens an encoder for `width` x `height` at `bitrate_kbps`, trying supported input formats.
     pub(super) fn open(width: u32, height: u32, bitrate_kbps: u32) -> Result<MediaCodecEncoder, String> {
         let config = plan::EncoderConfig::realtime(width, height, bitrate_kbps)
             .map_err(|e| e.to_string())?;
@@ -1235,8 +1196,7 @@ impl MediaCodecEncoder {
         if with_bitrate_mode {
             format.set_i32(c"bitrate-mode", BITRATE_MODE_CBR);
         }
-        // Realtime, no B-frames, and the colour the frames are in (the VUI of the stream):
-        // keys a codec does not know are ignored.
+        // Realtime, no B-frames, and stream VUI color metadata (unknown keys are ignored by codecs).
         format.set_i32(c"priority", 0);
         format.set_i32(c"low-latency", 1);
         format.set_i32(c"max-bframes", 0);
@@ -1247,8 +1207,7 @@ impl MediaCodecEncoder {
         Ok(format)
     }
 
-    /// Makes the codec: the input colour formats in the order of [`plan::ENCODER_INPUT_FORMATS`],
-    /// the first the codec configures and starts with. The old codec, if any, is deleted.
+    /// Replaces any existing codec and starts a new one using the first accepted [`plan::ENCODER_INPUT_FORMATS`].
     fn start_codec(&mut self) -> Result<(), MediaCodecError> {
         self.codec = None;
         let mut first_error = None;

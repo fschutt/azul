@@ -1,10 +1,7 @@
-//! Aggregated default values for typed CSS properties.
+//! Aggregated const default values for typed CSS properties.
 //!
-//! Typed wrappers built on top of the raw scalar defaults (e.g.
-//! [`crate::props::basic::pixel::DEFAULT_FONT_SIZE`]). These exist so
-//! consumers that need a `StyleFontSize` / `StyleTextColor` value at
-//! const-time do not have to reconstruct them locally — and do not
-//! duplicate the underlying numbers.
+//! Wraps raw scalar defaults (such as [`crate::props::basic::pixel::DEFAULT_FONT_SIZE`]) in
+//! typed property structs (`StyleFontSize`, `StyleTextColor`) for reuse at const time.
 
 use crate::props::{
     basic::{color::ColorU, font::StyleFontSize, pixel::PixelValue},

@@ -1,29 +1,11 @@
-//! A request's resume rebuilds the windows that show its answer
-//! (HEADLESSRESUME15, 2026-10-08).
+//! Regression tests for process-wide async request resumes and accessibility-driven DOM rebuilds
+//! in headless windows (requires the `a11y` feature).
 //!
-//! The request / resume queue (`azul_layout::request`) is PROCESS-wide: a
-//! completion is delivered by whichever window's pass drains it first after
-//! the answer arrived - not necessarily the window that shows what the resume
-//! changes, and sometimes inside a pass whose result its caller drops.
-//!
-//! The live case, AzCalendar's `mint-and-join.mjs` against the meeting dev
-//! server: a screen reader's Save (the debug server's `accessibility_action`)
-//! stores the draft with a pending AzMeet link and registers it with an HTTP
-//! POST, which a worker answers a few milliseconds later; the save closes the
-//! draft's popover. The root's frame drops the popover's node, the popover's
-//! next turn runs its close protocol - and that pass delivered the answer. The
-//! resume marked the link registered and asked for `RefreshDom`, which went
-//! down with the closing popover: the week kept showing "AzMeet link waits for
-//! the server" until an unrelated click rebuilt it.
-//!
-//! The headless loop had a second hole of the same shape: it serviced a frame
-//! only when one of its phases REPORTED work, while every desktop loop ends its
-//! turn with a gate that reads the window's flags. A rebuild raised as a flag
-//! alone - a screen reader's press, a resume delivered in a pass whose result
-//! is dropped - waited for an unrelated event.
-//!
-//! The presses here are a screen reader's, the ingress AzCalendar's script
-//! used: the module needs the `a11y` feature (see its `mod` line).
+//! Verifies that:
+//! - A request completion delivered while a closing transient popover runs its final pass still
+//!   schedules `RefreshDom` on the owning root window.
+//! - An accessibility press (`inject_accessibility_action`) returning `RefreshDom` rebuilds the
+//!   window on the same loop turn via window state flags.
 
 use super::*;
 
@@ -46,10 +28,8 @@ extern "C" fn save_the_draft(
     if let Some(mut draft) = data.downcast_mut::<Draft>() {
         draft.open = false;
     }
-    // The answer arrives after the save's own pass asked once (the root's
-    // Phase 2), and before the next pass asks: the closing popover's. A
-    // test running beside this one drains the same process-wide queue, so
-    // only this test's thread is answered.
+    // Complete on the second poll after the save pass (Phase 2) so the closing popover's pass
+    // delivers the completion; filter by thread ID because the queue is process-wide.
     let owner = std::thread::current().id();
     let mut asked = 0usize;
     let _registration = azul_layout::request::defer(
@@ -163,11 +143,8 @@ fn shown_texts(window: &HeadlessWindow) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// AzCalendar's Save, as `mint-and-join.mjs` presses it: the registration's
-/// answer reaches the loop while the draft's popover closes, and the popover's
-/// close pass delivers it. Its `RefreshDom` must rebuild the week - the window
-/// that shows the meeting line - in the turns that follow, with no further
-/// event.
+/// Verifies that a deferred request resolved during a closing transient popover's pass still
+/// rebuilds the owning root window without requiring a separate event.
 #[test]
 fn a_request_answered_while_its_popover_closes_rebuilds_the_window_that_shows_the_answer() {
     let state = Arc::new(RefCell::new(RefAny::new(Draft {
@@ -280,11 +257,8 @@ extern "C" fn press_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         )
 }
 
-/// A screen reader's press (`HeadlessWindow::inject_accessibility_action`,
-/// the headless twin of AT-SPI `do_action` / UIA Invoke / an NSAccessibility
-/// press) whose callback asks for a rebuild. The loop drains it in Phase 1b,
-/// which ends in `request_redraw` - a flag no later phase read, so the turn
-/// ended with the page unchanged. One turn must show it.
+/// Verifies that an accessibility action returning `RefreshDom` rebuilds the DOM on the same
+/// headless loop turn.
 #[test]
 fn a_screen_readers_press_that_asks_for_a_rebuild_is_shown_after_one_turn_of_the_loop() {
     let state = Arc::new(RefCell::new(RefAny::new(Pressed { pressed: false })));

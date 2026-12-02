@@ -1,15 +1,8 @@
-//! Clearing a text field tells its app: Backspace over the field's last
-//! character (or over a select-all) leaves the engine's buffer EMPTY, and the
-//! `TextInput`'s (and the `TextArea`'s) `on_text_input` hook must see the
-//! empty value.
+//! Integration test verifying that clearing a `TextInput` or `TextArea` via Backspace triggers
+//! `on_text_input` with `""`.
 //!
-//! The widget mirrors the engine's buffer on every `Input` notification
-//! (`adopt_engine_text`), but refused to adopt an EMPTY read over a non-empty
-//! mirror ("an empty answer is ambiguous" - it was, before the engine's read
-//! descended into block wrappers and answered `None` for a missing node). So
-//! the field was cleared on screen and the app never heard it: AzMonitor's
-//! filter kept filtering by the old text, and the next word typed was
-//! appended to it (E2E, 2026-10-06).
+//! Ensures `adopt_engine_text` propagates an empty buffer read (`Some("")`) rather than leaving a
+//! stale non-empty mirror when all characters are deleted.
 
 use std::{
     cell::RefCell,

@@ -20,6 +20,7 @@ use crate::props::{
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleOpacity {
+    /// Wrapped inner value for `StyleOpacity`.
     pub inner: PercentageValue,
 }
 
@@ -41,16 +42,11 @@ impl_percentage_value!(StyleOpacity);
 
 // -- Zoom --
 
-/// Represents a `zoom` attribute (CSS Viewport 1, as Chrome implements it).
-///
-/// The factor the element's lengths - and, multiplied down the tree, the
-/// lengths of its whole subtree - are scaled by. `normal` (the initial value)
-/// is 1; a `<number>` or a `<percentage>`, never negative. Not inherited: the
-/// layout multiplies the zooms of a node and its ancestors (its EFFECTIVE
-/// zoom).
+/// Represents the non-inherited `zoom` CSS property (CSS Viewport 1), scaling element lengths and descendant subtrees cumulatively by a non-negative `<number>` or `<percentage>` (`normal` = `1.0`).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleZoom {
+    /// Wrapped inner value for `StyleZoom`.
     pub inner: PercentageValue,
 }
 
@@ -63,8 +59,7 @@ impl Default for StyleZoom {
 }
 
 impl StyleZoom {
-    /// The scale factor, 1.0 for `normal`. A zero (or a non-finite) factor
-    /// is treated as 1, as in Chrome: a box is never scaled to nothing.
+    /// Returns the scale factor (`1.0` for `normal`, zero, or non-finite values).
     #[must_use]
     pub fn factor(&self) -> f32 {
         let factor = self.inner.normalized();
@@ -91,9 +86,12 @@ impl_percentage_value!(StyleZoom);
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleVisibility {
+    /// CSS `visibility: visible`.
     #[default]
     Visible,
+    /// CSS `visibility: hidden`.
     Hidden,
+    /// CSS `visibility: collapse`.
     Collapse,
 }
 
@@ -109,28 +107,43 @@ impl PrintAsCssValue for StyleVisibility {
 
 // -- Mix Blend Mode --
 
-/// Represents a `mix-blend-mode` attribute, which determines how an element's
-/// content should blend with the content of the element's parent.
+/// Represents a `mix-blend-mode` attribute, which determines how an element's content should blend with the content of the element's parent.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleMixBlendMode {
+    /// CSS `normal` mix-blend-mode compositing operator.
     #[default]
     Normal,
+    /// CSS `multiply` mix-blend-mode compositing operator.
     Multiply,
+    /// CSS `screen` mix-blend-mode compositing operator.
     Screen,
+    /// CSS `overlay` mix-blend-mode compositing operator.
     Overlay,
+    /// CSS `darken` mix-blend-mode compositing operator.
     Darken,
+    /// CSS `lighten` mix-blend-mode compositing operator.
     Lighten,
+    /// CSS `color-dodge` mix-blend-mode compositing operator.
     ColorDodge,
+    /// CSS `color-burn` mix-blend-mode compositing operator.
     ColorBurn,
+    /// CSS `hard-light` mix-blend-mode compositing operator.
     HardLight,
+    /// CSS `soft-light` mix-blend-mode compositing operator.
     SoftLight,
+    /// CSS `difference` mix-blend-mode compositing operator.
     Difference,
+    /// CSS `exclusion` mix-blend-mode compositing operator.
     Exclusion,
+    /// CSS `hue` mix-blend-mode compositing operator.
     Hue,
+    /// CSS `saturation` mix-blend-mode compositing operator.
     Saturation,
+    /// CSS `color` mix-blend-mode compositing operator.
     Color,
+    /// CSS `luminosity` mix-blend-mode compositing operator.
     Luminosity,
 }
 
@@ -175,36 +188,66 @@ impl PrintAsCssValue for StyleMixBlendMode {
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleCursor {
+    /// Cursor indicating an alias or shortcut will be created on drop.
     Alias,
+    /// Omnidirectional pan/scroll cursor.
     AllScroll,
+    /// Plus-shaped cell selection cursor used in spreadsheets and grids.
     Cell,
+    /// Vertical divider cursor for resizing table/pane columns horizontally.
     ColResize,
+    /// Cursor indicating a context menu can be opened at this location.
     ContextMenu,
+    /// Cursor indicating the dragged item will be copied on drop.
     Copy,
+    /// Precise crosshair target cursor.
     Crosshair,
+    /// Default platform arrow cursor.
     #[default]
     Default,
+    /// East (right edge) horizontal resize cursor.
     EResize,
+    /// East-west bidirectional horizontal resize cursor.
     EwResize,
+    /// Open hand cursor indicating content can be grabbed.
     Grab,
+    /// Closed hand cursor indicating content is actively being dragged.
     Grabbing,
+    /// Help cursor (arrow accompanied by a question mark).
     Help,
+    /// Four-way move cursor indicating a draggable element.
     Move,
+    /// North (top edge) vertical resize cursor.
     NResize,
+    /// North-south bidirectional vertical resize cursor.
     NsResize,
+    /// North-east/south-west diagonal bidirectional resize cursor.
     NeswResize,
+    /// North-west/south-east diagonal bidirectional resize cursor.
     NwseResize,
+    /// Pointing hand cursor typically shown over interactive links and buttons.
     Pointer,
+    /// Background activity cursor (arrow combined with small spinner).
     Progress,
+    /// Horizontal divider cursor for resizing table/pane rows vertically.
     RowResize,
+    /// South (bottom edge) vertical resize cursor.
     SResize,
+    /// South-east (bottom-right corner) diagonal resize cursor.
     SeResize,
+    /// Horizontal I-beam text selection cursor.
     Text,
+    /// Inherit the cursor from the parent DOM node or platform default.
     Unset,
+    /// Vertical I-beam cursor for selecting vertical text.
     VerticalText,
+    /// West (left edge) horizontal resize cursor.
     WResize,
+    /// Busy hourglass/spinner cursor indicating the application is unresponsive.
     Wait,
+    /// Magnifying glass with plus cursor indicating zoom-in action.
     ZoomIn,
+    /// Magnifying glass with minus cursor indicating zoom-out action.
     ZoomOut,
 }
 
@@ -245,7 +288,7 @@ impl PrintAsCssValue for StyleCursor {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 pub mod parsers {
@@ -274,14 +317,19 @@ pub mod parsers {
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C)]
     pub struct PercentageParseErrorWithInput {
+        /// Underlying percentage parse failure variant.
         pub error: PercentageParseError,
+        /// Original input slice that failed percentage parsing.
         pub input: AzString,
     }
 
+    /// Owned parse error returned when parsing a CSS `opacity` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum OpacityParseErrorOwned {
+        /// Parse error `parse percentage` while parsing `opacity`.
         ParsePercentage(PercentageParseErrorWithInput),
+        /// Parse error `out of range` while parsing `opacity`.
         OutOfRange(AzString),
     }
 
@@ -340,10 +388,13 @@ pub mod parsers {
         Negative(s) => format!("Invalid zoom value \"{}\": must not be negative", s),
     }}
 
+    /// Owned parse error returned when parsing a `zoom` CSS value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum ZoomParseErrorOwned {
+        /// Percentage literal could not be parsed.
         ParsePercentage(PercentageParseErrorWithInput),
+        /// Percentage or zoom factor cannot be negative.
         Negative(AzString),
     }
 
@@ -405,9 +456,11 @@ pub mod parsers {
     }}
     impl_from!(InvalidValueErr<'a>, StyleVisibilityParseError::InvalidValue);
 
+    /// Owned parse error returned when parsing a CSS `style visibility` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum StyleVisibilityParseErrorOwned {
+        /// Invalid or unrecognized `style visibility` token.
         InvalidValue(InvalidValueErrOwned),
     }
 
@@ -458,9 +511,11 @@ pub mod parsers {
     }}
     impl_from!(InvalidValueErr<'a>, MixBlendModeParseError::InvalidValue);
 
+    /// Owned parse error returned when parsing a CSS `mix blend mode` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum MixBlendModeParseErrorOwned {
+        /// Invalid or unrecognized `mix blend mode` token.
         InvalidValue(InvalidValueErrOwned),
     }
 
@@ -524,9 +579,11 @@ pub mod parsers {
     }}
     impl_from!(InvalidValueErr<'a>, CursorParseError::InvalidValue);
 
+    /// Owned parse error returned when parsing a `cursor` CSS value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum CursorParseErrorOwned {
+        /// Unrecognized or invalid `cursor` keyword or token.
         InvalidValue(InvalidValueErrOwned),
     }
 
@@ -782,16 +839,21 @@ mod tests {
 // -- StyleObjectFit --
 
 /// CSS object-fit property: how replaced element content is fitted to its box.
-/// CSS Images Level 3 §5.5
+/// CSS Images Level 3 Section 5.5
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleObjectFit {
+    /// CSS `object-fit: fill`.
     #[default]
     Fill,
+    /// CSS `object-fit: contain`.
     Contain,
+    /// CSS `object-fit: cover`.
     Cover,
+    /// CSS `object-fit: none`.
     None,
+    /// CSS `object-fit: scale-down`.
     ScaleDown,
 }
 
@@ -827,10 +889,12 @@ crate::impl_display! { StyleObjectFitParseError<'a>, {
     InvalidValue(val) => format!("Invalid object-fit value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style object fit` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleObjectFitParseErrorOwned {
+    /// Invalid or unrecognized `style object fit` token.
     InvalidValue(crate::AzString),
 }
 
@@ -875,14 +939,17 @@ pub fn parse_style_object_fit(input: &str) -> Result<StyleObjectFit, StyleObject
 // -- StyleTextOrientation --
 
 /// CSS text-orientation property for vertical writing modes.
-/// CSS Writing Modes Level 4 §5.1
+/// CSS Writing Modes Level 4 Section 5.1
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleTextOrientation {
+    /// CSS `text-orientation: mixed`.
     #[default]
     Mixed,
+    /// CSS `text-orientation: upright`.
     Upright,
+    /// CSS `text-orientation: sideways`.
     Sideways,
 }
 
@@ -916,10 +983,12 @@ crate::impl_display! { StyleTextOrientationParseError<'a>, {
     InvalidValue(val) => format!("Invalid text-orientation value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style text orientation` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextOrientationParseErrorOwned {
+    /// Invalid or unrecognized `style text orientation` token.
     InvalidValue(crate::AzString),
 }
 
@@ -964,11 +1033,13 @@ pub fn parse_style_text_orientation(
 // -- StyleObjectPosition --
 
 /// CSS object-position property: position of replaced element content within its box.
-/// CSS Images Level 3 §5.6 — default: `50% 50%` (centered)
+/// CSS Images Level 3 Section 5.6 - default: `50% 50%` (centered)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleObjectPosition {
+    /// Horizontal replaced-content alignment (`object-position`).
     pub horizontal: crate::props::style::background::BackgroundPositionHorizontal,
+    /// Vertical replaced-content alignment (`object-position`).
     pub vertical: crate::props::style::background::BackgroundPositionVertical,
 }
 
@@ -1016,10 +1087,12 @@ crate::impl_display! { StyleObjectPositionParseError<'a>, {
     InvalidValue(val) => format!("Invalid object-position value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style object position` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleObjectPositionParseErrorOwned {
+    /// Invalid or unrecognized `style object position` token.
     InvalidValue(crate::AzString),
 }
 
@@ -1145,7 +1218,9 @@ pub fn parse_style_object_position(
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AspectRatioValue {
+    /// Horizontal aspect-ratio numerator.
     pub width: u32,
+    /// Vertical aspect-ratio denominator.
     pub height: u32,
 }
 
@@ -1168,10 +1243,7 @@ impl AspectRatioValue {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// CSS aspect-ratio property: preferred aspect ratio for the box.
-/// CSS Box Sizing Level 4 §6 — values: `auto | <ratio>` (initial: `auto`)
-///
-/// Stored as width/height ratio. Auto means no preferred ratio.
+/// Represents the `aspect-ratio` CSS property (CSS Box Sizing 4, s6: `auto | <ratio>`, initial `auto`), storing a preferred width/height ratio or `auto` for unconstrained sizing.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 #[derive(Default)]
@@ -1216,10 +1288,12 @@ crate::impl_display! { StyleAspectRatioParseError<'a>, {
     InvalidValue(val) => format!("Invalid aspect-ratio value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style aspect ratio` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleAspectRatioParseErrorOwned {
+    /// Invalid or unrecognized `style aspect ratio` token.
     InvalidValue(crate::AzString),
 }
 
@@ -1245,9 +1319,7 @@ impl StyleAspectRatioParseErrorOwned {
     }
 }
 
-/// Truncating `f32` → `u32` for aspect-ratio values (callers validate the input
-/// is positive and bounded, so the value always fits). Rust's `as u32` saturates
-/// out-of-range floats; this isolates the one unavoidable float→int cast.
+/// Truncates positive, bounded `f32` aspect-ratio components to `u32` (isolates the narrowing cast).
 #[cfg(feature = "parser")]
 #[inline]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1255,12 +1327,7 @@ const fn aspect_f32_to_u32(v: f32) -> u32 {
     v as u32
 }
 
-/// Validate two ratio components and encode them into the fixed-point
-/// [`AspectRatioValue`]. The positive-range checks are written as
-/// `!(x > 0.0 && x <= MAX)` so NaN — which is false for every ordered
-/// comparison — is rejected instead of sailing through the guards. A component
-/// whose fixed-point encoding rounds to 0 (magnitude below ~0.0005) is a
-/// degenerate divide-by-zero ratio and is rejected as well.
+/// Validates positive ratio components (rejecting NaN and values rounding to 0) and encodes [`AspectRatioValue`].
 #[cfg(feature = "parser")]
 fn ratio_from_components(
     w: f32,
@@ -1412,10 +1479,10 @@ mod autotest_generated {
         "inf",
         "\u{1F600}", // emoji
         "e\u{0301}", // combining acute accent
-        "\u{0665}",  // ARABIC-INDIC DIGIT FIVE (multibyte, `is_numeric`)
+        "\u{0665}",  // Arabic-Indic digit five (multibyte, `is_numeric`)
     ];
 
-    // ------------------------------------------------ StyleMixBlendMode::fmt ---
+    // StyleMixBlendMode::fmt
 
     #[test]
     fn blend_mode_display_is_well_formed_for_every_variant() {
@@ -1451,7 +1518,7 @@ mod autotest_generated {
         );
     }
 
-    // ----------------------------------------------------- parse_style_opacity ---
+    // parse_style_opacity
 
     #[test]
     fn opacity_rejects_empty_and_whitespace_only_input() {
@@ -1555,10 +1622,7 @@ mod autotest_generated {
 
     #[test]
     fn opacity_non_numeric_unicode_does_not_panic() {
-        // Multibyte input whose *last* numeric char is ASCII (or which has no
-        // numeric char at all) must be rejected without slicing mid-codepoint.
-        // See `known_bug_opacity_multibyte_numeric_char_panics` for the case
-        // that does not hold.
+        // Reject multibyte inputs cleanly without slicing mid-codepoint.
         for input in [
             "\u{1F600}",        // emoji only
             "\u{1F600}0.5",     // emoji then ASCII digits
@@ -1631,7 +1695,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------- parse_style_visibility ---
+    // parse_style_visibility
 
     #[test]
     fn visibility_parses_every_keyword_and_round_trips() {
@@ -1684,7 +1748,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------- parse_style_mix_blend_mode ---
+    // parse_style_mix_blend_mode
 
     #[test]
     fn blend_mode_parses_every_keyword_and_round_trips() {
@@ -1729,7 +1793,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------ parse_style_cursor ---
+    // parse_style_cursor
 
     #[test]
     fn cursor_parses_every_keyword_and_round_trips() {
@@ -1789,7 +1853,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------------- parse_style_object_fit ---
+    // parse_style_object_fit
 
     #[test]
     fn object_fit_parses_every_keyword_and_round_trips() {
@@ -1826,7 +1890,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------- parse_style_text_orientation ---
+    // parse_style_text_orientation
 
     #[test]
     fn text_orientation_parses_every_keyword_and_round_trips() {
@@ -1857,7 +1921,7 @@ mod autotest_generated {
         }
     }
 
-    // ----------------------------------------- keyword parsers, shared invariant ---
+    // Keyword parsers, shared invariant
 
     #[test]
     fn keyword_parsers_are_case_sensitive() {
@@ -1901,7 +1965,7 @@ mod autotest_generated {
         assert!(parse_style_aspect_ratio(&nested).is_err());
     }
 
-    // --------------------------------------------- parse_style_object_position ---
+    // parse_style_object_position
 
     #[test]
     fn object_position_parses_single_keywords() {
@@ -2066,7 +2130,7 @@ mod autotest_generated {
         );
     }
 
-    // ------------------------------------------------------ aspect_f32_to_u32 ---
+    // aspect_f32_to_u32
 
     #[test]
     fn aspect_f32_to_u32_saturates_instead_of_panicking() {
@@ -2112,7 +2176,7 @@ mod autotest_generated {
         );
     }
 
-    // ------------------------------------------------ parse_style_aspect_ratio ---
+    // parse_style_aspect_ratio
 
     #[test]
     fn aspect_ratio_parses_valid_forms() {
@@ -2230,7 +2294,7 @@ mod autotest_generated {
         );
     }
 
-    // ------------------------------------------- error types: to_contained/to_shared ---
+    // Error types: to_contained/to_shared
 
     #[test]
     fn opacity_parse_error_round_trips_through_the_owned_form() {
@@ -2387,20 +2451,11 @@ mod autotest_generated {
         assert!(owned.to_shared().to_string().contains("stretch"));
     }
 
-    // ------------------------------------------------------------ known bugs ---
-    //
-    // The tests below assert the behaviour these functions must have; they are
-    // regression guards for bugs that have since been fixed.
+    // Regression tests for fixed parser bugs
 
     #[test]
     fn known_bug_opacity_multibyte_numeric_char_panics() {
-        // `char::is_numeric()` is true for Nd/Nl/No, including multi-byte chars
-        // like '½' (U+00BD) and '٥' (U+0665). `parse_percentage_value` records
-        // the *start* byte index of the last such char and then slices at
-        // `split_pos + 1`, which lands inside the codepoint => the slice panics.
-        //
-        // `opacity: ½` in any author stylesheet therefore panics the CSS parser.
-        // See `known_bug_percentage_multibyte_numeric_char_panics` in length.rs.
+        // Multi-byte `is_numeric()` chars (e.g. U+00BD, U+0665) must be rejected without mid-codepoint slicing panics.
         for input in ["\u{00BD}", "\u{00BD}%", "0.5\u{0665}", "\u{FF15}%"] {
             assert!(
                 parse_style_opacity(input).is_err(),
@@ -2411,12 +2466,7 @@ mod autotest_generated {
 
     #[test]
     fn known_bug_aspect_ratio_nan_bypasses_the_range_guards() {
-        // Every guard in `parse_style_aspect_ratio` is a float comparison
-        // (`h <= 0.0 || w <= 0.0 || w > 100_000.0 || h > 100_000.0`), and every
-        // comparison against NaN is false — so a NaN component sails through and
-        // `aspect_f32_to_u32(NaN)` turns it into 0. The parser explicitly rejects
-        // "0 / 1", but happily returns `Ratio { width: 0, height: 1000 }` for
-        // "NaN", which is a division by zero waiting to happen in layout.
+        // NaN components must be rejected by range guards rather than becoming 0 via saturating cast.
         for input in ["NaN", "nan", "NaN / 1", "1 / NaN", "nan/nan", "-NaN"] {
             assert!(
                 parse_style_aspect_ratio(input).is_err(),
@@ -2444,10 +2494,7 @@ mod autotest_generated {
 
     #[test]
     fn known_bug_aspect_ratio_does_not_survive_a_print_reparse_cycle() {
-        // `Ratio { width: 16000, height: 9000 }` (i.e. 16/9) prints as
-        // "16000 / 9000", so every print/parse cycle multiplies both components
-        // by 1000. One cycle changes the stored value; two cycles exceed the
-        // 100_000 bound and fail to parse at all.
+        // Print/parse round-trips of `Ratio` must preserve the scale factor (not re-multiply by 1000).
         let ratio = parse_style_aspect_ratio("16 / 9").unwrap();
         let printed = ratio.print_as_css_value();
         assert_eq!(
@@ -2459,10 +2506,7 @@ mod autotest_generated {
 
     #[test]
     fn known_bug_object_position_rejects_reversed_keyword_pairs() {
-        // `<position>` is `[left|center|right] || [top|center|bottom]` — the `||`
-        // means either order is valid, so `object-position: top left` is legal
-        // CSS. The parser only ever reads parts[0] as the horizontal component,
-        // so it hands "top" to `parse_pixel_value` and fails.
+        // `<position>` allows `[top|center|bottom]` before `[left|center|right]` per CSS spec.
         assert_eq!(
             parse_style_object_position("top left").unwrap(),
             parse_style_object_position("left top").unwrap()

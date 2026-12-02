@@ -1,28 +1,11 @@
-//! Regression tests for font resolution at startup.
+//! Integration regression tests for startup font resolution and disk cache persistence.
 //!
-//! Two independent bugs are locked down here.
+//! Covers two failure modes:
+//! 1. `should_request_fonts`: an incomplete font build with a non-empty seed cache must still
+//!    block on `request_fonts()` so layout does not miss platform UI families.
+//! 2. Disk manifest persistence: creating an `App` must write the font cache manifest to disk.
 //!
-//! ## 1. "no text renders at all" (macOS) — the `regenerate_layout` guard
-//!
-//! The condition deciding whether to block on `FcFontRegistry::request_fonts()`
-//! used to read `cache_empty || build_complete`. On the first layout of a real
-//! macOS app BOTH disjuncts are false — the cache already holds a couple of
-//! patterns (not "empty") while the scan of ~370 system fonts is still running
-//! (not "complete") — so `request_fonts()` was never called and layout ran
-//! against a two-font cache containing none of the platform's UI families.
-//! Every family missed and text fell through to LAST-RESORT.
-//!
-//! ## 2. the disk cache was never written
-//!
-//! `App` creation calls `load_from_disk_cache()` and logs a hit — but nothing,
-//! in azul or in rust-fontconfig, ever called `save_to_disk_cache()`. The
-//! manifest never existed, so the load could only ever miss and every launch
-//! paid the full cold scan.
-//!
-//! These are integration tests: they touch the real system font set. They fail
-//! loudly rather than skipping when the machine has no fonts at all, because a
-//! font test that silently passes by skipping is the exact failure mode being
-//! fixed.
+//! Fails loudly if the host has no installed fonts rather than passing vacuously.
 
 use std::{
     cell::RefCell,
@@ -47,17 +30,9 @@ use rust_fontconfig::{
     OperatingSystem,
 };
 
-// ---------------------------------------------------------------------------
-// 1. The guard itself
-// ---------------------------------------------------------------------------
+// 1. should_request_fonts guard
 
-/// The complete truth table of `should_request_fonts`.
-///
-/// The shipped bug lived as a boolean expression inside a function that needs a
-/// window, a GL context and a live font registry to reach — a place no test
-/// could see. Extracting the decision gives it four asserts.
-///
-/// The middle case is THE bug: build incomplete, cache non-empty.
+/// Tests all four combinations of `(build_complete, cache_empty)` for `should_request_fonts`.
 #[test]
 fn should_request_fonts_truth_table() {
     // Build finished → the cache is authoritative, don't re-request.
@@ -65,15 +40,12 @@ fn should_request_fonts_truth_table() {
         !should_request_fonts(true, false),
         "a complete build with a populated cache must not re-request"
     );
-    // Build finished but the cache is somehow empty → request anyway; an empty
-    // cache renders nothing at all.
+    // Complete build with an empty cache must still request fonts.
     assert!(
         should_request_fonts(true, true),
         "an empty cache must always trigger a request"
     );
-    // THE REGRESSION: build still running, cache holds a couple of patterns.
-    // The old `cache_empty || build_complete` returned FALSE here, skipped
-    // request_fonts(), and laid out against a near-empty cache.
+    // Incomplete build with a non-empty cache must still request fonts.
     assert!(
         should_request_fonts(false, false),
         "an INCOMPLETE build must request fonts even when the cache is non-empty — this is the \
@@ -87,9 +59,7 @@ fn should_request_fonts_truth_table() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 2. The same condition, end to end through regenerate_layout
-// ---------------------------------------------------------------------------
+// 2. End-to-end check through regenerate_layout
 
 fn mock_font_bytes() -> Vec<u8> {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -101,8 +71,7 @@ fn mock_font_bytes() -> Vec<u8> {
     std::fs::read(&p).unwrap_or_else(|e| panic!("read {p:?}: {e}"))
 }
 
-/// A cache that is NON-EMPTY but tiny — the exact shape macOS presented on the
-/// first layout (2 patterns, none of them a real UI family).
+/// Builds a minimal non-empty cache with two mock patterns and no platform UI families.
 fn two_pattern_cache() -> FcFontCache {
     let bytes = mock_font_bytes();
     let cache = FcFontCache::default();
@@ -143,22 +112,11 @@ extern "C" fn text_layout_cb(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     ))
 }
 
-/// End-to-end proof of the guard: a registry whose build is INCOMPLETE, paired
-/// with a NON-EMPTY font cache, must still end up with the system's fonts in
-/// the cache after one layout pass.
-///
-/// The incomplete state is made deterministic with lazy-scout mode: the scout
-/// enumerates font files but queues nothing, so `build_complete` never flips on
-/// its own and only `request_fonts()` can populate the cache. If the guard is
-/// wrong, `request_fonts()` is never called and no system family ever enters
-/// the cache — which is precisely what shipped.
+/// Verifies an incomplete registry build (`lazy-scout` mode) paired with a non-empty seed
+/// cache still populates system UI families during layout.
 #[test]
 fn incomplete_build_with_nonempty_cache_still_loads_system_fonts() {
-    // Ground truth FIRST, from an independent full scan: which of this
-    // platform's UI families actually exist here. Establishing it up front is
-    // what keeps the skip honest — the test can only be skipped because the
-    // machine has no such fonts, never because the code under test failed to
-    // find them.
+    // Discover an installed platform UI family independently before testing to avoid circular skips.
     let Some(expected) = installed_platform_ui_family() else {
         eprintln!(
             "\n=====================================================================\nSKIPPED: \
@@ -216,11 +174,7 @@ fn incomplete_build_with_nonempty_cache_still_loads_system_fonts() {
     )
     .expect("HeadlessWindow construction must succeed");
 
-    // NOT `== 2`: `LayoutWindow::new` registers azul's built-in mock faces into
-    // whatever cache it is handed, so the pre-layout count is a few above the
-    // two seeded patterns. That inflation is also why a bare "the cache grew"
-    // assertion is worthless here — it passes without the fix. The real
-    // assertion is by FAMILY NAME, below.
+    // LayoutWindow::new adds built-in mock faces, so assert by target family name rather than pattern count.
     let before = families_in(&window);
     assert!(
         !before.contains(expected_family),
@@ -259,13 +213,7 @@ fn families_in(window: &HeadlessWindow) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Ground truth, established by a SEPARATE full eager scan: one of the
-/// platform's declared sans-serif UI families that is genuinely installed
-/// here.
-///
-/// This must not be derived from the cache under test — that would make the
-/// assertion circular. `None` means the machine has none of them, which is the
-/// only case where skipping is legitimate.
+/// Returns an installed platform sans-serif UI family from a separate eager scan, or `None` if unavailable.
 fn installed_platform_ui_family() -> Option<String> {
     let probe = FcFontRegistry::new();
     probe.spawn_scout_and_builders();
@@ -292,25 +240,15 @@ fn installed_platform_ui_family() -> Option<String> {
         .find(|f| installed.contains(f))
 }
 
-/// The per-OS `sans-serif` table (rust-fontconfig's own defaults for this
-/// platform, without any fonts.conf aliases - the families the crate
-/// DECLARES as this OS's UI fonts).
+/// Returns `rust-fontconfig` default sans-serif families for the current OS.
 fn platform_sans_serif_families() -> Vec<String> {
     FcFallbackConfig::os_defaults(OperatingSystem::current())
         .expand_generic(GenericFamily::SansSerif, &[])
 }
 
-// ---------------------------------------------------------------------------
-// 3. App startup must LEAVE a font cache behind
-// ---------------------------------------------------------------------------
+// 3. App startup font cache persistence
 
-/// Creating an `App` must eventually write the on-disk font manifest, so the
-/// next launch can take the ~10-20ms `load_from_disk_cache()` path that
-/// `AppInternal::create` already contains.
-///
-/// Runs in a child process with `HOME` / `XDG_CACHE_HOME` redirected at a temp
-/// directory: the manifest must be one this run created, not one that happened
-/// to be lying around, and the developer's real font cache must not be touched.
+/// Verifies `AppInternal::create` writes the font manifest in an isolated `HOME`/`XDG_CACHE_HOME` child process.
 #[test]
 fn app_startup_persists_the_font_cache() {
     const CHILD_ENV: &str = "AZUL_FONT_CACHE_PERSIST_CHILD";
@@ -395,14 +333,9 @@ fn app_startup_persists_the_font_cache() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// 4. The faces an app ships are in the font manager of its App
-// ---------------------------------------------------------------------------
+// 4. App font manager configuration and bundled fonts
 
-/// The text settings the environment asked for (`AZ_TEXT_SUBPIXEL`, `AZ_TEXT_HINTING`, the font
-/// traces) are on the font manager of the app, and on the manager of every window made from it;
-/// an app that asked for nothing has the defaults. (The solver's settings reach each window
-/// through `AppShared::seed_window`.)
+/// Verifies `AppSettings` text flags propagate to the app and window font managers.
 #[test]
 fn an_apps_font_manager_carries_the_text_settings_its_environment_asked_for() {
     use azul::desktop::{app::AppInternal, app_settings::AppSettings};
@@ -427,10 +360,7 @@ fn an_apps_font_manager_carries_the_text_settings_its_environment_asked_for() {
     assert_eq!(other_manager.settings, TextSettings::default());
 }
 
-/// `AppConfig::add_font` puts a face in the registered fonts `AppInternal::create` builds the
-/// app's font manager on: the family is indexed in it (in the tier of the faces azul bundles), and
-/// a window made from that manager (`clone_shared`, as every shell does) draws with the very same
-/// registered fonts. They used to be a process-wide list that every font manager read.
+/// Verifies `AppConfig::add_font` registers faces in the app's per-instance font manager and cloned windows.
 #[test]
 fn an_apps_shipped_face_is_in_the_font_manager_of_its_app() {
     use azul_layout::text3::cache::MemoryFontTier;
@@ -457,7 +387,7 @@ fn an_apps_shipped_face_is_in_the_font_manager_of_its_app() {
     );
     assert!(window.memory_families.contains_key(&norm));
 
-    // An app that ships nothing has no such family: the registry is the app's, not the process's.
+    // Separate App instances without bundled fonts must not see the family.
     let other = azul::desktop::app::AppInternal::create(RefAny::new(0u32), AppConfig::default());
     let other_manager = other.font_manager.as_ref().expect("the font manager of another app");
     assert!(!other_manager.memory_families.contains_key(&norm));

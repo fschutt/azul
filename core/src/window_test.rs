@@ -89,9 +89,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // Constructors: IconKey (atomic counter)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn icon_key_new_is_unique_and_monotonic() {
@@ -110,9 +108,7 @@ mod autotest_generated {
         assert_ne!(IconKey::default(), IconKey::default());
     }
 
-    // ---------------------------------------------------------------------
-    // RendererOptions + Vsync / Srgb / HwAcceleration predicates
-    // ---------------------------------------------------------------------
+    // RendererOptions and Vsync / Srgb / HwAcceleration predicates
 
     #[test]
     fn renderer_options_new_preserves_every_combination() {
@@ -163,9 +159,7 @@ mod autotest_generated {
         assert!(!HwAcceleration::DontCare.is_enabled());
     }
 
-    // ---------------------------------------------------------------------
-    // KeyboardState getters / predicates
-    // ---------------------------------------------------------------------
+    // KeyboardState getters and predicates
 
     #[test]
     fn keyboard_state_default_has_no_key_down() {
@@ -260,9 +254,7 @@ mod autotest_generated {
         assert!(everything.alt_down() && everything.super_down());
     }
 
-    // ---------------------------------------------------------------------
     // AcceleratorKey / matches_accelerator
-    // ---------------------------------------------------------------------
 
     #[test]
     fn empty_chord_matches_trivially() {
@@ -337,9 +329,7 @@ mod autotest_generated {
         assert!(!AcceleratorKey::Ctrl.matches(&keyboard_with(&[VirtualKeyCode::C])));
     }
 
-    // ---------------------------------------------------------------------
     // MouseState / MouseButtonState
-    // ---------------------------------------------------------------------
 
     #[test]
     fn mouse_state_matches_context_button() {
@@ -409,9 +399,7 @@ mod autotest_generated {
         assert!(!MouseState::default().button_state().any_down());
     }
 
-    // ---------------------------------------------------------------------
     // process_system_scroll (numeric)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn process_system_scroll_zero_and_negative_zero_consume_nothing() {
@@ -468,9 +456,7 @@ mod autotest_generated {
         assert!(!d.hit_scrollbar);
     }
 
-    // ---------------------------------------------------------------------
     // CursorPosition
-    // ---------------------------------------------------------------------
 
     #[test]
     fn cursor_position_get_position_only_inside_window() {
@@ -504,9 +490,7 @@ mod autotest_generated {
         assert!(got.y.is_infinite());
     }
 
-    // ---------------------------------------------------------------------
     // MonitorId constructors
-    // ---------------------------------------------------------------------
 
     #[test]
     fn monitor_id_constructors_preserve_fields_at_extremes() {
@@ -612,9 +596,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
-    // WindowFlags predicates / getters
-    // ---------------------------------------------------------------------
+    // WindowFlags predicates and getters
 
     #[test]
     fn window_flags_type_predicates_are_mutually_exclusive() {
@@ -673,9 +655,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // StringPairVec: get_key / get_key_mut / insert_kv
-    // ---------------------------------------------------------------------
 
     #[test]
     fn get_key_on_empty_vec_is_none() {
@@ -872,9 +852,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // WindowSize getters (numeric saturation)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn window_size_get_logical_size_is_the_identity() {
@@ -1031,9 +1009,7 @@ mod autotest_generated {
         assert!((f - 100.0 / 96.0).abs() < 0.002, "dpi 100 -> {f}");
     }
 
-    // ---------------------------------------------------------------------
     // VirtualKeyCode: from_u32 / get_lowercase
-    // ---------------------------------------------------------------------
 
     #[test]
     fn virtual_keycode_from_u32_roundtrips_every_discriminant() {
@@ -1115,9 +1091,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // WindowIcon::get_key + key-only Eq/Ord/Hash
-    // ---------------------------------------------------------------------
+    // WindowIcon::get_key and key-only Eq/Ord/Hash
 
     #[test]
     fn window_icon_get_key_returns_the_stored_key() {
@@ -1184,9 +1158,7 @@ mod autotest_generated {
         assert_eq!(older.cmp(&newer), Ordering::Less);
     }
 
-    // ---------------------------------------------------------------------
     // UpdateFocusWarning: Display
-    // ---------------------------------------------------------------------
 
     #[test]
     fn update_focus_warning_display_is_non_empty_for_every_variant() {

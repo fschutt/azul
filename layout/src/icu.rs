@@ -152,11 +152,17 @@ impl IcuResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum PluralCategory {
+    /// Unicode CLDR `zero` plural category.
     Zero,
+    /// Unicode CLDR `one` plural category.
     One,
+    /// Unicode CLDR `two` plural category.
     Two,
+    /// Unicode CLDR `few` plural category.
     Few,
+    /// Unicode CLDR `many` plural category.
     Many,
+    /// Unicode CLDR `other` plural category.
     #[default]
     Other,
 }
@@ -476,6 +482,7 @@ pub enum FormatLength {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct IcuDate {
+    /// Full calendar year (for example `2026`; negative for BCE).
     pub year: i32,
     /// Month: 1-12
     pub month: u8,
@@ -499,7 +506,9 @@ pub struct IcuTime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct IcuDateTime {
+    /// Calendar date component (`year`, `month`, `day`).
     pub date: IcuDate,
+    /// Time-of-day component (`hour`, `minute`, `second`).
     pub time: IcuTime,
 }
 
@@ -520,6 +529,10 @@ impl IcuDate {
     }
 
     /// Get the current local date.
+    ///
+    /// # Returns
+    ///
+    /// A new `IcuDate` instance initialized via `now` (for example `IcuDate::now(...)`).
     #[cfg(feature = "icu_chrono")]
     pub fn now() -> Self {
         use chrono::Datelike;
@@ -532,6 +545,10 @@ impl IcuDate {
     }
 
     /// Get the current UTC date.
+    ///
+    /// # Returns
+    ///
+    /// A new `IcuDate` instance initialized via `now_utc` (for example `IcuDate::now_utc(...)`).
     #[cfg(feature = "icu_chrono")]
     pub fn now_utc() -> Self {
         use chrono::Datelike;
@@ -555,7 +572,11 @@ impl IcuTime {
         }
     }
 
-    /// Get the current local time.
+    /// Get the current local date and time.
+    ///
+    /// # Returns
+    ///
+    /// A new `IcuDateTime` instance initialized via `now` (for example `IcuDateTime::now(...)`).
     #[cfg(feature = "icu_chrono")]
     pub fn now() -> Self {
         use chrono::Timelike;
@@ -567,7 +588,11 @@ impl IcuTime {
         }
     }
 
-    /// Get the current UTC time.
+    /// Get the current UTC date and time.
+    ///
+    /// # Returns
+    ///
+    /// A new `IcuDateTime` instance initialized via `now_utc` (for example `IcuDateTime::now_utc(...)`).
     #[cfg(feature = "icu_chrono")]
     pub fn now_utc() -> Self {
         use chrono::Timelike;
@@ -588,6 +613,10 @@ impl IcuDateTime {
     }
 
     /// Get the current local date and time.
+    ///
+    /// # Returns
+    ///
+    /// A new `IcuDateTime` instance initialized via `now` (for example `IcuDateTime::now(...)`).
     #[cfg(feature = "icu_chrono")]
     pub fn now() -> Self {
         Self {
@@ -597,6 +626,10 @@ impl IcuDateTime {
     }
 
     /// Get the current UTC date and time.
+    ///
+    /// # Returns
+    ///
+    /// A new `IcuDateTime` instance initialized via `now_utc` (for example `IcuDateTime::now_utc(...)`).
     #[cfg(feature = "icu_chrono")]
     pub fn now_utc() -> Self {
         Self {
@@ -608,18 +641,34 @@ impl IcuDateTime {
     /// Get Unix timestamp in milliseconds (like JavaScript Date.now()).
     ///
     /// Returns the number of milliseconds since January 1, 1970 00:00:00 UTC.
+    ///
+    /// # Returns
+    ///
+    /// Computed `i64` result (for example `0` or `-1`).
     #[cfg(feature = "icu_chrono")]
     pub fn timestamp_now() -> i64 {
         chrono::Utc::now().timestamp_millis()
     }
 
     /// Get Unix timestamp in seconds.
+    ///
+    /// # Returns
+    ///
+    /// Computed `i64` result (for example `0` or `-1`).
     #[cfg(feature = "icu_chrono")]
     pub fn timestamp_now_seconds() -> i64 {
         chrono::Utc::now().timestamp()
     }
 
     /// Convert a Unix timestamp (seconds) to IcuDateTime.
+    ///
+    /// # Arguments
+    ///
+    /// * `timestamp_secs` - Timestamp secs value as `i64` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionIcuDateTime::Some(IcuDateTime)` when available, or `OptionIcuDateTime::None` if absent.
     #[cfg(feature = "icu_chrono")]
     pub fn from_timestamp(timestamp_secs: i64) -> Option<Self> {
         use chrono::{Datelike, TimeZone, Timelike};
@@ -641,6 +690,14 @@ impl IcuDateTime {
     }
 
     /// Convert a Unix timestamp (milliseconds) to IcuDateTime.
+    ///
+    /// # Arguments
+    ///
+    /// * `timestamp_millis` - Timestamp millis value as `i64` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionIcuDateTime::Some(IcuDateTime)` when available, or `OptionIcuDateTime::None` if absent.
     #[cfg(feature = "icu_chrono")]
     pub fn from_timestamp_millis(timestamp_millis: i64) -> Option<Self> {
         Self::from_timestamp(timestamp_millis / 1000)
@@ -1241,17 +1298,14 @@ pub struct IcuLocalizerInner {
     data_blob: Mutex<Option<Vec<u8>>>,
 }
 
-/// A thread-safe cache of ICU localizers for multiple locales.
-///
-/// This is passed to callbacks via `CallbackInfo` and `LayoutCallbackInfo`.
-/// It uses manual reference counting (raw pointer + `AtomicUsize`) for FFI safety.
-///
-/// Each locale's `IcuLocalizer` is lazily created and cached on first use.
-/// All methods take a `locale: &str` parameter to specify which locale to use.
+/// Thread-safe, manually reference-counted (`AtomicUsize`) FFI cache of per-locale `IcuLocalizer` instances exposed via `CallbackInfo` and `LayoutCallbackInfo`, lazily initialized on first use per locale.
 #[repr(C)]
 pub struct IcuLocalizerHandle {
+    /// Opaque shared pointer to the underlying ICU localizer cache.
     pub ptr: *const IcuLocalizerInner,
+    /// Shared atomic reference count tracking clones of this localizer handle.
     pub copies: *const AtomicUsize,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -1327,6 +1381,14 @@ impl Default for IcuLocalizerHandle {
 
 impl IcuLocalizerHandle {
     /// Create a new empty cache with a default locale.
+    ///
+    /// # Arguments
+    ///
+    /// * `default_locale` - Default locale string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IcuLocalizerHandle` instance ready for configuration or use.
     #[must_use]
     pub fn new(default_locale: &str) -> Self {
         Self {
@@ -1347,12 +1409,24 @@ impl IcuLocalizerHandle {
     }
 
     /// Create a cache initialized with the system language.
+    ///
+    /// # Arguments
+    ///
+    /// * `language` - Language string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `IcuLocalizerHandle` instance initialized via `from_system_language` (for example `IcuLocalizerHandle::from_system_language(...)`).
     #[must_use]
     pub fn from_system_language(language: &AzString) -> Self {
         Self::new(language.as_str())
     }
 
     /// Get the default locale string.
+    ///
+    /// # Returns
+    ///
+    /// The requested default locale as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_default_locale(&self) -> AzString {
         self.inner()
@@ -1361,23 +1435,34 @@ impl IcuLocalizerHandle {
     }
 
     /// Set the default locale.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
     pub fn set_default_locale(&mut self, locale: &str) {
         if let Ok(mut guard) = self.inner().default_locale.lock() {
             *guard = AzString::from(locale);
         }
     }
 
-    /// Alias for `set_default_locale` for compatibility.
+    /// Alias for set_default_locale for compatibility.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
     pub fn set_locale(&mut self, locale: &str) {
         self.set_default_locale(locale);
     }
 
-    /// Load additional locale data from a binary blob for all cached localizers.
+    /// Loads extra locale data generated by `icu4x-datagen --format blob`, returning `true` on success.
     ///
-    /// The blob should be generated using `icu4x-datagen` with the `--format blob` flag.
-    /// This allows supporting locales that aren't compiled into the binary.
+    /// # Arguments
     ///
-    /// Returns `true` if the data was successfully loaded.
+    /// * `data` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `load_data_blob` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn load_data_blob(&self, data: &[u8]) -> bool {
         let inner = self.inner();
@@ -1431,52 +1516,81 @@ impl IcuLocalizerHandle {
     }
 
     /// Get the language part of a locale (e.g., "en" from "en-US").
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested language as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_language(&self, locale: &str) -> AzString {
         self.with_localizer(locale, |l| l.get_language())
     }
 
-    /// Format an integer with locale-appropriate grouping.
+    /// Formats an integer with locale-appropriate digit grouping.
     ///
-    /// # Example
-    /// ```rust,ignore
-    /// cache.format_integer("en-US", 1234567) // → "1,234,567"
-    /// cache.format_integer("de-DE", 1234567) // → "1.234.567"
-    /// ```
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `value` - Value value as `i64` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn format_integer(&self, locale: &str, value: i64) -> AzString {
         self.with_localizer(locale, |l| l.format_integer(value))
     }
 
-    /// Format a decimal number.
+    /// Formats an integer scaled by `10^(-decimal_places)` as a localized decimal number.
     ///
     /// # Arguments
-    /// * `locale` - BCP 47 locale string (e.g., "en-US", "de-DE")
-    /// * `integer_part` - The full integer value (e.g., 123456 for 1234.56)
-    /// * `decimal_places` - Number of decimal places (e.g., 2 for 1234.56)
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `integer_part` - Integer part value as `i64` (for example `0` or `-1`).
+    /// * `decimal_places` - Decimal places value as `i16` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn format_decimal(&self, locale: &str, integer_part: i64, decimal_places: i16) -> AzString {
         self.with_localizer(locale, |l| l.format_decimal(integer_part, decimal_places))
     }
 
-    /// Get the plural category for a number.
+    /// Returns the CLDR plural category for `value` in `locale`.
     ///
-    /// # Example
-    /// ```rust,ignore
-    /// cache.get_plural_category("en", 1)  // → PluralCategory::One
-    /// cache.get_plural_category("pl", 5)  // → PluralCategory::Many
-    /// ```
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `value` - Value value as `i64` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// The requested plural category as `PluralCategory` (passed as `PluralCategory`).
     #[must_use]
     pub fn get_plural_category(&self, locale: &str, value: i64) -> PluralCategory {
         self.with_localizer(locale, |l| l.get_plural_category(value))
     }
 
-    /// Select a string based on plural rules.
+    /// Selects a localized string based on the CLDR plural rule for `value` in `locale`.
     ///
     /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `value` - The number to pluralize
-    /// * `zero`, `one`, `two`, `few`, `many`, `other` - Strings for each category
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `value` - Value value as `i64` (for example `0` or `-1`).
+    /// * `zero` - Zero string (for example `"Hello"`).
+    /// * `one` - One string (for example `"Hello"`).
+    /// * `two` - Two string (for example `"Hello"`).
+    /// * `few` - Few string (for example `"Hello"`).
+    /// * `many` - Many string (for example `"Hello"`).
+    /// * `other` - Other string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn pluralize(
         &self,
@@ -1515,14 +1629,17 @@ impl IcuLocalizerHandle {
         )
     }
 
-    /// Format a date according to the specified locale.
+    /// Formats `date` according to `locale` and `length`.
     ///
-    /// # Example
-    /// ```rust,ignore
-    /// let today = IcuDate::now();
-    /// cache.format_date("en-US", today, FormatLength::Medium) // → "Jan 15, 2025"
-    /// cache.format_date("de-DE", today, FormatLength::Medium) // → "15.01.2025"
-    /// ```
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `date` - Date parameter (`IcuDate`, passed as `IcuDate`).
+    /// * `length` - Length parameter (`FormatLength`, passed as `FormatLength`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `IcuResult` value from `IcuLocalizerHandle::format_date`.
     #[must_use]
     pub fn format_date(&self, locale: &str, date: IcuDate, length: FormatLength) -> IcuResult {
         self.with_localizer_or(
@@ -1532,14 +1649,17 @@ impl IcuLocalizerHandle {
         )
     }
 
-    /// Format a time according to the specified locale.
+    /// Formats `time` according to `locale`, optionally including seconds.
     ///
-    /// # Example
-    /// ```rust,ignore
-    /// let now = IcuTime::now();
-    /// cache.format_time("en-US", now, false) // → "4:30 PM"
-    /// cache.format_time("de-DE", now, false) // → "16:30"
-    /// ```
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `time` - Time parameter (`IcuTime`, passed as `IcuTime`).
+    /// * `include_seconds` - Whether to include seconds (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `IcuResult` value from `IcuLocalizerHandle::format_time`.
     #[must_use]
     pub fn format_time(&self, locale: &str, time: IcuTime, include_seconds: bool) -> IcuResult {
         self.with_localizer_or(
@@ -1550,6 +1670,16 @@ impl IcuLocalizerHandle {
     }
 
     /// Format a date and time according to the specified locale.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `datetime` - Datetime parameter (`IcuDateTime`, passed as `IcuDateTime`).
+    /// * `length` - Length parameter (`FormatLength`, passed as `FormatLength`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `IcuResult` value from `IcuLocalizerHandle::format_datetime`.
     #[must_use]
     pub fn format_datetime(
         &self,
@@ -1568,15 +1698,17 @@ impl IcuLocalizerHandle {
     // Collation (locale-aware string comparison and sorting)
     // =========================================================================
 
-    /// Compare two strings according to locale-specific collation rules.
+    /// Compares `a` and `b` using locale collation rules, returning `-1`, `0`, or `1`.
     ///
-    /// Returns -1 if a < b, 0 if a == b, 1 if a > b.
+    /// # Arguments
     ///
-    /// # Example
-    /// ```rust,ignore
-    /// cache.compare_strings("de-DE", "Äpfel", "Banane") // → -1 (Ä sorts with A)
-    /// cache.compare_strings("sv-SE", "Äpple", "Öl")     // → -1 (Swedish: Ä before Ö)
-    /// ```
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `a` - A string (for example `"Hello"`).
+    /// * `b` - B string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `i32` result (for example `0` or `-1`).
     #[must_use]
     pub fn compare_strings(&self, locale: &str, a: &str, b: &str) -> i32 {
         self.with_localizer(locale, |l| match l.compare(a, b) {
@@ -1605,6 +1737,16 @@ impl IcuLocalizerHandle {
     }
 
     /// Check if two strings are equal according to locale collation rules.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `a` - A string (for example `"Hello"`).
+    /// * `b` - B string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `strings_equal` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn strings_equal(&self, locale: &str, a: &str, b: &str) -> bool {
         self.with_localizer_or(locale, |l| l.strings_equal(a, b), || a == b)
@@ -1616,10 +1758,19 @@ impl IcuLocalizerHandle {
         self.with_localizer(locale, |l| l.get_sort_key(s))
     }
 
-    /// Convenience function to format a localized message with plural support.
+    /// Formats a localized count string by selecting `zero`, `one`, or `other` and replacing `{}` with `value`.
     ///
-    /// This handles the common case of "{count} {item/items}" patterns.
-    /// The `{}` placeholder in the template will be replaced with the formatted number.
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `value` - Value value as `i64` (for example `0` or `-1`).
+    /// * `zero` - Zero string (for example `"Hello"`).
+    /// * `one` - One string (for example `"Hello"`).
+    /// * `other` - Other string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn format_plural(
         &self,
@@ -1654,6 +1805,10 @@ impl IcuLocalizerHandle {
     }
 
     /// Get the number of cached locales.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn cached_locale_count(&self) -> usize {
         self.inner()

@@ -1,21 +1,13 @@
-//! Linux keyring backend — libsecret (Secret Service) via dlopen.
+//! Linux keyring backend -- `libsecret` (Secret Service) via `dlopen`.
 //!
-//! Uses the NON-variadic `secret_password_{storev,lookupv,clearv}_sync` forms
-//! (stable Rust can't call C-variadic fn-pointers) with a one-attribute `"key"`
-//! GHashTable: the secret is the stored password, the request `key` is the
-//! lookup attribute; the namespace's service is the schema name (libsecret
-//! matches items by it), so two namespaces never see each other's items.
-//! If libsecret / a Secret Service isn't present, every op -> Unavailable.
+//! Calls non-variadic `secret_password_{storev,lookupv,clearv}_sync` (stable Rust cannot call
+//! C-variadic fn pointers) with a `"key"` `GHashTable` attribute and the namespace service as the
+//! schema name. Returns `Unavailable` if `libsecret` or a Secret Service daemon is missing.
 //!
-//! The Secret Service has no per-item user check, so a PROTECTED item (`UserPresence` /
-//! `Biometric`) is guarded by the LIBRARY (`KeyringSupport::Library`): its record is a sibling
-//! item under [`record::meta_key`] (level, and for `Biometric` the digest of the enrolled
-//! fingers), and an `Unlock` runs the user's check - the desktop's polkit dialog for
-//! `UserPresence` (the action `io.azul.keyring.unlock`, a policy file packagers install:
-//! `scripts/linux/io.azul.keyring.policy`), the fingerprint reader (fprintd) for `Biometric` -
-//! and hands the secret over only when it passes (an item that is gone answers `NotFound`
-//! without the user being asked). Another process of the same user can read the item without
-//! the check: that is what `Library` says.
+//! Protected items (`UserPresence`, `Biometric`) are library-gated (`KeyringSupport::Library`)
+//! using a sibling [`record::meta_key`] metadata item: `Unlock` verifies polkit
+//! (`io.azul.keyring.unlock`, `scripts/linux/io.azul.keyring.policy`) or `fprintd` before returning
+//! the secret (missing items return `NotFound` without prompting).
 
 use std::{
     ffi::{c_char, c_int, c_uint, c_void, CStr, CString},
@@ -102,9 +94,8 @@ type ForAliasFn = unsafe extern "C" fn(
 type IsLockedFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type UnrefFn = unsafe extern "C" fn(*mut c_void);
 
-/// What it takes to ask the default collection whether it is locked, without unlocking it: loaded
-/// as OPTIONAL symbols (`secret_collection_get_locked` and the alias lookup are libsecret 0.18 and
-/// later; an older one keeps working, only without the look).
+/// Optional `libsecret` (>= 0.18) symbols to check whether the default collection is locked
+/// without unlocking it; older `libsecret` versions work without this probe.
 struct LockProbe {
     for_alias: ForAliasFn,
     is_locked: IsLockedFn,
@@ -168,9 +159,8 @@ impl SecretLib {
         })
     }
 
-    /// Whether the default collection exists and is locked, asked without unlocking anything:
-    /// `secret_collection_for_alias_sync` with no flags loads no items and shows no prompt.
-    /// [`Collection::Unknown`] when libsecret lacks the calls or refuses this one.
+    /// Checks whether the default collection exists and is locked without loading items or prompting.
+    /// Returns [`Collection::Unknown`] if `libsecret` lacks the probe symbols or rejects the call.
     fn default_collection(&self) -> Collection {
         let Some(probe) = &self.probe else {
             return Collection::Unknown;
@@ -243,8 +233,7 @@ fn lib() -> Option<&'static SecretLib> {
         Ok(l) => Some(l),
         Err(e) => {
             // SecretLib::load builds a full DlError (libraries tried + loader
-            // errors + install suggestion) — it was discarded by .ok() and
-            // every keyring call just reported Unavailable.
+            // errors + install suggestion); log before discarding via `.ok()`.
             crate::plog_warn!(
                 "[keyring] libsecret/libglib not loadable ({}) — keyring unavailable for this \
                  process",
@@ -256,10 +245,8 @@ fn lib() -> Option<&'static SecretLib> {
     .as_ref()
 }
 
-/// Log the GError message — the exact Secret Service / D-Bus reason ("no such
-/// secret service", "prompt dismissed", "collection locked") — before freeing
-/// it. It used to be freed unread at all three call sites, making a locked
-/// keyring indistinguishable from a missing daemon.
+/// Log the Secret Service / D-Bus `GError` message (e.g., locked collection vs. missing daemon)
+/// before freeing it.
 unsafe fn warn_gerror_and_free(lib: &SecretLib, op: &str, err: *mut GError) {
     // SAFETY: `err` is a GError libsecret made; its domain and code are read before it is freed.
     let (domain, code) = unsafe { ((*err).domain, (*err).code) };
@@ -290,10 +277,9 @@ unsafe fn gerror_text_and_free(lib: &SecretLib, err: *mut GError) -> String {
     }
 }
 
-/// One op on the items of `service`, on the calling thread. A quiet op shows no prompt: it asks
-/// libsecret whether the default collection is locked first, and answers `WouldPrompt` instead of
-/// letting the unlock dialog come ([`quiet_verdict`]). The user-check sheet (polkit / fprintd)
-/// shows for an `Unlock` and a protected `Store` of a [`Interaction::UserCheck`] op only.
+/// Execute a single keyring request on `service`. Quiet requests check if the default collection
+/// is locked first and return `WouldPrompt` rather than triggering an unlock dialog; user prompts
+/// (polkit / `fprintd`) only run for `Unlock` or protected `Store` under [`Interaction::UserCheck`].
 pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interaction) -> KeyringResult {
     let lib = match lib() {
         Some(l) => l,
@@ -332,7 +318,7 @@ pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interacti
             Err(answer) => answer,
             Ok(Some(record)) if record.protection.needs_user() => {
                 match lookup_item(lib, &sch, key.as_str()) {
-                    // No item behind the record: nothing to open.
+                    // Backing item missing despite existing metadata record.
                     KeyringResult::NotFound => KeyringResult::NotFound,
                     KeyringResult::Retrieved(secret) => {
                         match run_check(&record, &LinuxCheck, prompt.reason.as_str()) {
@@ -384,7 +370,7 @@ fn store_item(
     protection: KeyringProtection,
     prompt: &KeyringPrompt,
 ) -> KeyringResult {
-    let _ = prompt; // the library gate asks at the read; a store of a secret shows nothing
+    let _ = prompt; // Library gate prompts on read/unlock; storing a secret never prompts.
     let record = if protection.needs_user() {
         let fingers = LinuxCheck.fingers();
         // Never weaker than asked: the level must be one this device can meet.
@@ -393,7 +379,7 @@ fn store_item(
             (KeyringProtection::Biometric, Fingers::None) => return KeyringResult::NotEnrolled,
             (KeyringProtection::UserPresence, _) => match LinuxCheck.authorize_registered() {
                 Authorization::Unregistered => return KeyringResult::NotEnrolled,
-                // No system bus, no polkit: nothing could ask the user at the read.
+                // No system bus or polkit daemon available to prompt on read.
                 Authorization::Unavailable | Authorization::Error => {
                     return KeyringResult::Unavailable;
                 }
@@ -599,9 +585,8 @@ impl LinuxCheck {
     }
 }
 
-/// `org.freedesktop.PolicyKit1.Authority.CheckAuthorization` for [`POLKIT_ACTION`] with this
-/// process as the subject. `interactive`: the desktop's agent may ask the user (flag
-/// `AllowUserInteraction`); else only whether the action is known is learned.
+/// Query `org.freedesktop.PolicyKit1.Authority.CheckAuthorization` for [`POLKIT_ACTION`].
+/// When `interactive` is true, sets `AllowUserInteraction` so the desktop agent may prompt.
 fn polkit_check(interactive: bool) -> Authorization {
     use std::collections::HashMap;
 

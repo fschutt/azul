@@ -1,14 +1,11 @@
-//! macOS and iOS: `AVSpeechSynthesizer` says the text; `SFSpeechRecognizer` hears what the
-//! microphone picks up, fed by a tap on `AVAudioEngine`'s input. AVFoundation and Speech are
-//! dlopen'd, nothing links them: a system without one answers `Unavailable`.
+//! macOS and iOS speech backend (`AVSpeechSynthesizer` + `SFSpeechRecognizer` via `AVAudioEngine`).
 //!
-//! Hearing needs two permissions, speech recognition and the microphone. What the system says
-//! about them is read FIRST, without asking ([`authorization::decide`]): a bare binary such as
-//! `target/release/<app>` has no Info.plist, but a terminal that holds both permissions makes it
-//! `Authorized` (measured on macOS 15.5), and then it listens. Only a permission nobody decided
-//! yet needs the usage texts (`NSSpeechRecognitionUsageDescription`,
-//! `NSMicrophoneUsageDescription`) in the app's Info.plist - asking without them stops the
-//! process - so without them it is not asked: an `Unavailable` that says what to do.
+//! `AVFoundation` and `Speech` are loaded dynamically via `dlopen`, returning `Unavailable` if absent.
+//!
+//! Authorization is checked first without prompting ([`authorization::decide`]): unbundled binaries
+//! (such as `target/release/<app>`) inherit terminal permissions when already granted (macOS 15.5),
+//! whereas requesting an undetermined permission aborts the process unless `Info.plist` provides
+//! `NSSpeechRecognitionUsageDescription` and `NSMicrophoneUsageDescription`.
 
 #[cfg(target_os = "macos")]
 use std::ffi::c_void;
@@ -297,10 +294,8 @@ struct Hearing {
 }
 
 impl Hearing {
-    /// What one report of the task changes: a changed text (with its words, and the moment it
-    /// changed), the words of the FINAL report even when its text is the one already known (the
-    /// times and the confidences come only with it: before, they are zero), the end of the task,
-    /// a failure.
+    /// Applies a recognition callback update; final results also update word timestamps and
+    /// confidences (which are zero in partial results) even if the text is unchanged.
     fn update(&mut self, text: Option<String>, is_final: bool, segments: Vec<Segment>, failure: Option<String>, now: Instant) {
         let changed = text.as_ref().is_some_and(|text| *text != self.text);
         if let Some(text) = text.filter(|_| changed) {
@@ -322,8 +317,8 @@ impl Hearing {
 /// `AVMediaTypeAudio`: an `NSString` holding the four-character code of the media type.
 const MEDIA_TYPE_AUDIO: &str = "soun";
 
-/// What the system says about speech recognition and the microphone, WITHOUT asking, and which
-/// usage texts this program's Info.plist has. `None` when the classes are missing.
+/// Reads speech/microphone authorization status without prompting and checks `Info.plist` usage keys.
+/// Returns `None` if `AVFoundation` or `Speech` classes are unavailable.
 pub(super) fn read_gates() -> Option<Gates> {
     // The classes exist once their frameworks are loaded.
     avfoundation()?;
@@ -351,9 +346,7 @@ extern "C" {
     fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, buffersize: i32) -> i32;
 }
 
-/// `PROC_PIDT_SHORTBSDINFO`: the flavor of `proc_pidinfo` that returns a `proc_bsdshortinfo`. The
-/// full `proc_bsdinfo` is refused for a process of another user (`login`, which a terminal starts
-/// the shell through, belongs to root); the short one is not.
+/// `PROC_PIDT_SHORTBSDINFO` flavor for `proc_pidinfo` (full `proc_bsdinfo` fails for root-owned `login` ancestors).
 #[cfg(target_os = "macos")]
 const PROC_PIDT_SHORTBSDINFO: i32 = 13;
 /// `sizeof(struct proc_bsdshortinfo)`; its `pbsi_ppid` is the second `u32`.
@@ -365,10 +358,7 @@ const BSDINFO_PPID_AT: usize = 4;
 #[cfg(target_os = "macos")]
 const PATH_MAX_SIZE: usize = 4096;
 
-/// The app this program was started from: the nearest ancestor process whose executable lives in
-/// an app bundle (Terminal, iTerm, Xcode, an editor). The system holds that app responsible for
-/// a bare binary's permission requests. Best effort, for a message only: `None` when the chain
-/// cannot be read.
+/// Best-effort lookup of the nearest ancestor `.app` bundle responsible for TCC permission prompts.
 #[cfg(target_os = "macos")]
 pub(super) fn starter_app() -> Option<String> {
     let mut pid = unsafe { getppid() };
@@ -441,10 +431,10 @@ fn refused(why: Refusal, message: &str) -> Answer {
     )
 }
 
-/// Listens for up to `timeout_ms` in `language` (a BCP 47 tag; empty for the system's), favouring
-/// the words of `vocabulary` (`contextualStrings`: measured with TTS voices, a compound such as
-/// `CssError` is then written as spelt, which the recognizer does not do unasked): one utterance,
-/// the first final of a stream of one. A cancel answers what was said until then.
+/// Listens for a single utterance up to `timeout_ms` in `language` (BCP 47, empty for system default).
+///
+/// Passes `vocabulary` via `contextualStrings` so code identifiers (e.g., `CssError`) stay spelled
+/// verbatim; `cancel` returns whatever was recognized so far.
 pub fn listen(
     language: &str,
     timeout_ms: u32,
@@ -488,11 +478,8 @@ pub fn listen(
     }
 }
 
-/// Listens as a stream for up to `timeout_ms`: a recognition request per utterance, every one fed
-/// from the same microphone with no gap between them (what is heard while a request waits for its
-/// final goes to the next one first), a partial whenever the recognizer reports a new text, a final
-/// when it does. `stop` ends the request that goes on (its final is what was said so far) and the
-/// stream, `cancel` drops it. `keep_on_stop` is whether the microphone may be kept after a stop.
+/// Streams utterances continuously up to `timeout_ms`, reusing the shared microphone stream across
+/// sequential recognition requests (`stop` finalizes and exits, `cancel` aborts, `keep_on_stop` keeps mic warm).
 #[allow(clippy::too_many_arguments)]
 pub fn stream(
     language: &str,
@@ -659,7 +646,7 @@ struct RequestHeard {
     started_unix_ms: u64,
     microphone_failed: Option<String>,
     cancelled: bool,
-    /// How long the request took, a request that ends at once and says nothing is not looped on.
+    /// Elapsed request duration; immediate empty completions are throttled.
     took: Duration,
 }
 
@@ -720,7 +707,7 @@ unsafe fn run_request(
     let task: *mut AnyObject =
         unsafe { msg_send![recognizer, recognitionTaskWithRequest: request, resultHandler: &*handler] };
 
-    // What was read before this request began is the first of its audio.
+    // Prepend audio buffered before this request started.
     let backlog_ms = pending.len() as u64 * 1000 / u64::from(rate);
     let started_unix_ms = unix_ms_now().saturating_sub(backlog_ms);
     let mut audio_samples = pending.len() as u64;
@@ -927,8 +914,7 @@ unsafe fn stream_with_recognizer(
             vocabulary.mark(&mut words);
             let mut answer = Answer::heard_words(words, language, heard.started_unix_ms);
             answer.text = text;
-            // The recognizer's confidence per word is 0 until its final answer: the old rule stands
-            // where it gives none.
+            // Fallback confidence when the recognizer omits per-word scores on non-final results.
             if answer.confidence <= 0.0 {
                 answer.confidence = if heard.hearing.done { 1.0 } else { 0.5 };
             }
@@ -936,14 +922,14 @@ unsafe fn stream_with_recognizer(
             emit(EventKind::Final, answer);
         } else {
             match heard.hearing.error {
-                // "No speech detected" is the recognizer's way of saying nothing was said.
+                // Treat "no speech detected" as quiet rather than a hard failure.
                 Some(why) if !why.to_ascii_lowercase().contains("no speech") => {
                     failure = Some(Answer::none(Outcome::Failed, &why));
                     break;
                 }
                 _ => emit(EventKind::Quiet, Answer::none(Outcome::NothingHeard, "nothing was said")),
             }
-            // A request that ends at once and says nothing is not asked again and again.
+            // Throttle repeated immediate empty completions.
             if heard.took < Duration::from_millis(300) {
                 quick_misses += 1;
                 if quick_misses >= 5 {
@@ -1046,9 +1032,7 @@ impl AppleMicrophone {
         let Some(engine_cls) = class("AVAudioEngine") else {
             return Err((Outcome::Unavailable, "the audio engine's class is missing".to_string()));
         };
-        // iOS: the default audio session "disallows audio recording" (Apple), so the engine's
-        // input node reports zero Hz and the next check says "there is no microphone to listen
-        // with" every time. A session that can record is set up first (a no-op on macOS).
+        // iOS defaults the audio session to non-recording (input node reports 0 Hz); activate Record session first (no-op on macOS).
         if let Err(why) = crate::desktop::extra::audio_session::activate(
             crate::desktop::extra::audio_session::SessionUse::Record,
         ) {

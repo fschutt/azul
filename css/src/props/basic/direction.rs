@@ -21,13 +21,21 @@ use crate::props::basic::angle::parse_angle_value;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum DirectionCorner {
+    /// Point toward the right edge (`to right`).
     Right,
+    /// Point toward the left edge (`to left`).
     Left,
+    /// Point toward the top edge (`to top`).
     Top,
+    /// Point toward the bottom edge (`to bottom`).
     Bottom,
+    /// Point diagonally toward the top-right corner (`to top right`).
     TopRight,
+    /// Point diagonally toward the top-left corner (`to top left`).
     TopLeft,
+    /// Point diagonally toward the bottom-right corner (`to bottom right`).
     BottomRight,
+    /// Point diagonally toward the bottom-left corner (`to bottom left`).
     BottomLeft,
 }
 
@@ -57,6 +65,7 @@ impl PrintAsCssValue for DirectionCorner {
 }
 
 impl DirectionCorner {
+    /// Returns the corner opposite to this one (e.g. `TopLeft` -> `BottomRight`).
     #[must_use]
     pub const fn opposite(&self) -> Self {
         use self::DirectionCorner::{
@@ -137,12 +146,13 @@ pub struct DirectionCorners {
     pub dir_to: DirectionCorner,
 }
 
-/// CSS direction (necessary for gradients). Can either be a fixed angle or
-/// a direction ("to right" / "to left", etc.).
+/// Gradient direction expressed either as an angle or a named direction (such as `to right`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum Direction {
+    /// Linear direction given by an explicit `AngleValue`.
     Angle(AngleValue),
+    /// Linear direction between opposite corners/edges (`DirectionCorner`).
     FromTo(DirectionCorners),
 }
 
@@ -165,11 +175,9 @@ impl PrintAsCssValue for Direction {
 }
 
 impl DirectionCorner {
-    /// The CSS angle of `to <this side or corner>` in a `width` x `height`
-    /// box, in degrees: 0 points up, angles run clockwise (CSS Images 3
-    /// section 3.1.1). A corner's angle depends on the box ("magic
-    /// corners"): the gradient line is perpendicular to the diagonal through
-    /// the two NEIGHBOURING corners, so the 50% line runs through them.
+    /// Returns the CSS angle (in degrees, 0 up, clockwise) of `to <side or corner>` in a
+    /// `width` x `height` box per CSS Images 3 section 3.1.1, keeping corner angles perpendicular
+    /// to the diagonal through the neighboring corners.
     #[must_use]
     pub fn css_angle_degrees(self, width: f32, height: f32) -> f32 {
         // Up-and-right, perpendicular to the top-left -> bottom-right diagonal
@@ -189,18 +197,12 @@ impl DirectionCorner {
 }
 
 impl Direction {
-    /// The gradient line of this direction in a `width` x `height` box (CSS
-    /// Images 3 section 3.1.1): its start and end point, relative to the
-    /// box's top-left corner, in the box's own units.
+    /// Returns the gradient line `(start, end)` in a `width` x `height` box relative to its
+    /// top-left corner per CSS Images 3 section 3.1.1.
     ///
-    /// The line runs through the box's centre at the direction's angle (0deg
-    /// points up, angles run clockwise; `to <side or corner>` is the angle of
-    /// [`DirectionCorner::css_angle_degrees`]) and is `|w sin a| + |h cos a|`
-    /// long, so the lines perpendicular to it through its two ends touch the
-    /// box's corners: 0% and 100% of a gradient land exactly on the box.
-    ///
-    /// Every gradient renderer places its stops on this line; `90deg` and
-    /// `to right` are one line (the old angle arm ran mirrored).
+    /// The segment passes through the box center at the direction's angle with length
+    /// `|w sin a| + |h cos a|` so 0% and 100% stops align with the box corners (`90deg` matches
+    /// `to right`).
     #[must_use]
     #[allow(clippy::suboptimal_flops)] // explicit centre +- half-length; mul_add is no faster here
     pub fn gradient_line(&self, width: f32, height: f32) -> ((f32, f32), (f32, f32)) {
@@ -255,9 +257,11 @@ impl_display! { CssDirectionCornerParseError<'a>, {
     InvalidDirection(val) => format!("Invalid direction: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `css direction corner` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssDirectionCornerParseErrorOwned {
+    /// Parse error `invalid direction` while parsing `css direction corner`.
     InvalidDirection(AzString),
 }
 
@@ -306,13 +310,19 @@ impl From<ParseFloatError> for CssDirectionParseError<'_> {
 impl_from! { CssDirectionCornerParseError<'a>, CssDirectionParseError::CornerError }
 impl_from! { CssAngleValueParseError<'a>, CssDirectionParseError::AngleError }
 
+/// Owned parse error returned when parsing a CSS `css direction` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssDirectionParseErrorOwned {
+    /// Invalid or unrecognized `css direction` token.
     Error(AzString),
+    /// Parse error `invalid arguments` while parsing `css direction`.
     InvalidArguments(AzString),
+    /// Parse error `parse float` while parsing `css direction`.
     ParseFloat(crate::props::basic::error::ParseFloatError),
+    /// Parse error `corner error` while parsing `css direction`.
     CornerError(CssDirectionCornerParseErrorOwned),
+    /// Parse error `angle error` while parsing `css direction`.
     AngleError(CssAngleValueParseErrorOwned),
 }
 
@@ -468,7 +478,7 @@ mod autotest_generated {
     use super::*;
     use crate::props::basic::geometry::LayoutSize;
 
-    // ---- helpers -----------------------------------------------------------
+    // helpers
 
     const ALL_CORNERS: [DirectionCorner; 8] = [
         DirectionCorner::Right,
@@ -518,7 +528,7 @@ mod autotest_generated {
         );
     }
 
-    // ---- const-evaluability of the `const fn`s -----------------------------
+    // const-evaluability of the `const fn`s
 
     const CONST_RECT: LayoutRect =
         LayoutRect::new(LayoutPoint::new(7, 9), LayoutSize::new(200, 100));
@@ -535,7 +545,7 @@ mod autotest_generated {
         assert_eq!(CONST_POINT, LayoutPoint::new(200, 50));
     }
 
-    // ---- DirectionCorner: Display / PrintAsCssValue (serializer) ------------
+    // DirectionCorner: Display / PrintAsCssValue (serializer)
 
     #[test]
     fn corner_display_exact_values_and_wellformed() {
@@ -600,7 +610,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- DirectionCorner::opposite (getter) --------------------------------
+    // DirectionCorner::opposite (getter)
 
     #[test]
     fn opposite_known_values() {
@@ -645,7 +655,7 @@ mod autotest_generated {
         assert_eq!(images.len(), 8, "opposite() is not a bijection");
     }
 
-    // ---- DirectionCorner::combine (other) ----------------------------------
+    // DirectionCorner::combine (other)
 
     #[test]
     fn combine_exhaustive_over_all_64_pairs() {
@@ -707,7 +717,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- DirectionCorner::to_point (numeric) -------------------------------
+    // DirectionCorner::to_point (numeric)
 
     #[test]
     fn to_point_zero_rect_is_origin() {
@@ -835,7 +845,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- Direction::to_points (numeric) ------------------------------------
+    // Direction::to_points (numeric)
 
     #[test]
     fn to_points_fromto_delegates_to_to_point() {
@@ -914,10 +924,8 @@ mod autotest_generated {
                 (start.y + end.y - 100).abs() <= 1,
                 "y not centered for {a}: {start:?} / {end:?}"
             );
-            // The half-length is the corner projected onto the gradient line, so
-            // it can never exceed the center-to-corner distance (~111.8 here).
-            // (The endpoints themselves may fall outside a non-square box.)
-            // |start - end| == 2 * L <= 2 * hypot(100, 50) == 223.6 (+ rounding).
+            // Half-length is the corner projection onto the gradient line (<= center-to-corner),
+            // so `|start - end| <= 2 * hypot(100, 50) ~= 223.6` plus rounding.
             let len_sq = (start.x - end.x).pow(2) + (start.y - end.y).pow(2);
             assert!(
                 len_sq <= 4 * (100 * 100 + 50 * 50) + 1000,
@@ -1017,7 +1025,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- parse_direction_corner (parser, private) ---------------------------
+    // parse_direction_corner (parser, private)
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1143,7 +1151,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- parse_direction (parser) -------------------------------------------
+    // parse_direction (parser)
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1275,8 +1283,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_direction_is_case_sensitive() {
-        // NOTE: CSS keywords are case-insensitive; this parser is not. Asserting
-        // the current (stricter) behavior so a future relaxation is a visible change.
+        // CSS keywords are case-insensitive in spec, but this parser is case-sensitive.
         for bad in ["TO RIGHT", "To Right", "to RIGHT", "TO right", "45DEG"] {
             assert!(parse_direction(bad).is_err(), "{bad:?} was accepted");
         }
@@ -1432,8 +1439,7 @@ mod autotest_generated {
             Err(CssDirectionParseError::InvalidArguments(_))
         ));
 
-        // A 100k-digit number: overflows f32 to inf, which the fixed-point
-        // encoding saturates -- must still be finite downstream.
+        // A 100k-digit number overflows f32 to inf and saturates in fixed-point; output remains finite.
         let huge_number = format!("{}deg", "1".repeat(100_000));
         if let Ok(Direction::Angle(a)) = parse_direction(&huge_number) {
             assert!(a.to_degrees().is_finite());
@@ -1511,7 +1517,7 @@ mod autotest_generated {
         assert_eq!(reparsed, canonical(DirectionCorner::Right));
     }
 
-    // ---- error conversions (getters) ---------------------------------------
+    // error conversions (getters)
 
     #[test]
     fn corner_error_to_contained_and_to_shared_round_trip() {
@@ -1601,9 +1607,8 @@ mod autotest_generated {
     }
 }
 
-/// The gradient line of CSS Images 3 section 3.1.1: `90deg` and `to right`
-/// are one line (AzMail exploration: `90deg` used to paint mirrored), and a
-/// corner direction is perpendicular to the diagonal through its neighbours.
+/// Verifies gradient lines against CSS Images 3 section 3.1.1 (`90deg` equals `to right`, and
+/// corner directions are perpendicular to the diagonal through their neighbors).
 #[cfg(test)]
 mod gradient_line_follows_css_images_3 {
     use super::*;

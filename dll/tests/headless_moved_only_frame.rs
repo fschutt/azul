@@ -1,21 +1,7 @@
-//! A frame whose ONLY change is a move is painted by the CPU presenter of the
-//! shells, and is the frame a full redraw paints (E2E-R12).
+//! Regression tests for `CpuBackend` move-only frames (e.g. `justify-content`, `flex-direction`).
 //!
-//! `justify-content` and `flex-direction` on a flex container move its items and
-//! change no pixel of anything else. The layout pass exports the move
-//! (`LayoutCache::last_patch_move`), the display-list diff counts the moved items
-//! as MOVED rather than damaged, so such a frame has an EMPTY damage list - and
-//! the pixels travel only in the blit of a frame that is not skipped. A presenter
-//! that read "empty damage" as "nothing to do" kept the old window on screen while
-//! a fresh render differed in tens of thousands of pixels (`gen-e2e` batch 3,
-//! lines 27, 38 and 40: `assert_changed` read STALE SCREEN).
-//!
-//! The in-process runner's presenter had that bug and `layout/src/e2e/moved_frame_tests.rs`
-//! pins its fix. This pins the presenter the SHELLS use - `CpuBackend`, the one the
-//! headless host and the CPU mode of every native shell run - on the same changes,
-//! written the way a callback writes them (`ContentChange::NodeCss`, the chokepoint
-//! behind `set_node_css_override`), against the frame a backend with no previous frame
-//! paints of the same layout. Zero tolerance, like `headless_patch_blit.rs`.
+//! When layout exports a move (`LayoutCache::last_patch_move`) with empty damage, `CpuBackend`
+//! must still blit and present the moved regions so the output matches a fresh full redraw.
 
 use azul::desktop::shell2::headless::CpuBackend;
 use azul_core::{
@@ -39,9 +25,8 @@ const H: f32 = 120.0;
 /// The node order of the page: the root 0, the flex row 1, its items 2 and 3.
 const ROW: usize = 1;
 
-/// A 300x100 white flex row holding two opaque 60x40 items on a grey page. The row is as tall as a
-/// column of its two items needs (80 px): in a shorter one `flex-direction: column` would shrink both
-/// items (flex-shrink), which then no longer only move.
+/// Build a 300x100 white flex row with two 60x40 items on a gray background (tall enough to
+/// accommodate column layout without triggering flex-shrink).
 fn page() -> StyledDom {
     let node = |class: &str| {
         Dom::create_node(NodeType::Div)
@@ -68,7 +53,7 @@ struct Frames {
     incremental: Vec<u8>,
     /// The second layout painted by a backend that holds no previous frame.
     full: Vec<u8>,
-    /// The incremental backend reported that it presented nothing.
+    /// True when the incremental backend reported no presented damage.
     presented_nothing: bool,
     /// The layout pass exported a move summary for the change.
     layout_exported_a_move: bool,
@@ -78,8 +63,7 @@ struct Frames {
 /// paint again - and paint the same layout from scratch.
 fn paint_around(change: CssProperty) -> Frames {
     let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
-    // Honest (refined) damage is REQUIRED: with full-strength damage the whole
-    // frame repaints and a skipped move is unfalsifiable.
+    // Refined diff damage is required so move-only updates do not fall back to full repaints.
     assert!(
         lw.settings.render.paint.dl_diff_refine,
         "premise: honest (refined) damage (a window's settings turn it off with AZ_DL_DIFF_REFINE=0)"
@@ -191,8 +175,7 @@ fn a_justify_content_center_is_painted() {
     );
 }
 
-/// `space-between` moves the SECOND item and nothing else - the case of the
-/// review's probe `p15` (batch 3, line 27).
+/// `space-between` moves only the second item.
 #[test]
 fn a_justify_content_that_moves_only_the_second_item_is_painted() {
     check(

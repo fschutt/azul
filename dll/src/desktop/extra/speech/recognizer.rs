@@ -1,6 +1,4 @@
-//! The recognizers a session listens with, and what they answer: plain types and the one trait
-//! the system's recognizer, the built-in model and the scripted mock all implement, so the chain
-//! ([`super::chain`]) and its tests do not care which is which. std only.
+//! Recognizer trait and result types shared by platform, built-in, and scripted recognizers (`std`-only).
 
 use std::{
     sync::Arc,
@@ -31,7 +29,7 @@ impl Kind {
     }
 }
 
-/// One recognised word, with when it was said.
+/// Single recognized word with audio timestamps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Word {
     pub text: String,
@@ -40,9 +38,7 @@ pub struct Word {
     pub end_ms: u32,
     /// How sure the recognizer is of this word, 0 to 1.
     pub probability: f32,
-    /// The word is one of the vocabulary the recognizer was told to favour: favouring pulls a
-    /// right word's probability down (a correct "enum" came out at 0.32), so a consumer must not
-    /// read the probability of a biased word as doubt.
+    /// True if this word was boosted via vocabulary; consumers should not treat lower probabilities on biased words as low confidence.
     pub biased: bool,
 }
 
@@ -64,7 +60,7 @@ impl Word {
 pub enum Outcome {
     /// Something was understood.
     Heard,
-    /// The time was up and nothing was said.
+    /// Listening window elapsed with no speech detected.
     NothingHeard,
     /// The user (or an administrator) said no to the microphone or to speech recognition.
     Denied,
@@ -80,13 +76,13 @@ pub struct Answer {
     pub outcome: Outcome,
     /// What was understood (empty unless `Heard`).
     pub text: String,
-    /// Why nothing was heard, readable enough to show (empty for a plain `Heard`).
+    /// Human-readable reason when no speech was heard (empty on plain `Heard`).
     pub message: String,
     /// How sure the recognizer is, 0 to 1 (0 where it does not say).
     pub confidence: f32,
     /// The words with their times, where the recognizer says them (empty where it does not).
     pub words: Vec<Word>,
-    /// The language that was recognised (a BCP 47 tag; empty where it is not known).
+    /// Recognized BCP 47 language tag (empty if unknown).
     pub language: String,
     /// When the audio began, in milliseconds since the Unix epoch: with a word's time it gives
     /// the moment the word was said.
@@ -203,9 +199,7 @@ pub struct Listen<'a> {
     pub clock: &'a dyn Clock,
     /// Whether the caller wants the call to end now.
     pub cancel: &'a dyn Fn() -> bool,
-    /// Called once, as soon as sound reaches the recognizer in this call: the microphone is open
-    /// and delivering, so a UI may say "speak now". Never called when no sound can come (the
-    /// microphone was refused). A recognizer that cannot tell calls it when it begins to listen.
+    /// Invoked once when audio begins flowing to the recognizer (not called if mic access is denied).
     pub flowing: &'a dyn Fn(),
 }
 
@@ -246,7 +240,7 @@ pub enum EventKind {
     Final,
     /// A stretch of the room without speech.
     Quiet,
-    /// The stream is over; the answer says how (heard something, nothing, refused, failed).
+    /// Stream ended; `answer` reports the final outcome.
     Ended,
 }
 
@@ -262,14 +256,11 @@ pub struct Event {
     pub by: Option<Kind>,
 }
 
-/// The pause that ends an utterance in a stream when the app does not say, ms. Measured on the
-/// built-in model with 12 English clips (4 s each) and 12 German ones (read paragraphs of 18 s) cut
-/// into utterances by an end-point of 0.3 .. 1.0 s and the finals joined, word error rate against the
-/// reference: English 8.3 % at 300 and 400 ms, 6.7 % at 500, 5.8 % at 600, 800 and 1000 (2 of 12
-/// clips cut at 600 ms, 1 of 12 at 800); German 20.4 / 19.7 / 18.1 / 17.2 / 15.5 / 13.3 % at 300 /
-/// 400 / 500 / 600 / 800 / 1000 ms (every paragraph is cut at its sentence ends: 6.2 .. 2.4 utterances
-/// a clip). 600 ms is the shortest end-point that costs English nothing; an app that dictates long
-/// German prose asks for 800 to 1000 ms. A call (not a stream) keeps its 800 ms.
+/// Default silence duration (ms) that ends an utterance in a stream.
+///
+/// Measured on the built-in model (12 English 4 s clips, 12 German 18 s paragraphs): 600 ms
+/// reaches the lowest English WER (5.8%) with minimal splitting; callers dictating long German
+/// prose should prefer 800-1000 ms (15.5% / 13.3% vs. 17.2% at 600 ms). Single-call `listen` uses 800 ms.
 pub const STREAM_ENDPOINT_MS: u32 = 600;
 
 /// What a stream is asked to do.
@@ -288,9 +279,7 @@ pub struct StreamOptions {
     pub pre_roll_ms: u32,
 }
 
-/// What a stream is handed of the microphone's last 2 s when the app does not say, ms: a second
-/// covers the words said just before the app started the stream (a pen that rests for 1.2 s before
-/// the dictation begins) and keeps most of the talk of the room out of it.
+/// Default pre-roll audio (ms) handed from the mic's 2 s rolling buffer to capture speech immediately preceding stream start.
 pub const STREAM_PRE_ROLL_MS: u32 = 1_000;
 
 impl Default for StreamOptions {
@@ -333,15 +322,9 @@ pub trait Recognizer: Send {
     /// at least every few hundred milliseconds and answers `NothingHeard` when it is set.
     fn listen(&mut self, call: &Listen<'_>) -> Answer;
 
-    /// Listens as a stream: utterance after utterance, until `stop` (after the utterance that
-    /// runs), `call.cancel` (now), the options' time or utterance count, or a failure.
-    /// `call.flowing` is called when sound begins to flow; `emit` gets the partials, finals and
-    /// quiet stretches as they come. Answers how it ended: `Heard` (some utterance was heard),
-    /// `NothingHeard`, a refusal (before any event the chain hands the stream on) or `Failed`.
+    /// Streams utterances until `stop`, `call.cancel`, limits, or failure, invoking `call.flowing` and `emit`.
     ///
-    /// The provided body listens one utterance at a time through [`Self::listen`] (a recognizer that
-    /// cannot stream: a pause between two utterances, no partials); the built-in recognizer and the
-    /// system's on macOS stream for real.
+    /// Default implementation loops [`Self::listen`] (no partials); built-in and macOS native recognizers stream directly.
     fn listen_stream(
         &mut self,
         call: &Listen<'_>,
@@ -389,8 +372,7 @@ pub trait Recognizer: Send {
         false
     }
 
-    /// The words to favour (names, jargon), for a recognizer that takes them; answers the word
-    /// about what it cut, `None` when nothing was or it takes none.
+    /// Supplies vocabulary hints (names, jargon); returns a truncation notice if entries were dropped.
     fn set_vocabulary(&mut self, _words: &[String]) -> Option<String> {
         None
     }
@@ -400,7 +382,7 @@ pub trait Recognizer: Send {
 /// outside is kept to it and the answer says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The shortest time to listen, ms: below it nothing is heard but a click.
+    /// Minimum listen duration (ms); shorter windows only capture transient clicks.
     pub min_listen_ms: u32,
     /// The longest time to listen in one call, ms.
     pub max_listen_ms: u32,

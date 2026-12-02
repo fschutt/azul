@@ -1,11 +1,7 @@
-//! A build WITH the cargo feature `test-hooks` serves the test switches the dll installed once, at
-//! the start (ARCH28 RF38; env pass 2026-11-23): the twin of `run_mode_release.rs`, which proves a
-//! build without the feature keeps none.
+//! Verifies that builds with the `test-hooks` Cargo feature serve hooks installed once from an
+//! `EnvSource` (counterpart to `run_mode_release.rs`, which proves non-feature builds keep none).
 //!
-//! This crate reads no environment: the hooks are built from an `EnvSource` (here a map; the dll
-//! hands the process's) and installed. The file is a test binary of its own, so nothing asked
-//! for the hooks before the install. A build without the feature skips the target
-//! (`required-features` in core/Cargo.toml).
+//! Skipped when `test-hooks` is disabled (`required-features` in `core/Cargo.toml`).
 
 #![cfg(all(feature = "std", feature = "test-hooks"))]
 
@@ -16,7 +12,7 @@ use azul_css::env::MapEnv;
 
 #[test]
 fn a_build_with_the_feature_serves_the_hooks_installed_once() {
-    // Nothing is installed yet: no hook, and nothing was read from anywhere.
+    // Before install, no hooks are registered or read.
     assert_eq!(test_hooks(), &TestHooks::NONE);
 
     let env = MapEnv::new()

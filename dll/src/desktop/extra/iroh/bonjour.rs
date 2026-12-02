@@ -1,28 +1,14 @@
-//! Local-network discovery through the system's Bonjour (`dns_sd`, in libSystem): how an iPhone finds
-//! the Mac that announced itself, and the lookup the engine uses on iOS (`cfg(az_iroh_bonjour)`,
-//! see build.rs; macOS compiles it for the test that checks it finds what the mDNS lookup announces).
+//! System Bonjour (`dns_sd` in `libSystem`) local-network discovery for iOS (`cfg(az_iroh_bonjour)`;
+//! also compiled on macOS for mDNS interop tests).
 //!
-//! Why not the mDNS lookup of every other platform: on iOS an app may send or receive multicast
-//! only with the restricted `com.apple.developer.networking.multicast` entitlement, which Apple
-//! grants a team on request and a personal (free) team cannot have (TN3179). Bonjour operations on
-//! a service type that the app lists in `NSBonjourServices` need only the Local Network permission.
-//! So the phone browses `_irohv1._udp`, queries the SRV records of the instance named by the
-//! endpoint id, and asks the system for the addresses of their hosts. An iPhone is a client of the
-//! Mac, so it announces nothing ([`LocalDiscovery::can_announce`]).
+//! iOS restricts raw multicast to the `com.apple.developer.networking.multicast` entitlement (unavailable
+//! to personal teams per TN3179), whereas `dns_sd` operations on `_irohv1._udp` require only Local Network
+//! permission when `NSLocalNetworkUsageDescription` and `NSBonjourServices = ["_irohv1._udp"]` are set in
+//! `Info.plist` (via `AZ_IOS_LOCAL_NETWORK` in `scripts/build-ios.sh`; otherwise `kDNSServiceErr_PolicyDenied`).
 //!
-//! The Info.plist of an app that uses an endpoint on iOS needs `NSLocalNetworkUsageDescription`
-//! (the text of the permission prompt) and `NSBonjourServices` = `["_irohv1._udp"]`:
-//! `AZ_IOS_LOCAL_NETWORK` of scripts/build-ios.sh writes both (doc/guide/en/deploying/mobile.md).
-//! Without them the system answers `kDNSServiceErr_PolicyDenied` and the lookup says so in words.
-//!
-//! One worker thread per question, one `dns_sd` connection shared by the browse, the SRV query and
-//! the address queries, and every callback runs on that thread, inside `DNSServiceProcessResult`.
-//!
-//! Besides the questions there is one WATCH per engine: a thread that browses `_irohv1._udp` for as
-//! long as the engine lives and tells the engine's list of nearby endpoints ([`Nearby`]) of every
-//! instance that is named by an endpoint id: its SRV records (the ports), the address records of
-//! their hosts, and its TXT record (the text it advertises, the `user-data` attribute), so a phone
-//! lists the Macs on the network by name. When an instance goes, the list hears that too.
+//! Client-only ([`LocalDiscovery::can_announce`] is `false`): each lookup runs on a worker thread sharing one
+//! `dns_sd` connection (callbacks execute inside `DNSServiceProcessResult`), and a per-engine watch thread
+//! mirrors `_irohv1._udp` SRV/address/TXT (`user-data`) records into [`Nearby`].
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -61,7 +47,7 @@ const GIVE_UP_AFTER: Duration = Duration::from_secs(12);
 /// How often a worker looks up from the system's socket to see whether its stream was dropped.
 const POLL_MS: c_int = 200;
 
-// ----- the C interface of dns_sd.h (libSystem; no framework to link) -----
+// C interface of dns_sd.h (libSystem; no framework to link)
 
 type DnsServiceRef = *mut c_void;
 type Flags = u32;
@@ -163,7 +149,7 @@ struct PollFd {
 
 const POLL_IN: i16 = 0x0001;
 
-// ----- the lookup -----
+// Lookup
 
 /// What the system's Bonjour finds, as an iroh address lookup. It never announces.
 #[derive(Debug)]
@@ -187,7 +173,7 @@ impl AddressLookup for BonjourLookup {
 pub(super) struct BonjourDiscovery;
 
 impl LocalDiscovery for BonjourDiscovery {
-    /// An iPhone is a client: it asks for the Mac and announces nothing.
+    /// Client-only lookup: iOS browses without announcing.
     fn can_announce(&self) -> bool {
         false
     }
@@ -226,13 +212,11 @@ impl Drop for StopWatch {
     }
 }
 
-// ----- one question: where is endpoint `id` -----
+// Single-endpoint resolution worker
 
-/// The state of one question. It lives in a `Box` that this question's thread leaks to a raw
-/// pointer for the system to hand to its callbacks, and takes back when the connection is closed:
-/// every access, in the thread's own code and in the callbacks, goes through that one pointer, and a
-/// callback runs only inside `DNSServiceProcessResult`, on this thread, never while the thread holds
-/// a reference to the state.
+/// Per-query state leaked via `Box` to a raw pointer for `dns_sd` callbacks and reclaimed on close.
+/// All accesses happen on the worker thread (callbacks run inside `DNSServiceProcessResult`) with no
+/// overlapping references.
 struct Worker {
     /// The pointer the system holds as the context of every operation: this worker's own address.
     me: *mut Worker,
@@ -535,7 +519,7 @@ extern "C" fn on_address(
     // SAFETY: as in `on_browse`.
     let worker = unsafe { &mut *context.cast::<Worker>() };
     if error != NO_ERROR {
-        // an address query that finds nothing is an answer, not a failure of the lookup
+        // An empty address query is a valid answer, not a lookup failure.
         return;
     }
     if flags & FLAGS_ADD == 0 || address.is_null() {
@@ -555,7 +539,7 @@ extern "C" fn on_address(
     }
 }
 
-// ----- the watch: who is on the network, and what they say -----
+// Background watch for nearby peers and TXT records
 
 /// What is known of one announced instance so far.
 struct Instance {
@@ -815,7 +799,7 @@ impl Watcher {
         if added {
             instance.user_data = value;
         } else if instance.user_data == value {
-            // the old record goes after the new one came: only what it said is forgotten
+            // Clear user_data only when the removed TXT record matches the current value.
             instance.user_data = None;
         }
         self.publish(label);

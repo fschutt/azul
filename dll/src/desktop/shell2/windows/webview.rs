@@ -1,37 +1,13 @@
-//! `<webview>` on Windows: Microsoft Edge `WebView2`, through
-//! `WebView2Loader.dll` loaded with `LoadLibraryW` when the first web view
-//! appears - nothing links it, and an app without a web view never loads it.
+//! Windows `<webview>` backend powered by Microsoft Edge `WebView2`.
 //!
-//! Two parts, from two places: `WebView2Loader.dll`, which the app ships
-//! next to its executable (from the `Microsoft.Web.WebView2` package), and
-//! the `WebView2` Runtime (the Edge engine), which Windows 11 has and
-//! Windows 10 gets from Microsoft's Evergreen installer. Without either, a
-//! web view says which ([`unavailable_reason`]).
+//! Dynamically loads `WebView2Loader.dll` via `LoadLibraryW` on first web view creation
+//! (requires the Evergreen `WebView2` runtime on Windows 10; preinstalled on Windows 11).
 //!
-//! # How
-//!
-//! [`WebView2Views`] is a window's backend. Per process and store one
-//! environment (`CreateCoreWebView2EnvironmentWithOptions`): an ephemeral
-//! store is a user-data folder of the process's own under `%TEMP%`, a
-//! persistent one the app's under `%LOCALAPPDATA%` (never the system
-//! browser's). Per view a clip window - a plain `STATIC` child of the azul
-//! window at the visible part of the view's box - and a controller on it
-//! whose bounds are the whole box, so a view scrolled half out of its box is
-//! cut where azul cuts its content; `put_ZoomFactor` keeps a scaled page at
-//! its own size. Settings: no host objects, no web messages (no bridge).
-//!
-//! The COM objects are called through their vtables by slot (`WebView2.h`
-//! order, `slots`), and the handlers it calls back are implemented here
-//! ([`Handler`]). Creation is asynchronous: a view placed or navigated
-//! before its controller arrived is placed and navigated when it does.
-//!
-//! `NavigationStarting` is decided INSIDE its handler - its arguments are
-//! valid only there, on the UI thread - by dispatching the report at once
-//! (`common::webview::deliver_now`) and cancelling what the app (or the
-//! `file://` rule) refused. The handlers run from the window loop's message
-//! dispatch, with no borrow of any window live; the window is found by its
-//! `HWND` (`registry::get_window`). The other events are reported and
-//! pumped the same way.
+//! - [`WebView2Views`] manages per-process/store environments under `%TEMP%` (ephemeral) or
+//!   `%LOCALAPPDATA%` (persistent), plus a `STATIC` clip child window and scaled controller per view.
+//! - COM interfaces are invoked by vtable slot (`slots`), with callbacks routed through [`Handler`].
+//! - `NavigationStarting` dispatches synchronously inside its UI-thread handler so app vetoes
+//!   and `file://` rules cancel immediately; other events queue via `HWND` lookup.
 
 use core::{
     cell::{Cell, OnceCell, RefCell},
@@ -197,9 +173,7 @@ pub const fn platform() -> WebViewPlatform {
     WebViewPlatform::Backend
 }
 
-/// What a web view shows (and `WebViewLoadFailed` says) when `WebView2` is
-/// missing: one line, what is missing and where it comes from - not the
-/// loader's own error text. `None` when nothing is.
+/// Returns a concise user-facing message when `WebView2` is unavailable, or `None` if ready.
 #[must_use]
 pub fn unavailable_reason(found: &WebView2) -> Option<String> {
     match found {
@@ -301,9 +275,7 @@ fn is_file_url(url: &str) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
 }
 
-// ---------------------------------------------------------------------------
-// Loading the loader and ole32
-// ---------------------------------------------------------------------------
+// Loader and ole32 initialization
 
 /// The loaded loader (kept for the process: `WebView2` runs out of it).
 struct Loader {
@@ -381,8 +353,7 @@ fn load_loader() -> Result<&'static Loader, WebView2> {
     })))
 }
 
-/// A NUL-terminated UTF-16 string a COM call allocated, as a Rust one -
-/// freed. Empty for NULL.
+/// Copies a NUL-terminated COM UTF-16 string and frees it via `CoTaskMemFree` (empty if null).
 unsafe fn take_wide(p: *mut u16) -> String {
     if p.is_null() {
         return String::new();
@@ -397,9 +368,7 @@ unsafe fn take_wide(p: *mut u16) -> String {
     text
 }
 
-// ---------------------------------------------------------------------------
-// COM calls by slot
-// ---------------------------------------------------------------------------
+// Vtable slot helpers
 
 /// The function in slot `index` of COM object `this`'s vtable, as `F` (a
 /// function pointer type).
@@ -448,9 +417,7 @@ unsafe fn get_string(this: *mut c_void, index: usize) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The handlers WebView2 calls back
-// ---------------------------------------------------------------------------
+// WebView2 COM callback handlers
 
 /// What a [`Handler`] is for.
 #[derive(Debug, Clone, Copy)]
@@ -622,9 +589,7 @@ unsafe extern "system" fn handler_invoke_event(
     S_OK
 }
 
-// ---------------------------------------------------------------------------
-// Environments and controllers
-// ---------------------------------------------------------------------------
+// Environment and controller setup
 
 /// One store's environment, on the UI thread.
 enum Environment {
@@ -904,9 +869,7 @@ unsafe fn close_controller(controller: *mut c_void, webview: *mut c_void) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Events
-// ---------------------------------------------------------------------------
+// Event pumping
 
 /// The backend of the window `window`, if it is still there. The handlers
 /// run from the window loop's message dispatch, with no borrow of a window
@@ -1061,9 +1024,7 @@ fn fail_view(window: HWND, id: WebViewId, reason: &str) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The backend
-// ---------------------------------------------------------------------------
+// WebView2Views backend
 
 /// The user32 entry points the backend needs (copied from the window's).
 #[derive(Clone, Copy)]
@@ -1176,8 +1137,7 @@ pub struct WebView2Views {
 }
 
 impl WebView2Views {
-    /// The backend of the window `window`. Loads nothing: the loader is
-    /// loaded by the first `create`.
+    /// Creates an uninitialized backend for `window` without loading `WebView2Loader.dll` yet.
     #[must_use]
     pub const fn new(window: HWND, instance: HINSTANCE, user32: User32, scale: f32) -> Self {
         Self {

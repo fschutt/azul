@@ -1,16 +1,9 @@
-//! Linux geolocation backend - GeoClue2 over D-Bus (via `zbus`).
+//! Linux geolocation backend using GeoClue2 over D-Bus (`zbus`).
 //!
-//! On `Subscribe`, a background thread connects to the system bus, asks
-//! `org.freedesktop.GeoClue2.Manager` for a `Client`, configures its accuracy +
-//! `Start`s it, then pushes every `LocationUpdated` into the app's `GeolocationChannel`
-//! (the same channel CoreLocation / Android feed). On
-//! `Release` the thread is stopped; `Reconfigure` restarts it with the new
-//! accuracy.
-//!
-//! Where GeoClue isn't present or has no location source (servers, minimal
-//! desktops, the now-defunct wifi backend), the thread exits quietly and the
-//! app simply sees no fix - the same observable behaviour as the old stub, but
-//! real wherever GeoClue can resolve a position (GPS dongle, agent, portal).
+//! On `Subscribe`, a background thread connects to the system bus, creates a GeoClue2 client,
+//! configures accuracy, calls `Start`, and forwards `LocationUpdated` events into `GeolocationChannel`.
+//! `Release` stops the thread and `Reconfigure` restarts it; if GeoClue2 is absent or unavailable,
+//! the thread exits quietly with no fixes.
 
 /// Subscribe / reconfigure / release GeoClue; fixes go to the app's geolocation channel.
 pub fn handle_event(
@@ -155,10 +148,8 @@ mod imp {
             if high_accuracy { 8u32 } else { 6u32 },
         );
         let started: Result<(), _> = client.call("Start", &());
-        // MWA-C-permission: geoclue is the Linux geolocation authority — its
-        // Start outcome IS the permission answer (agent-mediated). Park it so
-        // PermissionManager state stops sitting at NotDetermined while fixes
-        // flow (or explains why they don't).
+        // GeoClue's `Start` outcome is the agent-mediated geolocation permission result;
+        // record it so `PermissionManager` leaves `NotDetermined` (or logs why it was denied).
         {
             use azul_layout::managers::permission::{
                 Capability, PermissionQuality, PermissionState,
@@ -173,9 +164,8 @@ mod imp {
                     }),
                 )),
                 Err(e) => {
-                    // The zbus error text is the ONE line that says why GeoClue
-                    // refused (classically: an unregistered DesktopId, or the
-                    // agent denied the app). Denied alone hides that.
+                    // Include the zbus error text to preserve why GeoClue refused
+                    // (e.g. unregistered DesktopId or agent denial).
                     crate::plog_warn!(
                         "[geolocation] GeoClue2 Start refused ({}) — reporting permission Denied, \
                          no location fixes will arrive",
@@ -242,7 +232,7 @@ mod imp {
                 timestamp_ms: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0), // MWA-C-geolocation: was hardcoded 0,
+                    .unwrap_or(0),
             });
         }
         let _: Result<(), _> = client.call("Stop", &());

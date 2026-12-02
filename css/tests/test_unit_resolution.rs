@@ -1,6 +1,4 @@
-//! CSS Property Resolution Tests
-//!
-//! Tests for em, rem, percentage, and other CSS unit resolution.
+//! Unit tests for em, rem, percentage, and related CSS unit resolution.
 
 use azul_css::props::basic::{length::SizeMetric, pixel::PixelValue};
 
@@ -221,10 +219,7 @@ fn test_rem_uses_em_resolve() {
 
 #[test]
 fn test_mixed_calculations() {
-    // Simulate a realistic scenario:
-    // Container: 500px wide
-    // Padding: 5% = 25px
-    // Font: 1.25em with 16px base = 20px
+    // Scenario: 500px container, 5% padding (25px), 1.25em font on 16px base (20px).
 
     let container_width = 500.0;
     let base_font = 16.0;
