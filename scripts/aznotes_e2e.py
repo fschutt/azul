@@ -2,21 +2,25 @@
 """AzNotes end to end over the debug server (headless).
 
     1. starts AzNotes on an empty, temporary data folder (--data-dir, azul-appkit's switch) and checks the empty state;
-    2. checks the window has no title row (Apple Notes: the panes reach the top edge) and the
-       editor no title or tag field; creates a note (the "New note" button) and types it: its
+    2. checks the window has no title row (the tab strip is the title bar) and the editor no title
+       or tag field; creates a page (Ctrl/Cmd+N) and types it: its
        first line is its title, then the body WITH MARKDOWN SHORTCUTS - "# " (heading), "- "
        (bullets), Enter on an empty item (out of the list), "[ ] " (a check item) - and an inline
-       "#errands" (its tag); the list names it by its first line; then a paragraph in Arabic,
+       "#errands" (its tag); the sidebar's pages name it by its first line; then a paragraph in Arabic,
        which must stand at the note's right edge (the Latin one above it at the left); pins it;
     3. waits for the autosave and reads the note's FILE back from disk:
        notes/Notes/<id>.md with its front matter (title, tags, pinned) and Markdown body;
     4. searches the list ("bakery" finds the note, "bakeryzz" finds nothing);
-    5. opens the command palette (Ctrl+K) and closes it (Escape); exports the note as PDF
+    5. opens the command palette (Ctrl+K) and closes it (Escape); runs "Export as PDF" from it
        (save_bytes mocked) and checks the app reports the bytes;
     6. closes the window (pending saves first), starts AzNotes again on the same folder and
        checks the note, its heading and its tag are read back from the file;
     7. takes screenshots in flat and flora, light and dark (each settled and contrast-checked),
-       and of the settings screen.
+       and of the settings screen (Ctrl+,).
+
+The window is azul's app frame (the sidebar holds the tree, the search field and the pages; the ribbon's File tab is the
+location): the commands the old window had as toolbar buttons are keys and palette commands here, which is how this script
+runs them. The scenario files of the window itself are examples/azul-notes/e2e/*.json (scripts/ci/wp_b_gate.sh).
 
 Usage (from the azul repository, after building libazul with the debug server and AzNotes):
 
@@ -273,12 +277,14 @@ def first_session(app, data, out):
     app.until("the empty library to load", lambda: app.printed("AZNOTES_LOADED", r"\d+"))
     app.must("resize", width=1200, height=760)
     app.frame(2)
-    if not app.shows("No notes yet"):
-        raise Failure("an empty folder shows no 'No notes yet' empty state")
+    if not app.shows("No pages"):
+        raise Failure("an empty folder shows no 'No pages' in the sidebar")
+    if not app.shows("No page open"):
+        raise Failure("an empty folder shows no 'No page open' empty state in the main view")
     log("empty state shown")
     if "__azul-native-titlebar" in app.classes():
         raise Failure("the window still draws a title row above its panes")
-    app.click("#__aznotes_new-note")
+    app.key("n", primary=True)  # New page
     note_id = app.until("the new note", lambda: (app.printed("AZNOTES_NEW", r"[0-9a-f-]+") or [None])[-1])
     app.until("the new note to open", lambda: note_id in app.printed("AZNOTES_OPEN", r"[0-9a-f-]+"))
     log("new note %s" % note_id)
@@ -307,13 +313,12 @@ def first_session(app, data, out):
     app.key("return")
     app.key("return")  # out of the checklist
     app.type("for the weekend #errands")
-    app.until("the tag in the navigation", lambda: app.shows("#errands (1)"))
-    app.until("the list names the note by its first line", lambda: app.shows("Shopping list"))
+    app.until("the tags section in the sidebar", lambda: app.shows("Tags"))
+    app.until("the sidebar's pages name the page by its first line", lambda: app.shows("Shopping list"))
     arabic_reads_from_the_right(app, out)
 
     # The pin.
-    app.click("#__aznotes_pin-note")
-    app.until("the note counted as pinned", lambda: app.shows("Pinned (1)"))
+    app.key("p", primary=True, shift=True)  # Pin
     log("typed, tagged, pinned")
 
     # The autosave writes the file.
@@ -331,13 +336,13 @@ def first_session(app, data, out):
     log("file on disk:\n%s" % text)
 
     # Search as you type.
-    app.click(".__azul-native-summary-list-search")
+    app.click("#__aznotes_search")
     app.type("bakery")
     app.frame(2)
-    if app.shows("Nothing matches"):
+    if app.shows("No pages"):
         raise Failure("searching 'bakery' finds nothing")
     app.type("zz")
-    app.until("the search to find nothing", lambda: app.shows("Nothing matches"))
+    app.until("the search to find nothing", lambda: app.shows("No pages"))
     log("search finds and filters")
 
     # The command palette.
@@ -347,16 +352,19 @@ def first_session(app, data, out):
     app.key("escape")
     app.until("the palette to close", lambda: "__azul-native-command-palette-panel" not in app.classes())
 
-    # Export as PDF (the save dialog answers yes).
+    # Export as PDF, run from the palette (the save dialog answers yes).
     app.must("mock", set={"save_bytes": {"accept": True}})
     before = len(app.printed("AZNOTES_EXPORTED", r"pdf \d+"))
-    app.click("#__aznotes_export-pdf")
+    app.key("k", primary=True)
+    app.until("the command palette again", lambda: "__azul-native-command-palette-panel" in app.classes())
+    app.type("Export as PDF")
+    app.key("return")
     app.until("the PDF export", lambda: len(app.printed("AZNOTES_EXPORTED", r"pdf \d+")) > before)
     log("exported %s" % app.printed("AZNOTES_EXPORTED", r"pdf \d+")[-1])
 
     # Looks: flat / flora x light / dark.
     looks(app, out)
-    app.click("#__aznotes_open-settings")
+    app.key(",", primary=True)  # Settings
     # azul-appkit's settings page: AzNotes' categories, then the kit's.
     app.until("the settings", lambda: app.shows("General") and app.shows("Text size"))
     app.screenshot(os.path.join(out, "settings.png"))
