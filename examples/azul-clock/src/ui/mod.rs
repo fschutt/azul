@@ -1,14 +1,14 @@
-//! AzClock's window: azul's S9 `UtilityShell` with the app-drawn title row
-//! (`NoTitle` + `Titlebar`), the mode switch (World, Alarms, Timer,
-//! Stopwatch), the screens ([`views`]), the alarm editor, the add-city
-//! search and the ringing overlay (each a `Modal`), and azul-appkit's
-//! settings page.
+//! AzClock's window: one narrow column (the same on a phone and on a desktop), azul's
+//! S11 `MobileShell` with the four places in its bottom bar (Alarm, Clock, Timer, Stopwatch),
+//! the screens ([`views`]), the alarm editor, the add-city search and the ringing overlay (each
+//! a `Modal`), and azul-appkit's settings page.
 //!
-//! Time: one azul `Timer` ticks every second (the clocks, the countdowns,
-//! the alarms that are due); a second one ticks 30 times a second only while
-//! the stopwatch runs on screen, and retexts the stopwatch's text node in
-//! place (a marker + `change_node_text`, no relayout). Everything is derived
-//! from the wall clock (`model`), so a slow frame never loses time.
+//! Time: one azul `Timer` ticks every second (the alarms that are due, a ring that goes on),
+//! but the window is built again only when something on screen changes: the minute of the big
+//! time, a running timer's countdown, an event; a dialog being typed in is left alone. A second
+//! timer ticks 30 times a second only while the stopwatch runs on screen, and retexts the
+//! stopwatch's text node in place (a marker + `change_node_text`, no relayout). Everything is
+//! derived from the wall clock (`model`), so a slow frame never loses time.
 //!
 //! Ringing: while AzClock runs an alarm or a timer rings in the window (the
 //! overlay, a tone through `AudioSink`, the window raised). Its next
@@ -32,6 +32,8 @@
 //! `AZCLOCK_NOTIFICATION <kind> <payload>`.
 
 pub mod actions;
+pub mod repeat;
+pub mod snooze_length;
 pub mod views;
 
 use std::path::PathBuf;
@@ -41,7 +43,7 @@ use azul::{
     callbacks::CallbackType,
     notification::{Notification, NotificationEventType, NotificationSound},
     prelude::*,
-    shells::{ShellThemeAccent, ShellThemeScope, UtilityShell},
+    shells::{ShellThemeAccent, ShellThemeScope},
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
     widgets::{DatePickerState, DateRepeatRule},
@@ -124,9 +126,10 @@ const DEFAULT_RING_MINUTES: u32 = 10;
 
 // ==== State ====
 
-/// The four screens of the mode switch.
+/// The four places of the bottom bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
+    /// The clock of the Clock place: the time here and the cities.
     World,
     Alarms,
     Timer,
@@ -134,14 +137,15 @@ pub enum Screen {
 }
 
 impl Screen {
-    pub const ALL: [Screen; 4] = [Screen::World, Screen::Alarms, Screen::Timer, Screen::Stopwatch];
+    /// In the bottom bar's order.
+    pub const ALL: [Screen; 4] = [Screen::Alarms, Screen::World, Screen::Timer, Screen::Stopwatch];
 
-    /// The mode switch's word (a key of AzClock's resources).
+    /// The bottom bar's word (a key of AzClock's resources).
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
-            Screen::World => "azclock-screen-world",
-            Screen::Alarms => "azclock-screen-alarms",
+            Screen::World => "azclock-tab-clock",
+            Screen::Alarms => "azclock-tab-alarm",
             Screen::Timer => "azclock-timer",
             Screen::Stopwatch => "azclock-screen-stopwatch",
         }
@@ -175,7 +179,8 @@ pub struct AlarmDraft {
     pub hour: u32,
     pub minute: u32,
     pub label: String,
-    /// The repeat as azul's `DateRepeatPicker` edits it.
+    /// The repeat: what the weekday chips and the presets set (`repeat`), kept as the rule azul's
+    /// `DateRepeatRule` makes of an RRULE.
     pub rule: DateRepeatRule,
     pub sound: Sound,
     pub snooze_minutes: u32,
@@ -211,8 +216,6 @@ pub struct ClockApp {
     /// The timer shown big (else the first).
     pub selected_timer: Option<String>,
     pub cities: Vec<City>,
-    /// The city whose time the face shows (`None` = here).
-    pub face_city: Option<usize>,
     pub stopwatch: Stopwatch,
     /// Writes waiting for the file thread, and the batch in flight.
     pub queue: WriteQueue,
@@ -236,6 +239,9 @@ pub struct ClockApp {
     pub os_rings: (bool, String),
     /// Notifications can be posted at all (else nothing is scheduled).
     pub can_notify: bool,
+    /// The system was asked for the right to show notifications in this run (once: the answer is
+    /// the user's, and a second question would only repeat it).
+    pub permission_asked: bool,
     /// Mod+Q: the close that follows is not turned into a minimize.
     pub quitting: bool,
     /// The fast stopwatch tick, while it runs.
@@ -244,6 +250,9 @@ pub struct ClockApp {
     pub zone: String,
     /// The day the alarms were last planned on (a new day tops the schedule up).
     pub day: NaiveDate,
+    /// The minute (since 1970) the window was last built for on a tick: the big time and the
+    /// "in 7 h" lines change with it.
+    pub built_minute: i64,
 }
 
 /// Milliseconds since 1970 by the wall clock.
@@ -257,7 +266,44 @@ fn zone_name() -> String {
     world::local_zone().map(|z| z.name().to_string()).unwrap_or_default()
 }
 
+/// What the platform answers to "can you ring my alarms?", from its probe: whether notifications
+/// can be posted at all, and whether the system rings them while AzClock is closed (how, or why
+/// not). A desktop that only shows notifications (`linux`) does not ring by itself.
+#[must_use]
+pub fn os_alarms(available: bool, backend: &str, reason: &str, linux: bool) -> (bool, (bool, String)) {
+    let can_notify = available || backend.starts_with("headless");
+    let rings = if available && !linux {
+        (true, backend.to_string())
+    } else if available {
+        (false, t("azclock-no-os-schedule"))
+    } else {
+        (false, format!("{backend}: {reason}"))
+    };
+    (can_notify, rings)
+}
+
+/// [`os_alarms`] for this platform, asked now.
+fn os_capability() -> (bool, (bool, String)) {
+    let cap = PlatformCapability::notifications();
+    os_alarms(
+        cap.available,
+        cap.backend.as_str(),
+        cap.reason.as_str(),
+        cfg!(target_os = "linux"),
+    )
+}
+
 impl ClockApp {
+    /// Asks the platform again what it does for alarms. Called when the window exists (and while
+    /// notifications are unavailable, whenever alarms are handed over): the start of an app on
+    /// Android is before its activity, and an answer from then would keep every alarm from the
+    /// system for the whole session.
+    pub fn refresh_capability(&mut self) {
+        let (can_notify, os_rings) = os_capability();
+        self.can_notify = can_notify;
+        self.os_rings = os_rings;
+    }
+
     fn new(kit_ref: RefAny, args: &AppArgs) -> ClockApp {
         let mut k = kit_ref.clone();
         let (last_screen, data_root) = match k.downcast_ref::<kit::Kit>() {
@@ -270,17 +316,9 @@ impl ClockApp {
             .and_then(Screen::by_key)
             .or_else(|| last_screen.as_deref().and_then(Screen::by_key))
             .unwrap_or(Screen::Alarms);
-        let cap = PlatformCapability::notifications();
-        let os_rings = if cap.available && !cfg!(target_os = "linux") {
-            (true, cap.backend.as_str().to_string())
-        } else if cap.available {
-            (
-                false,
-                t("azclock-no-os-schedule"),
-            )
-        } else {
-            (false, format!("{}: {}", cap.backend.as_str(), cap.reason.as_str()))
-        };
+        // The platform's first answer: on Android the library's constructor starts the app before
+        // the activity exists, so it says "not yet"; the window asks again (`refresh_capability`).
+        let (can_notify, os_rings) = os_capability();
         ClockApp {
             kit: kit_ref,
             data_root,
@@ -291,7 +329,6 @@ impl ClockApp {
             timers: Vec::new(),
             selected_timer: None,
             cities: Vec::new(),
-            face_city: None,
             stopwatch: Stopwatch::default(),
             queue: WriteQueue::new(),
             in_flight: Vec::new(),
@@ -307,11 +344,33 @@ impl ClockApp {
             os_rings,
             // The headless backend is "unavailable" (it shows nothing) but
             // RECORDS every post for `assert_notification`: post there too.
-            can_notify: cap.available || cap.backend.as_str().starts_with("headless"),
+            can_notify,
+            permission_asked: false,
             quitting: false,
             fast_tick: None,
             zone: zone_name(),
             day: Local::now().date_naive(),
+            built_minute: 0,
+        }
+    }
+
+    /// Takes what the files said (or the sample) as the state; `save_all` queues every record's
+    /// file (the sample is written on the first start).
+    pub(crate) fn adopt(&mut self, loaded: store::Loaded, save_all: bool) {
+        self.alarms = loaded.alarms;
+        self.timers = loaded.timers;
+        self.cities = loaded.world.map(|w| w.cities).unwrap_or_default();
+        self.stopwatch = loaded.stopwatch.unwrap_or_default();
+        self.selected_timer = None;
+        if save_all {
+            for i in 0..self.alarms.len() {
+                save_alarm(self, i);
+            }
+            for i in 0..self.timers.len() {
+                save_timer(self, i);
+            }
+            save_world(self);
+            save_stopwatch(self);
         }
     }
 
@@ -413,6 +472,7 @@ pub fn start() {
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
     crate::l10n::register(&mut config);
+    crate::e2e_ops::register_ops(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
     if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
@@ -423,7 +483,6 @@ pub fn start() {
     }
     let app = ClockApp::new(kit_ref.clone(), &args);
     println!("AZCLOCK_SCREEN {}", app.screen.key());
-    eprintln!("[azclock] alarms ring while AzClock is closed: {} ({})", app.os_rings.0, app.os_rings.1);
     let app_ref = RefAny::new(app);
     // Every notification AzClock posts goes here - also the tap that
     // launched it, in a process that never posted it.
@@ -533,6 +592,10 @@ fn reschedule(s: &mut ClockApp, info: &mut CallbackInfo) {
     if !s.loaded {
         return;
     }
+    if !s.can_notify {
+        // It may have become available since (the probe is cached by the platform).
+        s.refresh_capability();
+    }
     let mut next = schedule::plan(&s.alarms, &s.timers, Utc::now(), &Local, s.twelve_hour());
     if !(s.schedule_with_os() && s.can_notify) {
         // Nothing for the OS: what it holds goes.
@@ -548,6 +611,13 @@ fn reschedule(s: &mut ClockApp, info: &mut CallbackInfo) {
     }
     if !changes.post.is_empty() || !changes.withdraw.is_empty() {
         println!("AZCLOCK_SCHEDULED {} {}", changes.post.len(), changes.withdraw.len());
+    }
+    // The first alarm or timer of a fresh install is set while the app runs: that is when the
+    // system is asked for the right to show its notification (a start with something armed
+    // asks at the load).
+    if !changes.post.is_empty() && !s.permission_asked {
+        s.permission_asked = true;
+        info.request_notification_permission();
     }
     s.last_plan = Some(next);
 }
@@ -787,13 +857,28 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         changed = true;
     }
     follow_up(s, cb, &app);
-    // The stopwatch screen and the settings page show no clock: no rebuild
-    // unless something happened.
-    let still = s.screen == Screen::Stopwatch || kit::settings_open(&s.kit);
-    if changed || !still {
+    let minute = now.timestamp().div_euclid(60);
+    if changed || needs_rebuild(s, minute) {
+        s.built_minute = minute;
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {
         TimerCallbackReturn::continue_unchanged()
+    }
+}
+
+/// Whether what is on screen is out of date at `minute` (since 1970) without anything having
+/// happened: the big time and the "in 7 h" lines of the Alarm and Clock places change with the
+/// minute, a running timer's ring and countdown with the second; the stopwatch is retexted in
+/// place, the settings page shows no clock, and a dialog that is being typed in is left alone
+/// (the window under it is not rebuilt every second).
+pub(crate) fn needs_rebuild(s: &ClockApp, minute: i64) -> bool {
+    if kit::settings_open(&s.kit) || s.editor.is_some() || s.city_search.is_some() {
+        return false;
+    }
+    match s.screen {
+        Screen::Alarms | Screen::World => minute != s.built_minute,
+        Screen::Timer => s.timers.iter().any(CountdownTimer::is_running),
+        Screen::Stopwatch => false,
     }
 }
 
@@ -822,9 +907,12 @@ extern "C" fn on_fast_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Tim
 
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
-    let Some(s) = data.downcast_ref::<ClockApp>() else {
+    let Some(mut s) = data.downcast_mut::<ClockApp>() else {
         return Update::DoNothing;
     };
+    // The platform is up now (the activity exists): what it does for alarms is asked here.
+    s.refresh_capability();
+    eprintln!("[azclock] alarms ring while AzClock is closed: {} ({})", s.os_rings.0, s.os_rings.1);
     kit::on_window_created(&s.kit, &mut info);
     kit::spawn_file_jobs(
         &mut info,
@@ -857,20 +945,7 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             if first_sample {
                 loaded = store::sample(Utc::now(), &Local);
             }
-            s.alarms = loaded.alarms;
-            s.timers = loaded.timers;
-            s.cities = loaded.world.map(|w| w.cities).unwrap_or_default();
-            s.stopwatch = loaded.stopwatch.unwrap_or_default();
-            if first_sample {
-                for i in 0..s.alarms.len() {
-                    save_alarm(s, i);
-                }
-                for i in 0..s.timers.len() {
-                    save_timer(s, i);
-                }
-                save_world(s);
-                save_stopwatch(s);
-            }
+            s.adopt(loaded, first_sample);
             s.loaded = true;
             println!(
                 "AZCLOCK_LOADED {} {} {}",
@@ -882,6 +957,7 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             // alarm missed by more than a few minutes does not.
             check_due(s, info, Utc::now());
             if s.armed() && s.can_notify && s.schedule_with_os() {
+                s.permission_asked = true;
                 info.request_notification_permission();
             }
             return;
@@ -971,36 +1047,26 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
-    let wide = info.window_width_greater_than(views::WIDE);
+    let env = env_of(&info);
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<ClockApp>() else {
         return Dom::create_body();
     };
     let s = &*guard;
     let now = Utc::now();
-    let settings = kit::settings_open(&s.kit);
-    let content = if settings {
-        kit::settings_page(&s.kit, views::settings_sections(s, &app))
-    } else {
-        views::screen(s, &app, now, wide)
-    };
-    let mut shell = UtilityShell::create(content)
-        .with_title_row(kit::title_row(SPEC.name))
-        .with_label(SPEC.name)
-        .with_min_size(360.0, 480.0);
-    if !settings {
-        shell = shell.with_modes(views::modes_row(s, &app));
-    }
-    let mut column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(shell.dom());
-    if !settings {
-        for overlay in views::overlays(s, &app, now) {
-            column.add_child(overlay);
+    let content = if kit::settings_open(&s.kit) {
+        // The settings page: the strip along the top edge of a desktop window (no title bar).
+        let mut page = Dom::create_div()
+            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
+        if let Some(strip) = kit::drag_strip(&info) {
+            page.add_child(strip);
         }
-    }
+        page.with_child(kit::settings_page(&s.kit, views::settings_sections(s, &app)))
+    } else {
+        views::window(s, &app, now, &env)
+    };
     // The scope as the window's body: no UA margin, the full window height.
-    ShellThemeScope::create(column)
+    ShellThemeScope::create(content)
         .with_accent(ShellThemeAccent::Plum)
         .body()
         .with_callback(
@@ -1013,6 +1079,17 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             app,
             on_close_requested,
         )
+}
+
+/// What the window knows about its screen: whether it is a phone (the engine lays the root out in
+/// the window minus the safe area, so the room at the edges needs nothing here) and, on a
+/// desktop, the height of the strip that holds the window's controls.
+fn env_of(info: &LayoutCallbackInfo) -> views::Env {
+    let phone = cfg!(any(target_os = "android", target_os = "ios"));
+    views::Env {
+        phone,
+        strip: if phone { 0.0 } else { kit::title_insets(info).height },
+    }
 }
 
 /// Closing the window while an alarm or a timer is armed, where the OS
@@ -1071,3 +1148,11 @@ pub(crate) fn copy_laps(s: &ClockApp, info: &mut CallbackInfo) {
     });
     println!("AZCLOCK_COPIED {}", s.stopwatch.laps.len());
 }
+
+#[cfg(test)]
+#[path = "screen_test.rs"]
+mod screen_test;
+
+#[cfg(test)]
+#[path = "capability_test.rs"]
+mod capability_test;
