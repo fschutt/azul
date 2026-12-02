@@ -356,6 +356,16 @@ with a write grant, an iOS file opened in place from the Files app: the app decl
 `origin` says nothing and `write_back` answers `Unsupported` (no origin) or `Denied` (read-only): offer `FileDialog::export_bytes`, the system's
 "save as", instead.
 
+A granted folder is also a `Drive` for the apps that browse and copy files (AzDrive, AzCode): `azul-storage`'s `SafDrive` walks the folder's
+listings by name, and `AzulDocuments` (feature `azul`) is the one adapter that calls `Documents`:
+
+```rust,ignore
+// on a worker thread, with the handle taken in a callback and a place of `documents.places()` (a granted folder)
+let drive = SafDrive::new(Arc::new(AzulDocuments::new(documents)), place.uri.as_str());
+let page = drive.list(&ListRequest::folder(""))?;     // the folders and files of the granted folder, like any other Drive
+drive.put("notes/today.md", b"# today")?;             // made in place; a write is capped at 128 MiB (it goes in one piece)
+```
+
 What a provider cannot do is said, not hidden: a write through Android's storage framework is in place (there is no atomic replace across providers; keep
 the working copy until the write came back), and a provider that renames instead of failing is checked first (`create_file` over a name that is taken
 answers `Exists`). The app asks for "All files access" only in a build that declared it and only from the tap of a person; it is never asked at launch.
