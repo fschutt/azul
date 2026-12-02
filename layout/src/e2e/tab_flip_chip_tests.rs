@@ -119,23 +119,40 @@ fn bottom(r: [f64; 4]) -> f64 {
 }
 
 /// The chip the pull shows is one row: the arrow, then the name, on one line inside a label that is narrower than the panel,
-/// centered in it, and the row of the chip spans the panel's width.
+/// centered in it, and the row of the chip spans the panel's width (less its border: the row is placed against the panel's inner
+/// edge). Every check is made and every box is printed, so one red run says all of it.
 fn assert_one_row(result: &E2eTestResult) -> ([f64; 4], [f64; 4]) {
     let [content, label, arrow, name, row] = [0, 1, 2, 3, 4].map(|i| rect(result, FIRST + i));
-    assert!(row[0].abs() < 1.0 && (row[2] - WIDTH).abs() < 1.0, "the chip's row spans the panel's width: {row:?}");
-    assert!(label[2] > 0.0 && label[2] < WIDTH - 40.0, "the label is a pill, narrower than the panel: {label:?}");
-    assert!(
+    let mut problems: Vec<&str> = Vec::new();
+    let mut check = |ok: bool, what: &'static str| {
+        if !ok {
+            problems.push(what);
+        }
+    };
+    check(row[0] < 4.0 && row[2] > WIDTH - 8.0, "the chip's row spans the panel's width");
+    check(label[2] > 0.0 && label[2] < WIDTH - 40.0, "the label is a pill, narrower than the panel");
+    check(
         ((label[0] + label[2] / 2.0) - (row[0] + row[2] / 2.0)).abs() < 1.5,
-        "the label is centered in the panel's width: {label:?} in {row:?}"
+        "the label is centered in the panel's width",
     );
-    assert!(arrow[2] > 0.0 && name[2] > arrow[2], "the name is wider than its one-character arrow: {arrow:?} {name:?}");
-    assert!(arrow[0] >= label[0] - 0.5 && right(name) <= right(label) + 0.5, "both stand in the label: {arrow:?} {name:?} in {label:?}");
-    assert!(right(arrow) <= name[0] + 0.5, "the arrow stands before the name, on one line: {arrow:?} then {name:?}");
-    assert!(
+    check(arrow[2] > 0.0 && name[2] > arrow[2], "the name is wider than its one-character arrow");
+    check(
+        arrow[0] >= label[0] - 0.5 && right(name) <= right(label) + 0.5,
+        "the arrow and the name both stand in the label",
+    );
+    check(right(arrow) <= name[0] + 0.5, "the arrow stands before the name");
+    check(
         (arrow[1] - name[1]).abs() < 4.0 && arrow[1] >= label[1] - 0.5 && bottom(arrow) <= bottom(label) + 0.5,
-        "the arrow and the name share a line inside the label: {arrow:?} {name:?} in {label:?}"
+        "the arrow and the name share one line inside the label",
     );
-    assert!(bottom(label) <= bottom(row) + 0.5 && label[1] >= row[1] - 0.5, "the label stands in its row: {label:?} in {row:?}");
+    check(
+        bottom(label) <= bottom(row) + 0.5 && label[1] >= row[1] - 0.5,
+        "the label stands in its row",
+    );
+    assert!(
+        problems.is_empty(),
+        "the chip is not one row: {problems:?}\ncontent {content:?}\nrow {row:?}\nlabel {label:?}\narrow {arrow:?}\nname {name:?}"
+    );
     (content, row)
 }
 
