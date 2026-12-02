@@ -5,7 +5,7 @@
 //! same `- 10 min +` the settings use for "Ring for".
 
 /// The lengths the editor steps through, shortest first; each is within `1..=MAX_SNOOZE_MINUTES`.
-pub const SNOOZE_MINUTES: [u32; 7] = [1, 5, 10, 15, 20, 30, 60];
+pub static SNOOZE_MINUTES: [u32; 7] = [1, 5, 10, 15, 20, 30, 60];
 
 /// The length one step `delta` from `minutes` (below zero shorter, above zero longer): the neighbour
 /// on that side in [`SNOOZE_MINUTES`]. A length that is not in the list (an alarm another version

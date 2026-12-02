@@ -9,7 +9,7 @@ use azul_pim::dates::{weekday_code, weekday_from_code};
 use chrono::Weekday;
 
 /// The week of the chips, Monday first: bit 0 is Monday, bit 6 Sunday.
-pub const WEEK: [Weekday; 7] = [
+pub static WEEK: [Weekday; 7] = [
     Weekday::Mon,
     Weekday::Tue,
     Weekday::Wed,
