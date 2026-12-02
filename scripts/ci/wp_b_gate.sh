@@ -5,6 +5,7 @@
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'WPB_ONLY=<step>,<step> bash scripts/ci/wp_b_gate.sh' --codegen
 #   BOX_BY=wp-b python3 box.py run <ref> 'WPB_ONLY=<step>,<step> bash scripts/ci/wp_b_gate.sh' --codegen
 #
+# WPB_APPS="AzNotes" limits the apps, apps_clippy and scenarios steps to the named apps (default: all three).
 # Steps (WPB_ONLY names them; none named = all of them):
 #   demo_apps    the manifest's own check and its python tests (no libazul)
 #   srcgate      the repository's source rules alone (cargo test -p azul-srcgate): no libazul, no codegen
@@ -156,11 +157,11 @@ apps() {
   cargo check -p azul-appkit --features azul --lib --tests 2>&1 | tee appkit-check.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   local app
-  for app in AzNotes AzContacts AzTasks; do
+  for app in ${WPB_APPS:-AzNotes AzContacts AzTasks}; do
     cargo check -p "$app" --lib --tests 2>&1 | tee "$app-check.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   done
-  for app in AzNotes AzContacts AzTasks; do
+  for app in ${WPB_APPS:-AzNotes AzContacts AzTasks}; do
     cargo test -p "$app" --lib --no-fail-fast 2>&1 | tee "$app-tests.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
     ./scripts/zero_test_guard.sh --strict "$app-tests.txt" || code=1
@@ -179,7 +180,7 @@ apps_clippy() {
   cargo clippy -p azul-appkit --features azul --all-targets --no-deps -- -D warnings 2>&1 | tee appkit-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   local app
-  for app in AzNotes AzContacts AzTasks; do
+  for app in ${WPB_APPS:-AzNotes AzContacts AzTasks}; do
     cargo clippy -p "$app" --all-targets --no-deps -- -D warnings 2>&1 | tee "$app-clippy.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   done
