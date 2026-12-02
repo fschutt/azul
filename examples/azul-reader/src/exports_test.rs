@@ -95,3 +95,60 @@ fn pruning_a_folder_that_is_not_there_does_nothing() {
     let root = TempDir::new("azreader-exports");
     prune(&root.path().join("no-such-folder"), 1);
 }
+
+fn opened(kind: OpenedKind, path: Option<&str>, error: Option<&str>) -> OpenedItem {
+    OpenedItem {
+        name: "a book".into(),
+        mime: "application/epub+zip".into(),
+        uri: "".into(),
+        text: "".into(),
+        path: path.map(azul::str::String::from).into(),
+        error: error.map(azul::str::String::from).into(),
+        size: None.into(),
+        kind,
+        writable: false,
+    }
+}
+
+#[test]
+fn the_files_of_an_open_request_that_arrived_go_to_the_library_in_order() {
+    let items = [
+        opened(OpenedKind::File, Some("/app/open/one.epub"), None),
+        opened(OpenedKind::File, Some("/app/open/two.txt"), None),
+    ];
+    let (paths, error) = books_of(&items);
+    assert_eq!(paths, vec![PathBuf::from("/app/open/one.epub"), PathBuf::from("/app/open/two.txt")]);
+    assert_eq!(error, None);
+}
+
+#[test]
+fn a_link_or_a_text_is_no_book_and_is_left_alone() {
+    let items = [
+        opened(OpenedKind::Url, Some("/never"), None),
+        opened(OpenedKind::Text, None, Some("never")),
+        opened(OpenedKind::File, Some("/app/open/one.epub"), None),
+    ];
+    let (paths, error) = books_of(&items);
+    assert_eq!(paths, vec![PathBuf::from("/app/open/one.epub")]);
+    assert_eq!(error, None, "the text's error is not a file's");
+}
+
+#[test]
+fn a_file_that_arrived_with_an_error_is_not_imported_and_the_first_reason_is_kept() {
+    let items = [
+        opened(OpenedKind::File, None, Some("the copy was cut short")),
+        opened(OpenedKind::File, Some("/app/open/good.epub"), None),
+        opened(OpenedKind::File, Some("/app/open/never.epub"), Some("a second reason")),
+    ];
+    let (paths, error) = books_of(&items);
+    assert_eq!(paths, vec![PathBuf::from("/app/open/good.epub")], "the good one still goes in");
+    assert_eq!(error.as_deref(), Some("the copy was cut short"));
+}
+
+#[test]
+fn a_file_with_neither_a_path_nor_an_error_is_skipped_and_an_empty_request_has_nothing() {
+    let (paths, error) = books_of(&[opened(OpenedKind::File, None, None)]);
+    assert!(paths.is_empty());
+    assert_eq!(error, None);
+    assert_eq!(books_of(&[]), (Vec::new(), None));
+}
