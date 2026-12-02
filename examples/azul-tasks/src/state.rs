@@ -650,6 +650,56 @@ impl Tasks {
         }
     }
 
+    /// A drop on a row of the sidebar (`nav::drop_effect`): the tasks the drag carries (`take_dropped`) are moved to the list, dated today or
+    /// tomorrow, flagged, completed or tagged; they remind again where their day changed. The attachment folders to move are returned.
+    pub fn apply_drop(&mut self, effect: nav::DropEffect, now: NaiveDateTime) -> Vec<(String, String)> {
+        use nav::DropEffect as E;
+        let ids = self.take_dropped();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        match effect {
+            E::Nothing => {}
+            E::MoveTo(place) => {
+                if let Some(list) = self.lists.get(place).map(|l| l.id.clone()) {
+                    return self.move_tasks(&ids, &list);
+                }
+            }
+            E::Tag(place) => {
+                if let Some((tag, _)) = views::tags(&self.tasks).get(place).cloned() {
+                    for id in &ids {
+                        if let Some(i) = self.index_of(id) {
+                            if self.tasks[i].add_tag(&tag) {
+                                self.save_task(i);
+                            }
+                        }
+                    }
+                }
+            }
+            E::DueToday | E::DueTomorrow | E::Flag | E::Complete => {
+                for id in &ids {
+                    let Some(i) = self.index_of(id) else {
+                        continue;
+                    };
+                    match effect {
+                        E::DueToday => self.tasks[i].due = Some(now.date()),
+                        E::DueTomorrow => self.tasks[i].due = Some(now.date() + chrono::Duration::days(1)),
+                        E::Flag => self.tasks[i].flagged = true,
+                        _ => {
+                            if !self.tasks[i].is_done() {
+                                self.toggle_done(i, now);
+                            }
+                            continue;
+                        }
+                    }
+                    self.tasks[i].reminded = None;
+                    self.save_task(i);
+                }
+            }
+        }
+        Vec::new()
+    }
+
     /// Moves the selection one row up or down (`extend`: Shift held).
     pub fn step_selection(&mut self, down: bool, extend: bool) {
         self.commit_drafts();
@@ -1246,6 +1296,62 @@ mod tests {
         s.move_to_column(0, views::Column::Done, at);
         s.move_to_column(0, views::Column::Doing, at);
         assert_eq!(column(&s), views::Column::Doing, "opened again, started");
+    }
+
+    /// Tasks dropped on a row of the sidebar become what the row stands for (`nav::drop_effect`).
+    #[test]
+    fn tasks_dropped_on_the_sidebar_move_date_flag_complete_and_tag() {
+        use nav::DropEffect as E;
+        let dir = TempDir::create();
+        let mut s = state_in(&dir);
+        let at = now();
+        s.lists = vec![
+            TaskList::new("work".into(), "Work".into(), 1),
+            TaskList::new("home".into(), "Home".into(), 2),
+        ];
+        for (id, title) in [("a", "Report"), ("b", "Mail"), ("c", "Rent")] {
+            s.tasks.push(Task::new(id.into(), "work".into(), title.into(), at));
+        }
+        // an open task of its own carries the only tag the sidebar lists
+        s.tasks[2].add_tag("home");
+        s.view = View::List("work".into());
+        // a drag of one task that is not selected carries that task alone
+        s.drag = Some("a".into());
+        assert!(s.apply_drop(E::MoveTo(1), at).is_empty(), "no attachments to move");
+        assert_eq!(s.tasks[0].list, "home");
+        assert_eq!(s.tasks[1].list, "work");
+        assert_eq!(s.drag, None, "the drag is over");
+        s.drag = Some("a".into());
+        s.apply_drop(E::DueToday, at);
+        assert_eq!(s.tasks[0].due, Some(at.date()));
+        s.drag = Some("a".into());
+        s.apply_drop(E::DueTomorrow, at);
+        assert_eq!(s.tasks[0].due, Some(at.date() + chrono::Duration::days(1)));
+        s.drag = Some("a".into());
+        s.apply_drop(E::Flag, at);
+        assert!(s.tasks[0].flagged);
+        s.drag = Some("b".into());
+        s.apply_drop(E::Complete, at);
+        assert!(s.tasks[1].is_done());
+        s.drag = Some("b".into());
+        s.apply_drop(E::Complete, at);
+        assert!(s.tasks[1].is_done(), "a completed task dropped on Completed stays completed");
+        // the first tag listed is the one place 0 stands for
+        let first = views::tags(&s.tasks).first().map(|t| t.0.clone()).expect("a tag");
+        s.drag = Some("a".into());
+        s.apply_drop(E::Tag(0), at);
+        assert!(s.tasks[0].tags.contains(&first), "{:?}", s.tasks[0].tags);
+        // nothing: nothing changes, a place that is not there too, and the drag is over either way
+        let before = s.tasks[0].clone();
+        s.drag = Some("a".into());
+        s.apply_drop(E::Nothing, at);
+        s.drag = Some("a".into());
+        s.apply_drop(E::MoveTo(99), at);
+        assert_eq!(s.tasks[0], before);
+        assert_eq!(s.drag, None);
+        // no drag: no effect
+        s.apply_drop(E::Flag, at);
+        assert_eq!(s.tasks[0], before);
     }
 
     /// A phone's Start row: the selected open tasks go To do -> Doing and, when all are started, back; a completed one stays.

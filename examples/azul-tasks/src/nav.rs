@@ -33,6 +33,12 @@ pub const MAX_ROWS: usize = 1_000;
 pub const SMART_COUNT: usize = 6;
 /// The place of "All" among the smart lists: what the crumb "Tasks" of the location shows.
 pub const SMART_ALL: usize = 4;
+/// The places of the other smart lists among `views::Smart::ALL` (what a drop on their rows does is decided by place: `drop_effect`).
+pub const SMART_TODAY: usize = 0;
+pub const SMART_UPCOMING: usize = 1;
+pub const SMART_SCHEDULED: usize = 2;
+pub const SMART_FLAGGED: usize = 3;
+pub const SMART_COMPLETED: usize = 5;
 
 /// Where the tags of each kind of row start; far apart, so a count never reaches the next range.
 const SMART_BASE: usize = 1;
@@ -74,6 +80,40 @@ pub fn target_of(tag: usize) -> Option<NavTarget> {
         t if (TAG_BASE..TAG_BASE + MAX_TAGS).contains(&t) => Some(NavTarget::Tag(t - TAG_BASE)),
         _ => None,
     }
+}
+
+/// What tasks dropped on a row of the sidebar become (the rules of the old navigation pane): on a list they move there (the place of the
+/// list among the app's lists), on Today they are due today, on Upcoming and Scheduled tomorrow, on Flagged they are flagged, on Completed
+/// they are completed, on a tag (its place among the tags listed) they are tagged; a group, All and anything else take nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropEffect {
+    MoveTo(usize),
+    DueToday,
+    DueTomorrow,
+    Flag,
+    Complete,
+    Tag(usize),
+    Nothing,
+}
+
+/// The effect of a drop on the row `target` stands for (`None`: a row that is no row of the plan).
+#[must_use]
+pub fn drop_effect(target: Option<NavTarget>) -> DropEffect {
+    match target {
+        Some(NavTarget::List(i)) => DropEffect::MoveTo(i),
+        Some(NavTarget::Tag(i)) => DropEffect::Tag(i),
+        Some(NavTarget::Smart(SMART_TODAY)) => DropEffect::DueToday,
+        Some(NavTarget::Smart(SMART_UPCOMING | SMART_SCHEDULED)) => DropEffect::DueTomorrow,
+        Some(NavTarget::Smart(SMART_FLAGGED)) => DropEffect::Flag,
+        Some(NavTarget::Smart(SMART_COMPLETED)) => DropEffect::Complete,
+        _ => DropEffect::Nothing,
+    }
+}
+
+/// Whether the row with this tag takes a drop (the sidebar lights it while a drag is over it and reports the drop).
+#[must_use]
+pub fn accepts_drops(tag: usize) -> bool {
+    drop_effect(target_of(tag)) != DropEffect::Nothing
 }
 
 /// A count as a row's badge: nothing for none (a row without tasks carries no "0").

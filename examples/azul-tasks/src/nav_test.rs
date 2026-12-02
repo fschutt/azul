@@ -572,3 +572,35 @@ fn the_start_row_says_what_a_tap_does_now_and_is_only_for_an_open_task_on_the_bo
         assert!(sheet_has(action, false, false) && sheet_has(action, true, true), "{action:?}");
     }
 }
+
+// ---- what a drop on a row of the sidebar does ----
+
+#[test]
+fn a_drop_on_a_list_moves_on_a_tag_tags_and_the_smart_lists_date_flag_and_complete() {
+    assert_eq!(drop_effect(target_of(tag_of(NavTarget::List(3)))), DropEffect::MoveTo(3));
+    assert_eq!(drop_effect(target_of(tag_of(NavTarget::Tag(7)))), DropEffect::Tag(7));
+    assert_eq!(drop_effect(Some(NavTarget::Smart(SMART_TODAY))), DropEffect::DueToday);
+    assert_eq!(drop_effect(Some(NavTarget::Smart(SMART_UPCOMING))), DropEffect::DueTomorrow);
+    assert_eq!(drop_effect(Some(NavTarget::Smart(SMART_SCHEDULED))), DropEffect::DueTomorrow);
+    assert_eq!(drop_effect(Some(NavTarget::Smart(SMART_FLAGGED))), DropEffect::Flag);
+    assert_eq!(drop_effect(Some(NavTarget::Smart(SMART_COMPLETED))), DropEffect::Complete);
+}
+
+#[test]
+fn all_a_group_and_a_row_that_is_none_take_nothing() {
+    assert_eq!(drop_effect(Some(NavTarget::Smart(SMART_ALL))), DropEffect::Nothing);
+    assert_eq!(drop_effect(Some(NavTarget::Group(0))), DropEffect::Nothing);
+    assert_eq!(drop_effect(None), DropEffect::Nothing);
+}
+
+#[test]
+fn a_row_accepts_drops_exactly_where_a_drop_does_something() {
+    for place in 0..SMART_COUNT {
+        let tag = tag_of(NavTarget::Smart(place));
+        assert_eq!(accepts_drops(tag), place != SMART_ALL, "smart list {place}");
+    }
+    assert!(accepts_drops(tag_of(NavTarget::List(0))));
+    assert!(accepts_drops(tag_of(NavTarget::Tag(0))));
+    assert!(!accepts_drops(tag_of(NavTarget::Group(0))));
+    assert!(!accepts_drops(0), "a tag no row has");
+}

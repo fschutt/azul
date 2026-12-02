@@ -145,7 +145,9 @@ fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
         .with_tag(row.tag)
         .with_depth(row.depth)
         .with_selected(row.selected)
-        .with_in_rail(row.in_rail);
+        .with_in_rail(row.in_rail)
+        // a list, a tag and the smart lists that date, flag or complete take tasks dropped on them (`nav::drop_effect`)
+        .with_accepts_drops(nav::accepts_drops(row.tag));
     if !row.icon.is_empty() {
         built = built.with_icon(row.icon);
     }
@@ -353,7 +355,14 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                 Some(nav::Quick::NewTask) => chrome::run(info, app, s, Command::NewTask),
                 None => {}
             },
+            // tasks dropped on a row: what the row stands for happens to them (`nav::drop_effect`)
+            SidebarEventKind::RowDropped => {
+                let effect = nav::drop_effect(nav::target_of(event.tag));
+                let moves = s.apply_drop(effect, crate::state::now());
+                crate::jobs::move_files(info, app, s, moves);
+            }
             SidebarEventKind::RowLongPressed
+            | SidebarEventKind::RowMenuRequested
             | SidebarEventKind::RowStatusClicked
             | SidebarEventKind::RowCollabToggled => {}
         }
