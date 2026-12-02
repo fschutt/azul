@@ -3191,6 +3191,17 @@ pub enum DebugEvent {
     SetDisplayPreset {
         preset: String,
     },
+    /// Put the on-screen keyboard up, `height` logical px tall from the window's bottom edge; `0` takes it away.
+    ///
+    /// What a phone's shell reports when the system keyboard shows or hides: the window stores it as its
+    /// keyboard inset (`get_safe_area_insets().keyboard`), the layout is built again for it, and the
+    /// focused node is scrolled above the keyboard. A desktop has no keyboard of its own, so this is how
+    /// a scenario puts one up. Refuses a negative or non-finite height.
+    ///
+    /// `curl -s -X POST localhost:8765/ -d '{"op":"set_keyboard_inset","height":336}'`
+    SetKeyboardInset {
+        height: f32,
+    },
     /// Fold the window's tab content away or show it (`WindowFlags::tab_content_hidden`, what the tab
     /// strip's chevron flips): `{"op":"toggle_tab_content"}` flips it, `{"op":"toggle_tab_content",
     /// "hidden":true}` sets it. The layout is built again, and every `TabContent` and ribbon band with
@@ -7534,6 +7545,7 @@ impl AssertionResult {
 /// | `assert_css`         | `selector`, `property`, `expected`           |
 /// | `assert_app_state`   | `path`, `expected`                           |
 /// | `assert_scroll`      | `selector`, `x?`, `y?`, `tolerance?`         |
+/// | `assert_above_keyboard` | `selector`, `tolerance?`                  |
 /// | `assert_screenshot`  | `reference`, `threshold?`, `max_diff_ratio?`, `save_actual?` |
 /// | `assert_state_machines_idle` | `damage?`                            |
 /// | `assert_manager_invariants`  | `managers?`, `cross?`                |
@@ -7570,6 +7582,7 @@ pub fn evaluate_assertion(
         "assert_dom" => eval_assert_dom(params, callback_info),
         "assert_app_state" => eval_assert_app_state(params, app_data),
         "assert_scroll" => eval_assert_scroll(params, callback_info),
+        "assert_above_keyboard" => eval_assert_above_keyboard(params, callback_info),
         "assert_screenshot" => eval_assert_screenshot(params, callback_info),
         // Damage / frame-work / resource observability (see FrameReport)
         "assert_damage" => eval_assert_damage(params, callback_info),
@@ -8714,6 +8727,66 @@ fn json_values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
                     .all(|(k, v)| y.get(k).is_some_and(|w| json_values_equal(v, w)))
         }
         _ => a == b,
+    }
+}
+
+/// `assert_above_keyboard`: assert that the first node matching `selector` is drawn above the keyboard.
+///
+/// The bottom edge of its box on the screen, with the scroll offsets over it, is not below the
+/// keyboard's top edge. Optional `tolerance` (default 0.5 px). Fails, and says so, while no keyboard
+/// is up (put one up with `set_keyboard_inset`): with none every node is above it and the assertion
+/// would hold for any layout.
+#[cfg(feature = "std")]
+fn eval_assert_above_keyboard(
+    params: &serde_json::Value,
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+) -> AssertionResult {
+    if let Some(bad) = reject_unknown_params("assert_above_keyboard", params, &["selector", "tolerance"]) {
+        return bad;
+    }
+    let selector = match params.get("selector").and_then(|v| v.as_str()) {
+        Some(s) if !s.is_empty() => s,
+        _ => return AssertionResult::fail("assert_above_keyboard: missing 'selector' parameter"),
+    };
+    let tolerance: f64 = params
+        .get("tolerance")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.5);
+    let layout_window = callback_info.get_layout_window();
+    let Some(keyboard_top) = layout_window.keyboard_top_edge() else {
+        return AssertionResult::fail(
+            "assert_above_keyboard: no keyboard is up, so every node is above it: put one up first \
+             (`set_keyboard_inset`)"
+                .to_string(),
+        );
+    };
+    let Some(node_id) = resolve_node_target(callback_info, params_dom(params), Some(selector), None, None)
+    else {
+        return AssertionResult::fail(format!(
+            "assert_above_keyboard: no node matches selector '{selector}'"
+        ));
+    };
+    let dom_node_id = azul_core::dom::DomNodeId {
+        dom: ROOT_DOM_ID,
+        node: Some(node_id).into(),
+    };
+    let Some(rect) = layout_window.get_node_laid_out_bounds_on_screen(dom_node_id) else {
+        return AssertionResult::fail(format!(
+            "assert_above_keyboard: node '{selector}' has no box on the screen"
+        ));
+    };
+    let bottom = f64::from(rect.origin.y + rect.size.height);
+    let top_edge = f64::from(keyboard_top);
+    if bottom <= top_edge + tolerance {
+        AssertionResult::pass(format!(
+            "assert_above_keyboard: '{selector}' ends at y = {bottom:.1}, the keyboard starts at y = {top_edge:.1}"
+        ))
+    } else {
+        AssertionResult::fail_with(
+            format!("assert_above_keyboard: '{selector}' is under the keyboard"),
+            format!("bottom edge at most {top_edge:.1} (the keyboard's top edge, ± {tolerance:.1})"),
+            format!("{bottom:.1}"),
+        )
     }
 }
 
@@ -18201,6 +18274,29 @@ fn serve_debug_event(
                     callback_info.modify_window_state(new_state);
                     send_ok(request, None, None);
                 }
+            }
+        }
+
+        DebugEvent::SetKeyboardInset { height } => {
+            if !height.is_finite() || *height < 0.0 {
+                send_err(
+                    request,
+                    format!(
+                        "set_keyboard_inset: {height} is no height - use a number of px, 0 for no keyboard"
+                    ),
+                );
+            } else {
+                log(
+                    LogLevel::Info,
+                    Window,
+                    format!("Keyboard inset -> {height} px"),
+                    None,
+                );
+                // The window's own writer of the insets, as a phone's shell calls it (the change is
+                // applied after this callback returns); the layout is built again for the new inset.
+                callback_info.report_keyboard_inset(*height);
+                needs_update = true;
+                send_ok(request, None, None);
             }
         }
 

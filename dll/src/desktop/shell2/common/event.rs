@@ -5657,6 +5657,18 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
+            CallbackChange::SetKeyboardInset { height } => {
+                // The debug op `set_keyboard_inset`: a keyboard the shell did not report, through the window's own writer.
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.set_keyboard_inset(
+                        *height,
+                        azul_core::task::Instant::now(),
+                        azul_layout::managers::scroll_into_view::ScrollIntoViewBehavior::Instant,
+                    );
+                }
+                ProcessEventResult::ShouldRegenerateDomCurrentWindow
+            }
+
             CallbackChange::ScrollActiveCursorIntoView => {
                 // The app (or an assistive technology) asks for the caret:
                 // an input like any other, performed now.

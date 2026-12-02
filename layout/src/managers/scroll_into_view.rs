@@ -503,9 +503,10 @@ fn visible_above_the_keyboard(
     )
 }
 
-/// [`visible_above_the_keyboard`] for a caller that has the pieces (the caret reveal measures its own
-/// container): `visible` is the container's visible rect (its scrollport shifted by its scroll offset),
-/// `scrollport_top` and `scrollport_height` the scrollport in its dom's static space.
+/// [`visible_above_the_keyboard`] for a caller that has the pieces: the caret reveal measures its own container.
+///
+/// `visible` is the container's visible rect (its scrollport shifted by its scroll offset), `scrollport_top`
+/// and `scrollport_height` the scrollport in its dom's static space.
 #[must_use]
 pub(crate) fn visible_rect_above_the_keyboard(
     visible: LogicalRect,

@@ -9714,12 +9714,11 @@ impl LayoutWindow {
             .max(0.0)
     }
 
-    /// The window-space y of the on-screen keyboard's top edge now (logical px), `None` while no
-    /// keyboard is up.
+    /// The window-space y of the on-screen keyboard's top edge (logical px), `None` while none is up.
     ///
     /// The keyboard covers the window from its bottom edge, so the edge is the window's height less
-    /// the keyboard's. It is read from the window's CURRENT height, which a rotation changes without
-    /// a word to the insets, every time a reveal needs it.
+    /// the keyboard's. The height is the one of the last layout pass, read at every reveal: a rotation
+    /// changes it without a word to the insets.
     #[must_use]
     pub fn keyboard_top_edge(&self) -> Option<f32> {
         let keyboard = Self::keyboard_px(&self.safe_area_insets);
@@ -9736,10 +9735,16 @@ impl LayoutWindow {
     /// keyboard's own animation sends the inset once per frame and the page follows it); a keyboard
     /// that goes away asks for none. Returns whether a scroll container moved. A desktop has no
     /// keyboard inset and never scrolls here.
+    ///
+    /// `reveal` is how the page follows: `ScrollIntoViewBehavior::Instant` for a shell that reports
+    /// every frame of the keyboard's animation (Android's `onApplyWindowInsets` does), the page then
+    /// moves in step with the keyboard; `ScrollIntoViewBehavior::Smooth` for one that reports the
+    /// final frame once, when the animation starts (iOS's `UIKeyboardWillChangeFrameNotification`).
     pub fn set_safe_area_insets(
         &mut self,
         insets: azul_css::system::SafeAreaInsets,
         now: Instant,
+        reveal: crate::managers::scroll_into_view::ScrollIntoViewBehavior,
     ) -> bool {
         let before = Self::keyboard_px(&self.safe_area_insets);
         self.safe_area_insets = insets;
@@ -9751,13 +9756,32 @@ impl LayoutWindow {
         let Some(focused) = self.focus_manager.get_focused_node().copied() else {
             return false;
         };
-        !self
-            .scroll_node_into_view(
-                focused,
-                crate::managers::scroll_into_view::ScrollIntoViewOptions::nearest(),
-                now,
+        let options = crate::managers::scroll_into_view::ScrollIntoViewOptions {
+            behavior: reveal,
+            ..crate::managers::scroll_into_view::ScrollIntoViewOptions::nearest()
+        };
+        !self.scroll_node_into_view(focused, options, now).is_empty()
+    }
+
+    /// [`Self::set_safe_area_insets`] with only the keyboard's height replaced: the debug op `set_keyboard_inset`.
+    ///
+    /// The bars stay as they are. A keyboard that covers nothing is stored as `None`, not `Some(0)`: the
+    /// field's own docs tell "no keyboard" from "a keyboard covering nothing".
+    pub fn set_keyboard_inset(
+        &mut self,
+        height: f32,
+        now: Instant,
+        reveal: crate::managers::scroll_into_view::ScrollIntoViewBehavior,
+    ) -> bool {
+        let mut insets = self.safe_area_insets;
+        insets.keyboard = if height.is_finite() && height > 0.0 {
+            azul_css::props::basic::pixel::OptionPixelValue::Some(
+                azul_css::props::basic::pixel::PixelValue::px(height),
             )
-            .is_empty()
+        } else {
+            azul_css::props::basic::pixel::OptionPixelValue::None
+        };
+        self.set_safe_area_insets(insets, now, reveal)
     }
 
     /// The shell's report of the display's cutouts, corners, bars and fingerprint sensor, in

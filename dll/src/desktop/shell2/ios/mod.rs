@@ -944,7 +944,11 @@ extern "C" fn layout_subviews(this: &Object, _cmd: Sel) {
                 insets.right,
             );
             let changed = after != lw.safe_area_insets;
-            lw.set_safe_area_insets(after, azul_core::task::Instant::now());
+            lw.set_safe_area_insets(
+                after,
+                azul_core::task::Instant::now(),
+                azul_layout::managers::scroll_into_view::ScrollIntoViewBehavior::Instant,
+            );
             changed
         });
         // Recompute display cutout / corner / system-bar features; changes require relayout.
@@ -2839,7 +2843,11 @@ extern "C" fn ui_keyboard_frame_changed(this: &Object, _cmd: Sel, notification: 
             return;
         }
         // The one writer of the insets: it also scrolls the focused field above a keyboard that comes up.
-        lw.set_safe_area_insets(after, azul_core::task::Instant::now());
+        lw.set_safe_area_insets(
+            after,
+            azul_core::task::Instant::now(),
+            azul_layout::managers::scroll_into_view::ScrollIntoViewBehavior::Smooth,
+        );
         log_debug!(
             LogCategory::Input,
             "[iOS] keyboard inset -> {:?}",

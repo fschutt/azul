@@ -2940,19 +2940,21 @@ impl Runner {
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
+            CallbackChange::SetKeyboardInset { height } => {
+                let now = self.now();
+                // The reveal as a shell that reports every frame of the keyboard's animation asks for it: the page moves at once.
+                self.layout_window.set_keyboard_inset(
+                    *height,
+                    now,
+                    azul_layout::managers::scroll_into_view::ScrollIntoViewBehavior::Instant,
+                );
+                ProcessEventResult::ShouldRegenerateDomCurrentWindow
+            }
+
             CallbackChange::ScrollIntoView { node_id, options } => {
                 let now = self.now();
-                let lw = &mut self.layout_window;
-                let hops = lw.nested_dom_hops();
-                let hop = move |d: DomId| hops.get(&d).copied();
-                azul_layout::managers::scroll_into_view::scroll_node_into_view(
-                    *node_id,
-                    &lw.layout_results,
-                    &mut lw.scroll_manager,
-                    *options,
-                    now,
-                    &hop,
-                );
+                // The window's own reveal, as the shells call it: it knows where the on-screen keyboard's top edge is.
+                self.layout_window.scroll_node_into_view(*node_id, *options, now);
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
@@ -8247,6 +8249,13 @@ mod tests {
 #[cfg(test)]
 #[path = "tooling_tests.rs"]
 mod tooling_tests;
+
+// ==== The on-screen keyboard over the debug server ====
+// `set_keyboard_inset` and `assert_above_keyboard`: the focused field is scrolled above a keyboard the scenario puts up. A child of
+// this module: the tests read the scroll offset the finished `Runner` holds.
+#[cfg(test)]
+#[path = "keyboard_inset_ops_tests.rs"]
+mod keyboard_inset_ops_tests;
 
 // ==== The debug timer waits for the window's first layout ====
 // A scenario `AZ_E2E` queued before the window existed is served at the first tick after the

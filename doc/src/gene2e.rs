@@ -556,6 +556,9 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // test hook of the cutout / system bar / fingerprint API), and `get_display_features` reads
     // what the window has. A window flag like any an app sets, so a legitimate drive surface.
     ("set_display_preset",        None),
+    // The on-screen keyboard a phone's shell reports (`set_keyboard_inset`, a height in px or 0): the window's own writer of the
+    // insets, then the focused node is revealed above it. How a scenario puts a keyboard up on a window that has none.
+    ("set_keyboard_inset",        None),
     // `WindowFlags::tab_content_hidden`: what the tab strip's chevron flips, and what it reads back.
     ("toggle_tab_content",        None),
 

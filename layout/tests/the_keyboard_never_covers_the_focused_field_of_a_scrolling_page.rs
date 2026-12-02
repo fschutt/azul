@@ -21,8 +21,10 @@ use azul_css::{
     system::SafeAreaInsets,
 };
 use azul_layout::{
-    callbacks::ExternalSystemCallbacks, managers::scroll_into_view::ScrollIntoViewOptions,
-    window::LayoutWindow, window_state::FullWindowState,
+    callbacks::ExternalSystemCallbacks,
+    managers::scroll_into_view::{ScrollIntoViewBehavior, ScrollIntoViewOptions},
+    window::LayoutWindow,
+    window_state::FullWindowState,
 };
 use rust_fontconfig::FcFontCache;
 
@@ -90,7 +92,7 @@ fn a_keyboard_that_comes_up_scrolls_the_focused_field_above_it() {
     lw.focus_manager.set_focused_node(Some(field()));
     assert_eq!(page_offset(&lw), 0.0, "harness: nothing scrolled yet");
 
-    let moved = lw.set_safe_area_insets(keyboard(120.0), now());
+    let moved = lw.set_safe_area_insets(keyboard(120.0), now(), ScrollIntoViewBehavior::Instant);
 
     assert!(moved, "a scroll container moved");
     let bottom = field_bottom_on_screen(&lw, 200.0);
@@ -105,7 +107,7 @@ fn a_keyboard_that_comes_up_scrolls_the_focused_field_above_it() {
 #[test]
 fn a_keyboard_with_nothing_focused_scrolls_nothing() {
     let mut lw = phone_with_a_field_at(200.0);
-    assert!(!lw.set_safe_area_insets(keyboard(120.0), now()));
+    assert!(!lw.set_safe_area_insets(keyboard(120.0), now(), ScrollIntoViewBehavior::Instant));
     assert_eq!(page_offset(&lw), 0.0);
 }
 
@@ -114,7 +116,7 @@ fn a_keyboard_with_nothing_focused_scrolls_nothing() {
 fn a_field_above_the_keyboard_stays_where_it_is() {
     let mut lw = phone_with_a_field_at(20.0);
     lw.focus_manager.set_focused_node(Some(field()));
-    assert!(!lw.set_safe_area_insets(keyboard(120.0), now()));
+    assert!(!lw.set_safe_area_insets(keyboard(120.0), now(), ScrollIntoViewBehavior::Instant));
     assert_eq!(page_offset(&lw), 0.0);
 }
 
@@ -124,15 +126,15 @@ fn a_field_above_the_keyboard_stays_where_it_is() {
 fn a_taller_keyboard_scrolls_further_and_a_keyboard_that_leaves_scrolls_nothing() {
     let mut lw = phone_with_a_field_at(200.0);
     lw.focus_manager.set_focused_node(Some(field()));
-    assert!(lw.set_safe_area_insets(keyboard(120.0), now()));
+    assert!(lw.set_safe_area_insets(keyboard(120.0), now(), ScrollIntoViewBehavior::Instant));
     let first = page_offset(&lw);
 
-    assert!(lw.set_safe_area_insets(keyboard(200.0), now()), "100 px covered now: the field must move up by 40 px more");
+    assert!(lw.set_safe_area_insets(keyboard(200.0), now(), ScrollIntoViewBehavior::Instant), "100 px covered now: the field must move up by 40 px more");
     let second = page_offset(&lw);
     assert!(second > first + 30.0, "the page scrolled further ({first} -> {second})");
     assert!(field_bottom_on_screen(&lw, 200.0) <= 100.0 + 0.5, "above y = 100");
 
-    assert!(!lw.set_safe_area_insets(SafeAreaInsets::default(), now()), "a keyboard that leaves asks for no scroll");
+    assert!(!lw.set_safe_area_insets(SafeAreaInsets::default(), now(), ScrollIntoViewBehavior::Instant), "a keyboard that leaves asks for no scroll");
     assert_eq!(page_offset(&lw), second, "the page stays where it is");
     assert_eq!(lw.scroll_manager.covered_below(), None, "and nothing is covered any more");
 }
@@ -143,10 +145,28 @@ fn a_taller_keyboard_scrolls_further_and_a_keyboard_that_leaves_scrolls_nothing(
 fn the_same_keyboard_reported_again_scrolls_nothing_more() {
     let mut lw = phone_with_a_field_at(200.0);
     lw.focus_manager.set_focused_node(Some(field()));
-    assert!(lw.set_safe_area_insets(keyboard(120.0), now()));
+    assert!(lw.set_safe_area_insets(keyboard(120.0), now(), ScrollIntoViewBehavior::Instant));
     let once = page_offset(&lw);
-    assert!(!lw.set_safe_area_insets(keyboard(120.0), now()));
+    assert!(!lw.set_safe_area_insets(keyboard(120.0), now(), ScrollIntoViewBehavior::Instant));
     assert_eq!(page_offset(&lw), once);
+}
+
+/// A shell that reports the keyboard once, when its animation starts (iOS), has the page follow it smoothly: the reveal is an
+/// animation that has not moved the page yet, and it ends with the field above the keyboard.
+///
+/// Mutation: the page jumping at once whatever the shell asks for (an abrupt page under a keyboard that slides up).
+#[test]
+fn a_keyboard_reported_once_has_the_page_follow_it_smoothly() {
+    let mut lw = phone_with_a_field_at(200.0);
+    lw.focus_manager.set_focused_node(Some(field()));
+    let t0 = std::time::Instant::now();
+    assert!(lw.set_safe_area_insets(keyboard(120.0), Instant::from(t0), ScrollIntoViewBehavior::Smooth));
+    assert_eq!(page_offset(&lw), 0.0, "the page has not jumped: an animation was started");
+    assert!(lw.scroll_manager.has_active_animations(), "the page is on its way");
+
+    lw.scroll_manager.tick(Instant::from(t0 + std::time::Duration::from_millis(500)));
+    assert!(field_bottom_on_screen(&lw, 200.0) <= 180.0 + 0.5, "the animation ends with the field above the keyboard");
+    assert!(!lw.scroll_manager.has_active_animations(), "and it is over");
 }
 
 /// A field focused while the keyboard is ALREADY up (tab to the next field of a form): the focus
@@ -154,7 +174,7 @@ fn the_same_keyboard_reported_again_scrolls_nothing_more() {
 #[test]
 fn a_reveal_with_the_keyboard_up_aims_above_it() {
     let mut lw = phone_with_a_field_at(200.0);
-    lw.set_safe_area_insets(keyboard(120.0), now());
+    lw.set_safe_area_insets(keyboard(120.0), now(), ScrollIntoViewBehavior::Instant);
     lw.scroll_node_into_view(field(), ScrollIntoViewOptions::nearest(), now());
     assert!(field_bottom_on_screen(&lw, 200.0) <= 180.0 + 0.5);
 }
