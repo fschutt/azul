@@ -434,8 +434,10 @@ fn the_ios_text_input_converts_between_utf16_units_and_bytes_at_every_seam() {
 /// rather than a device color space (Display P3), which oversaturates colors.
 #[test]
 fn the_ios_frame_is_presented_in_the_srgb_colour_space() {
-    let layer = body(IOS_MOD_RS, "fn present_pending_frame(");
-    at(layer, "CGColorSpaceCreateWithName(kCGColorSpaceSRGB)", "present_pending_frame");
+    // the picture reaches the layer in `blit_last_frame` (the end of `present_pending_frame`, and the GPU path's warm-up picture): one space for both
+    at(body(IOS_MOD_RS, "fn present_pending_frame("), "blit_last_frame(window, layer);", "present_pending_frame");
+    let layer = body(IOS_MOD_RS, "fn blit_last_frame(");
+    at(layer, "CGColorSpaceCreateWithName(kCGColorSpaceSRGB)", "blit_last_frame");
 }
 
 /// Newer device-type symbols (`AVCaptureDeviceTypeExternal`, `AVCaptureDeviceTypeContinuityCamera`,
