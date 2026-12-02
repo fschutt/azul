@@ -165,6 +165,7 @@ azcontacts-merge-contacts = Kontakte zusammenführen
 azcontacts-none-selected = Kein Kontakt ausgewählt
 azcontacts-none-selected-detail = Wähle jemanden in der Liste, oder lege einen neuen Kontakt an.
 azcontacts-settings = Einstellungen
+azcontacts-jump-to-letter = Zum Buchstaben springen
 azcontacts-status-contacts = { $count ->
     [one] 1 Kontakt
    *[other] { $count } Kontakte

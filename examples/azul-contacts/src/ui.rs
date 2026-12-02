@@ -264,6 +264,8 @@ pub struct ContactsApp {
     /// The form the sidebar's state was decided for (`azul_appkit::shell::follow_form_factor`): a window that becomes a phone's or a desktop's
     /// again gets the state of that form.
     pub(crate) form_seen: Option<bool>,
+    /// The A-Z strip's state: whether a finger is down on it and over which letter (`azul_appkit::scrub`).
+    pub(crate) scrub: azul_appkit::scrub::Scrub,
     /// The sidebar's state: the rail, or expanded (a phone's drawer).
     pub(crate) sidebar: SidebarState,
     /// Whether the Preview shows (View > Preview).
@@ -432,6 +434,7 @@ impl ContactsApp {
             form,
             phone: form == FormFactor::Phone,
             form_seen: Some(form::starts_as_phone(form, touch_platform())),
+            scrub: azul_appkit::scrub::Scrub::default(),
             sidebar: initial_sidebar(form, touch_platform(), collapsed),
             preview_open,
             preview_size: 0.0,

@@ -150,6 +150,8 @@ pub mod frame;
 pub mod list;
 #[cfg(feature = "azul")]
 pub mod phone;
+#[cfg(feature = "azul")]
+pub mod scrub;
 #[cfg(feature = "look")]
 pub mod l10n;
 #[cfg(feature = "look")]

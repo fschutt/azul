@@ -24,6 +24,7 @@ use azul_appkit::{
     l10n::{label, t, t_args, Arg},
     list::rows_in_view,
     pieces::{block, column, flex_row, strs, text, Clickable},
+    scrub::{self, Picked, Pointer, Stop},
 };
 
 use crate::{
@@ -40,11 +41,6 @@ use crate::{
 struct RowRef {
     app: RefAny,
     uid: String,
-}
-
-/// What a letter of the index carries.
-struct LetterRef {
-    letter: char,
 }
 
 /// The name of what the list shows (the heading's words).
@@ -98,35 +94,18 @@ fn contact_row(s: &ContactsApp, app: &RefAny, c: &Contact) -> Dom {
     }
 }
 
-/// The A-Z index: a letter with contacts is a link to its section, the others are dimmed.
-fn jump_bar(present: &[char], phone: bool) -> Dom {
-    let mut bar = Dom::create_div().with_id(ids::CONTACTS_JUMP).with_css(
-        "display: flex; flex-direction: column; width: 1.125rem; flex-shrink: 0; font-size: 0.625rem; padding-top: 4px;",
-    );
-    for letter in ALPHABET {
-        let has = present.contains(&letter);
-        let cell = Dom::create_div()
-            .with_id(ids::jump(letter))
-            .with_css(format!(
-                "text-align: center; cursor: pointer; {} {}",
-                if phone { "flex-grow: 1; min-height: 0px;" } else { "" },
-                if has { "font-weight: 700;" } else { "opacity: 0.35;" }
-            ))
-            .with_child(text(letter.to_string()));
-        // Only a letter with contacts is a stop: the others jump nowhere.
-        bar.add_child(if has {
-            // A letter goes to its contacts, as an index's link does.
-            cell.clickable_as(
-                &letter.to_string(),
-                AccessibilityRole::Link,
-                RefAny::new(LetterRef { letter }),
-                on_jump,
-            )
-        } else {
-            cell
-        });
-    }
-    bar
+/// The A-Z index: a strip as wide as a finger (a pointer's on a desktop) that a finger scrubs along, the list following and a bubble naming
+/// the letter (`azul_appkit::scrub`); a letter with contacts is a stop, the others are dimmed and skipped.
+fn jump_bar(s: &ContactsApp, app: &RefAny, present: &[char]) -> Dom {
+    let stops: Vec<Stop> = ALPHABET
+        .iter()
+        .map(|&letter| Stop {
+            label: letter.to_string(),
+            enabled: present.contains(&letter),
+            id: Some(ids::jump(letter)),
+        })
+        .collect();
+    scrub::strip(ids::CONTACTS_JUMP.as_str(), &t("azcontacts-jump-to-letter"), &stops, s.phone, &s.scrub, app, on_scrub)
 }
 
 /// The scroll box of the rows: a letter's header, then its contacts, and at the end the line that
@@ -160,7 +139,7 @@ fn rows_box(s: &ContactsApp, app: &RefAny, facts: &Facts) -> Dom {
     }
     flex_row(
         "flex-grow: 1; min-height: 0px; align-items: stretch;",
-        vec![rows, jump_bar(&nav::letters_of(&list.sections), s.phone)],
+        vec![rows, jump_bar(s, app, &nav::letters_of(&list.sections))],
     )
 }
 
@@ -272,15 +251,22 @@ extern "C" fn on_list_scrolled(mut data: RefAny, mut info: CallbackInfo) -> Upda
     })
 }
 
-/// The A-Z index: the letter's section (or the next one with contacts) scrolls to the top.
-extern "C" fn on_jump(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(letter) = data.downcast_ref::<LetterRef>().map(|l| l.letter) else {
-        return Update::DoNothing;
-    };
-    if jump(&mut info, letter) {
-        println!("AZCONTACTS_JUMP {letter}");
-    }
-    Update::DoNothing
+/// An event of the A-Z strip (a finger down on it, dragged along it, lifted, a key): the letter under the finger is the list's top, the
+/// next letter with contacts where that one has none; the window is rebuilt only where the strip's own state changed (the lit letter, the
+/// bubble).
+fn on_scrub(mut app: RefAny, mut info: CallbackInfo, kind: Pointer) -> Update {
+    ui::with_app_if(&mut app, &mut info, |s, info, _| {
+        let present = nav::letters_of(&s.list().sections);
+        let enabled: Vec<bool> = ALPHABET.iter().map(|l| present.contains(l)).collect();
+        let before = (s.scrub.down, s.scrub.at);
+        if let Picked::Stop(i) = scrub::pointer(&mut s.scrub, kind, info, &enabled) {
+            let letter = ALPHABET[i];
+            if jump(info, letter) {
+                println!("AZCONTACTS_JUMP {letter}");
+            }
+        }
+        (s.scrub.down, s.scrub.at) != before
+    })
 }
 
 /// The root DOM of the window: the list lives there.
