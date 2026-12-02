@@ -118,7 +118,7 @@ fn function_list(s: &CalcApp, app: &RefAny, look: Look) -> Dom {
         .with_child(
             Dom::create_div()
                 .with_css(look::PANEL_TITLE)
-                .with_child(Dom::create_div_with_text(label("azcalculator-functions")).with_css("flex-grow: 1;"))
+                .with_child(look::text_div(label("azcalculator-functions")).with_css("flex-grow: 1;"))
                 .with_child(small_button(app, "azcalculator-reset-view", ids::RESET_VIEW, on_plot_reset))
                 .with_child(small_button(app, "azcalculator-clear-plots", ids::CLEAR_PLOTS, on_clear_functions)),
         );
@@ -127,11 +127,11 @@ fn function_list(s: &CalcApp, app: &RefAny, look: Look) -> Dom {
         let typeset = expr::parse(&plot.tokens)
             .ok()
             .map(|e| mathview::to_dom(&mathview::layout(&e, calc.grouping)))
-            .unwrap_or_else(|| Dom::create_div_with_text(AzString::from(plot.text.as_str())));
+            .unwrap_or_else(|| look::text_div(AzString::from(plot.text.as_str())));
         rows.add_child(
             function_row(look.curve(i), &format!("y{} =", subscript(i + 1)), typeset)
                 .with_child(
-                    Dom::create_div_with_text("\u{2715}")
+                    look::text_div("\u{2715}")
                         .with_css(look::FUNCTION_REMOVE)
                         .with_accessibility_info(AccessibilityInfo::named(
                             t_args("azcalculator-remove-function", &[("n", Arg::from((i + 1).to_string()))]),
@@ -148,18 +148,18 @@ fn function_list(s: &CalcApp, app: &RefAny, look: Look) -> Dom {
     if calc.entry_is_function() {
         let typeset = mathview::entry(&calc.tokens, &calc.letters, calc.grouping)
             .map(|m| mathview::to_dom(&m))
-            .unwrap_or_else(|| Dom::create_div_with_text("\u{2026}"));
+            .unwrap_or_else(|| look::text_div("\u{2026}"));
         rows.add_child(function_row(look.draft(), "y =", typeset).with_css("opacity: 0.75;"));
     }
     if calc.plots.is_empty() && !calc.entry_is_function() {
         rows.add_child(
-            Dom::create_div_with_text(label("azcalculator-graph-hint"))
+            look::text_div(label("azcalculator-graph-hint"))
             .with_css(look::EMPTY_NOTE),
         );
     }
     list.add_child(rows);
     list.with_child(
-        Dom::create_div_with_text(label("azcalculator-graph-note"))
+        look::text_div(label("azcalculator-graph-note"))
         .with_css(look::GRAPH_NOTE),
     )
 }
@@ -173,7 +173,7 @@ fn function_row(color: &str, name: &str, typeset: Dom) -> Dom {
             "width: 12px; height: 12px; border-radius: 6px; flex-shrink: 0; margin-right: 8px; \
              background: {color};"
         )))
-        .with_child(Dom::create_div_with_text(AzString::from(name)).with_css(look::FUNCTION_NAME))
+        .with_child(look::text_div(AzString::from(name)).with_css(look::FUNCTION_NAME))
         .with_child(
             Dom::create_div()
                 .with_css("flex-grow: 1; min-width: 0px; overflow: hidden; font-size: 17px;")
@@ -182,7 +182,7 @@ fn function_row(color: &str, name: &str, typeset: Dom) -> Dom {
 }
 
 fn small_button(app: &RefAny, name: &str, id: AzString, cb: CallbackType) -> Dom {
-    Dom::create_div_with_text(label(name))
+    look::text_div(label(name))
         .with_id(id)
         .with_css(look::SMALL_BUTTON)
         .with_accessibility_info(AccessibilityInfo::named(label(name), AccessibilityRole::PushButton))
@@ -291,7 +291,7 @@ fn plot(s: &CalcApp, app: &RefAny, look: Look) -> Dom {
 }
 
 fn tick(text: &str, x: f64, y: f64) -> Dom {
-    Dom::create_div_with_text(AzString::from(text))
+    look::text_div(AzString::from(text))
         .with_class(ids::TICK)
         .with_css(format!("{} left: {x:.0}px; top: {y:.0}px;", look::TICK))
 }
