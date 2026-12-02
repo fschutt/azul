@@ -30,6 +30,18 @@ const DEMO: &str = include_str!("../../examples/azul-widgets/src/lib.rs");
 /// its styles are the demo's styles too.
 const VIDEO_CARD: &str = include_str!("../../examples/azul-widgets/src/video.rs");
 
+/// The demo's English words (`examples/azul-widgets/resources/en.ftl`): its text is messages, said in the language of the window.
+const DEMO_EN: &str = include_str!("../../examples/azul-widgets/resources/en.ftl");
+
+/// The English of the message `key` of the demo's resource: the text after `key = `.
+fn english_of(key: &str) -> String {
+    DEMO_EN
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{key} = ")))
+        .unwrap_or_else(|| panic!("premise: the demo's en.ftl says {key:?}"))
+        .to_string()
+}
+
 /// Every inline style the demo writes, over all of its source files. The
 /// page frame (`page_frame`) is still read from `lib.rs` alone.
 fn demo_styles() -> Vec<String> {
@@ -224,10 +236,13 @@ fn the_check_tells_a_themed_style_from_a_fixed_one() {
 /// scroll > heading]`, the body, scroll and heading carrying the inline
 /// style the demo gives them, the titlebar azul's `Titlebar` widget built
 /// the way the demo builds it (`Titlebar::create(<title>).dom()`; the demo
-/// drew a hand-made copy of the bar until e22863a7a). Located by the
-/// literals around it: the first `"Azul Widget Showcase"` is the heading's
-/// text (its style follows), the second the titlebar's title, and the body
-/// and scroll styles follow the titlebar.
+/// drew a hand-made copy of the bar until e22863a7a). The title is a MESSAGE
+/// of the demo's resources (`page-title` of `resources/en.ftl`, said in the
+/// language of the window: the page speaks German too), so the frame is
+/// located by the key the demo says it with: the first `"page-title"` is the
+/// heading's text (its style follows), the second the titlebar's title, and
+/// the body and scroll styles follow the titlebar. The title the frame
+/// carries is the English of the message.
 ///
 /// Shared with `the_macos_titlebar_lines_up_with_its_traffic_lights`, which
 /// lays the demo's titlebar out.
@@ -255,16 +270,20 @@ pub(crate) fn page_frame() -> PageFrame {
             .map(|(i, _)| i)
             .collect()
     };
-    const TITLE: &str = "Azul Widget Showcase";
-    let titles = at(TITLE);
-    assert!(titles.len() >= 2, "premise: the heading and the titlebar title, got {titles:?}");
+    const TITLE_KEY: &str = "page-title";
+    let title = english_of(TITLE_KEY);
+    let titles = at(TITLE_KEY);
     assert!(
-        DEMO.contains(&format!("Titlebar::create({TITLE:?}).dom()")),
-        "premise: the demo's titlebar is the Titlebar widget with the title {TITLE:?}"
+        titles.len() >= 2,
+        "premise: the heading and the titlebar title are said by the key {TITLE_KEY:?}, got {titles:?}"
+    );
+    assert!(
+        DEMO.contains(&format!("Titlebar::create(w.say({TITLE_KEY:?})).dom()")),
+        "premise: the demo's titlebar is the Titlebar widget with the title said by the key {TITLE_KEY:?}"
     );
     let frame = PageFrame {
         heading: lits[titles[0] + 1].clone(),
-        title: lits[titles[1]].clone(),
+        title,
         body: lits[titles[1] + 1].clone(),
         scroll: lits[titles[1] + 2].clone(),
     };
