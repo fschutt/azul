@@ -919,7 +919,7 @@ pub struct TransientWindowManager {
     shell_presentation: WindowPresentation,
     /// What the shell reports of THIS window ([`Self::set_pushed_view`]): it is a view pushed over
     /// another window of the app, on a shell with one surface. Its app bar and the room that bar
-    /// takes ([`LayoutWindow::view_bar_height`]) follow from it.
+    /// takes ([`crate::window::LayoutWindow::view_bar_height`]) follow from it.
     pushed_view: bool,
     /// The overlays the last root layout pass laid out, by node: what
     /// [`Self::overlays_changed`] compares the open set with, and

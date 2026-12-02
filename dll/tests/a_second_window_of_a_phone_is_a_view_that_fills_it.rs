@@ -263,9 +263,9 @@ fn a_view_with_a_title_bar_has_the_app_bar_and_its_back_button_closes_it() {
         let child = &mut window.children[0];
         child.regenerate_layout().expect("the view's layout");
         assert!(has_class(child, VIEW_BAR_CLASS), "the view has the bar");
-        let status = LogicalSize::new(412.0, 915.0);
+        let surface = LogicalSize::new(412.0, 915.0);
         let status_band = azul_layout::window::LayoutWindow::safe_area_px(
-            &DisplayPreset::Pixel8.safe_area(status),
+            &DisplayPreset::Pixel8.safe_area(surface),
         )[0];
         let page = rect_of_class(child, "discard");
         assert!(

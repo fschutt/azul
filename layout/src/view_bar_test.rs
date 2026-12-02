@@ -123,7 +123,7 @@ fn a_simulated_phone_puts_the_bar_under_its_own_status_bar() {
 
 #[cfg(feature = "widgets")]
 mod dom_pass {
-    use azul_core::{a11y::AccessibilityRole, dom::{Dom, NodeType}};
+    use azul_core::{a11y::AccessibilityRole, dom::Dom};
 
     use super::super::{
         present_view_bar, VIEW_BAR_BACK_CLASS, VIEW_BAR_CLASS, VIEW_BAR_TITLE_CLASS,
@@ -142,10 +142,8 @@ mod dom_pass {
 
     /// Every text node under `dom`, in tree order.
     fn texts(dom: &Dom) -> Vec<String> {
-        let mut found = Vec::new();
-        if let NodeType::Text(_) = dom.root.get_node_type() {
-            found.extend(dom.root.get_node_type().get_text().map(|t| t.as_str().to_owned()));
-        }
+        let mut found: Vec<String> = Vec::new();
+        found.extend(dom.root.get_node_type().get_text().map(|t| t.as_str().to_owned()));
         for child in dom.children.as_ref() {
             found.extend(texts(child));
         }

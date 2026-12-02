@@ -16,7 +16,8 @@
 //! style are the app's own.
 //!
 //! The back button closes the view like the system's BACK does (the app's `CloseRequested`
-//! callbacks hear it first and may keep the view).
+//! callbacks hear it first and may keep the view). The bar is the last child of the page, so the
+//! first control of the page takes the initial focus, not the back button.
 //!
 //! The Dom pass is idempotent: the shell runs it where the DOM is made and the styling runs it
 //! again, and a bar that is in the DOM already is left as it is.
