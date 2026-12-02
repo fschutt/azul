@@ -1154,6 +1154,10 @@ pub struct Experiments {
     /// Every pixel of every textured-quad program is painted by its flags: red = the textured flag as the fragment stage sees it, green = 1,
     /// blue = the edge flag: a quad that is drawn shows, one that is not leaves the tile as it was; whether the flag arrives is the red.
     pub txt_quad_flag: bool,
+    /// The vertex stage of the quads takes every quad for a whole one (`switch (5)` where it switches on the part of the quad).
+    pub txt_part_all: bool,
+    /// The vertex stage of the quads takes the rectangle of the primitive where it fetches the segment's.
+    pub txt_seg_invalid: bool,
     /// Every pixel of every textured-quad program is painted with an alpha of one half: purple where the fragment stage sees the textured
     /// flag unset, green where it is set; a quad drawn with blending (the alpha pass) shows over the one under it, one that is not drawn does not.
     pub txt_quad_alpha: bool,
@@ -1195,6 +1199,8 @@ impl Experiments {
                 "txt_quad_uv" => e.txt_quad_uv = true,
                 "txt_quad_texel" => e.txt_quad_texel = true,
                 "txt_quad_texel_alpha" => e.txt_quad_texel_alpha = true,
+                "txt_part_all" => e.txt_part_all = true,
+                "txt_seg_invalid" => e.txt_seg_invalid = true,
                 "txt_quad_alpha" => e.txt_quad_alpha = true,
                 "alpha_depth_off" => e.alpha_depth_off = true,
                 "blend_off" => e.blend_off = true,
@@ -1222,6 +1228,8 @@ impl Experiments {
             || self.txt_flags_highp
             || self.txt_quad_flag
             || self.txt_quad_alpha
+            || self.txt_part_all
+            || self.txt_seg_invalid
             || self.txt_no_aa
     }
 
@@ -1268,6 +1276,12 @@ impl Experiments {
             }
             if self.txt_size_2048 && trimmed.starts_with("vec2 texture_size = vec2(TEX_SIZE(sColor0));") {
                 text = "    vec2 texture_size = vec2(2048.0);".to_owned();
+            }
+            if self.txt_part_all && trimmed.starts_with("switch (qi.part_index) {") {
+                text = "    switch (5) {".to_owned();
+            }
+            if self.txt_seg_invalid && trimmed.starts_with("if (qi.segment_index == INVALID_SEGMENT_INDEX) {") {
+                text = "    if (true) {".to_owned();
             }
             if self.txt_flags_highp && trimmed.starts_with("flat varying lowp ivec4 v_flags;") {
                 text = "flat varying highp ivec4 v_flags;".to_owned();
