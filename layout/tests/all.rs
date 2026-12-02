@@ -1521,3 +1521,5 @@ mod the_gesture_config_is_one_struct_a_shell_sets_and_the_engine_keeps_usable;
 mod a_touch_the_system_cancelled_fires_no_click_no_long_press_no_drag;
 #[path = "the_system_gesture_regions_and_the_rects_an_app_excludes.rs"]
 mod the_system_gesture_regions_and_the_rects_an_app_excludes;
+#[path = "the_keyboard_never_covers_the_focused_field_of_a_scrolling_page.rs"]
+mod the_keyboard_never_covers_the_focused_field_of_a_scrolling_page;

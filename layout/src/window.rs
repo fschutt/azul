@@ -9704,35 +9704,47 @@ impl LayoutWindow {
         insets
     }
 
-    /// Store the system's insets the shell reports and tell the scroll manager where the on-screen
-    /// keyboard's top edge is; the ONE writer of [`Self::safe_area_insets`] for a shell.
+    /// How much of the window the on-screen keyboard covers, in logical px (0 while none is up).
+    fn keyboard_px(insets: &azul_css::system::SafeAreaInsets) -> f32 {
+        insets
+            .keyboard
+            .into_option()
+            .and_then(|p| p.to_pixels_absolute().into_option())
+            .unwrap_or(0.0)
+            .max(0.0)
+    }
+
+    /// The window-space y of the on-screen keyboard's top edge now (logical px), `None` while no
+    /// keyboard is up.
+    ///
+    /// The keyboard covers the window from its bottom edge, so the edge is the window's height less
+    /// the keyboard's. It is read from the window's CURRENT height, which a rotation changes without
+    /// a word to the insets, every time a reveal needs it.
+    #[must_use]
+    pub fn keyboard_top_edge(&self) -> Option<f32> {
+        let keyboard = Self::keyboard_px(&self.safe_area_insets);
+        (keyboard > 0.0)
+            .then_some((self.current_window_state.size.dimensions.height - keyboard).max(0.0))
+    }
+
+    /// Store the insets a shell reports; the ONE writer of [`Self::safe_area_insets`] for a shell.
     ///
     /// When the keyboard comes up or changes height and a node is focused, that node is scrolled
-    /// into the part of the window the keyboard does not cover: the keyboard overlays the window and
+    /// into the part of the window the keyboard does not cover. The keyboard overlays the window and
     /// is no part of any scroll container, so a field in the lower half of a scrolling page was
-    /// covered by it and nothing moved. The reveal is the focus path's (`nearest`, instant: the keyboard's own
-    /// animation sends the inset once per frame and the page follows it), run again with the new covered
-    /// area; a keyboard that goes away asks for none. Returns whether a scroll
-    /// container moved (the shell repaints). A desktop has no keyboard inset and never scrolls here.
+    /// covered by it and nothing moved. The reveal is the focus path's (`nearest`, instant: the
+    /// keyboard's own animation sends the inset once per frame and the page follows it); a keyboard
+    /// that goes away asks for none. Returns whether a scroll container moved. A desktop has no
+    /// keyboard inset and never scrolls here.
     pub fn set_safe_area_insets(
         &mut self,
         insets: azul_css::system::SafeAreaInsets,
         now: Instant,
     ) -> bool {
-        let keyboard_px = |i: &azul_css::system::SafeAreaInsets| -> f32 {
-            i.keyboard
-                .into_option()
-                .and_then(|p| p.to_pixels_absolute().into_option())
-                .unwrap_or(0.0)
-                .max(0.0)
-        };
-        let before = keyboard_px(&self.safe_area_insets);
+        let before = Self::keyboard_px(&self.safe_area_insets);
         self.safe_area_insets = insets;
-        // the keyboard's inset is always the real one (a display preset simulates the bars only)
-        let keyboard = keyboard_px(&self.safe_area_insets);
-        let height = self.current_window_state.size.dimensions.height;
-        self.scroll_manager
-            .set_covered_below((keyboard > 0.0).then_some((height - keyboard).max(0.0)));
+        let keyboard = Self::keyboard_px(&insets);
+        self.scroll_manager.set_covered_below(self.keyboard_top_edge());
         if keyboard <= 0.0 || (keyboard - before).abs() < f32::EPSILON {
             return false;
         }
@@ -16778,6 +16790,7 @@ impl LayoutWindow {
         // immutably while `scroll_manager` is borrowed mutably below.
         let hops = self.nested_dom_hops();
         let hop = move |d: DomId| hops.get(&d).copied();
+        self.scroll_manager.set_covered_below(self.keyboard_top_edge());
         crate::managers::scroll_into_view::scroll_node_into_view(
             node_id,
             &self.layout_results,
@@ -16801,6 +16814,7 @@ impl LayoutWindow {
         let hops = self.nested_dom_hops();
         let hop = move |d: DomId| hops.get(&d).copied();
         let mut scroll_manager = self.scroll_manager.clone();
+        scroll_manager.set_covered_below(self.keyboard_top_edge());
         crate::managers::scroll_into_view::scroll_node_into_view(
             node_id,
             &self.layout_results,
@@ -16825,6 +16839,7 @@ impl LayoutWindow {
         let hops = self.nested_dom_hops();
         let hop = move |d: DomId| hops.get(&d).copied();
         let mut scroll_manager = self.scroll_manager.clone();
+        scroll_manager.set_covered_below(self.keyboard_top_edge());
         let mut adjustments = crate::managers::scroll_into_view::scroll_node_into_view(
             node_id,
             &self.layout_results,
@@ -25667,7 +25682,7 @@ impl LayoutWindow {
             self.scroll_manager
                 .ancestor_scroll_offset(scroll_container.dom, scrollable_node_internal)
                 .y,
-            self.scroll_manager.covered_below(),
+            self.keyboard_top_edge(),
         );
 
         // WHAT to reveal. A range is shown whole while it fits the
