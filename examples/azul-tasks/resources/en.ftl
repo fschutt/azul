@@ -336,3 +336,4 @@ aztasks-more-tasks = { $count ->
     [one] 1 more task is not shown. Narrow the list down with a search.
    *[other] { $count } more tasks are not shown. Narrow the list down with a search.
  }
+aztasks-file-pages = Pages

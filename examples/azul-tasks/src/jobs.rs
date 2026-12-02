@@ -322,6 +322,12 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                     azul_appkit::l10n::t_phrase(&refusal.phrase(&arrive::file_label(&path)))
                 }
             };
+            // The answer is a notice in the window (the import started from File's `...`, not only from
+            // the settings page); the undo of a delete is gone with its line, its files go too.
+            if let Some(undo) = s.undo.take() {
+                delete_files(&mut info, &handle, s, undo.prefixes);
+            }
+            s.notice = s.io_message.clone();
         }
     }
     pump(&mut info, &handle, s);

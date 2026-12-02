@@ -336,3 +336,4 @@ aztasks-more-tasks = { $count ->
     [one] 1 weitere Aufgabe wird nicht angezeigt. Grenze die Liste mit einer Suche ein.
    *[other] { $count } weitere Aufgaben werden nicht angezeigt. Grenze die Liste mit einer Suche ein.
  }
+aztasks-file-pages = Seiten

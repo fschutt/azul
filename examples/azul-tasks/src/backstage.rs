@@ -132,6 +132,7 @@ fn phone_page(s: &Tasks, app: &RefAny, page: Page, theme: &str) -> Dom {
                 .with_selected_index(Page::ALL.iter().position(|p| *p == page).unwrap_or(0))
                 .with_on_change(app.clone(), on_page_segment as SegmentedOnChangeCallbackType)
                 .dom()
+                .with_accessibility_name(label("aztasks-file-pages"))
                 .with_css("flex-grow: 1; min-width: 0px;"),
         );
     Dom::create_div()

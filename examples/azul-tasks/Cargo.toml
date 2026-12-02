@@ -5,16 +5,18 @@ edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    AzTasks - to-dos and reminders on the public azul API, laid out like
-    Outlook 2010's Tasks (the three-pane PIM shell): smart lists (Today,
-    Upcoming, Scheduled, Flagged, All, Completed), lists in groups and tags
-    on the left, the tasks in sections in the middle with a quick-add line
-    that reads "Pay rent tomorrow 9am #home !high", the selected task's
-    details on the right, the To-Do bar. One JSON file per task
-    (tasks/<list>/<task>.json, the layout of the user's S3 bucket), written
-    through azul-storage's LocalDrive from an azul Thread; repeating tasks
-    spawn their next occurrence; reminders show in the window and as an OS
-    notification.
+    AzTasks - to-dos and reminders on the public azul API, a heavy app on azul's
+    app frame: a sidebar of smart lists (Today, Upcoming, Scheduled, Flagged,
+    All, Completed), lists in groups and tags with their counts, the tasks with
+    check boxes and a quick-add line that reads "Pay rent tomorrow 9am #home
+    !high", the task in the Preview with its schedule, steps, notes and files
+    behind (?) buttons, a ribbon with the views, the sorting, the sharing and
+    the recurring rules, File as the location. One code base for a desktop and
+    a phone (an 18 px rail, a pushed drawer, a bottom pane, a quick-action
+    sheet). One JSON file per task (tasks/<list>/<task>.json, the layout of the
+    user's S3 bucket), written through azul-storage's LocalDrive from an azul
+    Thread; repeating tasks spawn their next occurrence; reminders show in the
+    window and as an OS notification.
 """
 publish = false
 

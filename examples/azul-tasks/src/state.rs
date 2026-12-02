@@ -1130,6 +1130,10 @@ impl Tasks {
 }
 
 #[cfg(test)]
+#[path = "state_follow_test.rs"]
+mod state_follow_test;
+
+#[cfg(test)]
 mod tests {
     use azul_pim::testing::TempDir;
     use azul_storage::LocalDrive;
