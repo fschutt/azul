@@ -8,8 +8,8 @@
 #
 # Steps (FILES_ONLY names them; none named = all of them):
 #   tests      the unit tests of the work by name, in azul-core and azul-layout, with the CI's feature list
-#   clippy     the CI's clippy line of the three crates, the test targets included, with the three doc lints allowed (master is red for
-#              them in code nobody of this work wrote); then the strict run: no finding of any lint on a line this work added
+#   clippy     the CI's clippy line of the three crates, the test targets included (scripts/ci/clippy_filtered.py): the doc lints master is red
+#              for, in code nobody of this work wrote, fail only on a line this work changed; every other lint fails wherever it fires
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the
 #              result is api.json (upload it) and api.diff (what it changed); then a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
@@ -62,18 +62,14 @@ tests() {
 run tests tests
 
 clippy() {
-  local code=0
-  # The CI line, with the three doc lints allowed: master is red for them in code nobody of this work wrote (the rewrite of the docs of
-  # every crate, being fixed crate by crate). Everything else must be green.
-  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings \
-    -A clippy::doc_markdown -A clippy::too_long_first_doc_paragraph -A clippy::missing_safety_doc 2>&1 | tee clippy.txt
-  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  # The strict run, every lint at its own level: no finding of any lint, those three included, may sit on a line this work added
-  # (FILES_BASE: the commit of master it was merged with; the default is master's tip).
-  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" --message-format=short 2>&1 | tee clippy-short.txt >/dev/null
-  git fetch -q --depth=1 origin "${FILES_BASE:-master}" && git diff -U0 FETCH_HEAD HEAD > changes.diff || { echo "no base to diff against"; code=1; }
-  python3 scripts/ci/lints_on_my_lines.py changes.diff clippy-short.txt || code=1
-  return "$code"
+  # The CI's clippy line of the three crates, the test targets included, as scripts/ci/clippy_filtered.py runs it: master is red for
+  # the doc lints in code nobody of this work wrote (the rewrite of the docs of every crate, being fixed crate by crate), so those lints
+  # fail only on a line this work changed (FILES_BASE: the commit of master it was merged with; the default is master's tip), and every
+  # other lint fails wherever it fires.
+  git fetch -q --depth=1 origin "${FILES_BASE:-master}" || { echo "no base to diff against"; return 1; }
+  python3 scripts/ci/clippy_filtered.py --allow doc_markdown,too_long_first_doc_paragraph,missing_safety_doc,missing_errors_doc --base FETCH_HEAD -- \
+    -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" 2>&1 | tee clippy.txt
+  return "${PIPESTATUS[0]}"
 }
 run clippy clippy
 
@@ -268,7 +264,7 @@ python() {
   python3 scripts/demo_apps.py check || code=1
   # the pure parts of the two emulator / Simulator proofs (the bytes the self-test rows write, the lines the apps log)
   python3 -B -I scripts/ci/test_files_proofs.py || code=1
-  python3 -B -I scripts/ci/test_lints_on_my_lines.py || code=1
+  python3 -B -I scripts/ci/test_clippy_filtered.py || code=1
   return "$code"
 }
 run python python
