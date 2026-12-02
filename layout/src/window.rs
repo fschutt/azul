@@ -9806,6 +9806,30 @@ impl LayoutWindow {
         self.root_insets(window_state) != self.laid_out_insets
     }
 
+    /// Whether the window environment that `env()` and the `system:` lengths resolve to is not the one
+    /// the retained root layout was made with, and a node of that layout reads it: the soft keyboard
+    /// came up or went (`env(keyboard-inset-height)`: the sheet of a dialog stands on the keyboard), a
+    /// title bar area changed.
+    ///
+    /// The keyboard is no part of the root insets ([`Self::safe_area_moved_since_layout`]: the root
+    /// is not laid out smaller for it), so a shell that keeps its retained layout because the app's
+    /// DOM is the DOM it was must ask this too - the values are baked at cascade time, and a
+    /// declaration that is byte-identical computes to another value. `false` when no node reads the
+    /// environment (a page without a dialog on a phone: every desktop page).
+    #[must_use]
+    pub fn env_moved_since_layout(&self, window_state: &FullWindowState) -> bool {
+        let Some(root) = self.layout_results.get(&DomId::ROOT_ID) else {
+            return false;
+        };
+        let readers = &root.styled_dom.get_css_property_cache().env_readers;
+        if readers.nodes.is_empty() && !readers.beyond_nodes {
+            return false;
+        }
+        self.dynamic_selector_context(window_state)
+            .env_fingerprint(readers.follows_viewport)
+            != self.laid_out_env
+    }
+
     /// `full` shrunk by the platform's safe-area insets (10c-v): the origin
     /// moves in by the left and top insets, the size loses all four; a
     /// window smaller than its insets collapses to zero rather than going

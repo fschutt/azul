@@ -395,6 +395,39 @@ fn the_page_under_a_phones_modal_dialog_is_inert() {
     assert_eq!(presses(&window), 1, "the button is the page's again");
 }
 
+/// The soft keyboard comes up AFTER a modal dialog opened - a field of the dialog took the focus, the system showed the
+/// keyboard - while the app's DOM stays the DOM it was. The shell's layout pass may not keep the retained layout then: the sheet
+/// stands on the keyboard (the emulator's first run: the sheet stayed at the bottom of the screen, behind the keyboard).
+#[test]
+fn a_sheet_moves_onto_a_keyboard_that_comes_up_after_it() {
+    use azul_css::{
+        props::basic::pixel::{OptionPixelValue, PixelValue},
+        system::SafeAreaInsets,
+    };
+
+    let mut window = phone_with(true, true, DisplayPreset::Pixel8);
+    window.regenerate_layout().expect("layout");
+    let before = rect_of_class(&window, azul_layout::transient_overlay::SHEET_CLASS).expect("the sheet");
+    assert!(
+        before.origin.y + before.size.height > 880.0,
+        "no keyboard: the sheet stands at the bottom of the window: {before:?}"
+    );
+
+    // What the shell writes when the system tells it the keyboard's height, and asks for a pass.
+    window.common.layout_window.as_mut().unwrap().safe_area_insets = SafeAreaInsets {
+        keyboard: OptionPixelValue::Some(PixelValue::px(300.0)),
+        ..SafeAreaInsets::default()
+    };
+    window.request_regeneration(RelayoutReason::RefreshDom);
+    window.regenerate_layout().expect("layout: the keyboard is up");
+
+    let after = rect_of_class(&window, azul_layout::transient_overlay::SHEET_CLASS).expect("the sheet");
+    assert!(
+        (after.origin.y + after.size.height - (915.0 - 300.0)).abs() < 1.5,
+        "the sheet's bottom edge is the keyboard's top edge (615): {after:?}"
+    );
+}
+
 fn escapes(window: &HeadlessWindow) -> usize {
     let mut app = window.common.app_data.borrow_mut();
     app.downcast_ref::<PickerState>()
