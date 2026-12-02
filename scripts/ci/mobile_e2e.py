@@ -194,6 +194,32 @@ def layout_overflow(layout_answer, width, scroll_answer=None, height=None, html_
     return len(over), top
 
 
+def held_pull_plan(box, scale, direction="up", inset_dp=8.0, step_px=20, short_px=100, past_px=200):
+    """The way of ONE finger that pulls on a tab panel and HOLDS (TABS' flip chip, 2 Dec 2026), in device pixels. `box` = the panel's paragraph (`#touch-panel-text`: x, y, width, height in the
+    window's logical pixels), `scale` = device pixels per logical pixel. A pull UP (the next tab) goes down `inset_dp` above the box's bottom edge and moves up, a pull DOWN (the previous tab) goes down
+    `inset_dp` under its top edge: a finger that leaves the box is no longer the panel's. The chip shows from 16.4 dp of travel, the tab flips at 64 dp (168 px on a 2.625 device): `short_px` stops short
+    of it, `past_px` goes beyond. -> {"down": (x, y), "short": [(x, y) ...] up to short_px of travel, "past": [(x, y) ...] from short_px to past_px, "inside": the whole way lies inside the box}."""
+    cx = int((box["x"] + box["width"] / 2) * scale)
+    if direction == "up":
+        y0, sign = int((box["y"] + box["height"] - inset_dp) * scale), -1
+    else:
+        y0, sign = int((box["y"] + inset_dp) * scale), 1
+    short = [(cx, y0 + sign * d) for d in range(step_px, short_px + 1, step_px)]
+    past = [(cx, y0 + sign * d) for d in range(short_px + step_px, past_px + 1, step_px)]
+    top, bottom = box["y"] * scale, (box["y"] + box["height"]) * scale
+    inside = all(top <= y <= bottom for _x, y in [(cx, y0)] + short + past)
+    return {"down": (cx, y0), "short": short, "past": past, "inside": inside}
+
+
+def scrolled_column(values):
+    """The app prints `AZCODE_SCROLLED <first line>` (so far) and `AZCODE_SCROLLED <first line> <first column>` (its next commit, AzCode 2 Dec 2026): -> the column of the LAST value that has one, or None."""
+    for value in reversed(list(values)):
+        parts = str(value).split()
+        if len(parts) >= 2 and parts[1].lstrip("-").isdigit():
+            return int(parts[1])
+    return None
+
+
 def e2e_session(args):
     run = q.Run(args.out, args.platform, {"label": args.label, "port": args.port, "kind": "e2e"})
     if args.platform == "android":
@@ -839,6 +865,20 @@ def e2e_session(args):
         device_shot(s, "code-swiped")
         s.check("a swipe over the code scrolls it (AZCODE_SCROLLED)", bool(scrolled), f"printed {scrolled}")
         s.check("a swipe over the code selects nothing and leaves the caret (no AZCODE_CARET)", not moved, f"printed {moved}")
+        # a one-finger pan LEFT pans the code sideways (AzCode: rows AND columns pan past a slop; the long lines are reached that way; the line-number gutter is part of the view's own row and stays);
+        # the app's marker carries the first column from its next commit on: until then the pictures say it (tools/qa/region_diff.py: the gutter equal, the code region changed)
+        mark = dev.now_mark()
+        before_pan = device_shot(s, "code-before-pan-left")
+        dev.swipe(int(w * 0.85), int(h * 0.30), int(w * 0.25), int(h * 0.30), 300)
+        dev.settle(1.5)
+        panned = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCODE_SCROLLED", since=mark)
+        after_pan = device_shot(s, "code-after-pan-left")
+        column = scrolled_column(panned)
+        s.check("a swipe LEFT over the code pans it sideways (AZCODE_SCROLLED <line> <column>: the column is more than 0)", column is not None and column > 0,
+                f"printed {panned}" + ("" if column is not None else " (the app prints only the line so far)"), required=False)
+        s.check("the picture of the code changed after the sideways pan", q.sig_diff(after_pan, before_pan) > q.SAME_BELOW, f"differs {q.sig_diff(after_pan, before_pan):.3f}", required=False)
+        dev.swipe(int(w * 0.25), int(h * 0.30), int(w * 0.85), int(h * 0.30), 300)         # and back: the pictures after this step show the view the other steps expect
+        dev.settle(1.0)
         # the input method types into the editor
         # the keys `adb shell input text` injects reach the engine as IME commits (a letter at a time)
         mark = dev.now_mark()
@@ -1053,6 +1093,76 @@ def e2e_session(args):
     if "hover" in qa_probes() and args.platform == "android":
         full_step("e20-probe-touch-has-no-hover", "a finger's tap and a mouse click on a plain button, three pictures (touch has no hover)", s_probe_hover)
 
+    # ---- AZ_QA_PROBES=heldpull: a finger that pulls on a tab panel and HOLDS (Android: a real finger through `input motionevent`)
+    def s_probe_heldpull(s):
+        """TABS' FLIP CHIP (2 Dec 2026): a vertical pull on the tab panel of AzWidgets (`#touch-panel-text` inside the section captioned 'A vertical swipe on the panel flips to the next / previous tab')
+        shows a chip with the next tab's name from 16.4 dp of travel and flips the tab at 64 dp (8 dp slop + 56): next = the finger UP. On a fresh start the page is on 'Home'. Two pulls with ONE finger each,
+        held still for a moment before every picture (a fast lift flips early): A = 100 px (38 dp) held, then let go (the panel springs back, 'Home panel' stays); B = 200 px (76 dp) held (the tab has flipped,
+        'Share panel') and let go (it stays). Pictures: heldpull-rest, -short-held, -short-released, -past-held, -past-released; the box, the way and the numbers go into logs/heldpull-probe.json."""
+        caption, selector = "A vertical swipe on the panel flips to the next / previous tab", "#touch-panel-text"
+        dev.sh(f"am force-stop {args.package}")                  # a fresh process: the page starts on its first tab
+        dev.home()
+        time.sleep(2.0)
+        launch_app()
+        t_front = dev.wait_for_front(timeout=args.first_frame_timeout)
+        took, answer0 = srv.ready(args.server_timeout)
+        s.check("a fresh start of the app shows a frame and the debug server answers", t_front is not None and took is not None, "" if took is not None else f"server: {answer0}")
+        dev.settle(2.0)
+        try:
+            srv.op("scroll_into_view", text=caption, block="center", behavior="instant")
+            srv.op("wait_frame")
+        except Exception as e:  # noqa: BLE001
+            s.note(f"scroll_into_view: {str(e)[:120]}")
+        dev.settle(1.5)
+        answer = srv.op("get_node_layout", selector=selector, timeout=30)
+        box = find_key(answer, "screen_rect") or find_key(answer, "rect")
+        s.check(f"the server names the panel's paragraph ({selector}) with a box", isinstance(box, dict), json.dumps(answer)[:200], required=False)
+        if not isinstance(box, dict):
+            return
+        scale = state.get("scale") or 1.0
+        plan = held_pull_plan(box, scale)
+        s.check("the finger's whole way stays inside the panel", plan["inside"], f"box {box}, from {plan['down']} to {(plan['past'] or plan['short'])[-1]}", required=False)
+
+        def shows(text):
+            try:
+                return bool(find_key(srv.op("find_node_by_text", text=text, timeout=30), "found"))
+            except Exception:  # noqa: BLE001
+                return False
+
+        def pull(points, hold_shot=None):
+            for x, y in points:
+                dev.touch_move(x, y)
+                time.sleep(0.25)
+            dev.settle(0.5)                                   # held still: no fling
+            return device_shot(s, hold_shot) if hold_shot else None
+
+        rest = device_shot(s, "heldpull-rest")
+        s.check("at rest the panel shows 'Home panel'", shows("Home panel"), "", required=False)
+        dev.touch_down(*plan["down"])
+        held_short = pull(plan["short"], "heldpull-short-held")
+        home_held = shows("Home panel")
+        dev.touch_up(*plan["short"][-1])
+        dev.settle(1.5)
+        released = device_shot(s, "heldpull-short-released")
+        s.check("a pull of 100 px (38 dp), held and let go, leaves the tab as it was: 'Home panel'", home_held and shows("Home panel"), f"held: {home_held}", required=False)
+        dev.touch_down(*plan["down"])
+        held_past = pull(plan["short"] + plan["past"], "heldpull-past-held")
+        flipped_held = shows("Share panel")
+        dev.touch_up(*plan["past"][-1])
+        dev.settle(1.5)
+        after = device_shot(s, "heldpull-past-released")
+        flipped = shows("Share panel")
+        s.check("a pull past 64 dp flips the tab while the finger is still down: 'Share panel'", flipped_held, "", required=False)
+        s.check("after the finger is lifted the panel stays on 'Share panel'", flipped, "", required=False)
+        numbers = {"short_held_from_rest": q.sig_diff(held_short, rest), "short_released_from_rest": q.sig_diff(released, rest),
+                   "past_held_from_rest": q.sig_diff(held_past, rest), "past_released_from_past_held": q.sig_diff(after, held_past)}
+        dev.save_log("heldpull-probe.json", json.dumps({"selector": selector, "box": box, "scale": scale, "plan": plan, "numbers": numbers,
+                                                       "pictures": ["heldpull-rest", "heldpull-short-held", "heldpull-short-released", "heldpull-past-held", "heldpull-past-released"]}, indent=2))
+        s.note("the whole pictures differ: " + ", ".join(f"{k} {v:.3f}" for k, v in numbers.items()) + "; the chip is read from the pictures (a small label at the panel's bottom edge, an up arrow and the next tab's name)")
+
+    if "heldpull" in qa_probes() and args.platform == "android":
+        full_step("e21-probe-held-pull-on-the-tab-panel", "a finger that pulls on the tab panel and holds: the flip chip, the flip, the spring back (five pictures)", s_probe_heldpull)
+
     # ---- the server survives the lifecycle
     def s_lifecycle(s):
         if args.platform == "android":
@@ -1168,7 +1278,8 @@ TEXT_SCALE_AT_FONT_SCALE_2 = 1.5
 
 
 def qa_probes():
-    """AZ_QA_PROBES="hover,...": the extra probes of the e2e session (Android; scripts/ci/e2e_job.sh passes the variable on). -> a set of names."""
+    """AZ_QA_PROBES="hover,heldpull,...": the extra probes of the e2e session (Android; scripts/ci/e2e_job.sh passes the variable on): `hover` = touch has no hover (e20),
+    `heldpull` = a finger that pulls on the tab panel and holds (e21, TABS' flip chip). -> a set of names."""
     return {p.strip() for p in os.environ.get("AZ_QA_PROBES", "").split(",") if p.strip()}
 
 
