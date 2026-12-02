@@ -73,3 +73,36 @@ fn the_backend_is_installed_on_ios_with_no_global_state_and_paths_go_to_the_loca
     }
     assert!(backend.contains("AllFilesAccess::Unavailable"), "iOS has no all-files grant");
 }
+
+/// A file opened in place is saved back through a bookmark made while its scope is on, recorded next to its copy as the locator
+/// `Documents` takes; the file is written where it is.
+///
+/// Mutation: the bookmark made after `stopAccessingSecurityScopedResource` (the system refuses a bookmark of a scoped URL whose
+/// scope has ended, and the file could never be saved back), the origin recorded for a copy that was not opened in place (a
+/// write-back that writes the app's own copy over itself), a write through a temporary file next to the original (outside the scope
+/// of a single file), or a call that skips `path_of` (a `bookmark:` text taken for a path).
+#[test]
+fn a_file_opened_in_place_is_saved_back_through_its_bookmark_and_written_where_it_is() {
+    let opened = code("dll/src/desktop/extra/open_files/apple.rs");
+    let copy = &opened[opened.find("fn copy_file(").expect("copy_file")..];
+    let started = copy.find("startAccessingSecurityScopedResource").expect("the scope is started");
+    let bookmarked = copy.find("file_locator(").expect("the bookmark is made");
+    let stopped = copy.find("stopAccessingSecurityScopedResource").expect("the scope is stopped");
+    assert!(started < bookmarked && bookmarked < stopped, "the bookmark is made while the scope is on");
+    assert!(copy.contains("if in_place {"), "only a file opened in place has an original to write to");
+    assert!(copy.contains("write_origin(") && copy.contains("writable: true"), "the origin is recorded next to the copy");
+    let item = &copy[copy.rfind("OpenedItem::file(").expect("the item")..];
+    assert!(item.contains("saved_back"), "the item is writable only when the origin was recorded:\n{item}");
+
+    let backend = code(BACKEND);
+    assert!(backend.contains("const FILE_LOCATOR_PREFIX: &str = \"bookmark:\""));
+    let write = &backend[backend.find("fn write(&self, locator: &str, bytes: &[u8])").expect("write")..];
+    let write = &write[..write.find("fn create_file").expect("the end of write")];
+    assert!(write.contains("write_in_place(") && write.contains("path_of(locator)"), "a bookmarked file is written in place:\n{write}");
+    let in_place = &backend[backend.find("fn write_in_place(").expect("write_in_place")..];
+    let in_place = &in_place[..in_place.find("\n}\n").expect("the end")];
+    assert!(in_place.contains(".truncate(true)") && !in_place.contains(".create(") && !in_place.contains("rename"), "no new file, no rename:\n{in_place}");
+    for call in ["self.local.stat(&self.path_of(locator)?)", "self.local.children(&self.path_of(locator)?)", "self.local.read(&self.path_of(locator)?", "self.local.open_read(&self.path_of(locator)?)", "self.local.delete(&self.path_of(locator)?)"] {
+        assert!(backend.contains(call), "{call}: a bookmark locator is resolved before the desktop's backend sees it");
+    }
+}

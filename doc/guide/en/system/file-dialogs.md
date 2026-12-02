@@ -184,7 +184,7 @@ fn save_bytes(
     suggested_name: AzString,
     mime: AzString,
     bytes: U8Vec,
-) -> bool;                              // fire-and-forget export (a desktop and the browser; NOT a phone)
+) -> bool;                              // fire-and-forget export (a desktop and the browser; not a phone)
 
 fn open_folder(
     title: AzString,
@@ -203,7 +203,7 @@ fn export_bytes(
 ```
 
 Cancelling resolves with `path: None` / an empty `paths` / `target: None` /
-`locator: None` / `saved_as: None` and `error: None`. A dialog that FAILED
+`locator: None` / `saved_as: None` and `error: None`. A dialog that failed
 resolves the same way but with `error: Some(reason)`: an app that wants to tell
 the user why nothing happened reads `error`; a cancel is never reported as one.
 On a phone, a request the platform cannot serve (`save_file`, and
@@ -214,16 +214,16 @@ folder the user did not choose and saying `true`.
 
 On a phone, ask for:
 
-* a FILE with `open_file` / `open_multiple_files`: the answer is the path of a
+* a file with `open_file` / `open_multiple_files`: the answer is the path of a
   working copy in the app's own storage, which every decoder and `std::fs`
   open (the same folder a file another app opens yours with lands in; copies
   are capped like those and say why when one could not be made);
-* a FOLDER with `open_folder`: the answer is a `locator`, the folder as
+* a folder with `open_folder`: the answer is a `locator`, the folder as
   `CallbackInfo::documents()` takes it (see "Files and folders the user owns"
-  below). On Android the system's tree picker is shown and the grant is KEPT, so the
+  below). On Android the system's tree picker is shown and the grant is kept, so the
   folder is still in `Documents::places()` after a restart; on iOS and on a desktop
   the locator is the folder's path;
-* a place to SAVE a rendered document with `export_bytes`: the system's "save as"
+* a place to save a rendered document with `export_bytes`: the system's "save as"
   is shown, the bytes are written where the person chose, and `saved_as` names what
   they were saved under only after the write came back. A cancel and a failure
   are different answers, and no empty file is left behind by a write that failed.
@@ -242,7 +242,7 @@ browser, and no path ever reaches the app.
 
 ## Sharing a file with another app
 
-`CallbackInfo::share` hands files, a text or a link to ANOTHER app through the system's share sheet: Android's chooser, iOS's
+`CallbackInfo::share` hands files, a text or a link to another app through the system's share sheet: Android's chooser, iOS's
 activity view. Call it from the callback of the user's tap on a Share button; it answers at once with what happened.
 
 ```rust,ignore
@@ -261,8 +261,8 @@ extern "C" fn on_share_clicked(data: RefAny, mut info: CallbackInfo) -> Update {
 - `ShareRequest::file`, `::files`, `::text`, `::url` start a request, `with_item` adds more, `with_title` is the sheet's title (and
   the subject of a mail made from it), `with_anchor(rect)` is where an iPad's popover points (the Share button's rect in window
   coordinates).
-- `with_open_with(true)` on a request of ONE file is "Open with...": only the apps that can open the file are offered.
-- The files are COPIED for the receiver under the name the request gives them (`ShareItem::with_name`) and the type of their
+- `with_open_with(true)` on a request of one file is "Open with...": only the apps that can open the file are offered.
+- The files are copied for the receiver under the name the request gives them (`ShareItem::with_name`) and the type of their
   extension (`ShareItem::with_mime` overrides it): the receiver is never shown the app's data folder, and the copies are removed
   after a day. A request is checked against limits (64 items, 256 MiB a file, 512 MiB in all, safe unique names); one over a limit is
   `Refused` with the reason.
@@ -276,7 +276,7 @@ On a phone, "Export as a file" is a share: write the file into the app's own fol
 
 ## Being opened with a file
 
-The files and links an app opens are declared in ONE place, its entry in `scripts/demo_apps.toml`, and the phone builds make the
+The files and links an app opens are declared in one place, its entry in `scripts/demo_apps.toml`, and the phone builds make the
 intent filters of Android and the document types of iOS from it:
 
 ```toml
@@ -291,7 +291,7 @@ uti = "net.daringfireball.markdown"   # iOS: the type's identifier (uti_conforms
 schemes = ["mailto", "geo"]
 ```
 
-The app installs ONE handler for everything the system asks it to open, usually in its window's create callback:
+The app installs one handler for everything the system asks it to open, usually in its window's create callback:
 
 ```rust,ignore
 extern "C" fn on_open(data: RefAny, info: CallbackInfo) -> Update {
@@ -299,7 +299,7 @@ extern "C" fn on_open(data: RefAny, info: CallbackInfo) -> Update {
     for item in request.items.as_ref() {
         match item.kind {
             OpenedKind::File => match item.path.as_ref() {
-                Some(path) => open_document(&data, path.as_str(), item.name.as_str()),   // a WORKING COPY: std::fs opens it
+                Some(path) => open_document(&data, path.as_str(), item.name.as_str()),   // a working copy: std::fs opens it
                 None => show_error(&data, item.error.as_ref()),                          // too large, the provider failed
             },
             OpenedKind::Url => handle_link(&data, item.text.as_str()),
@@ -311,20 +311,20 @@ extern "C" fn on_open(data: RefAny, info: CallbackInfo) -> Update {
 // in the create callback: info.set_open_handler(data.clone(), on_open);
 ```
 
-- A request that arrives before the handler is installed (the one that STARTED the app) is kept, up to 16, and delivered when the
+- A request that arrives before the handler is installed (the one that started the app) is kept, up to 16, and delivered when the
   handler is set. `request.launched_app` says that it started the app.
 - A file is never a `content://` URI for the app: the engine copies it into `<app files>/azul-inbox/<token>/<name>` on a worker
   thread (256 MiB a file, 1 GiB a request) and hands the path of the copy, with the name, type and size the system said and where it
   came from (`item.uri`). An item that could not be copied is still an item: no `path`, and `error` says why.
-- `request.action` is `View`, `Edit` or `Send` (the file was SHARED to the app); `item.writable` is set where the sender allows the app
+- `request.action` is `View`, `Edit` or `Send` (the file was shared to the app); `item.writable` is set where the sender allows the app
   to write it back.
 - Scenarios play the system with `{"op": "simulate_open", "files": [...]}`.
 
 ## Files and folders the user owns
 
-A path is not enough on a phone. Android gives an app the folders the person GRANTS (a tree of documents named by a `content://` URI, with a
+A path is not enough on a phone. Android gives an app the folders the person grants (a tree of documents named by a `content://` URI, with a
 permission the person can take back), iOS security-scoped folders; neither is something `std::fs` can open. `CallbackInfo::documents()` hands out a
-`Documents` handle that works by LOCATOR, an opaque string the platform made (a path on a desktop, an Android `content://` URI) which the app stores,
+`Documents` handle that works by locator, an opaque string the platform made (a path on a desktop, an Android `content://` URI) which the app stores,
 shows by its entry's `name`, and hands back:
 
 ```rust,ignore
@@ -350,9 +350,9 @@ Every failure says what to do next: `Denied` (the person took the grant back, or
 calls instead of collecting a thread per retry), `Exists`, `NotADirectory`, `Unsupported`, `Cancelled`, `Failed(reason)`. `DocumentError::describe()` is
 the sentence for the person. A listing is cut at 20 000 entries and the cut is logged; a name is one plain segment (no `/`, `\`, NUL, at most 255 bytes).
 
-A file another app opened this app with is a WORKING COPY (a path `std::fs` opens); the engine remembers where it came from next to the copy, so
+A file another app opened this app with is a working copy (a path `std::fs` opens); the engine remembers where it came from next to the copy, so
 that the app can save the person's edits back with `write_back` where the sender allowed writing (`DocumentOrigin::writable`: Android's `ACTION_EDIT`
-with a write grant). Where it did not (a read-only share, a copy iOS made in the app's own folder before the app saw it, a file the app made itself)
+with a write grant, an iOS file opened in place from the Files app: the app declares `[[app.documents]]` with the role `editor`). Where it did not (a read-only share, a copy iOS made in the app's own folder before the app saw it, a file the app made itself)
 `origin` says nothing and `write_back` answers `Unsupported` (no origin) or `Denied` (read-only): offer `FileDialog::export_bytes`, the system's
 "save as", instead.
 

@@ -159,6 +159,33 @@ pub(crate) unsafe fn remember_folder(url: *mut Object) {
     }
 }
 
+/// The start of the locator of a single file kept through its bookmark: `bookmark:<hex of the bookmark>`.
+pub(crate) const FILE_LOCATOR_PREFIX: &str = "bookmark:";
+
+/// The locator of the file `url` names, made while the file's security scope is on.
+///
+/// The bookmark is what lets the app write the file after the call that opened it returned (`Documents::write_back`).
+///
+/// # Safety
+///
+/// `url` is a live `NSURL` (or null).
+pub(crate) unsafe fn file_locator(url: *mut Object) -> Option<String> {
+    let bookmark = bookmark_of(url)?;
+    Some(format!("{FILE_LOCATOR_PREFIX}{}", azul_layout::places_store::hex(&bookmark)))
+}
+
+/// Replaces the content of the file at `path` with `bytes`, in place: the file is not created and not renamed over (the scope of a
+/// file opened from outside covers that one file, not the folder it is in).
+fn write_in_place(path: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// The most files kept through a bookmark that stay resolved at once (each one holds a security scope open).
+const MAX_FILES: usize = 64;
+
 /// One kept folder whose bookmark resolved in this run.
 #[derive(Debug, Clone)]
 struct Granted {
@@ -174,6 +201,8 @@ pub(super) struct IosDocuments {
     local: LocalDocuments,
     /// The folders resolved so far (a bookmark is resolved, and its access started, once per run).
     resolved: Mutex<Vec<Granted>>,
+    /// The files kept through a bookmark that were resolved so far: `(locator, path)`, the oldest first.
+    files: Mutex<Vec<(String, String)>>,
 }
 
 impl IosDocuments {
@@ -181,7 +210,34 @@ impl IosDocuments {
         Self {
             local: LocalDocuments::default(),
             resolved: Mutex::new(Vec::new()),
+            files: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The path a locator names: a path is its own, a `bookmark:` locator is resolved (its scope is started and stays open for the life
+    /// of the process, so the path is an ordinary one from then on).
+    fn path_of(&self, locator: &str) -> Result<String, DocumentError> {
+        let Some(hex) = locator.strip_prefix(FILE_LOCATOR_PREFIX) else {
+            return Ok(locator.to_string());
+        };
+        let mut known = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, path)) = known.iter().find(|(kept, _)| kept == locator) {
+            return Ok(path.clone());
+        }
+        let Some(bookmark) = azul_layout::places_store::unhex(hex) else {
+            return Err(DocumentError::Failed(AzString::from("a bookmark locator that is not hexadecimal text")));
+        };
+        // SAFETY: `resolve` sends messages to objects it made itself.
+        let Some(resolved) = (unsafe { resolve(&bookmark) }) else {
+            return Err(DocumentError::NotFound(AzString::from(
+                "the file does not resolve any more (it was deleted, moved out of reach, or the person took the access back)",
+            )));
+        };
+        if known.len() >= MAX_FILES {
+            known.remove(0);
+        }
+        known.push((locator.to_string(), resolved.path.clone()));
+        Ok(resolved.path)
     }
 
     /// The kept folders of the store that resolve, in the store's order; a new one is resolved on the way.
@@ -270,39 +326,45 @@ impl DocumentBackend for IosDocuments {
     }
 
     fn stat(&self, locator: &str) -> Result<DocumentEntry, DocumentError> {
-        self.local.stat(locator)
+        self.local.stat(&self.path_of(locator)?)
     }
 
     fn children(&self, locator: &str) -> Result<Vec<DocumentEntry>, DocumentError> {
-        self.local.children(locator)
+        self.local.children(&self.path_of(locator)?)
     }
 
     fn read(&self, locator: &str, offset: u64, len: u64) -> Result<Vec<u8>, DocumentError> {
-        self.local.read(locator, offset, len)
+        self.local.read(&self.path_of(locator)?, offset, len)
     }
 
     fn open_read(&self, locator: &str) -> Result<Box<dyn ReadSeek>, DocumentError> {
-        self.local.open_read(locator)
+        self.local.open_read(&self.path_of(locator)?)
     }
 
     fn write(&self, locator: &str, bytes: &[u8]) -> Result<DocumentEntry, DocumentError> {
-        self.local.write(locator, bytes)
+        if !locator.starts_with(FILE_LOCATOR_PREFIX) {
+            return self.local.write(locator, bytes);
+        }
+        // a file kept through its bookmark is written where it is: a temporary file next to it would be outside its scope
+        let path = self.path_of(locator)?;
+        write_in_place(&path, bytes).map_err(|e| azul_layout::documents::io_error(&path, &e))?;
+        self.local.stat(&path)
     }
 
     fn create_file(&self, parent: &str, name: &str, mime: &str) -> Result<DocumentEntry, DocumentError> {
-        self.local.create_file(parent, name, mime)
+        self.local.create_file(&self.path_of(parent)?, name, mime)
     }
 
     fn create_dir(&self, parent: &str, name: &str) -> Result<DocumentEntry, DocumentError> {
-        self.local.create_dir(parent, name)
+        self.local.create_dir(&self.path_of(parent)?, name)
     }
 
     fn rename(&self, locator: &str, new_name: &str) -> Result<DocumentEntry, DocumentError> {
-        self.local.rename(locator, new_name)
+        self.local.rename(&self.path_of(locator)?, new_name)
     }
 
     fn delete(&self, locator: &str) -> Result<(), DocumentError> {
-        self.local.delete(locator)
+        self.local.delete(&self.path_of(locator)?)
     }
 
     fn all_files_access(&self) -> AllFilesAccess {

@@ -199,6 +199,13 @@ fn copy_file(url: &Retained<AnyObject>, name: &str, kind: &str, path: &str, orig
     }
     // the scope of an original opened in place is held for the length of the copy
     let scoped: Bool = unsafe { msg_send![&**url, startAccessingSecurityScopedResource] };
+    // and the bookmark that lets the app save the copy back is made while the scope is on (the scope ends with this call)
+    let locator = if in_place {
+        // SAFETY: `url` is a live `NSURL` the delegate method was given.
+        unsafe { crate::desktop::extra::documents::apple::file_locator(Retained::as_ptr(url).cast_mut().cast()) }
+    } else {
+        None
+    };
     let result = (|| {
         let mut file = File::open(&source).map_err(|e| format!("{name} cannot be read: {e}"))?;
         let size = file.metadata().ok().map(|m| m.len());
@@ -210,14 +217,21 @@ fn copy_file(url: &Retained<AnyObject>, name: &str, kind: &str, path: &str, orig
         let _: () = unsafe { msg_send![&**url, stopAccessingSecurityScopedResource] };
     }
     match result {
-        Ok(copied) => OpenedItem::file(
-            AzString::from(copied.name),
-            AzString::from(kind),
-            OptionU64::Some(copied.size),
-            AzString::from(copied.path.to_string_lossy().into_owned()),
-            AzString::from(origin),
-            in_place,
-        ),
+        Ok(copied) => {
+            // an original the app may write (opened in place) is recorded next to its copy, as the locator `Documents` takes
+            let saved_back = match locator {
+                Some(uri) => azul_layout::open_inbox::write_origin(&copied.path, &azul_layout::open_inbox::Origin { uri, writable: true }).is_ok(),
+                None => false,
+            };
+            OpenedItem::file(
+                AzString::from(copied.name),
+                AzString::from(kind),
+                OptionU64::Some(copied.size),
+                AzString::from(copied.path.to_string_lossy().into_owned()),
+                AzString::from(origin),
+                saved_back,
+            )
+        }
         Err(why) => fail(why, None),
     }
 }
