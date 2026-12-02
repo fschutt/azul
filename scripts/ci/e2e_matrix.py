@@ -153,12 +153,31 @@ def not_applicable(scn, platform, reason):
 
 # ---- the platform runs -----------------------------------------------------------------------------------------------------------------
 
+# The variable that names the data root of every Azlin app (examples/azul-appkit/src/data.rs `DATA_VAR`): an app of the kit keeps its library, its
+# settings and its pinned view under it, and without it under the user's own data folder, where the next file of the same app finds them.
+DATA_VAR = "AZLIN_DATA"
+
+
+def desktop_env(scn, out, base=None):
+    """The environment of one scenario file's run in a desktop host app: the engine's executor (AZ_E2E=<file>), the headless backend, no log, and a data
+    root of its own (`<out>/data/<file stem>`, made empty here), so that a file starts from the first start of the app, whatever the files before it
+    left in the data folder: the calculator's pinned view (`calculator_popups` pins Convert, so `calculator_programmer`, which runs next, found no
+    programmer calculator at 720 x 560) and the reader's library (`reader_desktop_tools` left the sample book, so `reader_first_look` found no empty
+    library). The apps are read from `base` (default: this process's environment)."""
+    import os
+    env = dict(os.environ if base is None else base, AZ_E2E=str(Path(scn["file"]).resolve()), AZ_BACKEND="headless", AZ_LOG="off")
+    root = Path(out) / "data" / Path(scn["rel"]).stem
+    root.mkdir(parents=True, exist_ok=True)
+    env[DATA_VAR] = str(root.resolve())
+    return env
+
+
 def run_desktop(scns, bins, out, timeout=240, azul_doc=""):
     """The desktop run, two columns. `desktop`: the file runs in the host app's binary of the desktop QA build (the shipped libazul with the e2e
     executor, AZ_E2E=<file>, the headless backend) when one is given: the same path the phones take. `runner`: a file that MOUNTS its own DOM also
     runs in-process, headless, in `azul-doc e2e <file> --keep-going --jobs 1` (the CI's harness, `azul_layout::e2e` without a shell). A file
-    that asserts the DOM of a desktop C example is run by neither, with the reason."""
-    import os
+    that asserts the DOM of a desktop C example is run by neither, with the reason. Each file of a host app runs on a data root of its own
+    (`desktop_env`: the files are independent of one another and of the order they run in)."""
     records = []
     raw_dir = Path(out) / "raw" / "desktop"
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -180,7 +199,7 @@ def run_desktop(scns, bins, out, timeout=240, azul_doc=""):
         if host not in bins:
             records += not_applicable(scn, "desktop", NO_DESKTOP_BUILD_REASON.format(host=host))
             continue
-        env = dict(os.environ, AZ_E2E=str(Path(scn["file"]).resolve()), AZ_BACKEND="headless", AZ_LOG="off")
+        env = desktop_env(scn, out)
         started = time.time()
         try:
             done = subprocess.run([bins[host]], env=env, capture_output=True, text=True, timeout=timeout)
