@@ -49,6 +49,7 @@ dependencies = [
  "azul-storage",
  "chrono",
  "chrono-tz",
+ "ctor",
  "iana-time-zone",
  "serde",
  "serde_json",
