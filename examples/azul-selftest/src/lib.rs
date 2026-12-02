@@ -46,6 +46,8 @@ struct Running {
     phase: u32,
     widget: bool,
     scratch: Vec<u64>,
+    /// What the row's callbacks wrote down (see `Ctx::texts`).
+    texts: Vec<String>,
 }
 
 /// The app's state: the rows, the queue and what runs.
@@ -135,6 +137,13 @@ impl SelfTest {
 
     fn finish(&mut self, idx: usize, verdict: Verdict, ms: u64) {
         let def = self.rows[idx].0;
+        // the verdict of this row, as soon as it is known (the report comes when the queue is empty): one line a harness reads
+        println!(
+            "AZ_SELFTEST_ROW {{\"id\":{},\"verdict\":{},\"detail\":{},\"ms\":{ms}}}",
+            report::json_string(def.id),
+            report::json_string(verdict.code()),
+            report::json_string(verdict.detail())
+        );
         self.rows[idx].1 = Some(RowResult {
             id: def.id.to_string(),
             group: def.group.to_string(),
@@ -168,6 +177,32 @@ impl SelfTest {
         }
     }
 
+    /// The app's open handler heard a request: the running row's scratch keeps what `probes::files` reads back from it (the number of
+    /// requests so far, the items, the files with a working copy, the first file's size and digest).
+    pub fn note_open(&mut self, summary: &probes::files::OpenSummary) {
+        use probes::files::{SCRATCH_COPIES, SCRATCH_FIRST_FNV, SCRATCH_FIRST_LEN, SCRATCH_ITEMS, SCRATCH_LEN, SCRATCH_REQUESTS};
+        if let Some(run) = self.running.as_mut() {
+            if run.scratch.len() < SCRATCH_LEN {
+                run.scratch.resize(SCRATCH_LEN, 0);
+            }
+            run.scratch[SCRATCH_REQUESTS] += 1;
+            run.scratch[SCRATCH_ITEMS] = summary.items;
+            run.scratch[SCRATCH_COPIES] = summary.copies;
+            run.scratch[SCRATCH_FIRST_LEN] = summary.first_len;
+            run.scratch[SCRATCH_FIRST_FNV] = summary.first_fnv;
+            if let Some((path, writable)) = &summary.first_copy {
+                run.texts.push(format!("copy {} {path}", if *writable { "writable" } else { "read-only" }));
+            }
+        }
+    }
+
+    /// A callback of the app wrote a text for the running row (the answer of a dialog, the file the app was opened with).
+    pub fn note_text(&mut self, text: String) {
+        if let Some(run) = self.running.as_mut() {
+            run.texts.push(text);
+        }
+    }
+
     /// A frame of the running row's capture widget arrived (the widget's callback, on the loop thread, between two ticks): the
     /// row's scratch keeps `[frames, width, height, loudest sample in millionths]` and the row's next tick reads it.
     pub fn note_media_frame(&mut self, width: u32, height: u32, loudest_micro: u64) {
@@ -183,7 +218,7 @@ impl SelfTest {
     }
 
     /// One tick: start the next row if none runs, step the running one. Whether the list changed.
-    fn advance(&mut self, info: &mut CallbackInfo) -> bool {
+    fn advance(&mut self, info: &mut CallbackInfo, app: &RefAny) -> bool {
         let mut changed = false;
         if self.running.is_none() {
             let Some(idx) = self.queue.pop_front() else {
@@ -202,6 +237,7 @@ impl SelfTest {
                 phase: 0,
                 widget: false,
                 scratch: Vec::new(),
+                texts: Vec::new(),
             });
             changed = true;
         }
@@ -221,6 +257,8 @@ impl SelfTest {
                 want_refresh: false,
                 scratch: &mut run.scratch,
                 done: &done,
+                app,
+                texts: &mut run.texts,
                 note: def.note,
             };
             let step = (def.step)(&mut ctx);
@@ -375,10 +413,13 @@ const fn android_property_set() -> bool {
 }
 
 extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    // a row that asks the system for something answered later (a folder, a place to save) names the app's state as the data of the
+    // request: it takes it from here
+    let app = data.clone();
     let Some(mut state) = data.downcast_mut::<SelfTest>() else {
         return TimerCallbackReturn::terminate_unchanged();
     };
-    let changed = state.advance(&mut info.callback_info);
+    let changed = state.advance(&mut info.callback_info, &app);
     let mut finished_unattended = false;
     if state.idle() && state.report_due {
         state.report_due = false;
@@ -407,8 +448,27 @@ extern "C" fn on_lifecycle(mut data: RefAny, info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
+/// The app's open handler: what the system asks this app to open (a file shared to it, "Open with", a link of a declared scheme) goes
+/// to the log, one `AZ_SELFTEST_OPEN {json}` line per request, and to the running row.
+extern "C" fn on_open(mut data: RefAny, info: CallbackInfo) -> Update {
+    if let Some(request) = info.get_open_request().into_option() {
+        let summary = probes::files::summarize(&request);
+        println!("AZ_SELFTEST_OPEN {}", summary.json);
+        probes::files::append_open_log(&summary.json);
+        {
+            use std::io::Write as _;
+            let _ = std::io::stdout().flush();
+        }
+        if let Some(mut state) = data.downcast_mut::<SelfTest>() {
+            state.note_open(&summary);
+        }
+    }
+    Update::DoNothing
+}
+
 extern "C" fn on_created(data: RefAny, mut info: CallbackInfo) -> Update {
     info.set_lifecycle_handler(data.clone(), on_lifecycle);
+    info.set_open_handler(data.clone(), on_open);
     let timer = Timer::create(data.clone(), tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(TICK_MS)));
     info.add_timer(TimerId::unique(), timer);

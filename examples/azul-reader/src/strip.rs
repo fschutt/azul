@@ -139,10 +139,14 @@ fn thumbnail(
                     geometry.margin * scale,
                     geometry.margin * scale
                 ))
-                .with_child(Dom::create_image(run.image.clone()).with_css(format!(
-                    "display: block; position: relative; top: -{top}px; width: {inner_w}px; \
-                     height: {total}px;"
-                ))),
+                .with_child(
+                    Dom::create_image(run.image.clone())
+                        .with_css(format!(
+                            "display: block; position: relative; top: -{top}px; width: {inner_w}px; \
+                             height: {total}px;"
+                        ))
+                        .with_accessibility_info(crate::ui_reader::decorative()),
+                ),
         );
     }
     paper

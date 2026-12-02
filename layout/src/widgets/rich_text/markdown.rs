@@ -381,6 +381,8 @@ pub fn markdown_to_doc(markdown: &str) -> RichTextDoc {
                             } else {
                                 outer.half_points
                             },
+                            color: if own.color.is_some() { own.color } else { outer.color },
+                            highlight: if own.highlight.is_some() { own.highlight } else { outer.highlight },
                         };
                         b.fonts.push(font);
                     }

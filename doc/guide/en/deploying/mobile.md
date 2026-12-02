@@ -381,9 +381,24 @@ apksigner sign --ks debug.keystore --ks-pass pass:android aligned.apk
 **Files to copy** into your project (Java glue + manifest template) live in
 [`scripts/android/`](https://github.com/fschutt/azul/tree/master/scripts/android):
 `AndroidManifest.xml` (sets `android.app.lib_name` to your lib), `AzulActivity.java`
-(the `NativeActivity` subclass), `NativeGestureBridge.java`, `AzulFilePicker.java`.
+(the `NativeActivity` subclass), `NativeGestureBridge.java`, `AzulFilePicker.java` (the hand-over of a picker's result),
+`AzulShareProvider.java` (serves the files the app shares) and `AzulOpenIntent.java` (hands the intents that open the app to the
+engine). Copy all of `scripts/android/*.java`: `AzulActivity` imports most of them.
 The manifest's `lib_name` must match your `cdylib` name. Simplest path:
 `bash scripts/build-android.sh aarch64-linux-android <AppName> <com.pkg>`.
+
+**Files the app opens, and links.** An app that opens files from other apps (a mail attachment, a file in a file manager) or
+takes links (`mailto:`, `geo:`, its own scheme) declares them once, as a JSON file named by `AZ_DOCUMENTS`
+(`{"documents": [{"name": "Markdown document", "role": "editor", "extensions": ["md"], "mime": ["text/markdown"], "uti":
+"net.daringfireball.markdown"}], "links": {"schemes": ["mailto"]}}`): `build-android.sh` turns it into the intent filters of the
+activity (`python3 scripts/documents_manifest.py android <file>`) and `build-ios.sh` into `CFBundleDocumentTypes`,
+`CFBundleURLTypes` and the keys for opening in place. The repository's apps declare it in `scripts/demo_apps.toml`
+(`[[app.documents]]`, `[app.links]`). The app reads what arrives with `CallbackInfo::set_open_handler` and `get_open_request`.
+The activity is `singleTask`: a file shared while the app runs reaches the one instance.
+
+**All files access** (`MANAGE_EXTERNAL_STORAGE`) is the exception to scoped storage and a store policy matter: an app that
+wants it lists `android.permission.MANAGE_EXTERNAL_STORAGE` in `[app.android] permissions` of a build of its own; without it
+`Documents::all_files_access()` says `Unavailable`, and the person gives folders one by one (`FileDialog::open_folder`).
 
 Declare permissions in `AndroidManifest.xml` (`CAMERA`, `RECORD_AUDIO`,
 `ACCESS_FINE_LOCATION`, `INTERNET`, …) and request the dangerous ones at runtime.
@@ -626,6 +641,19 @@ it draw none. The e2e ops `toggle_tab_content` (flip, or `{"hidden": true}` to s
 from a scenario. A rail beside the content, under the tab row (the sidebar's 18 px rail on a phone), is
 `TabContent::with_content_inset(px)` / `Ribbon::with_content_inset(px)`: the content starts that far in while the row stays
 the whole width.
+
+**A phone held sideways folds the band by itself.** A landscape phone (865 x 411 dp, an iPhone at 852 x 393) is wider than
+tall, so it keeps the desktop forms (a preview on the right), but their vertical chrome takes most of its height. A window
+of COMPACT HEIGHT, Material's name for a window under 480 dp high on a touch platform (or one that simulates a phone,
+`display_preset`), therefore starts with its tab content folded: the engine sets `WindowFlags::tab_content_hidden` before the
+first layout, a `Ribbon` draws the chevron there whether the app asked for one or not, and the chevron unfolds the band. The
+engine writes the flag only while nobody else has: a value the app started the window with (a writing app that starts folded
+on a phone) and a choice of the person's with the chevron hold for the session, through every rotation; a fold the engine made
+is taken back when the phone is upright again. A desktop window of any height and a phone held upright keep the band. A widget
+of the layout crate that wants a form of its own for the short window (a location bar's crumbs row without the big directory
+name) asks the compact-height rule while the DOM is built, the way its phone rule asks the width, and an app's `layout()` asks
+`info.window_height_less_than(480.0)`: both go through the recorded size queries, so a rotation across the height builds the
+DOM again.
 
 **The strip in the status bar's band.** An app that does not need the clock and the battery while the user works (a
 word processor) gives that row to its tabs: the window draws under the bars (`extend_into_safe_area`), hides the status

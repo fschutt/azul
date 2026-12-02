@@ -28,8 +28,13 @@ DIALOG = (
 class SwipeTests(unittest.TestCase):
     def test_a_node_in_the_band_needs_no_swipe(self):
         self.assertIsNone(p.swipe_for(1200, W, H))
-        self.assertIsNone(p.swipe_for(H * 0.15, W, H))
-        self.assertIsNone(p.swipe_for(H * 0.85, W, H))
+        self.assertIsNone(p.swipe_for(H * 0.36, W, H))
+        self.assertIsNone(p.swipe_for(H * 0.79, W, H))
+
+    def test_a_node_under_the_pages_header_is_not_in_the_band(self):
+        # the header (title, mode and theme rows) covers the top of the screen: a tap there presses the header
+        self.assertIsNotNone(p.swipe_for(H * 0.20, W, H))
+        self.assertIsNotNone(p.swipe_for(H * 0.90, W, H), "and the strip above the navigation bar")
 
     def test_a_node_below_the_band_is_dragged_up_and_one_above_it_down(self):
         x1, y1, x2, y2, ms = p.swipe_for(2300, W, H)
@@ -189,6 +194,32 @@ class AnswerTests(unittest.TestCase):
         self.assertIn("dismissed", lines[1])
 
 
+class DebugLogTests(unittest.TestCase):
+    ANSWER = {"status": "ok", "data": {"logs": [
+        {"timestamp_us": 10, "level": "Debug", "category": "Input", "message": "[Android] motion Down at (10.0, 20.0) -> DoNothing"},
+        {"timestamp_us": 11, "level": "Debug", "category": "Layout", "message": "4 nodes laid out"},
+        {"timestamp_us": 12, "level": "Debug", "category": "Window", "message": "[transient] the parent dismissed its popups (press=true)"},
+        {"timestamp_us": 13, "level": "Info", "category": "Callbacks", "message": "on_click ran"},
+        "not a record",
+    ]}}
+
+    def test_the_lines_about_touches_callbacks_and_popups_are_kept_in_order(self):
+        lines = p.debug_log_lines(self.ANSWER)
+        self.assertEqual([l.split(" ", 1)[0] for l in lines], ["10", "12", "13"])
+        self.assertIn("[Android] motion", lines[0])
+
+    def test_no_answer_and_no_logs_are_no_lines(self):
+        self.assertEqual(p.debug_log_lines({}), [])
+        self.assertEqual(p.debug_log_lines(None), [])
+        self.assertEqual(p.debug_log_lines({"data": {"logs": "x"}}), [])
+
+    def test_only_the_newest_lines_up_to_the_limit_are_kept(self):
+        many = {"data": {"logs": [{"timestamp_us": i, "level": "Debug", "category": "Input", "message": "motion"} for i in range(500)]}}
+        lines = p.debug_log_lines(many, limit=50)
+        self.assertEqual(len(lines), 50)
+        self.assertTrue(lines[-1].startswith("499 "))
+
+
 class FakePhone:
     """A phone whose AzWidgets page has the Popover and the Rename dialog and obeys what the test says about real taps (`opens`: the controls whose
     tap opens something). It answers what the probe asks: the debug server (`op`, `ready`), uiautomator (`sh`), taps, swipes, BACK, pictures.
@@ -220,7 +251,7 @@ class FakePhone:
 
     def tap(self, x, y):
         self.taps.append((x, y))
-        label = {1640: "popover", 2060: "rename", 1520: "outside"}.get(y)
+        label = {1640: "popover", 1850: "rename", 1520: "outside"}.get(y)
         if label == "outside":
             self.open = None
         elif label in self.opens:
@@ -253,7 +284,7 @@ class FakePhone:
         far = 0 if self.scroll >= 2 else 10000
         nodes = [("Popover (click outside, Escape or × closes it)", False, (40, 1500 + far, 1040, 1540 + far)),
                  ("Open popover", False, (40, 1580 + far, 400, 1700 + far)),
-                 ("Rename file…", False, (40, 2000 + far, 400, 2120 + far))]
+                 ("Rename file…", False, (40, 1800 + far, 400, 1900 + far))]
         if self.open == "popover" or self.text_always_there:
             hidden = self.open != "popover" and not self.text_always_there
             nodes.append(("A non-modal dialog below its button.", hidden, (40, 1710, 1040, 1790)))

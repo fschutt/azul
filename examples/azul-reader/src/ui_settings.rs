@@ -118,11 +118,10 @@ pub fn section(app: &RefAny, st: &AppState) -> AppSection {
         ))
         .with_child(kit::note("azreader-settings-note"));
     // A copy of the book and the chapter as a PDF: in the toolbar and here on a desktop (the
-    // save dialog). A phone has no save dialog (`FileDialog::save_bytes` answers false there), so
-    // it offers nothing it cannot do.
-    // TODO(WP-F): on a phone write the file into the app's own folder and hand it over with
-    // `CallbackInfo::share(ShareRequest::file(path))`, the buttons shown when `can_share()`.
-    let content = if st.open.is_some() && !st.phone {
+    // save dialog). A phone has no save dialog (`FileDialog::save_bytes` answers false there): it
+    // writes the copy into the app's own folder and shows the share sheet, so the buttons are there
+    // where the system can show one (`can_share`, asked when the window was created).
+    let content = if st.open.is_some() && (!st.phone || st.can_share) {
         content.with_child(kit::row(
             "azreader-this-book",
             Dom::create_div()

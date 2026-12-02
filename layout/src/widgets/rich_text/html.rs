@@ -29,7 +29,10 @@ use alloc::{
 use core::fmt::Write as _;
 
 use azul_core::dom::{AttributeType, Dom, NodeType};
-use azul_css::AzString;
+use azul_css::{
+    props::basic::color::{ColorU, OptionColorU},
+    AzString,
+};
 
 use super::doc::{
     push_run, PastedBlock, RichBlock, RichBlockKind, RichCheck, RichFont, RichFormats, RichRun,
@@ -67,6 +70,41 @@ pub const RUN_FONT_FAMILY_CLASS_PREFIX: &str = "__azul-rte-font-family-";
 /// The prefix of the class naming a run's own size in half points
 /// (`__azul-rte-font-size-21`).
 pub const RUN_FONT_SIZE_CLASS_PREFIX: &str = "__azul-rte-font-size-";
+/// The prefix of the class naming a run's own ink as eight hex digits, red first and alpha last
+/// (`__azul-rte-font-color-cc0000ff`).
+pub const RUN_FONT_COLOR_CLASS_PREFIX: &str = "__azul-rte-font-color-";
+/// The prefix of the class naming the highlight behind a run, written as the ink's is
+/// (`__azul-rte-font-highlight-ffff00ff`).
+pub const RUN_FONT_HIGHLIGHT_CLASS_PREFIX: &str = "__azul-rte-font-highlight-";
+
+/// `color` as the value of a CSS colour property: `#rrggbb` when it is opaque, else `rgba(r, g, b, a)`.
+#[must_use]
+pub fn css_color(color: ColorU) -> String {
+    if color.a == 255 {
+        format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+    } else {
+        format!(
+            "rgba({}, {}, {}, {})",
+            color.r,
+            color.g,
+            color.b,
+            f32::from(color.a) / 255.0
+        )
+    }
+}
+
+/// `color` as the eight hex digits of a class (`cc0000ff`).
+fn color_class_digits(color: ColorU) -> String {
+    format!("{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a)
+}
+
+/// The colour eight hex digits name (`cc0000ff`); none for anything else.
+fn parse_class_digits(digits: &str) -> Option<ColorU> {
+    if digits.len() != 8 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    ColorU::parse_hex(digits)
+}
 
 /// The classes that let a clone of a run read back its font: one per part
 /// the font sets (none for the editor's own font).
@@ -78,6 +116,12 @@ pub fn font_classes(font: &RichFont) -> Vec<String> {
     }
     if font.half_points > 0 {
         classes.push(format!("{RUN_FONT_SIZE_CLASS_PREFIX}{}", font.half_points));
+    }
+    if let Some(color) = font.color.as_ref() {
+        classes.push(format!("{RUN_FONT_COLOR_CLASS_PREFIX}{}", color_class_digits(*color)));
+    }
+    if let Some(highlight) = font.highlight.as_ref() {
+        classes.push(format!("{RUN_FONT_HIGHLIGHT_CLASS_PREFIX}{}", color_class_digits(*highlight)));
     }
     classes
 }
@@ -96,6 +140,16 @@ fn class_font(dom: &Dom) -> Option<RichFont> {
         } else if let Some(size) = c.as_str().strip_prefix(RUN_FONT_SIZE_CLASS_PREFIX) {
             if let Ok(size) = size.parse::<u16>() {
                 font.half_points = size;
+                any = true;
+            }
+        } else if let Some(digits) = c.as_str().strip_prefix(RUN_FONT_COLOR_CLASS_PREFIX) {
+            if let Some(color) = parse_class_digits(digits) {
+                font.color = OptionColorU::Some(color);
+                any = true;
+            }
+        } else if let Some(digits) = c.as_str().strip_prefix(RUN_FONT_HIGHLIGHT_CLASS_PREFIX) {
+            if let Some(color) = parse_class_digits(digits) {
+                font.highlight = OptionColorU::Some(color);
                 any = true;
             }
         }
@@ -1069,3 +1123,7 @@ mod tests {
         assert_eq!(table.rows.as_ref()[0].cell(1), "y");
     }
 }
+
+#[cfg(test)]
+#[path = "html_font_paint_test.rs"]
+mod html_font_paint_test;

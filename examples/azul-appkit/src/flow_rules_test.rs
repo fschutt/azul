@@ -158,6 +158,14 @@ fn a_plain_page_is_a_column_on_the_windows_own_ground_and_a_sheet_lies_on_a_canv
 }
 
 #[test]
+fn a_sheet_keeps_the_size_the_app_paginated_it_at_and_a_plain_page_follows_the_systems_text_size() {
+    let sheet = FlowOptions { paper: FlowPaper::Sheet, width: 794.0, min_height: 1123.0, ..FlowOptions::default() };
+    assert!(sheet.paper_css().contains("--azul-text-scale-max: 1;"), "{}", sheet.paper_css());
+    let plain = FlowOptions::default();
+    assert!(!plain.paper_css().contains("--azul-text-scale-max"), "{}", plain.paper_css());
+}
+
+#[test]
 fn a_width_that_is_none_leaves_the_plain_column_as_wide_as_its_window() {
     for width in [0.0, -1.0, f32::NAN] {
         let o = FlowOptions { width, ..FlowOptions::default() };
@@ -179,4 +187,45 @@ fn the_pages_font_reaches_the_box_and_the_placeholder_and_the_lift_the_bottom_pa
     assert!(o.placeholder_css().contains(&format!("left: {MARGIN_PHONE}px")));
     // padding: top right bottom left-ish shorthand: margin margin bottom
     assert!(o.paper_css().contains(&format!("padding: {MARGIN_PHONE}px {MARGIN_PHONE}px {}px", MARGIN_PHONE + 300.0)));
+}
+
+#[test]
+fn a_tap_on_the_ink_goes_to_the_next_colour_and_after_the_last_to_the_themes_own() {
+    assert_eq!(next_in(&INKS, None), INKS[1], "the automatic colour is the first of the cycle");
+    assert_eq!(next_in(&INKS, INKS[1]), INKS[2]);
+    assert_eq!(next_in(&INKS, INKS[INKS.len() - 1]), None, "after the last: back to automatic");
+    assert_eq!(next_in(&INKS, Some((1, 2, 3))), None, "a colour the document brought along: the cycle starts over");
+    assert_eq!(next_in(&[], Some((1, 2, 3))), None, "an empty cycle changes nothing");
+}
+
+#[test]
+fn a_tap_on_the_marker_goes_through_the_markers_and_ends_with_none() {
+    let mut at = None;
+    let mut seen = Vec::new();
+    for _ in 0..HIGHLIGHTS.len() {
+        at = next_in(&HIGHLIGHTS, at);
+        seen.push(at);
+    }
+    assert_eq!(seen.last().copied().flatten(), None, "the cycle comes back to no marker");
+    assert!(seen[..seen.len() - 1].iter().all(Option::is_some), "every step before is a marker");
+}
+
+#[test]
+fn the_inks_and_the_markers_have_no_colour_twice() {
+    for cycle in [&INKS[..], &HIGHLIGHTS[..]] {
+        for (i, a) in cycle.iter().enumerate() {
+            assert!(!cycle[i + 1..].contains(a), "{a:?} is in a cycle twice");
+        }
+        assert_eq!(cycle[0], None, "every cycle starts on none");
+    }
+}
+
+#[test]
+fn the_colour_buttons_are_the_last_two_and_keep_the_tags_of_the_ones_before() {
+    assert_eq!(Quick::Indent.tag(), 15, "a tag is a position: the old buttons did not move");
+    assert_eq!(Quick::FontColor.tag(), 16);
+    assert_eq!(Quick::Highlight.tag(), 17);
+    assert!(Quick::FontColor.is_toggle() && Quick::Highlight.is_toggle());
+    assert!(Quick::FontColor.key().starts_with("kit-flow-"));
+    assert!(Quick::Highlight.key().starts_with("kit-flow-"));
 }
