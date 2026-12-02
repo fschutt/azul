@@ -191,6 +191,32 @@ class IosTabsJobDevicesTests(unittest.TestCase):
         self.assertEqual(out, "iPhone 16 Pro|iPhone SE (3rd generation)|")
 
 
+class QaScenarioFilesTests(unittest.TestCase):
+    """scripts/ci/scenarios/*.json: QA's own probe scenarios (run through e2e_job.sh like any scenario file): valid JSON, a list of tests, every step an op"""
+
+    def test_every_probe_file_is_a_list_of_tests_with_named_steps(self):
+        import json
+        files = sorted((HERE / "scenarios").glob("*.json"))
+        self.assertTrue(files)
+        for f in files:
+            tests = json.loads(f.read_text(encoding="utf-8"))
+            self.assertIsInstance(tests, list, f.name)
+            for t in tests:
+                self.assertTrue(t.get("name"), f.name)
+                self.assertTrue(t.get("steps"), f.name)
+                for step in t["steps"]:
+                    self.assertIn("op", step, f"{f.name}: {step}")
+
+    def test_the_review_probe_reads_the_scroll_offsets_before_and_after_the_click_and_asserts_nothing(self):
+        import json
+        steps = json.loads((HERE / "scenarios" / "qa_probe_review_click_scroll_offsets.json").read_text(encoding="utf-8"))[0]["steps"]
+        ops = [s["op"] for s in steps]
+        click = ops.index("click")
+        self.assertIn("get_scroll_states", ops[:click])
+        self.assertIn("get_scroll_states", ops[click:])
+        self.assertFalse([o for o in ops if o.startswith("assert")])
+
+
 class E2eJobTests(unittest.TestCase):
     """e2e_job.sh: ONE runner job of the e2e session for the scenario files named: the step responses (the debug server's run_e2e_tests answer) are kept"""
     TEXT = (HERE / "e2e_job.sh").read_text(encoding="utf-8")
