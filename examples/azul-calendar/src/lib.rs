@@ -802,6 +802,18 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     let Some(key) = key else {
         return Update::DoNothing;
     };
+    // the system's BACK on a phone arrives as Escape: a step back, when there is one
+    if key == VirtualKeyCode::Escape && !command && !m.alt {
+        let Some(mut s) = data.downcast_mut::<CalState>() else {
+            return Update::DoNothing;
+        };
+        let Some(step) = ui_frame::back_step(&s) else {
+            return Update::DoNothing;
+        };
+        ui_frame::take_back_step(&mut s, step);
+        info.prevent_default();
+        return Update::RefreshDom;
+    }
     if command && m.alt {
         let view = match key {
             VirtualKeyCode::Key1 => ViewKind::Day,

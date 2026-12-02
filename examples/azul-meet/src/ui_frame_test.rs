@@ -39,3 +39,27 @@ fn choosing_a_room_closes_a_phones_drawer_and_leaves_a_desktops_sidebar_open() {
     assert_eq!(after_choice(SidebarState::Expanded, false), SidebarState::Expanded);
     assert_eq!(after_choice(SidebarState::Rail, true), SidebarState::Rail);
 }
+
+#[test]
+fn back_folds_the_drawer_first_then_leads_one_screen_back_and_only_on_a_phone() {
+    // a desktop's Escape is the text field's
+    for screen in [UiScreen::Room, UiScreen::Waiting, UiScreen::Direct, UiScreen::Lobby] {
+        assert_eq!(back_step_of(false, false, screen), None);
+        assert_eq!(back_step_of(false, true, screen), None);
+    }
+    // the drawer goes before any screen
+    assert_eq!(back_step_of(true, true, UiScreen::Room), Some(BackStep::Drawer));
+    assert_eq!(back_step_of(true, true, UiScreen::Call), Some(BackStep::Drawer));
+    // then a room's view, the waiting room and the direct-call page lead back
+    assert_eq!(back_step_of(true, false, UiScreen::Room), Some(BackStep::Room));
+    assert_eq!(back_step_of(true, false, UiScreen::Waiting), Some(BackStep::Waiting));
+    assert_eq!(back_step_of(true, false, UiScreen::Direct), Some(BackStep::Direct));
+}
+
+#[test]
+fn back_never_hangs_up_a_call_and_leaves_the_start_screen_and_the_settings_to_the_system() {
+    assert_eq!(back_step_of(true, false, UiScreen::Call), None);
+    assert_eq!(back_step_of(true, false, UiScreen::Lobby), None);
+    // the settings are the kit's: it closes them on Escape before the app hears it
+    assert_eq!(back_step_of(true, false, UiScreen::Settings), None);
+}

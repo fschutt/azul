@@ -275,11 +275,28 @@ pub(crate) extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Upd
     if let Some(update) = kit_ref.and_then(|k| kit::handle_key(&k, &mut info)) {
         return update;
     }
-    let key = match info
+    let pressed = info
         .get_current_keyboard_state()
         .current_virtual_keycode
-        .into_option()
-    {
+        .into_option();
+    // the system's BACK on a phone arrives as Escape: a step back, when there is one
+    if pressed == Some(VirtualKeyCode::Escape) {
+        if let Some(step) = crate::ui_frame::back_step(&data) {
+            info.prevent_default();
+            return match step {
+                crate::ui_frame::BackStep::Drawer => {
+                    if let Some(mut s) = data.downcast_mut::<MeetState>() {
+                        s.sidebar = azul::widgets::SidebarState::Rail;
+                    }
+                    Update::RefreshDom
+                }
+                crate::ui_frame::BackStep::Room => on_room_back(data, info),
+                crate::ui_frame::BackStep::Waiting => on_waiting_back(data, info),
+                crate::ui_frame::BackStep::Direct => crate::direct_call::on_back(data, info),
+            };
+        }
+    }
+    let key = match pressed {
         Some(VirtualKeyCode::D) => keys::Key::D,
         Some(VirtualKeyCode::E) => keys::Key::E,
         _ => keys::Key::Other,

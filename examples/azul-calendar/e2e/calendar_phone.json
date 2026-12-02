@@ -817,5 +817,131 @@
     "window_id": "azcalendar-editor"
    }
   ]
+ },
+ {
+  "name": "azcalendar_phone_back_folds_the_drawer_and_lets_go_of_the_event",
+  "description": "The system's BACK reaches the app as Escape: the open drawer folds first, then the selected event is let go (its bottom pane closes); with nothing left to step back from the system leaves.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_select_event",
+    "title": "Team standup"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Team standup"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-sidebar-toggle"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-expanded"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-sidebar-expanded"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-preview-bottom"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: BACK twice: the drawer folded, the event let go"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
  }
 ]

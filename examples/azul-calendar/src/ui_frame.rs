@@ -114,6 +114,59 @@ pub(crate) const fn after_choice(state: SidebarState, phone: bool) -> SidebarSta
     }
 }
 
+/// What the system's BACK does in the app on a phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackStep {
+    /// The open drawer folds to the rail.
+    Drawer,
+    /// The go-to-date field of the location is shut without moving the view.
+    GoTo,
+    /// The selected event is let go: the view and its pane stand as they were before the tap.
+    Selection,
+}
+
+/// The step BACK takes (the engine presses Escape for the system's BACK: the app hears no other
+/// word): the open drawer folds first, then the pen's field closes, then the selected event is let
+/// go, one step at a time. `None`: the app has no step to take and the system does as it does -
+/// always on a desktop, whose Escape belongs to the dialogs and fields themselves.
+#[must_use]
+pub(crate) const fn back_step_of(phone: bool, drawer_open: bool, goto_editing: bool, selected: bool) -> Option<BackStep> {
+    if !phone {
+        return None;
+    }
+    if drawer_open {
+        Some(BackStep::Drawer)
+    } else if goto_editing {
+        Some(BackStep::GoTo)
+    } else if selected {
+        Some(BackStep::Selection)
+    } else {
+        None
+    }
+}
+
+/// The step BACK takes in the app now.
+pub(crate) fn back_step(s: &CalState) -> Option<BackStep> {
+    back_step_of(
+        phone_now(s),
+        s.sidebar == SidebarState::Expanded,
+        s.goto_editing,
+        s.selected.is_some(),
+    )
+}
+
+/// Takes `step`.
+pub(crate) fn take_back_step(s: &mut CalState, step: BackStep) {
+    match step {
+        BackStep::Drawer => s.sidebar = SidebarState::Rail,
+        BackStep::GoTo => {
+            s.goto_editing = false;
+            s.goto_text.clear();
+        }
+        BackStep::Selection => s.selected = None,
+    }
+}
+
 /// The view a phone starts on when nothing was saved: one day, hours down the page (a week of
 /// seven columns does not fit 360 dp); a desktop starts on the week.
 #[must_use]

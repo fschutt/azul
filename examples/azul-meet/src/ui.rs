@@ -1103,7 +1103,7 @@ pub(crate) fn link_row_with(
 /// The room's conversation, the main view of an open room: the encrypted chat, oldest message first,
 /// over its field and its Send button. The room's facts - its title, times, link, this device's
 /// safety code, its members and the devices asking to join - are the Preview's (`ui_preview.rs`);
-/// Join call, Copy link and Leave room are the Home tab's and the room's sheet.
+/// Join call, Copy link and Leave room are also the Home tab's and the room's sheet.
 pub(crate) fn conversation(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     Dom::create_div()
         .with_css(PAGE)
@@ -1112,7 +1112,7 @@ pub(crate) fn conversation(view: &CallView, data: &RefAny, actions: &Actions) ->
 }
 
 /// What the Preview says of the open room: how this device stands in it, when it is, and its link
-/// with "Copy link".
+/// with "Copy link", then Join call and Leave room (in red).
 pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions) -> Dom {
     let mut facts = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 6px; padding: 8px 14px; min-width: 0px;")
@@ -1120,7 +1120,24 @@ pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions) -> D
     if let Some(times) = &page.times {
         facts = facts.with_child(text(times, "font-size: 0.8125rem;").with_id(ids::MEETING_TIMES));
     }
-    facts.with_child(link_row_with(&page.link, page.copied, data, actions.room_copy, ids::ROOM_COPY))
+    let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; margin-top: 4px;");
+    if page.can_call {
+        buttons = buttons.with_child(
+            Button::with_type(label("azmeet-join-call"), ButtonType::Primary)
+                .with_on_click(data.clone(), crate::ui_frame::go_room_call)
+                .dom()
+                .with_id(ids::ROOM_CALL),
+        );
+    }
+    buttons = buttons.with_child(
+        Button::with_type(label("azmeet-leave-room"), ButtonType::Danger)
+            .with_on_click(data.clone(), actions.room_leave)
+            .dom()
+            .with_id(ids::ROOM_LEAVE),
+    );
+    facts
+        .with_child(link_row_with(&page.link, page.copied, data, actions.room_copy, ids::ROOM_COPY))
+        .with_child(buttons)
 }
 
 /// Behind the participants' (?): the room's members with their safety codes ("Mark verified") and,

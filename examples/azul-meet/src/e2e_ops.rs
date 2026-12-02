@@ -8,7 +8,8 @@
 //!   device is in (`ChatRoom::sample`: no keys, no server: nothing leaves the device). Waits (pending)
 //!   until this device's identity is loaded.
 //! - `azmeet_open_room` `{"room": "release-night"}`: the room's view, without the network the real
-//!   opening starts; `{"room": "none"}` leaves it.
+//!   opening starts; `{"room": "none"}` leaves it. With `"live": true` the real opening and leaving
+//!   of any room of this device (what a click on its row does), for the scripts that run two apps.
 //! - `azmeet_demo_call` `{"room": "release-night"}`: the call screen of that room with Anna and Bernd
 //!   as participants (their tiles show their initials: no stream arrives), their connections direct
 //!   (the status slot's link pie), nothing announced, no endpoint bound.
@@ -36,7 +37,7 @@ pub(crate) const TAB_COUNT: u64 = 4;
 /// The ops and what `list_app_ops` says of them.
 static OPS: [(&str, &str); 6] = [
     (OP_LOAD_SAMPLE, "put three sample rooms (a meeting and two chat rooms, with people and messages) into the rooms of this device"),
-    (OP_OPEN_ROOM, "open a sample room's view: {\"room\": \"release-night|design|support|none\"}"),
+    (OP_OPEN_ROOM, "open a room's view: {\"room\": \"release-night|design|support|none\", \"live\": false}"),
     (OP_DEMO_CALL, "show the call screen of a sample room with its people as participants: {\"room\": \"release-night\"}"),
     (OP_SHEET, "open the phone's action sheet: {\"for\": \"file|room|none\"}"),
     (OP_TAB, "show a tab of the ribbon: {\"index\": 0|1|2|3} (File, Home, Call, View)"),
@@ -237,13 +238,23 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         },
         OP_OPEN_ROOM => {
             let which = text("room");
+            // `live`: the real opening (the endpoint bound, the room's chat kept up) of any room of this
+            // device, as a click on its row does; else a look at a sample room without the network
+            let live = args.get("live").and_then(serde_json::Value::as_bool).unwrap_or(false);
             if which == "none" {
-                s.open_room = None;
+                if live {
+                    close_room_view(&mut s);
+                } else {
+                    s.open_room = None;
+                }
                 answer(&serde_json::json!({ "success": true }))
-            } else if open_room(&mut s, &which) {
+            } else if live && s.chats.contains_key(&which) {
+                open_room_view(&mut s, &which, false);
+                answer(&serde_json::json!({ "success": true, "room": which }))
+            } else if !live && open_room(&mut s, &which) {
                 answer(&serde_json::json!({ "success": true, "room": which }))
             } else {
-                failed("there is no such sample room: load the sample first")
+                failed("there is no such room: load the sample first")
             }
         }
         OP_DEMO_CALL => {

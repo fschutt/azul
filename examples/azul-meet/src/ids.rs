@@ -60,6 +60,9 @@ pub const ROOMS: AzString = AzString::from_const_str("__azmeet_rooms");
 
 /// The room view's root.
 pub const ROOM_VIEW: AzString = AzString::from_const_str("__azmeet_room_view");
+/// The room's facts: "Join call" and "Leave room" (in red), beside "Copy link".
+pub const ROOM_CALL: AzString = AzString::from_const_str("__azmeet_room_call");
+pub const ROOM_LEAVE: AzString = AzString::from_const_str("__azmeet_room_leave");
 pub const ROOM_COPY: AzString = AzString::from_const_str("__azmeet_room_copy");
 /// This device's safety code.
 pub const MY_CODE: AzString = AzString::from_const_str("__azmeet_my_code");

@@ -120,6 +120,50 @@ pub(crate) extern "C" fn go_direct_call(mut data: RefAny, info: CallbackInfo) ->
     crate::direct_call::on_open(data, info)
 }
 
+/// What the system's BACK does in the app on a phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackStep {
+    /// The open drawer folds to the rail.
+    Drawer,
+    /// A room's view leads back to the start screen.
+    Room,
+    /// The waiting room leads back to the start screen.
+    Waiting,
+    /// The direct-call page leads back to the start screen.
+    Direct,
+}
+
+/// The step BACK takes (the engine presses Escape for the system's BACK: the app hears no other
+/// word): the open drawer folds first, then a screen leads back to the one before, one step at a
+/// time. A call is left with Leave, never with BACK, and the settings are the kit's (it closes them
+/// on Escape first). `None`: the app has no step to take and the system does as it does - always
+/// on a desktop, whose Escape is the text field's.
+#[must_use]
+pub(crate) const fn back_step_of(phone: bool, drawer_open: bool, screen: UiScreen) -> Option<BackStep> {
+    if !phone {
+        return None;
+    }
+    if drawer_open {
+        return Some(BackStep::Drawer);
+    }
+    match screen {
+        UiScreen::Room => Some(BackStep::Room),
+        UiScreen::Waiting => Some(BackStep::Waiting),
+        UiScreen::Direct => Some(BackStep::Direct),
+        UiScreen::Lobby | UiScreen::Settings | UiScreen::Call => None,
+    }
+}
+
+/// The step BACK takes in the app now.
+pub(crate) fn back_step(data: &RefAny) -> Option<BackStep> {
+    let s = data.downcast_ref::<crate::MeetState>()?;
+    back_step_of(
+        phone_now(s.form, s.window_width),
+        s.sidebar == SidebarState::Expanded,
+        crate::ui_screen(&s),
+    )
+}
+
 /// The sidebar's state at the start: a phone starts with the drawer shut (the rail), a desktop with
 /// the sidebar open (the widget's default being the rail for an app that remembers nothing).
 #[must_use]

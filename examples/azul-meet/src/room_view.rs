@@ -34,12 +34,17 @@ pub(crate) fn open_room_view(s: &mut MeetState, id: &str, join: bool) {
     chat_link::open(s, id);
 }
 
+/// The room view left: the start screen, the room's chat no longer kept up.
+pub(crate) fn close_room_view(s: &mut MeetState) {
+    s.open_room = None;
+    s.room_copied = false;
+    chat_link::close(s);
+}
+
 /// The room view's Back: to the start screen.
 pub(crate) extern "C" fn on_room_back(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
-        s.open_room = None;
-        s.room_copied = false;
-        chat_link::close(&mut s);
+        close_room_view(&mut s);
     }
     Update::RefreshDom
 }

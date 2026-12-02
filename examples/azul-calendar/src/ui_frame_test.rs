@@ -49,3 +49,14 @@ fn a_phone_starts_on_one_day_and_a_desktop_on_the_week() {
     assert_eq!(default_view_for(true), crate::views::ViewKind::Day);
     assert_eq!(default_view_for(false), crate::views::ViewKind::Week);
 }
+
+#[test]
+fn back_folds_the_drawer_then_shuts_the_pen_then_lets_go_of_the_event_and_only_on_a_phone() {
+    // a desktop's Escape belongs to its dialogs and fields
+    assert_eq!(back_step_of(false, true, true, true), None);
+    assert_eq!(back_step_of(true, true, true, true), Some(BackStep::Drawer));
+    assert_eq!(back_step_of(true, false, true, true), Some(BackStep::GoTo));
+    assert_eq!(back_step_of(true, false, false, true), Some(BackStep::Selection));
+    // nothing to step back from: the system leaves
+    assert_eq!(back_step_of(true, false, false, false), None);
+}
