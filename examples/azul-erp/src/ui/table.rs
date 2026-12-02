@@ -1,7 +1,8 @@
 //! A `table` view as azul's DataTable: the view's columns ([`spec::columns`]), the records' cells
 //! ([`rows::grid`]: texts and sort values, formatted once per frame), read-only. The table is
 //! VIRTUALISED in whole rows (it builds the rows in view, whatever the register holds) and takes
-//! the px the window gives it ([`crate::metrics`]).
+//! the box the LAYOUT gives it: the table is a flex child of the column that holds the chrome (the
+//! ribbon, the status line, a phone's Preview pane), so the window computes no height.
 //!
 //! The SELECTION and the Preview follow the row at the table's TOP EDGE while it scrolls
 //! ([`crate::follow`]): scroll through a long list and stop where the Preview shows the record you
@@ -27,8 +28,7 @@ use super::{frame, states, with_erp, Erp};
 use crate::{
     follow::Effect,
     ids,
-    metrics::{self, Room},
-    nav,
+    metrics, nav,
     store::Kind,
     views::{
         rows::{self, Grid},
@@ -92,8 +92,6 @@ pub struct TableSpec<'a> {
     pub columns: &'a [ColumnSpec],
     /// The state the app keeps for it (sort, filters, scroll, selection).
     pub view: DataTableView,
-    /// The px it fills.
-    pub size: (f32, f32),
     pub phone: bool,
     /// The system's text scale (`metrics::text_scale_of`): the table makes its rows, its header and
     /// its columns as large as the text needs.
@@ -113,10 +111,6 @@ pub fn grid_table(
         .with_id(made.id)
         .with_accessibility_name(made.name)
         .with_view(made.view)
-        .with_viewport(
-            made.size.0.max(metrics::MIN_WIDTH),
-            made.size.1.max(metrics::MIN_HEIGHT),
-        )
         .with_read_only(true)
         .with_text_scale(made.scale)
         .with_data_source(RefAny::new(grid), cell as DataTableDataSourceCallbackType)
@@ -165,13 +159,12 @@ pub fn fill_width(columns: &mut [ColumnSpec], width: f32, scale: f32) {
 
 /// The page of a `table` view: the table of its records, or the designed empty state when there
 /// are none.
-pub fn page(s: &mut Erp, app: &RefAny, view: &View, room: &Room, phone: bool) -> Dom {
+pub fn page(s: &mut Erp, app: &RefAny, view: &View, phone: bool) -> Dom {
     let title = view.title(&s.state.labels, false);
     let Some(kind) = view.kind_of_records() else {
         return states::quiet("table_chart", &t("azerp-table-no-records"), &view.id);
     };
-    let (width, height) = metrics::table(room, 0.0);
-    let columns = columns_for(view, &s.state.labels, phone, width, s.text_scale);
+    let columns = columns_for(view, &s.state.labels, phone, s.pane_width, s.text_scale);
     let grid = rows::grid(kind, &columns, None, &s.state.ctx());
     s.row_ids = grid.ids.clone();
     s.row_paths = grid
@@ -192,7 +185,6 @@ pub fn page(s: &mut Erp, app: &RefAny, view: &View, room: &Room, phone: bool) ->
             name: &title,
             columns: &columns,
             view: s.table.clone(),
-            size: (width, height),
             phone,
             scale: s.text_scale,
         },

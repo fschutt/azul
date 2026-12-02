@@ -122,6 +122,10 @@ pub struct Erp {
     /// `metrics::text_scale_of`): the tables follow it (`DataTable::with_text_scale`), and a phone's
     /// columns are set by it to fill the width.
     pub text_scale: f32,
+    /// The width of the page's pane as the last layout counted it (`metrics::pane_width`): what a
+    /// phone's columns and the charts are set to fill. Never a height: the DataTable takes the box
+    /// the layout gives it.
+    pub pane_width: f32,
 }
 
 impl Erp {
@@ -154,6 +158,7 @@ impl Erp {
             ribbon_tab: 0,
             sheet_open: false,
             text_scale: 1.0,
+            pane_width: metrics::MIN_WIDTH,
         }
     }
 
@@ -187,32 +192,29 @@ impl Erp {
     }
 }
 
-/// The room the page's table has now (`metrics`): the root, the sidebar's column, the Preview's size,
-/// the ribbon and the status line.
+/// What the window is made of beside the page's pane, as far as its WIDTH goes (`metrics`): the
+/// root, the sidebar's column and, on a desktop, the Preview docked at the right.
 #[must_use]
 pub(crate) fn metrics_room(
     s: &Erp,
-    root: (f32, f32),
+    root_width: f32,
     phone: bool,
     sidebar: f32,
     with_preview: bool,
 ) -> metrics::Room {
     let dragged = preview::clamped_size(s.preview_size);
-    let preview_px = if !with_preview {
+    let preview_px = if !with_preview || phone {
         0.0
     } else if dragged > 0.0 {
         dragged
-    } else if phone {
-        metrics::PREVIEW_PEEK
     } else {
         metrics::PREVIEW_WIDTH
     };
     metrics::Room {
-        root,
+        root_width,
         phone,
         sidebar,
         preview: preview_px,
-        footer: true,
     }
 }
 
@@ -387,7 +389,7 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 }
 
 /// The page: the routed view.
-fn page(s: &mut Erp, app: &RefAny, room: &metrics::Room, phone: bool, keyboard: f32) -> Dom {
+fn page(s: &mut Erp, app: &RefAny, phone: bool, keyboard: f32) -> Dom {
     if !s.state.loaded {
         return states::loading();
     }
@@ -399,9 +401,9 @@ fn page(s: &mut Erp, app: &RefAny, room: &metrics::Room, phone: bool, keyboard: 
         return states::quiet("construction", &t("azerp-nothing-here"), &s.state.page);
     };
     match view.kind {
-        ViewKind::Table | ViewKind::TableEmbedded => table::page(s, app, &view, room, phone),
-        ViewKind::Detail => detail::page(s, app, &view, &params, room, phone),
-        ViewKind::Report => panels::reports(s, room),
+        ViewKind::Table | ViewKind::TableEmbedded => table::page(s, app, &view, phone),
+        ViewKind::Detail => detail::page(s, app, &view, &params, phone),
+        ViewKind::Report => panels::reports(s),
         ViewKind::Wizard => panels::run(s, app, &view),
         ViewKind::Custom => panels::import(s, app),
         _ => states::no_screen(&view),

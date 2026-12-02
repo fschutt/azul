@@ -33,7 +33,6 @@ use super::{
 use crate::{
     csv_io::Field,
     depreciation, ids,
-    metrics::{self, Room},
     model::Asset,
     money, reports,
     views::{
@@ -168,7 +167,7 @@ static PHONE_SCHEDULE_COLUMNS: [usize; 3] = [0, 3, 5];
 
 /// The asset's schedule as a table, and its book value year by year as a line.
 #[allow(clippy::cast_precision_loss)] // chart coordinates, not money arithmetic
-pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, room: &Room, phone: bool) -> Dom {
+pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, phone: bool) -> Dom {
     let rows = depreciation::schedule(asset);
     if rows.is_empty() {
         return states::quiet(
@@ -185,7 +184,7 @@ pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, room: &Room, phone: bool) 
         (0..SCHEDULE_COLUMNS).collect()
     };
     let chart_height = 180.0;
-    let (width, height) = metrics::table(room, detail::HEADER_HEIGHT + chart_height);
+    let width = s.pane_width;
     let mut columns: Vec<ColumnSpec> = schedule_columns()
         .into_iter()
         .enumerate()
@@ -224,7 +223,6 @@ pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, room: &Room, phone: bool) 
             name: &t("azerp-schedule"),
             columns: &columns,
             view: s.inner_table.clone(),
-            size: (width, height),
             phone,
             scale: s.text_scale,
         },
@@ -248,6 +246,10 @@ pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, room: &Room, phone: bool) 
         .with_added_series(ChartSeries::create(t("azerp-book-value"), points))
         .dom()
         .with_id(ids::SCHEDULE_CHART);
+    // the table takes what the chart leaves; the chart keeps its height
+    let chart = Dom::create_div()
+        .with_css("flex-shrink: 0px;")
+        .with_child(chart);
     column(vec![table, chart]).with_id(ids::SCHEDULE)
 }
 
@@ -269,7 +271,7 @@ fn card(caption: &str, value: &str) -> Dom {
 /// The reports: the register's figures, the book value by category, the
 /// depreciation forecast, the services due, the overdue check-outs.
 #[allow(clippy::cast_precision_loss)] // chart coordinates, not money arithmetic
-pub fn reports(s: &Erp, room: &Room) -> Dom {
+pub fn reports(s: &Erp) -> Dom {
     let book = &s.state.book;
     let today = s.state.today;
     let totals = reports::totals(book, today);
@@ -296,7 +298,7 @@ pub fn reports(s: &Erp, room: &Room) -> Dom {
         .with_child(card(&t("azerp-disposed"), &totals.disposed.to_string()));
 
     // two charts side by side where the body is wide enough, one under the other on a phone
-    let (body_width, _) = metrics::body(room);
+    let body_width = s.pane_width;
     let width = if body_width >= 760.0 {
         ((body_width - 48.0) / 2.0).max(240.0)
     } else {

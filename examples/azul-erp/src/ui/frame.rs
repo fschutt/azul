@@ -233,16 +233,19 @@ fn frame(s: &mut Erp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     };
     let header = ribbon::ribbon(s, app, &strip);
 
-    // what the table has room for: the root less the sidebar, the Preview, the ribbon and the status line
+    // The page's pane is as wide as the root less the sidebar and the Preview: what a phone's columns
+    // and the charts fill. Its HEIGHT is the layout's: the table sits in a flex child of the column
+    // that holds the chrome and renders its rows into the box it gets.
     let preview_shown = preview::shown(s);
     let room = metrics_room(
         s,
-        root,
+        root.0,
         phone,
         if phone { 0.0 } else { column_px },
         preview_shown,
     );
-    let body = page(s, app, &room, phone, insets.inside_root().keyboard);
+    s.pane_width = metrics::pane_width(&room);
+    let body = page(s, app, phone, insets.inside_root().keyboard);
 
     let mut frame = AppFrame::create(header, body)
         .with_sidebar(sidebar)
