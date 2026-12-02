@@ -92,6 +92,15 @@ pub fn install(root: &DriveFolder) -> std::io::Result<PathBuf> {
     }
     let store = MailStore::new(account::mail_root(root, &account));
     for (key, server_name, display, messages) in MAIL {
+        // a test build can swap the Inbox for a long mailbox (the list's scroll scenarios)
+        #[cfg(feature = "test-hooks")]
+        if *key == "inbox" {
+            if let Some(long) = synthetic_inbox() {
+                let refs: Vec<&[u8]> = long.iter().map(Vec::as_slice).collect();
+                file_folder(&store, key, server_name, display, &refs)?;
+                continue;
+            }
+        }
         file_folder(&store, key, server_name, display, messages)?;
     }
     account::save(root, &account)?;
@@ -145,6 +154,56 @@ fn file_folder(
     state.messages = messages.len() as u64;
     store.put(&store::state_key(key), state.to_json().as_bytes())
 }
+
+/// The variable that makes the sample's Inbox a long mailbox: the number of messages (a test build
+/// only: `--features test-hooks`).
+#[cfg(feature = "test-hooks")]
+const SAMPLE_MESSAGES_VAR: &str = "AZMAIL_SAMPLE_MESSAGES";
+
+/// The most messages a long sample mailbox takes: it is a test of the list, not a mailbox.
+#[cfg(feature = "test-hooks")]
+const MAX_SYNTHETIC: usize = 20_000;
+
+/// `AZMAIL_SAMPLE_MESSAGES=<n>`: the Inbox of the sample holds `n` synthetic messages instead of
+/// its four, newest first ([`synthetic_message`]); `None` where the variable is unset, is no number
+/// or is 0. More than [`MAX_SYNTHETIC`] is cut to it, with a line on stderr.
+#[cfg(feature = "test-hooks")]
+fn synthetic_inbox() -> Option<Vec<Vec<u8>>> {
+    let asked: usize = std::env::var(SAMPLE_MESSAGES_VAR).ok()?.trim().parse().ok()?;
+    if asked == 0 {
+        return None;
+    }
+    let count = asked.min(MAX_SYNTHETIC);
+    if count < asked {
+        eprintln!(
+            "[azmail] {SAMPLE_MESSAGES_VAR}={asked} is more than a test mailbox takes: {count} messages made"
+        );
+    }
+    Some((1..=count).map(synthetic_message).collect())
+}
+
+/// Message `n` of a long sample mailbox (1 is the newest): plain text, dated in 2020 a minute apart,
+/// so that every one stands in the same date group ("Older") and the order of the list is the
+/// number of the message.
+#[cfg(any(test, feature = "test-hooks"))]
+fn synthetic_message(n: usize) -> Vec<u8> {
+    // 2020-12-31 23:00:00 UTC, less a minute for every message
+    let seconds = 1_609_455_600_i64 - i64::try_from(n).unwrap_or(0) * 60;
+    let date = chrono::DateTime::from_timestamp(seconds, 0)
+        .unwrap_or_default()
+        .to_rfc2822();
+    format!(
+        "From: Sender {n:04} <sender{n:04}@example.org>\r\nTo: ada@example.org\r\n\
+         Subject: Message {n:04}\r\nDate: {date}\r\nMessage-ID: <synthetic-{n:04}@example.org>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+         Body of message {n:04}.\r\n"
+    )
+    .into_bytes()
+}
+
+#[cfg(test)]
+#[path = "sample_long_test.rs"]
+mod sample_long_test;
 
 #[cfg(test)]
 mod tests {

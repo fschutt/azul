@@ -508,6 +508,50 @@ pub(crate) fn follows_top_edge(pinned_top: Option<usize>, top: usize) -> bool {
     pinned_top.is_none_or(|pinned| top.abs_diff(pinned) >= PIN_SLACK)
 }
 
+// ---- the list's slots ----
+
+/// The slots of the group strips in a list of `rows`: the index of every date group's header among
+/// the rows of the whole list, ascending. What the message list needs, with fixed heights, to know
+/// where every row of the whole mailbox stands (a strip is shorter than a message).
+#[must_use]
+pub(crate) fn group_slots(rows: &[listing::ListRow]) -> Vec<u64> {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| matches!(row, listing::ListRow::Group(_)))
+        .map(|(slot, _)| slot as u64)
+        .collect()
+}
+
+// ---- BACK and Escape ----
+
+/// What the system's BACK, or Escape, closes: the nearest layer over the mail view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackLayer {
+    /// A phone's quick-action sheet, over the whole frame.
+    Sheet,
+    /// A phone's open drawer.
+    Drawer,
+    /// File's pages under the tab strip.
+    Backstage,
+    /// None of AzMail's layers is open: BACK goes on to the system (it leaves the app on a phone).
+    Nothing,
+}
+
+/// The layer BACK closes now: the topmost first, the sheet, then the drawer, then the backstage;
+/// [`BackLayer::Nothing`] where none is open.
+#[must_use]
+pub(crate) const fn back_target(sheet: bool, drawer: bool, backstage: bool) -> BackLayer {
+    if sheet {
+        BackLayer::Sheet
+    } else if drawer {
+        BackLayer::Drawer
+    } else if backstage {
+        BackLayer::Backstage
+    } else {
+        BackLayer::Nothing
+    }
+}
+
 #[cfg(test)]
 #[path = "nav_test.rs"]
 mod nav_test;

@@ -491,3 +491,33 @@ fn a_choice_above_the_rows_in_view_is_the_selections_scroll_too() {
     assert!(list.swallow);
     assert_eq!(list.scrolled(&rows, 1, 4, Some(30)), Follow::Keep);
 }
+
+// ---- the list's slots ----
+
+#[test]
+fn the_group_slots_are_the_places_of_the_strips_among_the_rows_in_order() {
+    let rows = vec![
+        ListRow::Group(DateGroup::Today),
+        ListRow::Message(7),
+        ListRow::Message(6),
+        ListRow::Group(DateGroup::Yesterday),
+        ListRow::Message(5),
+        ListRow::Group(DateGroup::Older),
+        ListRow::Message(4),
+    ];
+    assert_eq!(group_slots(&rows), vec![0, 3, 5]);
+    assert!(group_slots(&[]).is_empty(), "no rows, no strips");
+    assert!(group_slots(&[ListRow::Message(1), ListRow::Message(2)]).is_empty());
+}
+
+// ---- BACK and Escape ----
+
+#[test]
+fn back_closes_the_nearest_layer_first() {
+    assert_eq!(back_target(true, true, true), BackLayer::Sheet, "the sheet is over everything");
+    assert_eq!(back_target(true, false, false), BackLayer::Sheet);
+    assert_eq!(back_target(false, true, true), BackLayer::Drawer);
+    assert_eq!(back_target(false, true, false), BackLayer::Drawer);
+    assert_eq!(back_target(false, false, true), BackLayer::Backstage);
+    assert_eq!(back_target(false, false, false), BackLayer::Nothing, "nothing of AzMail's is open");
+}

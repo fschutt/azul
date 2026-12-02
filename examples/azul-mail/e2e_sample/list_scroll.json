@@ -1,0 +1,282 @@
+[
+  {
+    "name": "azmail_a_long_mailbox_names_the_row_at_the_top_edge_exactly",
+    "description": "AzMail with a long sample mailbox (the test hooks: AZMAIL_SAMPLE_MESSAGES=2000 synthetic messages, newest first, one date group, so message k stands at slot k under the group's strip) at text scale 1.0. The list is scrolled to the row that is the 101st, 180th, 480th, 180th, 1st, 1000th, 1900th and 101st message (each time ten pixels into its row, by `scroll_node_by`); after each scroll the selection and the Preview follow the row at the top edge, so the Preview shows exactly that message, and the selected row is exactly 64 px tall. 180 and 480 are past the edge of the 200-row window the app renders: the window slides under the view and the list must not jump. With the old nominal row height (48 px for rows really 61) the 101st message was reported as about the 133rd.",
+    "steps": [
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-rows"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row"
+      },
+      {
+        "op": "scroll_node_by",
+        "selector": ".__azul-native-summary-list-rows",
+        "delta_x": 0,
+        "delta_y": 6434
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_dom",
+        "contains": "Body of message 0101."
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row-selected"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-summary-list-row-selected",
+        "property": "height",
+        "expected": 64,
+        "tolerance": 0.6
+      },
+      {
+        "op": "scroll_node_by",
+        "selector": ".__azul-native-summary-list-rows",
+        "delta_x": 0,
+        "delta_y": 5056
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_dom",
+        "contains": "Body of message 0180."
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row-selected"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-summary-list-row-selected",
+        "property": "height",
+        "expected": 64,
+        "tolerance": 0.6
+      },
+      {
+        "op": "scroll_node_by",
+        "selector": ".__azul-native-summary-list-rows",
+        "delta_x": 0,
+        "delta_y": 19200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_dom",
+        "contains": "Body of message 0480."
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row-selected"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-summary-list-row-selected",
+        "property": "height",
+        "expected": 64,
+        "tolerance": 0.6
+      },
+      {
+        "op": "scroll_node_by",
+        "selector": ".__azul-native-summary-list-rows",
+        "delta_x": 0,
+        "delta_y": -19200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_dom",
+        "contains": "Body of message 0180."
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row-selected"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-summary-list-row-selected",
+        "property": "height",
+        "expected": 64,
+        "tolerance": 0.6
+      },
+      {
+        "op": "scroll_node_by",
+        "selector": ".__azul-native-summary-list-rows",
+        "delta_x": 0,
+        "delta_y": -11456
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_dom",
+        "contains": "Body of message 0001."
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row-selected"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-summary-list-row-selected",
+        "property": "height",
+        "expected": 64,
+        "tolerance": 0.6
+      },
+      {
+        "op": "scroll_node_by",
+        "selector": ".__azul-native-summary-list-rows",
+        "delta_x": 0,
+        "delta_y": 63936
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_dom",
+        "contains": "Body of message 1000."
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row-selected"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-summary-list-row-selected",
+        "property": "height",
+        "expected": 64,
+        "tolerance": 0.6
+      },
+      {
+        "op": "scroll_node_by",
+        "selector": ".__azul-native-summary-list-rows",
+        "delta_x": 0,
+        "delta_y": 57600
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_dom",
+        "contains": "Body of message 1900."
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row-selected"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-summary-list-row-selected",
+        "property": "height",
+        "expected": 64,
+        "tolerance": 0.6
+      },
+      {
+        "op": "scroll_node_by",
+        "selector": ".__azul-native-summary-list-rows",
+        "delta_x": 0,
+        "delta_y": -115136
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_dom",
+        "contains": "Body of message 0101."
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-summary-list-row-selected"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-summary-list-row-selected",
+        "property": "height",
+        "expected": 64,
+        "tolerance": 0.6
+      }
+    ]
+  }
+]

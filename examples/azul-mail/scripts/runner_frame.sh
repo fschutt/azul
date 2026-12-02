@@ -33,9 +33,11 @@ export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
 
 # 1. the scenario files: <file>:<form>:<window size>
-for scenario in e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640; do
+for scenario in e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860; do
   IFS=: read -r path form size <<< "$scenario"
   file=$(basename "$path")
+  # the long mailbox: 2000 synthetic messages (a test build only), the others have the sample's four
+  if [ "$file" = list_scroll ]; then export AZMAIL_SAMPLE_MESSAGES=2000; else unset AZMAIL_SAMPLE_MESSAGES; fi
   data=$(mktemp -d)
   mkdir -p "$out/e2e/$file"
   AZ_E2E="$PWD/examples/azul-mail/$path.json" AZ_E2E_SHOT_DIR="$PWD/$out/e2e/$file" AZ_BACKEND=headless AZ_LOG=off \

@@ -280,7 +280,8 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
 }
 
 /// Window keys: Ctrl/Cmd+N new mail, Ctrl/Cmd+R reply, Ctrl/Cmd+Shift+R reply all, Ctrl/Cmd+F
-/// forward, F9 Send / Receive, Escape leaves the backstage; the kit's keys open File > Options'
+/// forward, F9 Send / Receive, Escape (the system's BACK arrives as one) closes the nearest layer:
+/// the phone's sheet, its open drawer, the backstage; the kit's keys open File > Options'
 /// window - Ctrl/Cmd+, at the Mail page, F1 at the shortcuts (the window handles them itself
 /// once it is open, `ui_options.rs`).
 extern "C" fn on_main_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -298,7 +299,7 @@ extern "C" fn on_main_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         VirtualKeyCode::Comma if primary => Action::Options,
         VirtualKeyCode::F1 => Action::Shortcuts,
         VirtualKeyCode::F9 => Action::SendReceive,
-        VirtualKeyCode::Escape => Action::CloseBackstage,
+        VirtualKeyCode::Escape => Action::Back,
         _ => return Update::DoNothing,
     };
     if matches!(action, Action::Options | Action::Shortcuts) {
@@ -447,6 +448,9 @@ pub(crate) enum Action {
     AddAccount,
     AccountSettings,
     CloseBackstage,
+    /// The system's BACK, or Escape: closes the nearest layer over the mail view: a phone's sheet,
+    /// its open drawer, File's pages (`nav::back_target`).
+    Back,
     /// File > Print > Print: the open message's PDF into the exports folder.
     Print,
     /// File > Help > Keyboard Shortcuts: the kit's settings page at its shortcut table.
@@ -963,6 +967,7 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
             Action::AddAccount => ui_account::open_wizard(s, None),
             Action::AccountSettings => ui_account::open_settings(s),
             Action::CloseBackstage => leave_backstage(s),
+            Action::Back => back(s),
             Action::Print => ui_backstage::print_now(s, info, app),
             Action::Shortcuts | Action::Options => {
                 // A window of its own, as Outlook 2010's Options dialog; File (or whatever
@@ -1147,6 +1152,20 @@ fn leave_backstage(s: &mut MailApp) {
     if s.backstage.is_some() && !saving {
         s.backstage = None;
         s.editor = None;
+    }
+}
+
+/// BACK or Escape: closes the nearest layer over the mail view, the topmost first
+/// ([`crate::nav::back_target`]): a phone's sheet, its open drawer, File's pages. The drawer step
+/// is the app's until the sidebar widget closes its own drawer on Escape.
+fn back(s: &mut MailApp) {
+    use crate::nav::{back_target, BackLayer};
+    let drawer = ui_frame::phone_now(s) && s.sidebar == azul::widgets::SidebarState::Expanded;
+    match back_target(s.sheet.is_some(), drawer, s.backstage.is_some()) {
+        BackLayer::Sheet => s.sheet = None,
+        BackLayer::Drawer => s.sidebar = ui_frame::after_choice(s.sidebar, true),
+        BackLayer::Backstage => leave_backstage(s),
+        BackLayer::Nothing => {}
     }
 }
 
@@ -1448,7 +1467,7 @@ extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize)
 
 // ==== The status bar ====
 
-pub(crate) fn status_bar(s: &MailApp, app: &RefAny) -> Dom {
+pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
     let unread = s.view.iter().filter(|e| !s.flags.is_read(e)).count();
     let mut segments = Vec::new();
     if !s.search.is_empty() || s.scope == 1 {
@@ -1468,19 +1487,21 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny) -> Dom {
         segments.push(StatusBarSegment::create(s.notice.as_str()));
     }
     let (label, kind) = sync_line(&s.sync, s.accounts.is_empty(), || up_to_date(s));
+    let bar = StatusBar::create(segments).with_sync(StatusBarSync::create(label, kind).with_on_click(
+        action_ref(app, Action::SendReceive),
+        on_action as ButtonOnClickCallbackType,
+    ));
     // Outlook's zoom at the right end: the reading pane's, `-` / `+` by ten, the slider over the
-    // buttons' whole range.
+    // buttons' whole range. A phone has no room for it (the counts would shrink to "I. U"): its zoom
+    // is the View tab's.
+    if phone {
+        return bar.dom();
+    }
     let zoom = StatusBarZoom::create(s.zoom, ZOOM_MIN, ZOOM_MAX)
         .with_on_zoom_out(action_ref(app, Action::ZoomOut), on_action as ButtonOnClickCallbackType)
         .with_on_zoom_in(action_ref(app, Action::ZoomIn), on_action as ButtonOnClickCallbackType)
         .with_on_slider_change(app.clone(), on_zoom_slider as SliderOnValueChangeCallbackType);
-    StatusBar::create(segments)
-        .with_sync(StatusBarSync::create(label, kind).with_on_click(
-            action_ref(app, Action::SendReceive),
-            on_action as ButtonOnClickCallbackType,
-        ))
-        .with_zoom(zoom)
-        .dom()
+    bar.with_zoom(zoom).dom()
 }
 
 /// The status bar's sync line: a running Send / Receive's step, else what the last one came
