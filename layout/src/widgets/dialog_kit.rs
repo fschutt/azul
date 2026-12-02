@@ -29,7 +29,7 @@ use azul_css::{
         basic::length::FloatValue,
         layout::{
             LayoutAlignItems, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutFlexShrink,
-            LayoutMinHeight, LayoutMinWidth, LayoutOverflow,
+            LayoutFlexWrap, LayoutMinHeight, LayoutMinWidth, LayoutOverflow,
         },
         property::CssProperty,
         style::{StyleCursor, StyleUserSelect},
@@ -483,9 +483,13 @@ pub(crate) static FIELD_BASE: &[CssPropertyWithConditions] = &[
 
 /// The button row of a dialog: one row on its midline that keeps its
 /// height, whose text a drag never selects.
+///
+/// Its buttons wrap onto a second line where the dialog is narrower than they are (a phone: the `Replace all` and `Apply` buttons
+/// of the `AzWidgets` dialogs crossed the window's edge, the Android audit of 2026-12-02).
 pub(crate) static BUTTON_ROW_BASE: &[CssPropertyWithConditions] = &[
     simple(CssProperty::const_display(LayoutDisplay::Flex)),
     simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
+    simple(CssProperty::const_flex_wrap(LayoutFlexWrap::Wrap)),
     simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
     simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
     simple(CssProperty::const_flex_shrink(LayoutFlexShrink {

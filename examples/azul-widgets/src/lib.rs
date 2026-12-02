@@ -478,8 +478,9 @@ const TAB_IDLE_CSS: &str =
      font-weight: bold; }";
 
 fn tabs_section(data: &RefAny, tabs: &[azul::str::String], active: usize) -> Dom {
+    // the tabs wrap onto a second row where a phone's width has no room for them in one
     let mut strip = Dom::create_div().with_css(
-        "display: flex; flex-direction: row; gap: 2px; border-bottom: 1px solid \
+        "display: flex; flex-direction: row; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid \
          system:separator; background-color: system:background; border-radius: 8px 8px 0px 0px; \
          padding: 4px 4px 0px 4px; @theme(flora) { border-radius: 5px 5px 0px 0px; }",
     );

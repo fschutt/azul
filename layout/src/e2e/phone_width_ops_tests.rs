@@ -5,12 +5,13 @@
 //! way. The cards' two-column rows that stand in the same audit are the example's own CSS (`examples/azul-widgets`).
 
 use azul_core::{dom::Dom, styled_dom::StyledDom};
-use azul_css::AzString;
+use azul_css::{AzString, StringVec};
 
 use super::{runner::run_e2e_test_with_dom, E2eTest, E2eTestResult};
 use crate::widgets::{
     pagination::Pagination,
-    standard_dialogs::{MessageBox, MessageBoxKind},
+    segmented::Segmented,
+    standard_dialogs::{FindReplaceDialog, MessageBox, MessageBoxKind},
     themes::UiTheme,
 };
 
@@ -137,5 +138,47 @@ fn a_dialog_keeps_its_minimum_width_in_a_window_wider_than_a_phone() {
         assert_ran(&result);
         let body_edge = f64::from(COLUMN_LEFT) + 400.0;
         assert!(farthest(&nodes) >= body_edge - 0.5, "{theme:?}: the body is 400 dp wide at 600 dp: {} against {body_edge}", farthest(&nodes));
+    }
+}
+
+fn find_replace(theme: UiTheme) -> Dom {
+    FindReplaceDialog::create(AzString::from("azul"))
+        .with_replace(AzString::from("Azul"))
+        .with_status(AzString::from("3 of 12"))
+        .with_theme(theme)
+        .dom()
+}
+
+#[test]
+fn the_buttons_of_a_dialog_wrap_instead_of_crossing_the_edge_of_a_phone() {
+    // find next, find previous, replace, replace all: more than 327 dp of buttons
+    let edge = f64::from(COLUMN_LEFT + PHONE_COLUMN);
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let (result, nodes) = lay_out("find_replace_phone", 411, PHONE_COLUMN, find_replace(theme));
+        assert_ran(&result);
+        assert!(farthest(&nodes) <= edge + 0.5, "{theme:?}: no button of the dialog crosses its column's edge ({edge}): {}", farthest(&nodes));
+    }
+}
+
+fn mode_control(theme: UiTheme) -> Dom {
+    Segmented::create(StringVec::from_vec(vec![AzString::from("System"), AzString::from("Light"), AzString::from("Dark")]))
+        .with_theme(theme)
+        .dom()
+}
+
+#[test]
+fn a_segmented_bar_wraps_where_its_segments_are_wider_than_the_room() {
+    // 140 dp: the room of a toolbar at the largest accessibility text size, in miniature
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let (result, narrow) = lay_out("segmented_narrow", 411, 140.0, mode_control(theme));
+        assert_ran(&result);
+        let bar = narrow.iter().find(|n| n.has("__azul-native-segmented")).expect("the bar is laid out");
+        let (result, wide) = lay_out("segmented_wide", 1000, 900.0, mode_control(theme));
+        assert_ran(&result);
+        let one_line = wide.iter().find(|n| n.has("__azul-native-segmented")).expect("the bar is laid out");
+        assert!(one_line.width > 150.0, "{theme:?}: premise: the three segments need more than the narrow column: {}", one_line.width);
+        assert!(bar.width <= 140.5, "{theme:?}: the bar is no wider than its column: {}", bar.width);
+        assert!(farthest(&narrow) <= f64::from(COLUMN_LEFT) + 140.5, "{theme:?}: no segment crosses the column's edge: {}", farthest(&narrow));
+        assert!(bar.height > one_line.height * 1.5, "{theme:?}: the segments wrap onto a second line: {} against {}", bar.height, one_line.height);
     }
 }
