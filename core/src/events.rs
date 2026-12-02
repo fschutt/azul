@@ -1516,8 +1516,9 @@ pub fn hover_callbacks_along_paths<'a>(
 }
 
 /// Merges `own` and `pointer` root-first paths into a single sequence
-/// (`shared ancestors`, then `pointer`'s branch, then `own`'s branch) so
-/// reverse traversal produces target-then-pointer-then-ancestors order.
+/// (`shared ancestors`, then `pointer`'s branch, then `own`'s branch).
+///
+/// Reverse traversal then produces target-then-pointer-then-ancestors order.
 ///
 /// Returns `own` unchanged if `pointer` is empty or lies on `own`.
 #[must_use]

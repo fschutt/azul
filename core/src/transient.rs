@@ -780,8 +780,9 @@ fn bake_resolved_style(
 }
 
 /// Clamps the root box of a transient window's content to `cap` along any axis where the root
-/// is its own scroll container (`overflow: auto | scroll`), respecting smaller `max-width`/`max-height`
-/// values while leaving non-scrolling roots content-sized.
+/// is its own scroll container (`overflow: auto | scroll`).
+///
+/// Respects smaller `max-width`/`max-height` values while leaving non-scrolling roots content-sized.
 pub fn fit_root_to(dom: &mut crate::dom::Dom, cap: LogicalSize) {
     use azul_css::props::{
         basic::pixel::PixelValue,

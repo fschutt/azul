@@ -31,13 +31,13 @@ impl fmt::Display for LayoutPoint {
 }
 
 impl LayoutPoint {
-    /// Creates a new LayoutPoint with the given x and y coordinates.
+    /// Creates a new `LayoutPoint` with the given x and y coordinates.
     #[inline]
     #[must_use]
     pub const fn new(x: isize, y: isize) -> Self {
         Self { x, y }
     }
-    /// Creates a LayoutPoint at the origin (0, 0).
+    /// Creates a `LayoutPoint` at the origin (0, 0).
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -73,13 +73,13 @@ impl fmt::Display for LayoutSize {
 }
 
 impl LayoutSize {
-    /// Creates a new LayoutSize with the given width and height.
+    /// Creates a new `LayoutSize` with the given width and height.
     #[inline]
     #[must_use]
     pub const fn new(width: isize, height: isize) -> Self {
         Self { width, height }
     }
-    /// Creates a LayoutSize with zero dimensions.
+    /// Creates a `LayoutSize` with zero dimensions.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -142,13 +142,13 @@ impl fmt::Display for LayoutRect {
 }
 
 impl LayoutRect {
-    /// Creates a new LayoutRect with the given origin and size.
+    /// Creates a new `LayoutRect` with the given origin and size.
     #[inline]
     #[must_use]
     pub const fn new(origin: LayoutPoint, size: LayoutSize) -> Self {
         Self { origin, size }
     }
-    /// Creates a LayoutRect at the origin with zero size.
+    /// Creates a `LayoutRect` at the origin with zero size.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {

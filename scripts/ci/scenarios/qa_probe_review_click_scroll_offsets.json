@@ -1,0 +1,98 @@
+[
+  {
+    "name": "qa_probe_a_click_on_a_far_pill_of_the_twelve_pill_row_scroll_offsets_before_and_after",
+    "description": "QA's probe (2026-12-02) for the iPhone SE finding: tab_touch.json step 4 clicks the pill 'Review' (scrolled to the middle of its row) and, on a 375 pt window, the whole PAGE scrolls sideways by about 215 pt and no 'Review panel' appears. No assertions: it passes and produces the answers: get_scroll_states (every scroller's offset) after the scroll into view and after the click, where the node is (get_node_layout), whether the panel text of Home / Review exists, and a picture each time. Run it on the iPhone SE and, for the baseline, on the iPhone 16 Pro and the Android emulator.",
+    "config": {
+      "continue_on_failure": true
+    },
+    "steps": [
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_scroll_states"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "A phone to try it on",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Review",
+        "inline": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_scroll_states"
+      },
+      {
+        "op": "get_node_layout",
+        "text": "Review"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Home panel"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Review"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_scroll_states"
+      },
+      {
+        "op": "get_node_layout",
+        "text": "Review"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Home panel"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Review panel"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_scroll_states"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Review panel"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
