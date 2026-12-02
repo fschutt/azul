@@ -301,6 +301,14 @@ fn present_pending_frame(window: &mut IOSWindow, layer: *mut Object) {
     // Where this frame put the `<webview>`s, and the ops queued for them.
     let _ = crate::desktop::shell2::common::webview::sync(window);
 
+    blit_last_frame(window, layer);
+}
+
+/// Hands the CPU renderer's last frame (`cpu_backend.last_frame`) to `layer` as its contents, unless that frame is the one already shown.
+///
+/// The end of [`present_pending_frame`], on its own for the GPU path's start: while the programs of the GPU renderer compile, the window shows
+/// the CPU renderer's picture of the same layout (`IOSWindow::gpu_warm_up_tick`).
+fn blit_last_frame(window: &mut IOSWindow, layer: *mut Object) {
     #[cfg(feature = "cpurender")]
     {
         // Hands QuartzCore an owned buffer copy because Core Animation reads provider bytes
@@ -417,9 +425,9 @@ fn present_pending_frame(window: &mut IOSWindow, layer: *mut Object) {
             CGColorSpaceRelease(cs);
         }
     }
-    // `layer` is only touched on the cpurender path.
+    // `window` and `layer` are only touched on the cpurender path.
     #[cfg(not(feature = "cpurender"))]
-    let _ = layer;
+    let _ = (&window, layer);
 }
 
 /// Shared body for the four UITouch responder selectors. `phase`
