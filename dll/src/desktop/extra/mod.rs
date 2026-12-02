@@ -21,6 +21,9 @@ pub mod capture_slot;
 /// What the platform services read from the environment (typed; the one place that names the
 /// variables).
 pub mod extra_settings;
+/// The files and folders the user owns, wherever the platform keeps them (`CallbackInfo::documents`): Android's storage framework
+/// over JNI, the desktop's backend over paths elsewhere. See `documents/mod.rs`.
+pub mod documents;
 pub mod file_picker;
 /// Gamepad input polled each frame via [`gamepad::poll`] (gilrs on desktop; pending on mobile) into `GamepadManager`.
 pub mod gamepad;
@@ -37,6 +40,9 @@ pub mod keyring;
 pub mod map;
 pub mod media_keys;
 pub mod natural_scroll;
+/// What the system asks the app to open (a file shared to it, "Open with", a link of a declared scheme): the pump of the app's
+/// handler and the platform entry points. See `open_files/mod.rs`.
+pub mod open_files;
 /// PDF export (`Pdf`); the handle is always compiled, while the `printpdf` backend requires the `pdf` feature.
 pub mod pdf;
 pub mod permission;
@@ -44,6 +50,9 @@ pub mod permission;
 /// behind the `capture_common::register_frame_resampler` seam.
 pub mod resample;
 pub mod screencap;
+/// The share sheet of the platform (`CallbackInfo::share`): Android's chooser, iOS's activity view, "unsupported" on a
+/// desktop. See `share/mod.rs`.
+pub mod share;
 /// Device sensors and state probes (`sensors::ensure_started` for motion events, plus cached `power`, `battery`, and `network` queries).
 pub mod sensors;
 /// Polled desktop state (`DesktopState::query`): foreground app, cursor position, lock state, and display sleep.

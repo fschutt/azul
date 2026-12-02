@@ -535,6 +535,14 @@ impl App {
     /// Registers this app's services globally ([`crate::desktop::process_app`]), selects the hotkey backend, and configures declarations.
     fn start_app_services(&self) {
         crate::desktop::process_app::register(self.ptr.undo_manager.services());
+        // The platform's share sheet (`CallbackInfo::share`): Android's chooser, iOS's activity view, "unsupported" on a desktop.
+        crate::desktop::extra::share::install(self.ptr.undo_manager.services());
+        // The files and folders the user owns (`CallbackInfo::documents`): Android's storage framework; a desktop keeps its paths.
+        crate::desktop::extra::documents::install(self.ptr.undo_manager.services());
+        // The phones' file picker (`FileDialog::open_file`, `open_folder`, `export_bytes`): installed with the services, before the first
+        // window, because a callback of the very first tick asks for a folder before the first layout pass (where the other backends are
+        // installed) and was answered "cancelled" with nobody asked.
+        crate::desktop::extra::file_picker::ensure_file_picker_backend();
         crate::desktop::global_hotkey::choose_platform_backend();
         // The AppConfig's own set: the static list is declared now, the
         // derived callback runs at the loop's first hotkey pump - after the
