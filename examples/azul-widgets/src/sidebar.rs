@@ -646,7 +646,7 @@ extern "C" fn on_file(mut data: RefAny, _: CallbackInfo) -> Update {
     })
 }
 
-/// The sidebar's reports: a row chosen, a triangle, a section, the toggle, help, a pie, collaboration.
+/// The sidebar's reports: a row chosen, a triangle, a section, the toggle, help, a pie, collaboration, a right click, a drop.
 extern "C" fn on_sidebar(mut data: RefAny, _: CallbackInfo, event: SidebarEvent) -> Update {
     keep(&mut data, |s| {
         let d = &mut s.sidebar;
@@ -694,6 +694,8 @@ extern "C" fn on_sidebar(mut data: RefAny, _: CallbackInfo, event: SidebarEvent)
                 }
                 d.last = format!("quick action {} (tag {}) asks for {}", event.index, event.tag, event.expand);
             }
+            SidebarEventKind::RowMenuRequested => d.last = format!("menu of row {} (tag {})", event.index, event.tag),
+            SidebarEventKind::RowDropped => d.last = format!("drop on row {} (tag {})", event.index, event.tag),
         }
     })
 }
