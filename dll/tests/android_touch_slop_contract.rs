@@ -59,8 +59,16 @@ fn a_move_inside_the_slop_moves_neither_the_pointer_nor_the_pan() {
 fn the_lift_of_a_pan_is_an_aborted_gesture_to_the_mouse() {
     let code = shell();
     assert!(
-        code.contains("if matches!(window.tap.up(),SlopLift::Pan){mouse_action=MotionAction::Cancel;}".replace(' ', "").as_str()),
-        "the lift of a pan must reach the mouse as a cancel"
+        code.contains(
+            "let lift = window.tap.up(); if matches!(lift, SlopLift::Pan) { mouse_action = MotionAction::Cancel; }"
+                .replace(' ', "")
+                .as_str()
+        ),
+        "the lift of a pan must reach the mouse as a cancel (the lift is a value: the same answer says whether a finger tapped)"
+    );
+    assert!(
+        code.contains("finger_tapped=lift.is_a_finger_tap();"),
+        "a finger that tapped leaves no hover behind it: the lift's own answer is read"
     );
     assert!(code.contains("matchmouse_action{"), "the mouse state follows `mouse_action`, not the raw action");
     assert!(

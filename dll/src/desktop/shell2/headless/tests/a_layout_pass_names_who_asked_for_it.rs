@@ -27,8 +27,16 @@ fn timed_window() -> (HeadlessWindow, Arc<StartupTimeline>) {
 }
 
 /// [`timed_window`] for the page `layout` builds.
-fn timed_window_of(
+pub(super) fn timed_window_of(
     layout: azul_core::callbacks::LayoutCallbackType,
+) -> (HeadlessWindow, Arc<StartupTimeline>) {
+    timed_window_with(layout, Arc::new(RefCell::new(RefAny::new(()))))
+}
+
+/// [`timed_window_of`] for an app that holds `app_data`, 400 x 300.
+pub(super) fn timed_window_with(
+    layout: azul_core::callbacks::LayoutCallbackType,
+    app_data: Arc<RefCell<RefAny>>,
 ) -> (HeadlessWindow, Arc<StartupTimeline>) {
     use azul_core::icon::{IconProviderHandle, SharedIconProvider};
     let timeline = Arc::new(StartupTimeline::new(true, std::time::Instant::now(), None));
@@ -46,7 +54,7 @@ fn timed_window_of(
     options.window_state.size.dimensions = LogicalSize::new(400.0, 300.0);
     let window = HeadlessWindow::with_app_shared(
         options,
-        Arc::new(RefCell::new(RefAny::new(()))),
+        app_data,
         event::SharedUndoManager::new(),
         app_shared,
         config,
@@ -60,7 +68,7 @@ fn timed_window_of(
 }
 
 /// The detail of every `layout_begin` mark of the timeline, in order (`#2 reason=RefreshDom by=<file>:<line>`).
-fn layout_begins(timeline: &StartupTimeline) -> Vec<String> {
+pub(super) fn layout_begins(timeline: &StartupTimeline) -> Vec<String> {
     timeline
         .marks()
         .into_iter()

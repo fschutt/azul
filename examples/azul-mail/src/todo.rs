@@ -140,7 +140,7 @@ mod tests {
         let a = new_task("  Order tulip bulbs ", DEFAULT_LIST, &[], A.to_string(), noon()).unwrap();
         assert_eq!(a.title, "Order tulip bulbs");
         assert_eq!(a.list, DEFAULT_LIST);
-        let b = new_task("Answer Ben", DEFAULT_LIST, &[a.clone()], B.to_string(), noon()).unwrap();
+        let b = new_task("Answer Ben", DEFAULT_LIST, std::slice::from_ref(&a), B.to_string(), noon()).unwrap();
         assert!(b.order > a.order, "a new task goes to the end of its list");
         write(&dir.0, put_job(&a));
         write(&dir.0, put_job(&b));
