@@ -636,7 +636,7 @@ engine writes the flag only while nobody else has: a value the app started the w
 on a phone) and a choice of the person's with the chevron hold for the session, through every rotation; a fold the engine made
 is taken back when the phone is upright again. A desktop window of any height and a phone held upright keep the band. A widget
 of the layout crate that wants a form of its own for the short window (a location bar's crumbs row without the big directory
-name) asks `compact_height_build()` while the DOM is built, as `phone_build()` asks the width, and an app's `layout()` asks
+name) asks the compact-height rule while the DOM is built, the way its phone rule asks the width, and an app's `layout()` asks
 `info.window_height_less_than(480.0)`: both go through the recorded size queries, so a rotation across the height builds the
 DOM again.
 

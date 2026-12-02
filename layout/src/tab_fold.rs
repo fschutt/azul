@@ -50,6 +50,8 @@ enum Decided {
 
 /// What the engine knows of the flag `WindowFlags::tab_content_hidden` of one window: who decided it, and what it said when
 /// the engine last looked, so that a change made by anybody else is seen as theirs.
+// Not `Copy`: the memory is the window's state, and a copy of it would settle on its own and forget what the flag did.
+#[allow(missing_copy_implementations)]
 #[derive(Debug, Clone, Default)]
 pub struct TabFold {
     decided: Decided,
