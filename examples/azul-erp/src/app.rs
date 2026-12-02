@@ -76,6 +76,13 @@ pub struct ImportDraft {
     pub preview: csv_io::Import,
 }
 
+/// The record the Preview shows: its kind and its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selected {
+    pub kind: Kind,
+    pub id: String,
+}
+
 /// The app's state.
 pub struct State {
     pub views: ViewFile,
@@ -104,6 +111,9 @@ pub struct State {
     pub queue: WriteQueue,
     /// "Delete A-0001?" waits for an answer: the asset's id.
     pub confirm_delete: Option<String>,
+    /// The record of the page's table the selection is on: what the Preview shows (and what the
+    /// ribbon's record commands and the phone's action sheet act on).
+    pub selected: Option<Selected>,
 }
 
 impl State {
@@ -127,7 +137,49 @@ impl State {
             skipped: Vec::new(),
             queue: WriteQueue::new(),
             confirm_delete: None,
+            selected: None,
         }
+    }
+
+    /// Back to a first start: every record's file is queued for deletion, the book is empty, the
+    /// register is the page, no form, no import, no selection. What a scenario file starts from
+    /// (`azerp_reset`), so that a first launch is a first launch on every run.
+    pub fn reset(&mut self) {
+        for key in self.book.keys() {
+            self.queue.delete(key);
+        }
+        self.book = Book::default();
+        self.page = HOME.to_string();
+        self.back.clear();
+        self.tab = 0;
+        self.form = None;
+        self.import = None;
+        self.run_step = 0;
+        self.notice.clear();
+        self.confirm_delete = None;
+        self.selected = None;
+    }
+
+    /// The Preview shows the record of kind `kind` with id `id` (the row the selection is on).
+    pub fn select(&mut self, kind: Kind, id: &str) {
+        self.selected = Some(Selected {
+            kind,
+            id: id.to_string(),
+        });
+    }
+
+    /// The Preview shows no record.
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+    }
+
+    /// The id of the selected asset, when the selection is one.
+    #[must_use]
+    pub fn selected_asset(&self) -> Option<&str> {
+        self.selected
+            .as_ref()
+            .filter(|s| s.kind == Kind::Asset)
+            .map(|s| s.id.as_str())
     }
 
     /// The page's route.
@@ -182,6 +234,7 @@ impl State {
         }
         self.tab = 0;
         self.form = None;
+        self.selected = None;
     }
 
     /// The form texts of the `R` record `id`.
@@ -218,7 +271,7 @@ impl State {
             BTreeMap::new()
         };
         for f in &fields {
-            if values.get(&f.name).map_or(true, String::is_empty) {
+            if values.get(&f.name).is_none_or(String::is_empty) {
                 values.insert(f.name.clone(), spec::default_text(f, self.today));
             }
         }
@@ -245,6 +298,7 @@ impl State {
             self.page = previous;
             self.tab = 0;
             self.form = None;
+            self.selected = None;
         }
     }
 
@@ -551,14 +605,22 @@ impl State {
         self.back.clear();
         self.tab = 0;
         self.form = None;
+        self.selected = None;
         self.notice = t_args("azerp-deleted", &[("number", Arg::from(number))]);
+    }
+
+    /// A file leaves the app: `csv` into the data tree under `key` (`erp/exports/<name>.csv`: the
+    /// user's ruling, exports go INTO the tree). The ONE place an export is written; the window
+    /// hands the key on ([`crate::ui::share::share_out`]).
+    fn write_export(&mut self, key: &str, csv: String) {
+        self.queue.put(key.to_string(), csv.into_bytes());
     }
 
     /// The register as CSV into `erp/exports/assets-<today>.csv`; its key.
     pub fn export_register(&mut self) -> String {
         let key = store::export_key(&format!("assets-{}.csv", model::format_date(self.today)));
         let csv = csv_io::export_assets(&self.book, self.today);
-        self.queue.put(key.clone(), csv.into_bytes());
+        self.write_export(&key, csv);
         self.notice = t_args("azerp-exported-register", &[("key", Arg::from(&key))]);
         key
     }
@@ -583,7 +645,7 @@ impl State {
             model::format_date(self.today)
         ));
         let csv = csv_io::export_schedule(a);
-        self.queue.put(key.clone(), csv.into_bytes());
+        self.write_export(&key, csv);
         self.notice = t_args("azerp-exported-schedule", &[("key", Arg::from(&key))]);
         Some(key)
     }
@@ -620,10 +682,7 @@ impl State {
             .collect();
         let total: i64 = lines.iter().map(|l| l.3).sum();
         let key = store::export_key(&format!("depreciation-run-{year}.csv"));
-        self.queue.put(
-            key.clone(),
-            csv_io::export_journal(&lines, year).into_bytes(),
-        );
+        self.write_export(&key, csv_io::export_journal(&lines, year));
         self.run_step = 0;
         self.notice = t_args(
             "azerp-run-posted",
@@ -1094,7 +1153,10 @@ mod tests {
         s.ask_delete(&id);
         assert_eq!(s.confirm_delete.as_deref(), Some(id.as_str()));
         assert!(s.book.get::<Asset>(&id).is_some());
-        assert!(written(&mut s).is_empty(), "nothing is deleted before the answer");
+        assert!(
+            written(&mut s).is_empty(),
+            "nothing is deleted before the answer"
+        );
 
         s.answer_delete(false);
         assert!(s.confirm_delete.is_none());
@@ -1263,3 +1325,7 @@ mod tests {
         let _ = (ViewKind::Table, Kind::Asset, model::VERSION);
     }
 }
+
+#[cfg(test)]
+#[path = "app_select_test.rs"]
+mod app_select_test;

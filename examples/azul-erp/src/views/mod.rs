@@ -313,7 +313,7 @@ impl ViewFile {
                     .iter()
                     .filter(|s| !s.starts_with(':'))
                     .count();
-                if best.as_ref().map_or(true, |(n, _)| literal > *n) {
+                if best.as_ref().is_none_or(|(n, _)| literal > *n) {
                     best = Some((
                         literal,
                         Route {
