@@ -126,6 +126,72 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(r["edge_right"]["top"][0]["node"], "div#bar")
         self.assertEqual(r["edge_left"]["count"], 0)
 
+    def scroll_answer(self, node_id, max_x):
+        return {"status": "ok", "data": {"type": "x", "value": {"scroll_states": [{"node_id": node_id, "scroll_x": 0.0, "scroll_y": 0.0, "max_scroll_x": max_x, "max_scroll_y": 400.0}]}}}
+
+    def test_the_page_scroller_that_scrolls_sideways_does_not_excuse_its_content(self):
+        # the AzWidgets page (2 Dec 2026): the scroller is the page (704 dp of a 914 dp window) and scrolls sideways by 195 dp: the 400 dp dialog inside it IS an overflow
+        layout = [node(1, "div", 0, 160, 411.4, 704.5), node(2, "div", 43, 300, 400, 231, classes=("__azul-native-message-box",))]
+        tree = [a11y(1, 1, "Group", None, 0, 160, 411.4, 704.5, clips=True), a11y(2, 2, "Group", None, 43, 300, 400, 231, parent=1)]
+        r = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait", self.scroll_answer(1, 195.3))
+        self.assertEqual(r["edge_right"]["count"], 1)
+        self.assertEqual(r["edge_right"]["in_sideways_scrollers"], 0)
+
+    def test_a_strip_that_scrolls_sideways_still_excuses_its_content(self):
+        layout = [node(1, "div", 42, 300, 327, 48), node(2, "button", 380, 302, 90, 44)]
+        tree = [a11y(1, 1, "Group", None, 42, 300, 327, 48, clips=True), a11y(2, 2, "Button", "Far pill", 380, 302, 90, 44, clickable=True, parent=1)]
+        r = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait", self.scroll_answer(1, 120.0))
+        self.assertEqual(r["edge_right"]["count"], 0)
+        self.assertEqual(r["edge_right"]["in_sideways_scrollers"], 1)
+
+    def test_every_crossing_box_names_the_section_of_the_page_it_sits_in(self):
+        # root group > the page's scroll container (clips) > cards, each named by its first heading
+        layout = [node(1, "div", 0, 100, 411.4, 700), node(2, "div", 43, 300, 400, 231, classes=("__azul-native-message-box",)), node(3, "div", 42, 600, 460, 31, classes=("__azul-native-pagination",))]
+        tree = [a11y(10, 1, "Group", None, 0, 100, 411.4, 700), a11y(11, 5, "Group", None, 0, 100, 411.4, 700, parent=10, clips=True),
+                a11y(12, 6, "Group", None, 20, 280, 380, 270, parent=11), a11y(13, 7, "Heading", "Dialogs", 24, 282, 100, 20, parent=12), a11y(14, 2, "Group", None, 43, 300, 400, 231, parent=12),
+                a11y(15, 8, "Group", None, 20, 580, 380, 60, parent=11), a11y(16, 9, "Heading", "Navigation", 24, 582, 100, 20, parent=15), a11y(17, 3, "Group", None, 42, 600, 460, 31, parent=15)]
+        for n in tree:
+            n["children"] = []
+        for n in tree:                       # the children lists the real tree has
+            if n["parent"] is not None:
+                next(p for p in tree if p["id"] == n["parent"])["children"].append(n["id"])
+        r = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait")
+        sections = {e["node"]: e.get("section") for e in r["edge_right"]["top"]}
+        self.assertEqual(sections["div.__azul-native-message-box"], "Dialogs")
+        self.assertEqual(sections["div.__azul-native-pagination"], "Navigation")
+        self.assertEqual(r["edge_right"]["by_section"], {"Dialogs": 1, "Navigation": 1})
+        self.assertIn("by section of the page", la.report_markdown([r]))
+
+    @staticmethod
+    def html_with_hidden(*ids):
+        lines = [f'<div data-az-node-id="{i}"  class="x"  style="display: flex;width: 200px;overflow-x: hidden;overflow-y: hidden;">' for i in ids] + ['<div data-az-node-id="99"  style="overflow-x: auto;">']
+        return {"status": "ok", "data": {"type": "html", "value": {"html": "\n".join(lines)}}}
+
+    def test_a_slider_fill_inside_an_overflow_hidden_track_does_not_cross_the_left_edge(self):
+        # 2 Dec 2026: the 400 x 4 dp fill of a slider sits at x -276 inside its track (42..242, overflow-x: hidden): the part that shows lies inside the track
+        layout = [node(1, "div", 42, 600, 200, 20), node(2, "div", -276, 633.8, 400, 4)]
+        tree = [a11y(1, 1, "Slider", "Volume", 42, 600, 200, 20, parent=None), a11y(2, 2, "Group", None, -276, 633.8, 400, 4, parent=1)]
+        with_css = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait", None, self.html_with_hidden(1))
+        self.assertEqual(with_css["edge_left"]["count"], 0)
+        without = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait")
+        self.assertEqual(without["edge_left"]["count"], 1)                       # no DOM dump: nothing known about the clip, the box is listed as before
+
+    def test_a_track_that_ends_past_the_right_edge_still_hides_what_lies_left_of_its_own_left_edge(self):
+        layout = [node(1, "div", 221.7, 600, 200, 20), node(2, "div", -96.3, 633.8, 400, 4)]
+        tree = [a11y(1, 1, "Slider", "Volume", 221.7, 600, 200, 20, parent=None), a11y(2, 2, "Group", None, -96.3, 633.8, 400, 4, parent=1)]
+        r = la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait", None, self.html_with_hidden(1))
+        self.assertEqual(r["edge_left"]["count"], 0)
+        self.assertEqual(r["edge_right"]["count"], 1)                            # the track itself is the finding: it ends at 421.7 in a 411.4 dp window
+
+    def test_an_overflow_hidden_card_inside_the_window_hides_its_wide_child(self):
+        layout = [node(1, "div", 24, 100, 363.4, 300), node(2, "div", 30, 120, 480, 40)]
+        tree = [a11y(1, 1, "Group", None, 24, 100, 363.4, 300, parent=None), a11y(2, 2, "Group", None, 30, 120, 480, 40, parent=1)]
+        self.assertEqual(la.audit(answer(layout), answer(tree), STATE, self.bars, "portrait", None, self.html_with_hidden(1))["edge_right"]["count"], 0)
+
+    def test_html_clips_reads_hidden_and_not_auto(self):
+        self.assertEqual(la.html_clips(self.html_with_hidden(5, 7)), {5, 7})            # overflow-x: auto (node 99) is a scroll container, not a hiding place
+        self.assertEqual(la.html_clips(None), set())
+
     def test_a_box_exactly_at_the_edge_is_not_over_it(self):
         r = self.run_audit([node(0, "div", 0, 0, 411.4, 50), node(1, "div", 0, 60, 412.0, 50)], [])
         self.assertEqual(r["edge_right"]["count"], 0)          # 0.6 dp of rounding

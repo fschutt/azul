@@ -134,12 +134,13 @@ def walk_nodes(obj, out=None):
     return out
 
 
-def layout_overflow(layout_answer, width, scroll_answer=None):
+def layout_overflow(layout_answer, width, scroll_answer=None, height=None):
     """The nodes of `get_all_nodes_layout` whose rect crosses the window's right edge: the page does not fit a phone's width
     (a toolbar that cannot wrap, a card or video of a fixed 480 px). -> (count, [(tag, id, classes, x, y, w, h), ...] the
     widest first, without the nodes inside an offender that starts at the same place). With the answer of `get_scroll_states`:
     not the nodes inside a scroll container that scrolls sideways and fits the window itself (a chips row: its content is
-    reached by scrolling): the nodes that start inside such a container, and the nodes inside those."""
+    reached by scrolling): the nodes that start inside such a container, and the nodes inside those. With `height` (the window's): only a ROW counts as such a container (at most
+    half the window's height, scripts/ci/layout_audit.py SIDEWAYS_ROW_MAX_SHARE): a tall scroller that scrolls sideways is the page, whose overflow is the finding."""
     data = (layout_answer or {}).get("data") or {}
     nodes = ((data.get("value") or {}).get("nodes") if isinstance(data, dict) else None) or []
     by_id = {n.get("node_id"): n for n in nodes}
@@ -147,7 +148,8 @@ def layout_overflow(layout_answer, width, scroll_answer=None):
     sdata = (scroll_answer or {}).get("data") or {}
     for st in ((sdata.get("value") or {}).get("scroll_states") if isinstance(sdata, dict) else None) or []:
         r = (by_id.get(st.get("node_id")) or {}).get("rect")
-        if st.get("max_scroll_x", 0.0) > 1.0 and r and r.get("width", 0) > 0 and r["x"] >= -1.0 and r["x"] + r["width"] <= width + 1.0:
+        if st.get("max_scroll_x", 0.0) > 1.0 and r and r.get("width", 0) > 0 and r["x"] >= -1.0 and r["x"] + r["width"] <= width + 1.0 \
+                and (not height or r.get("height", 0) <= la.SIDEWAYS_ROW_MAX_SHARE * height):
             scrollers.append((r["x"], r["y"], r["x"] + r["width"], r["y"] + r["height"]))
     over, scrolled = [], []
     for n in nodes:
@@ -277,7 +279,7 @@ def e2e_session(args):
                     scrolls = json.loads((run.logs_dir / "scroll-states.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     scrolls = None
-                count, top = layout_overflow(layout, float(width), scrolls)
+                count, top = layout_overflow(layout, float(width), scrolls, float(find_key(state.get("get_state"), "logical_height") or 0) or None)
                 first = ", ".join(f"{t[0]}{'#' + t[1] if t[1] else ''} x {t[3]:.0f}..{t[3] + t[5]:.0f} at y {t[4]:.0f}" for t in top[:4])
                 s.check(f"the page fits the window's width ({float(width):.0f} logical px): no node crosses the right edge", count == 0,
                         f"{count} nodes cross it; widest: {first}", required=False)
@@ -326,7 +328,7 @@ def e2e_session(args):
             s.note(f"scrolling to the top: {str(ex)[:100]}")
         dumps = {}
         for op, name in (("get_state", "get_state"), ("get_all_nodes_layout", "nodes-layout"), ("get_accessibility_tree", "a11y-tree"),
-                         ("get_scroll_states", "scroll-states"), ("get_mode", "mode")):
+                         ("get_scroll_states", "scroll-states"), ("get_mode", "mode"), ("get_html_string", "dom-html")):
             try:
                 dumps[name] = srv.op(op, timeout=90)
                 (run.logs_dir / f"{name}-{orient}.json").write_text(json.dumps(dumps[name]), encoding="utf-8")
@@ -338,7 +340,7 @@ def e2e_session(args):
         engine_frame(s, f"engine-frame-{orient}")
         bars = la.parse_system_bars(window)
         s.note(f"bars the window system names: {[(b['name'], list(b['rect'])) for b in bars['bands']]}; app bounds {bars['app']}; screen {bars['screen']}")
-        result = la.audit(dumps.get("nodes-layout"), dumps.get("a11y-tree"), dumps.get("get_state"), bars, orient, dumps.get("scroll-states"))
+        result = la.audit(dumps.get("nodes-layout"), dumps.get("a11y-tree"), dumps.get("get_state"), bars, orient, dumps.get("scroll-states"), dumps.get("dom-html"))
         (run.logs_dir / f"layout-audit-{orient}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         s.check(f"the layout and accessibility dumps of the {orient} window could be audited", "error" not in result, result.get("error", ""))
         if "error" in result:

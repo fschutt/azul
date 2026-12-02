@@ -1543,3 +1543,5 @@ mod a_touch_the_system_cancelled_fires_no_click_no_long_press_no_drag;
 mod the_system_gesture_regions_and_the_rects_an_app_excludes;
 #[path = "the_thread_that_asked_for_a_layout_pass_is_named.rs"]
 mod the_thread_that_asked_for_a_layout_pass_is_named;
+#[path = "a_step_of_text_editing_builds_the_list_of_the_page_once.rs"]
+mod a_step_of_text_editing_builds_the_list_of_the_page_once;
