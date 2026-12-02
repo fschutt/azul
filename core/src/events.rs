@@ -973,6 +973,9 @@ pub enum EventType {
     WindowFocusOut,
     /// System theme changed
     ThemeChange,
+    /// The system's style changed (the accessibility settings, the language, the accent colour,
+    /// the fonts ...): the window was restyled for it. `WindowEventFilter::SystemStyleChanged`.
+    SystemStyleChange,
     /// Window DPI/scale factor changed (moved to different monitor)
     WindowDpiChanged,
     /// Window moved to a different monitor
@@ -1466,11 +1469,7 @@ pub fn hover_callbacks_along_path<'a>(
             .get(node.index())
     };
     let parent_of = |dom: DomId, node: NodeId| -> Option<NodeId> {
-        styled_dom_of(dom)?
-            .node_hierarchy
-            .as_slice()
-            .get(node.index())?
-            .parent_id()
+        styled_dom_of(dom)?.event_parent_of(node)
     };
     let path = get_event_path(event.target, &parent_of, host_of);
     hover_callbacks_on(event, filter, &path, &node_data_of)
@@ -1501,11 +1500,7 @@ pub fn hover_callbacks_along_paths<'a>(
             .get(node.index())
     };
     let parent_of = |dom: DomId, node: NodeId| -> Option<NodeId> {
-        styled_dom_of(dom)?
-            .node_hierarchy
-            .as_slice()
-            .get(node.index())?
-            .parent_id()
+        styled_dom_of(dom)?.event_parent_of(node)
     };
     let own = get_event_path(event.target, &parent_of, host_of);
     let pointer_path = pointer
@@ -2367,7 +2362,7 @@ fn matches_window_filter(
         MouseLeave, MouseMove, MouseOver, MouseUp, Moved, PenDoubleTap, PenDown, PenEnter,
         PenHover, PenLeave, PenMove, PenSqueeze, PenUp, PermissionChanged, PointerLockChange,
         RawMouseMotion, Resized, RightMouseDown, RightMouseUp, ScreenColorPicked, Scroll,
-        ScrollEnd, ScrollStart, SensorChanged, TextInput, ThemeChanged, TouchCancel, TouchEnd,
+        ScrollEnd, ScrollStart, SensorChanged, SystemStyleChanged, TextInput, ThemeChanged, TouchCancel, TouchEnd,
         TouchMove, TouchStart, VirtualKeyDown, VirtualKeyUp, WindowFocusLost, WindowFocusReceived,
     };
 
@@ -2428,6 +2423,7 @@ fn matches_window_filter(
         (FocusLost, EventType::Blur) => true,
         (CloseRequested, EventType::WindowClose) => true,
         (ThemeChanged, EventType::ThemeChange) => true,
+        (SystemStyleChanged, EventType::SystemStyleChange) => true,
         (WindowFocusReceived, EventType::WindowFocusIn) => true,
         (WindowFocusLost, EventType::WindowFocusOut) => true,
         (PointerLockChange, EventType::PointerLockChange) => true,
@@ -3308,6 +3304,11 @@ pub enum WindowEventFilter {
     CloseRequested,
     /// System theme changed (light/dark mode)
     ThemeChanged,
+    /// The system's style changed: the accessibility settings (text size, bold text, contrast,
+    /// reduced motion, ...), the language, the accent colour, the fonts. The window has been
+    /// restyled; an app that draws or measures on its own reads
+    /// `CallbackInfo::get_accessibility_preferences`.
+    SystemStyleChanged,
     /// Window received OS-level focus
     WindowFocusReceived,
     /// Window lost OS-level focus
@@ -3488,6 +3489,7 @@ impl WindowEventFilter {
             Self::FocusLost => None,
             Self::CloseRequested => None,
             Self::ThemeChanged => None,
+            Self::SystemStyleChanged => None,
             Self::WindowFocusReceived => None, // specific to window!
             Self::WindowFocusLost => None,     // specific to window!
             Self::PointerLockChange => None,   // specific to window!
@@ -3991,6 +3993,7 @@ static ALL_WINDOW: &[WindowEventFilter] = &[
     WindowEventFilter::FocusLost,
     WindowEventFilter::CloseRequested,
     WindowEventFilter::ThemeChanged,
+    WindowEventFilter::SystemStyleChanged,
     WindowEventFilter::WindowFocusReceived,
     WindowEventFilter::WindowFocusLost,
     WindowEventFilter::PointerLockChange,

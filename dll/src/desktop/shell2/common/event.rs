@@ -666,59 +666,14 @@ fn apply_focus_restyle_in_dom(
     }
 }
 
+/// The css diff of a restyle, staged for the next layout pass of `dom_id`: `LayoutWindow::stage_css_dirty`, which the e2e runner
+/// and the content chokepoint call as well (this was a second copy of its body).
 fn stage_css_dirty(
     layout_window: &mut LayoutWindow,
     dom_id: DomId,
     restyle_result: &azul_core::styled_dom::RestyleResult,
 ) {
-    if restyle_result.changed_nodes.is_empty() {
-        return;
-    }
-    let mut dirty = Vec::new();
-    for (node_id, changes) in &restyle_result.changed_nodes {
-        let mut max_scope = azul_css::props::property::RelayoutScope::None;
-        for change in changes {
-            let scope = change.current_prop.get_type().relayout_scope(true);
-            if scope > max_scope {
-                max_scope = scope;
-            }
-        }
-        dirty.push((*node_id, max_scope));
-    }
-    if dirty.is_empty() {
-        return;
-    }
-    let current = layout_window
-        .pending_css_dirty
-        .take()
-        .unwrap_or((dom_id, Vec::new()));
-    if current.0 == dom_id {
-        // Merge dirty nodes per DOM taking the widest `RelayoutScope`: paint-only frames do not
-        // drain this list, so appending would grow it unboundedly on hover moves.
-        let mut merged: BTreeMap<NodeId, azul_css::props::property::RelayoutScope> =
-            current.1.into_iter().collect();
-        for (node_id, scope) in dirty {
-            merged
-                .entry(node_id)
-                .and_modify(|existing| {
-                    if scope > *existing {
-                        *existing = scope;
-                    }
-                })
-                .or_insert(scope);
-        }
-        layout_window.pending_css_dirty = Some((dom_id, merged.into_iter().collect()));
-    } else {
-        // Hold layout-requiring dirt for another DOM until its pass runs; paint-only dirt was already served.
-        let (other_dom, other_dirt) = current;
-        if other_dirt
-            .iter()
-            .any(|(_, scope)| *scope > azul_css::props::property::RelayoutScope::None)
-        {
-            layout_window.hold_css_dirt(other_dom, other_dirt);
-        }
-        layout_window.pending_css_dirty = Some((dom_id, dirty));
-    }
+    layout_window.stage_css_dirty(dom_id, restyle_result);
 }
 
 /// Applies an incremental `:active` restyle for press and release transitions; on release,
@@ -2514,6 +2469,23 @@ pub struct CommonWindowState {
     pub gl_context_ptr: OptionGlContextPtr,
     /// System style (shared across windows)
     pub system_style: Arc<azul_css::system::SystemStyle>,
+    /// The accessibility preferences the platform reported of the user's settings the last time
+    /// the style was adopted, BEFORE the environment's pins (`AZ_A11Y_*`) and this window's
+    /// override were laid over them: the base a changed override is applied to again.
+    pub detected_preferences: azul_css::accessibility::AccessibilityPreferences,
+    /// What this window was told to take for the user's accessibility settings, whatever the
+    /// platform reports (`CallbackInfo::set_accessibility_override`, the `set_system_accessibility`
+    /// e2e op): every field it knows replaces the detected one. Empty: the platform's word.
+    pub accessibility_override: azul_css::accessibility::AccessibilityPreferences,
+    /// The language the platform reported the last time the style was adopted, BEFORE this
+    /// window's override was laid over it: the base a changed override is applied to again, and
+    /// what a shell's next read of the language is compared with.
+    pub detected_language: azul_css::system::SystemLanguage,
+    /// What this window was told to take for the language the system reports, whatever the
+    /// platform says (`CallbackChange::SetSystemLanguageOverride`, the `set_system_language` e2e
+    /// op). `None`: the platform's word. Not the app's own choice of language
+    /// (`LayoutWindow::locale_override`), which outranks both.
+    pub language_override: Option<azul_css::system::SystemLanguage>,
     /// Shared application data (used by callbacks, shared across windows)
     pub app_data: Arc<RefCell<RefAny>>,
     /// App-global undo/redo manager, shared across all windows (owned by the App).
@@ -2567,6 +2539,12 @@ pub struct CommonWindowState {
     /// App raised `flags.close_requested` and still owes one [`PlatformWindow::confirm_app_close`]
     /// pass before closing (WM-initiated closes run the protocol immediately).
     close_unconfirmed: bool,
+    /// Whether a callback called `prevent_default()` on the keyboard pass that ran last
+    /// ([`PlatformWindow::press_back`] reads it: the app took the key).
+    pub key_default_prevented: bool,
+    /// The keyboard pass that runs now is the system's BACK ([`PlatformWindow::press_back`] sets it for the
+    /// pass): the app's handlers hear its Escape, the key's own default actions do not run.
+    pub back_pass: bool,
     /// True when an E2E script owns the animation clock so wall-clock animation drivers stay disarmed.
     pub scripted_animation_clock: bool,
     /// An outside press dismissed this window's fallback menus, so its matching release must also be swallowed.
@@ -2803,6 +2781,10 @@ impl CommonWindowState {
         current_window_state.mode =
             initial_window_theme(app.mode(), requested_theme, system_style.mode);
         let desktop_theme = system_style.mode;
+        // What the app's start discovered (and pinned from the environment): the base the
+        // window's own override is laid over.
+        let detected_preferences = system_style.preferences;
+        let detected_language = system_style.language.clone();
         // Newer than every window the App has made, never focused.
         let app_order = azul_layout::managers::app_target::WindowActivationOrder::for_new_window(
             &undo_manager.services().activation_clock,
@@ -2818,6 +2800,10 @@ impl CommonWindowState {
             fc_cache,
             gl_context_ptr: OptionGlContextPtr::None,
             system_style,
+            detected_preferences,
+            accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
+            detected_language,
+            language_override: None,
             app_data,
             undo_manager,
             app,
@@ -2838,6 +2824,8 @@ impl CommonWindowState {
             desktop_theme,
             renderer_clear_color: None,
             close_unconfirmed: false,
+            key_default_prevented: false,
+            back_pass: false,
             scripted_animation_clock: super::debug_server::scripted_run_owns_the_clock(),
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
@@ -2883,12 +2871,167 @@ impl CommonWindowState {
         (target != self.current_window_state.mode).then_some(target)
     }
 
+    /// `style` as this window takes it: what the platform reported of the user's accessibility
+    /// settings is remembered as the base ([`Self::detected_preferences`]), and the
+    /// environment's pins (`AZ_A11Y_*`, read once at the app's start) and then this window's
+    /// override ([`Self::accessibility_override`]) are laid over it. The same `Arc` when nothing
+    /// is laid over.
+    pub fn style_with_accessibility_pins(
+        &mut self,
+        style: Arc<azul_css::system::SystemStyle>,
+    ) -> Arc<azul_css::system::SystemStyle> {
+        self.detected_preferences = style.preferences;
+        self.detected_language = style.language.clone();
+        self.pinned_style(style)
+    }
+
+    /// `style` with the pins laid over its preferences and this window's language override over
+    /// its language (the base is NOT updated).
+    fn pinned_style(
+        &self,
+        style: Arc<azul_css::system::SystemStyle>,
+    ) -> Arc<azul_css::system::SystemStyle> {
+        let pin = self
+            .app
+            .settings()
+            .css
+            .accessibility
+            .overlaid(&self.accessibility_override);
+        let pinned = azul_css::system::SystemStyle::with_preferences_overlaid(style, &pin);
+        match &self.language_override {
+            Some(language) if pinned.language != *language => {
+                let mut said = (*pinned).clone();
+                said.language = language.clone();
+                Arc::new(said)
+            }
+            _ => pinned,
+        }
+    }
+
+    /// The languages that give a language the platform reports its right-to-left-ness: the app's
+    /// own (`AppConfig::localization.known_languages`), and the language the window has now (a
+    /// window that has no layout yet still keeps the direction it started with). What a shell
+    /// resolves a tag against ([`azul_css::system::SystemLanguage::from_platform_tag`]) and what a
+    /// re-discovery of the style is handed.
+    #[must_use]
+    pub fn languages_known(&self) -> Vec<azul_css::system::SystemLanguage> {
+        let mut known: Vec<azul_css::system::SystemLanguage> = self
+            .layout_window
+            .as_ref()
+            .map(|lw| lw.known_languages.as_ref().to_vec())
+            .unwrap_or_default();
+        let held = &self.system_style.language;
+        if !held.id.as_str().is_empty() && !known.iter().any(|language| language.id == held.id) {
+            known.push(held.clone());
+        }
+        known
+    }
+
+    /// The held style with what the PLATFORM last reported where the pins and the override are laid
+    /// over it (the accessibility preferences and the language): the style a shell changes ONE
+    /// thing of and hands to [`PlatformWindow::adopt_system_style`]. Taking the held style as it
+    /// stands would record the pinned values as the platform's own, and a dropped override would
+    /// leave them behind.
+    #[must_use]
+    pub fn platform_style(&self) -> azul_css::system::SystemStyle {
+        let mut style = (*self.system_style).clone();
+        style.set_preferences(self.detected_preferences);
+        style.language = self.detected_language.clone();
+        style
+    }
+
+    /// Replaces (or, with `reset`, first drops) this window's accessibility override and answers
+    /// the style the window shows under it: the held style with the platform's last report as
+    /// its preferences, the environment's pins and the new override laid over it. The caller
+    /// adopts it ([`PlatformWindow::adopt_effective_style`]).
+    pub fn restyled_for_accessibility_override(
+        &mut self,
+        preferences: &azul_css::accessibility::AccessibilityPreferences,
+        reset: bool,
+    ) -> Arc<azul_css::system::SystemStyle> {
+        self.accessibility_override = if reset {
+            *preferences
+        } else {
+            self.accessibility_override.overlaid(preferences)
+        };
+        self.pinned_style(Arc::new(self.platform_style()))
+    }
+
+    /// Replaces (or, with an empty `locale`, drops) this window's override of the language the
+    /// system reports and answers the style the window shows under it: the held style with the
+    /// platform's last report as its preferences and language, the environment's pins and the
+    /// overrides laid over it. `locale` is resolved against the app's `known` languages (their
+    /// right-to-left-ness); one that names no language drops the override, like an empty one. The
+    /// caller adopts the style ([`PlatformWindow::adopt_effective_style`]).
+    pub fn restyled_for_language_override(
+        &mut self,
+        locale: &str,
+        known: &[azul_css::system::SystemLanguage],
+    ) -> Arc<azul_css::system::SystemStyle> {
+        self.language_override = azul_css::system::SystemLanguage::from_platform_tag(locale, known);
+        self.pinned_style(Arc::new(self.platform_style()))
+    }
+
+    /// The window background material a window gets when `requested` is what the app asked for: the
+    /// requested one, and `Opaque` while the user has the transparency effects off (Mica, acrylic,
+    /// vibrancy and the like are exactly those). The shells apply it where they apply the material.
+    #[must_use]
+    pub fn effective_background_material(
+        &self,
+        requested: azul_core::window::WindowBackgroundMaterial,
+    ) -> azul_core::window::WindowBackgroundMaterial {
+        if self.system_style.preferences.reduced_transparency.is_on() {
+            azul_core::window::WindowBackgroundMaterial::Opaque
+        } else {
+            requested
+        }
+    }
+
     /// Updates the window's displayed light/dark mode and refreshes any mode-derived background
     /// via [`Self::move_mode_background`].
     pub fn write_shown_mode(&mut self, mode: azul_core::window::DarkLightMode) {
         self.update_unsynced_state(|ws| ws.mode = mode);
         let held = Arc::clone(&self.system_style);
         self.move_mode_background(&held);
+    }
+
+    /// A second window of the app is pushed over `below` on a shell with one surface: what the system
+    /// told the window on screen about the surface - the bars, the cutout and the keyboard - is the
+    /// surface's, and the new window has it from its first layout. (Its size, density, mode and display
+    /// are the options' the shell fills in before it makes the window: `views.rs` of the shell.)
+    pub fn adopt_surface_of(&mut self, below: &Self) {
+        if let (Some(layout_window), Some(below_window)) =
+            (self.layout_window.as_mut(), below.layout_window.as_ref())
+        {
+            layout_window.safe_area_insets = below_window.safe_area_insets.clone();
+            layout_window.display_features = below_window.display_features.clone();
+        }
+    }
+
+    /// The window that was under a view is on screen again, `closed` being the view that was on top: the
+    /// system told THAT window what happened to the surface meanwhile (a turn of the phone, another
+    /// density, the bars, the night mode, the language), and this window takes it over - the size and
+    /// density, the bars and the cutout, the mode it shows and the style it follows. Returns whether the
+    /// mode or the style moved: the window is then restyled, not only built again.
+    ///
+    /// The caller owns the event baseline (snapshot before, pass after): the new size is an event of
+    /// this window.
+    pub fn take_over_surface_of(&mut self, closed: &Self) -> bool {
+        let (size, mode) = {
+            let state = closed.current_window_state();
+            (state.size, state.mode)
+        };
+        let style_moved = *self.system_style != *closed.system_style;
+        self.update_window_state(WindowStateSource::Os, |state| state.size = size);
+        let mode_moved = self.current_window_state().mode != mode;
+        if mode_moved {
+            self.write_shown_mode(mode);
+        }
+        if style_moved {
+            self.system_style = Arc::clone(&closed.system_style);
+        }
+        self.adopt_surface_of(closed);
+        mode_moved || style_moved
     }
 
     /// Updates `background_color` when it matches a color derived from `derived_from` for
@@ -3346,6 +3489,15 @@ macro_rules! impl_platform_window_getters {
     };
 }
 
+/// What a window did with the system's BACK ([`PlatformWindow::press_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackOutcome {
+    /// The app, a popup or a pushed view took it: the shell stays.
+    Consumed,
+    /// Nothing took it: the shell leaves as the system does.
+    Leave,
+}
+
 /// Cross-platform window trait providing default implementations for event processing,
 /// W3C dispatch, and scrollbar press routing over per-backend state getters
 /// (see `impl_platform_window_getters!`).
@@ -3533,6 +3685,58 @@ pub trait PlatformWindow {
         }
         let up = self.process_window_events(0);
         down.max(up)
+    }
+
+    /// The system's BACK (Android's Back key or gesture, a pushed view's back swipe): what the window does with
+    /// it, in this order - the ONE entry every platform and the e2e use:
+    ///
+    /// 1. The key goes to the app first, as an Escape through the ordinary key passes
+    ///    ([`Self::press_shortcut_keys`]): the handlers hear it. Escape's own default action
+    ///    (clear the focus) does not run for BACK: a control or a field that has the focus does not
+    ///    swallow the key, and the window it leaves does not lose its focus. With a popup on top (a
+    ///    window with one surface shows its popups inside itself) the keyboard scoping lets only the
+    ///    top popup hear it, and an `outside` / `escape` popup the engine closes itself.
+    /// 2. It was TAKEN when a popup is open (a dialog that does not close on Escape still holds
+    ///    BACK), when a callback called `prevent_default()` (an app that closes its own page on
+    ///    Escape), or when a callback moved the focus (a page that hands it on).
+    /// 3. Else the top pushed view - a second window of the app on a window with one surface -
+    ///    goes ([`Self::pop_view`]).
+    /// 4. Else [`BackOutcome::Leave`]: nothing in the app took it, the shell leaves as the system
+    ///    does (Android: the task moves to the back).
+    ///
+    /// Returns the outcome and what the key passes asked of the frame (the caller follows it).
+    fn press_back(&mut self) -> (BackOutcome, ProcessEventResult) {
+        let overlays_open = self.get_layout_window().is_some_and(|lw| {
+            lw.transient_windows
+                .open_windows()
+                .iter()
+                .any(|w| w.overlay.is_some())
+        });
+        let focus_before = self
+            .get_layout_window()
+            .and_then(|lw| lw.focus_manager.get_focused_node().copied());
+        self.get_common_mut().key_default_prevented = false;
+        self.get_common_mut().back_pass = true;
+        let result = self.press_shortcut_keys(&[azul_core::window::VirtualKeyCode::Escape], "back");
+        self.get_common_mut().back_pass = false;
+        let prevented = self.get_common_mut().key_default_prevented;
+        let focus_after = self
+            .get_layout_window()
+            .and_then(|lw| lw.focus_manager.get_focused_node().copied());
+        if overlays_open || prevented || focus_before != focus_after {
+            return (BackOutcome::Consumed, result);
+        }
+        if self.pop_view() {
+            return (BackOutcome::Consumed, result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow));
+        }
+        (BackOutcome::Leave, result)
+    }
+
+    /// A window with ONE surface shows a second window of the app as a view pushed over this one: close the top
+    /// one (the app's `CloseRequested` callbacks may veto, as for a window of its own). `false` when there is no
+    /// view above this window. The default: none.
+    fn pop_view(&mut self) -> bool {
+        false
     }
 
     // Resource Access
@@ -3818,11 +4022,12 @@ pub trait PlatformWindow {
         result.max(work)
     }
 
-    /// Collects pending animation frame work from `LayoutWindow` and marks paint-only frames
+    /// Collects pending animation frame work from `LayoutWindow`, rebuilding the display list the frame owes
+    /// (`serve_animation_frame_work`: the shells present the list they have), and marks paint-only frames
     /// so headless `service_frame` paints without re-running layout.
     fn take_animation_frame_work(&mut self) -> ProcessEventResult {
         let work = match self.get_layout_window_mut() {
-            Some(lw) => lw.take_animation_frame_work(),
+            Some(lw) => lw.serve_animation_frame_work(),
             None => return ProcessEventResult::DoNothing,
         };
         if work == ProcessEventResult::ShouldReRenderCurrentWindow {
@@ -3949,12 +4154,16 @@ pub trait PlatformWindow {
             // Popups first: a dismissal queues its `Dismissed` lifecycle event,
             // which the drain below then delivers in this same call.
             self.sync_transient_windows();
+            // The overlay that opened this pass takes the keyboard.
+            self.autofocus_overlays();
             // An inline-docked panel dropped onto another zone (or torn off /
             // docked back) re-grafts the layout tree: that is a layout change
             // of its own, whether or not its `Docked` handler asked for one.
-            let docks_changed = self
-                .get_layout_window()
-                .is_some_and(|lw| lw.transient_docks_changed());
+            // ... and an overlay that opened, closed or moved (a one-surface window shows its
+            // popups inside the page) is a layout change of its own.
+            let docks_changed = self.get_layout_window().is_some_and(|lw| {
+                lw.transient_docks_changed() || lw.transient_overlays_changed()
+            });
             let lifecycle_wants_pass = self.dispatch_pending_lifecycle_events();
             if !lifecycle_wants_pass && !docks_changed {
                 self.refill_a11y_tree_unless_refreshed(a11y_updates_before);
@@ -4263,6 +4472,97 @@ pub trait PlatformWindow {
         }
     }
 
+    /// A window with one surface shows its popups inside itself: a popup you work in (a dialog,
+    /// a picker) takes the keyboard when it appears, as the popup window did in its own window
+    /// ([`LayoutWindow::overlay_autofocus_target`]). Run after the pass that laid the overlay out.
+    fn autofocus_overlays(&mut self) {
+        let Some(target) = self
+            .get_layout_window_mut()
+            .and_then(LayoutWindow::overlay_autofocus_target)
+        else {
+            return;
+        };
+        let (old_focus, visible) = self
+            .get_layout_window()
+            .map(|lw| {
+                (
+                    lw.focus_manager.get_focused_node().copied(),
+                    lw.focus_manager.focus_is_visible,
+                )
+            })
+            .unwrap_or((None, false));
+        let result = self.apply_system_change(&SystemChange::SetFocus {
+            new_focus: Some(target),
+            old_focus,
+            visible,
+        });
+        if !matches!(result, ProcessEventResult::DoNothing) {
+            self.mark_display_list_dirty();
+        }
+    }
+
+    /// Does this window have ONE surface - a phone, or a desktop window put on a phone display
+    /// (`WindowFlags::display_preset`)? Then it cannot open another window: its popups and dialogs
+    /// are shown inside it, over the page ([`LayoutWindow::overlay_bounds`]), so are its menus
+    /// ([`LayoutWindow::open_menu_overlay`]), and a second window of the app is a view pushed over
+    /// it that fills the surface.
+    fn has_one_surface(&self) -> bool {
+        let state = self.get_current_window_state();
+        self.get_layout_window()
+            .is_some_and(|lw| lw.effective_presentation(state).is_one_surface())
+    }
+
+    /// Opens `menu` inside this window if it has one surface ([`Self::has_one_surface`]):
+    /// it hangs from `anchor` (the control's rect), or from `at` when it was opened at a point. The
+    /// menu is part of the page the next regeneration builds, so one is asked for. Returns whether
+    /// the window took the menu; `false` leaves it to the shell.
+    fn open_menu_inside_window(
+        &mut self,
+        menu: &azul_core::menu::Menu,
+        at: LogicalPosition,
+        anchor: Option<azul_core::geom::LogicalRect>,
+    ) -> bool {
+        if !self.has_one_surface() {
+            return false;
+        }
+        let window = self.get_current_window_state().size.dimensions;
+        let anchor = anchor.unwrap_or_else(|| {
+            azul_core::geom::LogicalRect::new(at, azul_core::geom::LogicalSize::zero())
+        });
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.open_menu_overlay(menu, anchor, window);
+        }
+        self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+        true
+    }
+
+    /// A window that shows its menus inside itself shows the context menu of the node under the
+    /// pointer there: the secondary press (the `ContextMenu` request the engine makes of a right
+    /// release, the menu key and the accessibility action) and the long press of a finger ask for
+    /// it. `None`: nothing was asked, or the shell shows menus its own way.
+    fn open_context_menu_overlay(
+        &mut self,
+        events: &[azul_core::events::SyntheticEvent],
+    ) -> Option<ProcessEventResult> {
+        use azul_core::events::EventType;
+
+        if !events
+            .iter()
+            .any(|e| matches!(e.event_type, EventType::ContextMenu | EventType::LongPress))
+            || !self.has_one_surface()
+        {
+            return None;
+        }
+        let at = self
+            .get_current_window_state()
+            .mouse_state
+            .cursor_position
+            .get_position()?;
+        let (_owner, menu) = self.get_layout_window()?.context_menu_under_pointer()?;
+        self.open_menu_inside_window(&menu, at, None)
+            .then_some(ProcessEventResult::ShouldRegenerateDomCurrentWindow)
+    }
+
     /// Closes transient popups owned by this window when it closes (idempotent).
     fn close_transient_windows(&mut self) {
         let Some(lw) = self.get_layout_window_mut() else {
@@ -4527,7 +4827,7 @@ pub trait PlatformWindow {
             lw.transient_windows.open_windows().iter().any(|w| {
                 w.placement.anchor == azul_core::transient::TransientAnchor::Dialog
                     && w.torn.is_none()
-                    && !w.is_inline()
+                    && !w.has_no_surface()
             })
         });
         if modal_dialog_open && super::transient::fresh_press(&previous, &current) {
@@ -4556,8 +4856,10 @@ pub trait PlatformWindow {
 
         let (by_press, by_escape, by_deactivation) = match self.get_layout_window_mut() {
             Some(lw) => (
-                dismiss_outside_on_press(&previous, &current, lw),
-                super::transient::dismiss_on_escape(&previous, &current, lw),
+                dismiss_outside_on_press(&previous, &current, lw)
+                    | super::transient::dismiss_overlays_on_press(&previous, &current, lw),
+                super::transient::dismiss_on_escape(&previous, &current, lw)
+                    | super::transient::dismiss_overlay_on_escape(&previous, &current, lw),
                 super::transient::dismiss_list_popups_on_deactivation(&previous, &current, lw),
             ),
             None => (false, false, false),
@@ -5040,6 +5342,19 @@ pub trait PlatformWindow {
                     let mouse_pos = queued_state.mouse_state.cursor_position.get_position();
                     if let (Some(pos), false) = (mouse_pos, pointer_to_scrollbar) {
                         self.update_hit_test_at(pos);
+                    } else if matches!(
+                        queued_state.mouse_state.cursor_position,
+                        azul_core::window::CursorPosition::OutOfWindow(_)
+                    ) && !pointer_to_scrollbar
+                    {
+                        // The pointer left the window (a scripted tap ends so): nothing is under it, as the shells' leave
+                        // handlers clear the hover chain.
+                        if let Some(lw) = self.get_layout_window_mut() {
+                            lw.hover_manager.push_hit_test(
+                                azul_layout::managers::hover::InputPointId::Mouse,
+                                azul_core::hit_test::FullHitTest::empty(None),
+                            );
+                        }
                     }
                     // As in `ModifyWindowState`: an input session's press /
                     // move / release, as a device's is.
@@ -5856,8 +6171,14 @@ pub trait PlatformWindow {
                     cursor,
                     *anchor,
                 );
-                self.show_menu_from_callback(menu, pos, *anchor);
-                ProcessEventResult::ShouldReRenderCurrentWindow
+                // A window with one surface has no second window and no native menu for it: the
+                // engine shows the menu over the page, which the regeneration builds.
+                if self.open_menu_inside_window(menu, pos, *anchor) {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    self.show_menu_from_callback(menu, pos, *anchor);
+                    ProcessEventResult::ShouldReRenderCurrentWindow
+                }
             }
 
             CallbackChange::CapturePointer { node, seat_id } => {
@@ -5968,6 +6289,28 @@ pub trait PlatformWindow {
                 }
                 if changed {
                     // The popup set is reconciled after a layout pass.
+                    self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
+            // A control INSIDE an overlay (a popup this window shows inside itself) closes "its
+            // window": the user dismissing it, as the OS's close box did for a window of its own.
+            CallbackChange::DismissTransientWindow { node } => {
+                let Some(node_id) = node.node.into_crate_internal() else {
+                    return ProcessEventResult::DoNothing;
+                };
+                if node.dom != DomId::ROOT_ID {
+                    return ProcessEventResult::DoNothing;
+                }
+                let dismissed = self
+                    .get_layout_window_mut()
+                    .is_some_and(|lw| lw.dismiss_transient_window(node_id).is_some());
+                if dismissed {
+                    // The `Dismissed` event is queued and the focus owed back; both are paid by the
+                    // next pass.
                     self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
                     ProcessEventResult::ShouldRegenerateDomCurrentWindow
                 } else {
@@ -6949,6 +7292,31 @@ pub trait PlatformWindow {
                 let nested = self.process_window_events(0);
 
                 self.mode_change_tier().max(nested)
+            }
+            CallbackChange::SetAccessibilityOverride { preferences, reset } => {
+                // This window's own: the platform's report stays the base
+                // (`CommonWindowState::detected_preferences`), the override is laid over it, and
+                // the window adopts the result like any other change of the system's style - a
+                // restyle (a text scale re-solves every size), a rebuild only where `layout()`
+                // read the preferences.
+                let style = self
+                    .get_common_mut()
+                    .restyled_for_accessibility_override(preferences, *reset);
+                if !self.adopt_effective_style(style) {
+                    ProcessEventResult::DoNothing
+                } else if self.get_common_mut().regeneration_pending() {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::ShouldIncrementalRelayout
+                }
+            }
+            CallbackChange::SetSystemLanguageOverride { locale } => {
+                // This window's own: the platform's report stays the base
+                // (`CommonWindowState::detected_language`), the override is laid over it, and the
+                // window adopts the result like any other change of the system's style - the text
+                // translated again in place, a rebuild only where `layout()` read the locale, and
+                // nothing at all while the app chose its own language (`set_locale`).
+                self.adopt_language_override(locale.as_str())
             }
             CallbackChange::SetTheme { theme } => {
                 // App theme changes can alter widget structure, so publish globally and flag every
@@ -8289,9 +8657,27 @@ pub trait PlatformWindow {
                             if !azul_core::events::window_listener_hears(*window_filter, event) {
                                 continue;
                             }
+                            // Keys: on a window with one surface the popups are IN this window,
+                            // and who hears a key is the engine's call (the top overlay holds the
+                            // keyboard; a closed one hears nothing).
+                            let is_key = matches!(
+                                window_filter,
+                                azul_core::events::WindowEventFilter::TextInput
+                                    | azul_core::events::WindowEventFilter::VirtualKeyDown
+                                    | azul_core::events::WindowEventFilter::VirtualKeyUp
+                            );
                             for (dom_id, lr) in &layout_window.layout_results {
                                 let ndc = lr.styled_dom.node_data.as_container();
                                 for node_id in nodes_listening_to_window_events(&lr.styled_dom) {
+                                    if is_key
+                                        && !layout_window.key_listener_hears(
+                                            *dom_id,
+                                            node_id,
+                                            self.get_current_window_state(),
+                                        )
+                                    {
+                                        continue;
+                                    }
                                     if let Some(nd) = ndc.get(node_id) {
                                         for cb in nd.get_callbacks().as_ref().iter() {
                                             if cb.event == *filter {
@@ -9067,10 +9453,150 @@ pub trait PlatformWindow {
         Ok(())
     }
 
-    /// Adopts a new [`SystemStyle`], choosing between a full DOM rebuild (when `layout()` declared
-    /// a dependency on changed facets) and a restyle of the existing `StyledDom` after resetting
-    /// incremental caches; returns whether anything changed.
+    /// Adopt a freshly discovered [`SystemStyle`]: the preferences it reports are the new base
+    /// the environment's pins and this window's override are laid over
+    /// ([`CommonWindowState::style_with_accessibility_pins`]), and the result is adopted
+    /// ([`Self::adopt_effective_style`]). Returns whether anything changed at all.
+    ///
+    /// THE funnel of every change of the system's style - the platform's observers, the
+    /// re-discoveries, the mobile shells' readers all end here.
     fn adopt_system_style(&mut self, new_style: Arc<azul_css::system::SystemStyle>) -> bool {
+        let new_style = self.get_common_mut().style_with_accessibility_pins(new_style);
+        self.adopt_effective_style(new_style)
+    }
+
+    /// The platform reported these accessibility preferences (a shell's read of UIKit, of the
+    /// Android framework, of the workspace): when they are not what it reported the last time,
+    /// the window adopts the style that carries them ([`Self::adopt_system_style`], so the pins
+    /// and the window's override are laid over them). Returns whether anything changed.
+    ///
+    /// THE entry of a shell that reads the preferences on its own schedule (a poll, a
+    /// notification, a resume) and has nothing else of the style to say.
+    fn adopt_reported_preferences(
+        &mut self,
+        reported: azul_css::accessibility::AccessibilityPreferences,
+    ) -> bool {
+        if self.get_common_mut().detected_preferences == reported {
+            return false;
+        }
+        let mut style = self.get_common_mut().platform_style();
+        style.set_preferences(reported);
+        self.adopt_system_style(Arc::new(style))
+    }
+
+    /// The platform reported this language (a shell's read of the phone's configuration, of
+    /// `NSLocale`, of the user's locale name): when it is not the one it reported the last time,
+    /// the window adopts the style that carries it ([`Self::adopt_system_style`]). The engine
+    /// does the rest: the laid-out text is translated again in place, or `layout()` runs again
+    /// where it read the locale, unless the app chose its own language. Returns whether
+    /// anything changed.
+    fn adopt_reported_language(&mut self, reported: azul_css::system::SystemLanguage) -> bool {
+        if self.get_common_mut().detected_language == reported {
+            return false;
+        }
+        let mut style = self.get_common_mut().platform_style();
+        style.language = reported;
+        self.adopt_system_style(Arc::new(style))
+    }
+
+    /// [`Self::adopt_reported_preferences`] from a shell's own schedule (a poll, a notification, a
+    /// resume), at TOP level: when the platform's report moved, the window adopts it and the event
+    /// pass that tells its listeners (`WindowEventFilter::SystemStyleChanged`) follows at once -
+    /// an idle window has no other pass to carry the event. Answers the pass's result for the
+    /// shell to route, `None` when nothing moved.
+    ///
+    /// NEVER from inside a pass (a callback's change goes through
+    /// `CallbackChange::SetAccessibilityOverride`; the notice it raises is told by the window's
+    /// next pass).
+    fn adopt_reported_preferences_and_tell(
+        &mut self,
+        reported: azul_css::accessibility::AccessibilityPreferences,
+    ) -> Option<ProcessEventResult> {
+        self.adopt_reported_and_tell(reported, None)
+    }
+
+    /// [`Self::adopt_reported_preferences_and_tell`] for a shell that reads the language as well
+    /// (`language`: `None` where this read did not look at it, or the platform names none): the
+    /// two reports are adopted as ONE change of the style and ONE pass tells it - the phone's
+    /// language and its text size moving together is one `SystemStyleChanged`, not two.
+    fn adopt_reported_and_tell(
+        &mut self,
+        preferences: azul_css::accessibility::AccessibilityPreferences,
+        language: Option<azul_css::system::SystemLanguage>,
+    ) -> Option<ProcessEventResult> {
+        // Contract shape (snapshot -> mutate -> pass): the adoption is the mutation. Only when the
+        // platform's report moved - a poll that finds nothing costs nothing.
+        let common = self.get_common_mut();
+        let preferences_moved = common.detected_preferences != preferences;
+        let language_moved = language
+            .as_ref()
+            .is_some_and(|reported| common.detected_language != *reported);
+        if !preferences_moved && !language_moved {
+            return None;
+        }
+        let mut style = common.platform_style();
+        style.set_preferences(preferences);
+        if let Some(language) = language {
+            style.language = language;
+        }
+        self.snapshot_window_state_baseline("adopt_reported");
+        if !self.adopt_system_style(Arc::new(style)) {
+            return None;
+        }
+        Some(self.process_window_events(0))
+    }
+
+    /// [`Self::adopt_reported_language`] from a shell's own schedule, at TOP level, with the pass
+    /// that tells the window's `SystemStyleChanged` listeners (see
+    /// [`Self::adopt_reported_preferences_and_tell`]). `None` when the language did not move.
+    fn adopt_reported_language_and_tell(
+        &mut self,
+        reported: azul_css::system::SystemLanguage,
+    ) -> Option<ProcessEventResult> {
+        let preferences = self.get_common_mut().detected_preferences;
+        self.adopt_reported_and_tell(preferences, Some(reported))
+    }
+
+    /// The window takes the system's language to be `locale` (a tag), whatever the platform
+    /// reports (`CallbackChange::SetSystemLanguageOverride`), and answers what the pass that
+    /// called must do about it: nothing, a restyle, or a rebuild of the DOM where `layout()` read
+    /// the locale. An empty `locale` puts the platform's language back.
+    fn adopt_language_override(&mut self, locale: &str) -> ProcessEventResult {
+        let known: Vec<azul_css::system::SystemLanguage> = self
+            .get_layout_window()
+            .map(|lw| lw.known_languages.as_ref().to_vec())
+            .unwrap_or_default();
+        if !locale.trim().is_empty()
+            && azul_css::system::SystemLanguage::from_platform_tag(locale, &known).is_none()
+        {
+            log_warn!(
+                crate::desktop::shell2::common::debug_server::LogCategory::Layout,
+                "[system_language] \"{locale}\" names no language: the override is dropped"
+            );
+        }
+        let style = self
+            .get_common_mut()
+            .restyled_for_language_override(locale, &known);
+        if !self.adopt_effective_style(style) {
+            ProcessEventResult::DoNothing
+        } else if self.get_common_mut().regeneration_pending() {
+            ProcessEventResult::ShouldRegenerateDomCurrentWindow
+        } else {
+            ProcessEventResult::ShouldIncrementalRelayout
+        }
+    }
+
+    /// The window background material has to be applied again: the user switched the transparency
+    /// effects on or off, and the material a window shows is the requested one or `Opaque`
+    /// ([`CommonWindowState::effective_background_material`]). A shell that has such a material
+    /// (macOS vibrancy, Windows Mica and acrylic, a Wayland blur) overrides it; the others have
+    /// nothing to apply.
+    fn reapply_background_material(&mut self) {}
+
+    /// Adopts a new [`SystemStyle`] that already carries the pins, choosing between a full DOM rebuild
+    /// (when `layout()` declared a dependency on changed facets) and a restyle of the existing `StyledDom`
+    /// after resetting incremental caches; returns whether anything changed.
+    fn adopt_effective_style(&mut self, new_style: Arc<azul_css::system::SystemStyle>) -> bool {
         let old_style = Arc::clone(&self.get_common_mut().system_style);
         // Trigger on the window theme delta in the event baseline rather than `SystemStyle` equality alone.
         let theme_delta = {
@@ -9093,6 +9619,10 @@ pub trait PlatformWindow {
         });
 
         self.get_common_mut().system_style = Arc::clone(&new_style);
+        // The transparency effects switched: the window's own material is the requested one or opaque.
+        if old_style.preferences.reduced_transparency != new_style.preferences.reduced_transparency {
+            self.reapply_background_material();
+        }
 
         // Re-derive mode-dependent window background from the new style while preserving app-set backgrounds.
         self.get_common_mut().move_mode_background(&old_style);
@@ -9383,7 +9913,13 @@ pub trait PlatformWindow {
                 .get_layout_window()
                 .and_then(|lw| lw.focus_manager.get_focused_node().copied());
             // Restore focus only if the user has not already moved focus elsewhere (matches HTML popover close behavior).
-            let focus_moved_away = old_focus.is_some_and(|f| f != target);
+            // Focus that sat INSIDE an overlay the user closed (a popup shown inside this window) was not moved by
+            // the user: it is lost with the overlay, and goes back.
+            let lost_with_overlay = match (old_focus, self.get_layout_window_mut()) {
+                (Some(f), Some(lw)) => lw.focus_is_inside_dismissed_overlay(f),
+                _ => false,
+            };
+            let focus_moved_away = old_focus.is_some_and(|f| f != target) && !lost_with_overlay;
             if focus_moved_away {
                 focus_trace!(
                     self.focus_trace(),
@@ -9758,10 +10294,16 @@ pub trait PlatformWindow {
         let document_edit_provider = self
             .get_layout_window()
             .map(|w| w.document_edit_event_provider());
+        // The system's style changed since the last pass (an accessibility option, the accent, the
+        // fonts): a snapshot of the notice (it is `Copy`), cleared below once collected.
+        let system_style_provider = self.get_layout_window().map(|w| w.system_style_notice);
 
         // Build list of EventProvider managers
         let mut event_providers: Vec<&dyn azul_core::events::EventProvider> = Vec::new();
         if let Some(p) = document_edit_provider.as_ref() {
+            event_providers.push(p as &dyn azul_core::events::EventProvider);
+        }
+        if let Some(p) = system_style_provider.as_ref() {
             event_providers.push(p as &dyn azul_core::events::EventProvider);
         }
         if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player)) =
@@ -9842,51 +10384,11 @@ pub trait PlatformWindow {
             }
         }
 
-        // Route button releases to the node where the button was pressed (`apply_press_target_capture`).
+        // Pointer captures, one body for every shell and the e2e runner (`LayoutWindow::apply_input_captures`): the
+        // capture a node asked for (`capture_pointer`) first, then the press-target capture, so the holder of the
+        // pointer hears the release once.
         if let Some(lw) = self.get_layout_window_mut() {
-            let layout_results = &lw.layout_results;
-            let in_release_path =
-                |press: azul_core::dom::DomNodeId, release: azul_core::dom::DomNodeId| -> bool {
-                    // Is `press` the release target or one of its DOM ancestors
-                    // (i.e. already on the release's propagation path)?
-                    if press.dom != release.dom {
-                        return false;
-                    }
-                    let (Some(press_node), Some(mut current)) = (
-                        press.node.into_crate_internal(),
-                        release.node.into_crate_internal(),
-                    ) else {
-                        return false;
-                    };
-                    let Some(lr) = layout_results.get(&release.dom) else {
-                        return false;
-                    };
-                    let hierarchy = lr.styled_dom.node_hierarchy.as_container();
-                    loop {
-                        if current == press_node {
-                            return true;
-                        }
-                        match hierarchy.get(current).and_then(|n| n.parent_id()) {
-                            Some(parent) => current = parent,
-                            None => return false,
-                        }
-                    }
-                };
-            lw.hover_manager
-                .apply_press_target_capture(&mut synthetic_events, &in_release_path);
-        }
-
-        // Apply per-seat W3C `setPointerCapture` retargeting until that seat's release ends it.
-        if let Some(captured) = self.get_layout_window().and_then(|lw| lw.pointer_capture) {
-            let released = azul_layout::managers::hover::apply_pointer_capture(
-                &mut synthetic_events,
-                captured,
-            );
-            if released {
-                if let Some(lw) = self.get_layout_window_mut() {
-                    lw.pointer_capture = None;
-                }
-            }
+            lw.apply_input_captures(&mut synthetic_events);
         }
 
         // Clear the sensor/gamepad pending-event flags now that this pass has
@@ -9900,6 +10402,9 @@ pub trait PlatformWindow {
             {
                 w.mark_document_edit_notified();
             }
+            // `SystemStyleChange` is one event per change: collected by this pass, so the next
+            // one starts silent.
+            w.system_style_notice.clear_pending_event();
             // A drag move, a drop and a cancelled drag are one event each: the
             // re-runs of this pass (a callback rebuilt the DOM) must not emit
             // them again. The dropped files stay readable for the callbacks.
@@ -9957,6 +10462,9 @@ pub trait PlatformWindow {
         if synthetic_events.is_empty() {
             return accelerator_result;
         }
+
+        // A window with one surface shows a context menu inside itself.
+        let context_menu_result = self.open_context_menu_overlay(&synthetic_events);
 
         // Arm or stop `TOOLTIP_DELAY_TIMER_ID` on hover transitions over nodes with `title` (default 400 ms).
         {
@@ -10451,6 +10959,14 @@ pub trait PlatformWindow {
         let deferring = core::mem::replace(&mut self.get_common_mut().defer_content_layout, true);
         let (changes_result, callback_update, prevent_default, scroll_prevented) =
             self.dispatch_events_propagated(&pre_filter.user_events);
+        // What `press_back` asks after the key pass it ran: did the app take the key?
+        if pre_filter
+            .user_events
+            .iter()
+            .any(|e| e.event_type == azul_core::events::EventType::KeyDown)
+        {
+            self.get_common_mut().key_default_prevented = prevent_default;
+        }
         self.get_common_mut().defer_content_layout = deferring;
         result = result.max(changes_result);
 
@@ -10837,13 +11353,9 @@ pub trait PlatformWindow {
                                 })
                             },
                             |dom_id, nid| {
-                                results.get(&dom_id).and_then(|lr| {
-                                    lr.styled_dom
-                                        .node_hierarchy
-                                        .as_container()
-                                        .get(nid)
-                                        .and_then(|h| h.parent_id())
-                                })
+                                results
+                                    .get(&dom_id)
+                                    .and_then(|lr| lr.styled_dom.event_parent_of(nid))
                             },
                             // Past a VirtualView page's root the walk goes on
                             // at its host (user ruling 2026-10-03).
@@ -10907,7 +11419,10 @@ pub trait PlatformWindow {
         // synthetic click (EVENTS7).
         let mut typing_style_changed_at: Option<azul_core::dom::DomNodeId> = None;
 
-        if !prevent_default {
+        // The Escape of the system's BACK (`press_back`) is heard by the handlers above; its default action (clear
+        // the focus) is not BACK's: it does not run.
+        let back_pass = self.get_common_mut().back_pass;
+        if !prevent_default && !back_pass {
             let has_key_event = pre_filter
                 .user_events
                 .iter()
@@ -11600,6 +12115,9 @@ pub trait PlatformWindow {
             result = result.max(r);
         }
         result = result.max(accelerator_result);
+        if let Some(r) = context_menu_result {
+            result = result.max(r);
+        }
 
         // Top-level housekeeping: re-sync capability pump timer and flush incremental a11y tree updates.
         if depth == 0 {

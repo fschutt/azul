@@ -1535,6 +1535,8 @@ mod stylesheet_contract {
         "FLORA DESIGN - MOTION",
         "@keyframes fl-sheen",
         "prefers-reduced-motion",
+        // The language picker (moved here from ui-landing.css by the shared-picker commit a4e1553545).
+        ".lang-grid button.active,",
     ];
 
     const DOCS_REQUIRED: &[&str] = &[
@@ -1567,7 +1569,6 @@ mod stylesheet_contract {
         ".ui-builder {",
         ".ui-builder-grid {",
         ".feature-section {",
-        ".lang-grid button,",
         ".code-panel {",
         ".example-code {",
         "#latestrelease {",

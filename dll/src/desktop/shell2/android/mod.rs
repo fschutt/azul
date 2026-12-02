@@ -53,10 +53,14 @@ mod bridge;
 pub mod clipboard;
 /// The GPU path of the window: EGL and WebRender over the lifecycle executor of `common::gles_gpu`.
 mod gpu;
+/// The user's accessibility and display settings, read through JNI (the NDK has none of them).
+mod preferences;
 /// System sounds: `AudioManager` effects, the user's notification tone and the camera sounds,
 /// through the `AzulSounds` helper (`scripts/android/AzulSounds.java`).
 mod sounds;
 pub use sounds::{play_system_sound, touch_sounds_enabled};
+/// A second window of the app: a view pushed over the first, the surface being one.
+mod views;
 /// `<webview>`: `android.webkit.WebView`s through the `AzulWebView` bridge.
 #[cfg(feature = "jni")]
 mod webview;
@@ -118,6 +122,10 @@ pub struct AndroidWindow {
     /// Thread-safe bridge shared with the Java UI thread (`bridge::UiBridge`) for queued IME,
     /// inset, gesture, toolbar, theme, and accessibility state.
     pub bridge: Arc<bridge::UiBridge>,
+    /// When the user's accessibility settings are read again: once a second while the window is in
+    /// front (the animation scales, the colour filters and the like raise no event a native app
+    /// hears), and at every configuration change and resume.
+    preference_watch: crate::desktop::shell2::common::preference_watch::PreferenceWatch,
     /// Shared icon provider used by `regenerate_layout()` to resolve `IconReference`s.
     pub icon_provider: SharedIconProvider,
     /// Shared font registry for async font discovery / loading.
@@ -153,6 +161,20 @@ pub struct AndroidWindow {
     /// `WindowCreateOptions::create_callback`, invoked once on the first `InitWindow`.
     create_callback: azul_layout::callbacks::OptionCallback,
 
+    /// The windows of the app UNDER the one the user sees, oldest first: this shell has one surface, so a second window of the
+    /// app is a VIEW pushed over the first (`views.rs`). `common` is always the window on top.
+    #[cfg_attr(not(feature = "android-activity"), allow(dead_code))]
+    views_below: Vec<CommonWindowState>,
+    /// The windows the app asked for (`queue_window_create`) since the loop last looked: pushed at the next turn of the loop,
+    /// never in the middle of the pass that asked.
+    pending_views: Vec<WindowCreateOptions>,
+    /// The app asked to close the view on top (`CallbackInfo::close_window`): the loop runs the close protocol for it.
+    #[cfg_attr(not(feature = "android-activity"), allow(dead_code))]
+    view_close_owed: bool,
+    /// What the app was configured with, for the views it opens later (`AppConfig::routes`, the bundled fonts).
+    #[cfg_attr(not(feature = "android-activity"), allow(dead_code))]
+    view_config: AppConfig,
+
     /// Last touch position (logical px) during an active one-finger pan, or `None` between gestures.
     touch_pan_last: Option<azul_core::geom::LogicalPosition>,
     /// Pointer ID of the primary finger mirrored to the mouse pipeline (retained by ID until it
@@ -165,6 +187,67 @@ pub struct AndroidWindow {
     /// `AzulWebView` bridge), made at the first one.
     #[cfg(feature = "jni")]
     webviews: Option<webview::AndroidWebViews>,
+}
+
+/// What every window of the app has, with no surface: the layout window seeded from the app (its routes,
+/// bundled fonts, mode and language), the platform state around it and the hit tester. The first window
+/// and every view pushed over it are made by it, the second with the app's CURRENT system style.
+fn make_common(
+    options: WindowCreateOptions,
+    fc_cache: Arc<FcFontCache>,
+    config: &AppConfig,
+    system_style: Arc<azul_css::system::SystemStyle>,
+    app_data: Arc<RefCell<RefAny>>,
+    undo_manager: event::SharedUndoManager,
+    app_shared: Arc<crate::desktop::shell2::common::app_shared::AppShared>,
+) -> Result<(CommonWindowState, azul_layout::callbacks::OptionCallback), WindowError> {
+    // Stash create_callback to invoke once on the first InitWindow.
+    let create_callback = options.create_callback;
+    // `WindowCreateOptions::window_state` is already a `FullWindowState`,
+    // mirroring how `HeadlessWindow::new` consumes it. No constructor call.
+    let full_window_state = options.window_state;
+
+    let mut layout_window = LayoutWindow::new(fc_cache.as_ref().clone())
+        .map_err(|e| WindowError::PlatformError(format!("Layout init failed: {:?}", e)))?;
+    layout_window.current_window_state = full_window_state.clone();
+    layout_window.routes = config.routes.clone();
+    app_shared.seed_window(&mut layout_window, config);
+    // The faces the app ships (`AppConfig::add_font`): this shell has no app-level font
+    // manager to take them from, so the window registers them itself.
+    layout_window
+        .font_manager
+        .register_app_fonts(config.bundled_fonts.as_ref());
+    // `<webview>`s are `android.webkit.WebView`s (`webview`); without
+    // the Java bridge a window says it has none (the default).
+    #[cfg(feature = "jni")]
+    layout_window
+        .webviews
+        .set_platform(azul_layout::managers::webview::WebViewPlatform::Backend);
+    // Enable engine-drawn selection teardrops (Android offers no handle API for custom views).
+    layout_window.text_edit_manager.selection_handles = true;
+    // This shell has ONE surface and cannot open another window (`queue_window_create` opens none): the
+    // engine shows every popup and dialog inside this window, over the page, and a second window of the
+    // app as a view pushed over it (`azul_layout::transient::WindowPresentation`).
+    layout_window
+        .transient_windows
+        .set_shell_presentation(azul_layout::transient::WindowPresentation::OneSurface);
+
+    let mut common = CommonWindowState::new(
+        full_window_state,
+        options.mode,
+        options.background_color_light,
+        options.background_color_dark,
+        fc_cache,
+        // Forward AppConfig's detected system_style (not SystemStyle::default() / Unknown)
+        // so @os(...) UA rules match Android.
+        system_style,
+        app_data,
+        undo_manager,
+        app_shared,
+    );
+    common.set_layout_window(layout_window);
+    common.cpu_hit_tester = Some(azul_layout::headless::CpuHitTester::new());
+    Ok((common, create_callback))
 }
 
 impl AndroidWindow {
@@ -186,51 +269,21 @@ impl AndroidWindow {
         );
         // Snapshot resolved background color and debug flags for optional GPU renderer initialization.
         let gpu_options = options.clone();
-        // Stash create_callback to invoke once on the first InitWindow.
-        let create_callback = options.create_callback;
-        // `WindowCreateOptions::window_state` is already a `FullWindowState`,
-        // mirroring how `HeadlessWindow::new` consumes it. No constructor call.
-        let full_window_state = options.window_state;
 
         // Extract the SharedIconProvider out of the config (same pattern
         // as run_headless) so we can pass it to regenerate_layout later.
         let icon_provider_handle = core::mem::take(&mut config.icon_provider);
         let icon_provider = SharedIconProvider::from_handle(icon_provider_handle);
 
-        let mut layout_window = LayoutWindow::new(fc_cache.as_ref().clone())
-            .map_err(|e| WindowError::PlatformError(format!("Layout init failed: {:?}", e)))?;
-        layout_window.current_window_state = full_window_state.clone();
-        layout_window.routes = config.routes.clone();
-        app_shared.seed_window(&mut layout_window, &config);
-        // The faces the app ships (`AppConfig::add_font`): this shell has no app-level font
-        // manager to take them from, so the window registers them itself.
-        layout_window
-            .font_manager
-            .register_app_fonts(config.bundled_fonts.as_ref());
-        // `<webview>`s are `android.webkit.WebView`s (`webview`); without
-        // the Java bridge a window says it has none (the default).
-        #[cfg(feature = "jni")]
-        layout_window
-            .webviews
-            .set_platform(azul_layout::managers::webview::WebViewPlatform::Backend);
-        // Enable engine-drawn selection teardrops (Android offers no handle API for custom views).
-        layout_window.text_edit_manager.selection_handles = true;
-
-        let mut common = CommonWindowState::new(
-            full_window_state,
-            options.mode,
-            options.background_color_light,
-            options.background_color_dark,
+        let (common, create_callback) = make_common(
+            options,
             fc_cache,
-            // Forward AppConfig's detected system_style (not SystemStyle::default() / Unknown)
-            // so @os(...) UA rules match Android.
+            &config,
             Arc::new(config.system_style.clone()),
             Arc::new(RefCell::new(app_data)),
             undo_manager,
             app_shared,
-        );
-        common.set_layout_window(layout_window);
-        common.cpu_hit_tester = Some(azul_layout::headless::CpuHitTester::new());
+        )?;
 
         let mut window = Self {
             common,
@@ -249,6 +302,9 @@ impl AndroidWindow {
             icon_provider,
             font_registry,
             bridge: Arc::new(bridge::UiBridge::new()),
+            preference_watch: crate::desktop::shell2::common::preference_watch::PreferenceWatch::every(
+                core::time::Duration::from_millis(1000),
+            ),
             present: PresentState::new(),
             bars: BarsState::new(),
             applied_system_bars: None,
@@ -261,6 +317,10 @@ impl AndroidWindow {
             clock_start: std::time::Instant::now(),
             tap: TapSlop::default(),
             create_callback,
+            views_below: Vec::new(),
+            pending_views: Vec::new(),
+            view_close_owed: false,
+            view_config: config.clone(),
             touch_pan_last: None,
             primary_pointer_id: None,
             pan_pointer_id: None,
@@ -589,11 +649,48 @@ impl PlatformWindow for AndroidWindow {
         }
     }
 
-    fn queue_window_create(&mut self, _options: WindowCreateOptions) {
-        // No popup windows on Android; ignored. Sub-activities are a future
-        // enhancement and would require launching new Intents from Java.
+    /// The activity has one surface, so a second window of the app is a VIEW pushed over the first
+    /// (`views.rs`), made at the next turn of the loop - never in the middle of the pass that asked.
+    fn queue_window_create(&mut self, options: WindowCreateOptions) {
+        // A menu or a tooltip window is a popup of the desktop: here the app shows it as a popup of its own
+        // page (`<transient-window>`) or opens a menu (`CallbackInfo::open_menu`); a view that covers the
+        // screen would be the wrong answer to it.
+        if matches!(
+            options.window_state.flags.window_type,
+            azul_core::window::WindowType::Menu | azul_core::window::WindowType::Tooltip
+        ) {
+            log_warn!(
+                LogCategory::Window,
+                "[Android] a {:?} window cannot be opened on a phone: show the menu with CallbackInfo::open_menu and the rest \
+                 as a <transient-window>",
+                options.window_state.flags.window_type
+            );
+            return;
+        }
+        self.pending_views.push(options);
     }
 
+    /// BACK closes the window on top when the app has one pushed (its `CloseRequested` callbacks may veto,
+    /// as for a window of its own).
+    fn pop_view(&mut self) -> bool {
+        if !self.is_pushed_view() {
+            return false;
+        }
+        let outcome = self.run_close_protocol("android.back");
+        if outcome.confirmed {
+            self.pop_view_now();
+        }
+        true
+    }
+
+    /// The app asked to close the window it is in (`close_window()`): the loop runs the close protocol at
+    /// its next turn.
+    fn close_owed(&mut self) {
+        self.view_close_owed = true;
+    }
+
+    /// Never reached: a window with one surface opens its menus INSIDE itself (`open_menu_inside_window`, the
+    /// `CallbackChange::OpenMenu` arm), there is no OS menu window to show.
     fn show_menu_from_callback(
         &mut self,
         _menu: &azul_core::menu::Menu,
@@ -602,6 +699,8 @@ impl PlatformWindow for AndroidWindow {
     ) {
     }
 
+    /// No tooltip window, on purpose: a tooltip is what a pointer resting over a control shows, and a touch screen has
+    /// none (a finger held down is a long press, which opens the context menu).
     fn show_tooltip_from_callback(&mut self, _text: &str, _anchor: azul_core::geom::LogicalRect) {}
 
     fn hide_tooltip_from_callback(&mut self) {}
@@ -647,6 +746,15 @@ pub fn android_main(app: AndroidApp) {
     if let Some(language) = language_of(&app, config.localization.known_languages.as_slice()) {
         config.system_style.language = language;
     }
+    // The phone's own accessibility settings (the text size above all), before the window takes its
+    // style: the style `App::create` made of the platform defaults knows none of them, and the
+    // first picture would come at the default size. The environment's pins stay over them.
+    config
+        .system_style
+        .set_preferences(read_preferences(&app));
+    config
+        .system_style
+        .overlay_preferences(&app_shared.settings().css.accessibility);
     // Seed dark/light mode from NDK configuration before creating the window (Java focus updates arrive after frame 1).
     if let Some(mode) = night_mode_of(&app) {
         config.system_style.mode = mode;
@@ -725,10 +833,23 @@ pub fn android_main(app: AndroidApp) {
             handle_poll_event(&app, &mut window, event);
         });
 
+        // The windows the app asked for are pushed over the one on screen, and the close it asked of the one
+        // on top runs (`views.rs`): at this turn of the loop, outside any pass.
+        window.apply_pending_views();
+
         // Drive timers, Thread writebacks, and animations; returns true for redraw (layout regeneration
         // is already requested internally where needed rather than forcing RefreshDom on every tick).
         if window.process_timers_and_threads() {
             window.needs_rerender = true;
+        }
+        // The windows under the one on screen keep their timers and threads.
+        window.pump_suspended_views();
+
+        // The accessibility settings no native app is told of (the animation scales, the colour
+        // filters, a quick-settings toggle): read again once a second while the window is in front.
+        #[cfg(feature = "ndk")]
+        if window.native_window.is_some() && window.preference_watch.due() {
+            adopt_preferences(&app, &mut window);
         }
 
         // Pump queued notifications and route user taps, actions, and dismissals to window callbacks.
@@ -1022,6 +1143,72 @@ fn follow_ui_result(window: &mut AndroidWindow, r: azul_core::events::ProcessEve
     }
 }
 
+/// The system's Back (`UiEvent::Back`): the engine's one entry ([`PlatformWindow::press_back`]) offers it to
+/// the app first, then to a popup or a pushed view; only when nothing took it does the activity leave, as the
+/// system would have done had the app not been asked.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn apply_back(window: &mut AndroidWindow) {
+    use crate::desktop::shell2::common::event::BackOutcome;
+    let (outcome, result) = window.press_back();
+    follow_ui_result(window, result);
+    window.needs_rerender = true;
+    if outcome == BackOutcome::Leave {
+        leave_for_back();
+    }
+}
+
+/// Back, with nothing in the app to take it: what the system does - the task moves to the back when the activity
+/// is its root (the launcher shows, the app keeps its state), anything else finishes. The framework's own
+/// `Activity.isTaskRoot` / `moveTaskToBack` / `finish`, called from here: no Java of ours is in it.
+#[cfg(all(target_os = "android", feature = "jni"))]
+fn leave_for_back() {
+    use jni::JavaVM;
+
+    let vm_ptr = java_vm_ptr();
+    let activity_ptr = activity_ptr();
+    if vm_ptr.is_null() || activity_ptr.is_null() {
+        return;
+    }
+    let result = (|| -> Result<(), String> {
+        let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }
+            .map_err(|e| format!("JavaVM::from_raw: {e:?}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("attach_current_thread: {e:?}"))?;
+        let _frame = crate::desktop::extra::LocalFrame::push(&env, crate::desktop::extra::LocalFrame::DEFAULT_CAPACITY);
+        let activity =
+            unsafe { jni::objects::JObject::from_raw(activity_ptr as jni::sys::jobject) };
+        let is_root = env
+            .call_method(&activity, "isTaskRoot", "()Z", &[])
+            .and_then(|v| v.z())
+            .map_err(|e| {
+                let _ = env.exception_clear();
+                format!("isTaskRoot: {e:?}")
+            })?;
+        let left = if is_root {
+            env.call_method(
+                &activity,
+                "moveTaskToBack",
+                "(Z)Z",
+                &[jni::objects::JValue::Bool(1)],
+            )
+            .map(|_| ())
+        } else {
+            env.call_method(&activity, "finish", "()V", &[]).map(|_| ())
+        };
+        left.map_err(|e| {
+            let _ = env.exception_clear();
+            format!("leave: {e:?}")
+        })
+    })();
+    if let Err(e) = result {
+        log_debug!(LogCategory::Input, "[Android] leave for back: {e}");
+    }
+}
+
+#[cfg(all(target_os = "android", not(feature = "jni")))]
+fn leave_for_back() {}
+
 /// Applies queued Java UI thread events in order on the event-loop thread (`record_text_input`
 /// stages edits for the pass).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
@@ -1179,6 +1366,7 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                 let tell = window.app_phase.on_trim(level);
                 tell_app(window, tell);
             }
+            UiEvent::Back => apply_back(window),
         }
     }
     // The same gate as X11's handle_xi_raw_motion - only while the lock is held - then the shared manager
@@ -1679,44 +1867,60 @@ fn resize_reason(window: &AndroidWindow) -> RelayoutReason {
     }
 }
 
-/// Resolves the active BCP 47 locale tag from `AndroidApp` NDK configuration against `known`
-/// languages (including legacy Java codes `iw`, `in`, `ji` via [`SystemLanguage::from_platform_tag`]).
+/// The BCP 47 tag of the phone's first language: the framework's own (`Configuration.getLocales()` through
+/// JNI, `de-DE`, `zh-Hans-CN`: what the system or the app's own language setting changed before it told the
+/// activity), else the NDK's `AConfiguration_getLanguage` and `AConfiguration_getCountry` (two letters each,
+/// no script). `None` when neither names one.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn language_tag(app: &AndroidApp) -> Option<String> {
+    if let Some(tag) = preferences::read_language_tag(app.vm_as_ptr(), app.activity_as_ptr()) {
+        if !tag.is_empty() {
+            return Some(tag);
+        }
+    }
+    let configuration = app.config();
+    let language = configuration.language()?;
+    Some(match configuration.country() {
+        Some(country) if !country.is_empty() => format!("{language}-{country}"),
+        _ => language,
+    })
+}
+
+/// Resolves the language the phone reports ([`language_tag`]) against the `known` languages, which lend the
+/// right-to-left-ness; legacy Java codes (`iw`, `in`, `ji`) become the current ones through
+/// [`SystemLanguage::from_platform_tag`]. `None` when the configuration names none: the style keeps the
+/// language it has.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 fn language_of(
     app: &AndroidApp,
     known: &[azul_css::system::SystemLanguage],
 ) -> Option<azul_css::system::SystemLanguage> {
-    let configuration = app.config();
-    let language = configuration.language()?;
-    let tag = match configuration.country() {
-        Some(country) if !country.is_empty() => format!("{language}-{country}"),
-        _ => language,
-    };
-    azul_css::system::SystemLanguage::from_platform_tag(&tag, known)
+    azul_css::system::SystemLanguage::from_platform_tag(&language_tag(app)?, known)
 }
 
-/// The language of the configuration (`ConfigChanged`), when it is not the one the window's style
-/// carries: the style is replaced and the engine does the rest (`PlatformWindow::adopt_system_style`).
+/// What the phone's accessibility settings are now, as the typed preferences: every read is a JNI call
+/// (`preferences.rs`), the meaning of the answers is `RawAndroid::into_preferences`.
 #[cfg(all(target_os = "android", feature = "android-activity"))]
-fn adopt_language(app: &AndroidApp, window: &mut AndroidWindow) {
-    let known: Vec<azul_css::system::SystemLanguage> = window
-        .common
-        .layout_window
-        .as_ref()
-        .map(|lw| lw.known_languages.as_ref().to_vec())
-        .unwrap_or_default();
-    let Some(language) = language_of(app, &known) else {
-        return;
-    };
-    if window.common.system_style.language == language {
-        return;
-    }
-    let mut style = (*window.common.system_style).clone();
-    style.language = language;
-    // Contract shape (snapshot → mutate → pass): the adoption is the mutation and the pass.
-    window.snapshot_window_state_baseline("android.main_event.config_changed.language");
-    if window.adopt_system_style(Arc::new(style)) {
+fn read_preferences(app: &AndroidApp) -> azul_css::accessibility::AccessibilityPreferences {
+    preferences::read_raw(app.vm_as_ptr(), app.activity_as_ptr()).into_preferences()
+}
+
+/// Read the accessibility settings and the language again and, when they are not what was read last, adopt the
+/// style that carries them, ONE change and one `SystemStyleChanged` for both (the engine restyles, translates the
+/// laid-out text again in place, or builds `layout()` again where it read them or the locale).
+///
+/// The language the person changes in Settings (the system's, or this app's own since Android 13) reaches a
+/// running app here: at `ConfigChanged` (the manifest lists `locale`, so the activity is not recreated), at every
+/// resume, and in the once-a-second read of the preference watch, which does not depend on the activity having
+/// been told.
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+fn adopt_preferences(app: &AndroidApp, window: &mut AndroidWindow) {
+    let reported = read_preferences(app);
+    let known = window.common.languages_known();
+    let language = language_of(app, &known);
+    if let Some(result) = window.adopt_reported_and_tell(reported, language) {
         window.needs_rerender = true;
+        follow_ui_result(window, result);
     }
 }
 
@@ -1729,7 +1933,7 @@ fn adopt_touch_sounds(window: &mut AndroidWindow) {
     if window.common.system_style.audio.input_feedback_sounds_enabled == enabled {
         return;
     }
-    let mut style = (*window.common.system_style).clone();
+    let mut style = window.common.platform_style();
     style.audio.input_feedback_sounds_enabled = enabled;
     window.snapshot_window_state_baseline("android.main_event.resume.touch_sounds");
     if window.adopt_system_style(Arc::new(style)) {
@@ -1895,11 +2099,14 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 }
             }
             MainEvent::ConfigChanged { .. } => {
-                // The language can change while running (Settings > System > Languages; the
-                // manifest lists `locale`, so the activity is not recreated): the style carries it,
-                // and the engine translates the laid-out text again in place, or builds `layout()`
-                // again when it read the locale.
-                adopt_language(app, window);
+                // The language can change while running (Settings > System > Languages, or the app's
+                // own language since Android 13; the manifest lists `locale`, so the activity is not
+                // recreated), and so can the font scale, the bold text and the rest of the
+                // accessibility settings (`fontScale` and `fontWeightAdjustment` are in the
+                // manifest's `configChanges`): one read, one adoption. The style carries the
+                // language, and the engine translates the laid-out text again in place, or builds
+                // `layout()` again when it read the locale.
+                adopt_preferences(app, window);
                 // Recompute DPI and surface size on ConfigChanged (WindowResized alone misses density-only
                 // changes such as external display moves or display-size setting updates).
                 let dpi = config_dpi(app);
@@ -1965,6 +2172,8 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 tell_app(window, tell);
             }
             MainEvent::Resume { .. } => {
+                // Settings is another activity: whatever the user changed there is read now.
+                adopt_preferences(app, window);
                 adopt_touch_sounds(window);
                 let tell = window.app_phase.on_resume();
                 tell_app(window, tell);
@@ -2210,6 +2419,8 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         let slop_at = |p: LogicalPosition| (p.x, p.y);
         let mut slop_move: Option<SlopMove> = None;
         let mut mouse_action = update.action;
+        // A finger that tapped is gone and leaves nothing under it: touch has no hover (see the pass after the click).
+        let mut finger_tapped = false;
         match update.action {
             MotionAction::Down => {
                 let tool = update
@@ -2232,14 +2443,18 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 slop_move = primary_pos.map(|p| window.tap.moved(slop_at(p)));
             }
             MotionAction::Up => {
-                if matches!(window.tap.up(), SlopLift::Pan) {
+                let lift = window.tap.up();
+                if matches!(lift, SlopLift::Pan) {
                     mouse_action = MotionAction::Cancel;
                 }
+                finger_tapped = lift.is_a_finger_tap();
             }
             MotionAction::PointerUp if primary_lifting => {
-                if matches!(window.tap.up(), SlopLift::Pan) {
+                let lift = window.tap.up();
+                if matches!(lift, SlopLift::Pan) {
                     mouse_action = MotionAction::Cancel;
                 }
+                finger_tapped = lift.is_a_finger_tap();
             }
             MotionAction::Cancel => window.tap.cancel(),
             _ => {}
@@ -2421,7 +2636,26 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             }
         }
 
-        let r = window.process_window_events(0);
+        let mut r = window.process_window_events(0);
+        // TOUCH HAS NO HOVER. The finger that tapped is gone and leaves nothing under it, so the control it tapped must
+        // not keep its hover face: the click has been delivered, the pointer leaves now (out of the window at its last
+        // position, the hover chain cleared as for a cancelled gesture) and a pass of its own delivers the leave and its
+        // restyle. A mouse or a stylus (a contact the slop does not apply to) still points where it is.
+        if finger_tapped {
+            {
+                let ms = window.common.mouse_state_mut();
+                if let CursorPosition::InWindow(p) = ms.cursor_position {
+                    ms.cursor_position = CursorPosition::OutOfWindow(p);
+                }
+            }
+            if let Some(lw) = window.common.layout_window.as_mut() {
+                lw.hover_manager.push_hit_test(
+                    azul_layout::managers::hover::InputPointId::Mouse,
+                    azul_core::hit_test::FullHitTest::empty(None),
+                );
+            }
+            r = r.max(window.process_window_events(0));
+        }
         log_debug!(
             LogCategory::Input,
             "[Android] motion {:?} at {:?} -> {:?}",

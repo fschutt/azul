@@ -330,6 +330,25 @@ pub enum CallbackChange {
     SetTheme {
         theme: AzString,
     },
+    /// Say what the system's accessibility settings are, whatever the system reports
+    /// (`CallbackInfo::set_accessibility_override`): the fields `preferences` knows replace
+    /// what the platform reported for this window (`reset` drops the earlier override first).
+    /// The test hook of the e2e op `set_system_accessibility` and of an app that wants to show
+    /// its own large-text mode.
+    SetAccessibilityOverride {
+        preferences: azul_css::accessibility::AccessibilityPreferences,
+        reset: bool,
+    },
+    /// Say what language the SYSTEM reports, whatever the platform says
+    /// (`CallbackInfo::set_system_language_override`): a language tag replaces the platform's
+    /// language for this window's style, an empty one puts back what the platform reports. The
+    /// test hook of the e2e op `set_system_language`: the window follows it exactly as it follows
+    /// the user changing the phone's language (the strings are translated again in place, or
+    /// `layout()` runs again where it read the locale). Not the app's own choice of language
+    /// (`SetLocale`), which outranks the system's.
+    SetSystemLanguageOverride {
+        locale: AzString,
+    },
 
     // Focus Management
     /// Change keyboard focus to a specific node or clear focus
@@ -667,6 +686,17 @@ pub enum CallbackChange {
     SetTransientWindowOpen {
         node: DomNodeId,
         open: bool,
+    },
+
+    /// The `<transient-window>` at `node` is closed from INSIDE it: a control of the window (its
+    /// close box, a "Done" button, Escape in it) closes "its window" - what the user does to a window
+    /// of its own, and the engine answers as it does for the user's close: `Dismissed` on the node,
+    /// the focus back to what opened it. Pushed by
+    /// [`CallbackInfo::set_transient_window_open`] for an overlay (a popup a one-surface window shows
+    /// inside itself) the callback runs in; every other close stays
+    /// [`CallbackChange::SetTransientWindowOpen`].
+    DismissTransientWindow {
+        node: DomNodeId,
     },
 
     /// Tear a `tearoff`-capable `<transient-window>` off into a free toplevel
@@ -2224,6 +2254,46 @@ impl CallbackInfo {
         self.get_layout_window().app_theme.clone()
     }
 
+    /// Returns the user's accessibility and display settings (text size, bold text, contrast, reduced motion, ...) as this window lays out under them.
+    ///
+    /// An option the platform does not report is `Unknown`, which the engine treats as the default look. When the system changes one, the window is restyled and `WindowEventFilter::SystemStyleChanged` is delivered; inside `layout()` use `LayoutCallbackInfo::get_accessibility_preferences`.
+    ///
+    /// # Returns
+    ///
+    /// The typed `AccessibilityPreferences` of this window.
+    #[must_use]
+    pub fn get_accessibility_preferences(&self) -> azul_css::accessibility::AccessibilityPreferences {
+        self.get_layout_window()
+            .system_style
+            .as_deref()
+            .map_or_else(Default::default, |style| style.preferences)
+    }
+
+    /// Tells this window which accessibility settings the system reports, whatever the platform says, and restyles it at once (a text scale changes every size of text).
+    ///
+    /// Every field of `preferences` that is not `Unknown` replaces what the system reported; the others keep the system's value. A later change of an overridden setting in the system does not show until the override is dropped (`reset` with empty `preferences`). It is the hook of the `set_system_accessibility` e2e op and of an app that offers its own large-text or high-contrast mode; a text scale outside `MIN_TEXT_SCALE` and `MAX_TEXT_SCALE` (`azul_css::accessibility`) is read as the nearest end of the range.
+    ///
+    /// # Arguments
+    ///
+    /// * `preferences` - The settings to take; fields left `Unknown` are not overridden.
+    /// * `reset` - Drops the earlier override first when `true`.
+    pub fn set_accessibility_override(
+        &mut self,
+        preferences: azul_css::accessibility::AccessibilityPreferences,
+        reset: bool,
+    ) {
+        self.push_change(CallbackChange::SetAccessibilityOverride { preferences, reset });
+    }
+
+    /// Tells this window which language the system reports, whatever the platform says, so that it follows it live: the laid-out text is translated again in place, and `layout()` runs again only where it read the locale (`LayoutCallbackInfo::get_locale`). An empty `locale` puts back the platform's language, and a language the app chose with `set_locale` keeps outranking the system's.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 language tag (for example `"de-DE"`), or `""` to follow the platform again.
+    pub fn set_system_language_override(&mut self, locale: AzString) {
+        self.push_change(CallbackChange::SetSystemLanguageOverride { locale });
+    }
+
     /// Returns the node focused by seat `seat_id` (the primary focus for seat `0`), or `None` when unfocused.
     ///
     /// # Arguments
@@ -3397,6 +3467,9 @@ impl CallbackInfo {
         node_id: NodeId,
         properties: CssPropertyVec,
     ) {
+        // A property that moves boxes (`height`, `width`, a margin, ...) is laid out by the pass this write asks for, like any
+        // other write: the diff of the override is staged as css dirt for it (`LayoutWindow::apply_node_css_change`), since the
+        // layout pass reads node data and interaction states and the override is neither.
         self.push_change(CallbackChange::OverrideNodeCssProperties {
             dom_id,
             node_id,
@@ -3885,7 +3958,57 @@ impl CallbackInfo {
     /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
     /// * `open` - Boolean flag controlling `open` (`true` or `false`).
     pub fn set_transient_window_open(&mut self, node: DomNodeId, open: bool) {
+        // A close from inside an overlay - a popup this window shows inside itself - is the user
+        // closing "the window" they are in: the same words a control of a popup window says, and the
+        // engine answers them the same way (`Dismissed`, the focus back).
+        if !open && self.is_inside_open_overlay(node) {
+            self.push_change(CallbackChange::DismissTransientWindow { node });
+            return;
+        }
         self.push_change(CallbackChange::SetTransientWindowOpen { node, open });
+    }
+
+    /// Whether `node` is a `<transient-window>` this window shows as an OVERLAY
+    /// ([`crate::transient::OverlayBox`]) and the node this callback runs on - the one it was
+    /// pressed or heard on - is `node` itself or inside it.
+    fn is_inside_open_overlay(&self, node: DomNodeId) -> bool {
+        if node.dom != DomId::ROOT_ID {
+            return false;
+        }
+        let Some(overlay) = node.node.into_crate_internal() else {
+            return false;
+        };
+        let window = self.get_layout_window();
+        if !window
+            .transient_windows
+            .open_windows()
+            .iter()
+            .any(|w| w.source_node == overlay && w.overlay.is_some())
+        {
+            return false;
+        }
+        let hit = self.get_hit_node();
+        if hit.dom != DomId::ROOT_ID {
+            return false;
+        }
+        let Some(root) = window.layout_results.get(&DomId::ROOT_ID) else {
+            return false;
+        };
+        let hierarchy = root.styled_dom.node_hierarchy.as_container();
+        let mut current = hit.node.into_crate_internal();
+        // No acyclic walk up the tree is longer than the tree.
+        for _ in 0..hierarchy.len() {
+            let Some(n) = current else {
+                return false;
+            };
+            if n == overlay {
+                return true;
+            }
+            current = hierarchy
+                .get(n)
+                .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
+        }
+        false
     }
 
     /// Returns whether `<transient-window>` node `node` is currently open or queued to open in this window.

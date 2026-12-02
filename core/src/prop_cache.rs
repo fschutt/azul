@@ -1474,6 +1474,11 @@ pub struct CssPropertyCache {
     ///
     /// Empty when all nodes have effective zoom `1.0`; cleared alongside `resolved_font_sizes_px`.
     pub resolved_zooms: crate::sync::OnceLock<Vec<f32>>,
+    /// Per-node cap of the user's text scale (`--azul-text-scale-max`, an inherited custom
+    /// property), filled lazily by the layout (`solver3::getters::get_node_text_scale`).
+    /// EMPTY when no node declares one - every lookup is then the window's scale. Cleared with the
+    /// font sizes.
+    pub resolved_text_scale_caps: crate::sync::OnceLock<Vec<f32>>,
 
     /// Computed inheritable values inherited by node `0` from an enclosing host element (such
     /// as a `VirtualView` host), sorted by [`CssPropertyType`]; empty for standalone documents.
@@ -3118,6 +3123,7 @@ impl CssPropertyCache {
             variables_depend_on_context: false,
             resolved_font_sizes_px: crate::sync::OnceLock::new(),
             resolved_zooms: crate::sync::OnceLock::new(),
+            resolved_text_scale_caps: crate::sync::OnceLock::new(),
             inherited_from_host: Vec::new(),
             left_state_mask: 0,
             inline_overruled: alloc::collections::BTreeMap::new(),
@@ -3139,6 +3145,8 @@ impl CssPropertyCache {
         self.resolved_font_sizes_px = crate::sync::OnceLock::new();
         // A restyle can change a `zoom` as well (and with it every font size).
         self.resolved_zooms = crate::sync::OnceLock::new();
+        // and a cap of the text scale (a custom property)
+        self.resolved_text_scale_caps = crate::sync::OnceLock::new();
     }
 
     pub fn append(&mut self, other: &mut Self) {
@@ -3192,6 +3200,7 @@ impl CssPropertyCache {
         // Indices shifted — invalidate the font-size cache too.
         self.resolved_font_sizes_px = crate::sync::OnceLock::new();
         self.resolved_zooms = crate::sync::OnceLock::new();
+        self.resolved_text_scale_caps = crate::sync::OnceLock::new();
 
         // Invalidate compact cache since node IDs shifted
         self.compact_cache = None;
@@ -3507,10 +3516,27 @@ impl CssPropertyCache {
             self.prop_walks.count(*css_property_type);
         }
 
+        // "Reduce motion": a node declares no animation, so every transition, slide, enter
+        // and exit it would run jumps to its end state (see `Self::motion_is_reduced`).
+        if css_property_type.is_animation_declaration() && self.motion_is_reduced() {
+            return None;
+        }
+
         // Always use full cascade resolution.
         // Tier 1/2/2b handle layout-hot properties via direct typed getters.
         // This path is only used for paint-time reads (background, shadow, etc.)
         self.get_property_slow(node_data, node_id, node_state, css_property_type)
+    }
+
+    /// Returns whether the user asked the system for reduced motion, or turned the animations off. When it is true,
+    /// every `animation` declaration reads as absent ([`Self::get_property`], [`Self::get_property_if_declared`]),
+    /// which is the one place that switches off the declared transitions, moves and enter / exit effects: a widget or
+    /// an app declares its motion once and the setting decides whether it runs.
+    #[must_use]
+    pub fn motion_is_reduced(&self) -> bool {
+        self.dynamic_context
+            .as_deref()
+            .is_some_and(DynamicSelectorContext::motion_is_reduced)
     }
 
     /// Returns whether node `index` has any override, inline, matched rule, inherited entry,
@@ -3538,6 +3564,9 @@ impl CssPropertyCache {
         css_property_type: &CssPropertyType,
     ) -> Option<&'a CssProperty> {
         let index = node_id.index();
+        if css_property_type.is_animation_declaration() && self.motion_is_reduced() {
+            return None;
+        }
         if self.declares(node_data, index, *css_property_type) {
             return self.get_property(node_data, node_id, node_state, css_property_type);
         }
@@ -3679,6 +3708,20 @@ impl CssPropertyCache {
             let conditions = conds.as_slice();
             if conditions.is_empty() {
                 state == PseudoStateType::Normal
+            } else if state != PseudoStateType::Normal
+                && !conditions
+                    .iter()
+                    .any(|c| matches!(c, DynamicSelector::PseudoState(_)))
+            {
+                // A declaration that is conditional on the theme, the viewport or the OS and names no
+                // pseudo-state is the declaration of the Normal state under a gate, as an unconditional
+                // one is (the inheritance gives it the same state: `decl_state`). It matched in EVERY
+                // state tier before, so a node under the pointer, a finger or the focus took it over an
+                // unconditional declaration written after it: the ribbon's desktop chrome pins
+                // `display: flex` over its viewport-conditional `display: none`, and its tab bar was
+                // `display: none` while the pointer was over one of its tabs, in a window of 720 px or
+                // less.
+                false
             } else if state == PseudoStateType::Placeholder
                 && !conditions.iter().any(|c| {
                     matches!(
@@ -7685,6 +7728,10 @@ fn sort_row_keeping_the_last(row: &mut Vec<StatefulCssProperty>) {
 #[cfg(test)]
 #[path = "prop_cache_test.rs"]
 mod prop_cache_test;
+
+#[cfg(test)]
+#[path = "prop_cache_motion_test.rs"]
+mod prop_cache_motion_test;
 
 /// The cascade rank of a declaration or rule with `conditions` for a
 /// `StyledDom`: under the window's theme chain, or - without a context - under

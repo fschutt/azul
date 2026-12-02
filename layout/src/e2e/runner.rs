@@ -105,6 +105,14 @@ struct Runner {
     /// regeneration: a scale change invalidates every cached rasterisation
     /// and every shaped run measured at the old scale.
     dpi_pending: bool,
+    /// What a scenario told this window to take for the system's accessibility settings
+    /// (`set_system_accessibility`): laid over what the window's style reports, which on this
+    /// host is nothing (the runner has no platform to ask).
+    accessibility_override: azul_css::accessibility::AccessibilityPreferences,
+    /// The language a scenario told this window the system reports (`set_system_language`): laid
+    /// over the language the window's style reports, which on this host is the default style's
+    /// (the runner has no platform to ask). `None`: the platform's word.
+    system_language_override: Option<azul_css::system::SystemLanguage>,
     /// `CallbackChange`s this host could not apply faithfully (see
     /// [`Runner::unsupported`]). Non-empty ⇒ the scenario FAILS: it asked the
     /// engine to do something the headless runner cannot do, so whatever it
@@ -230,6 +238,8 @@ impl Runner {
             font_registry,
             resize_pending: false,
             dpi_pending: false,
+            accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
+            system_language_override: None,
             unsupported_changes: Vec::new(),
             pending_redraw: false,
             close_unconfirmed: false,
@@ -601,6 +611,14 @@ impl Runner {
         self.layout_window.frame_report.terminal_result = result as u8;
 
         self.run_frame(result);
+
+        // The system's style changed in this op (`set_system_accessibility`): the window's
+        // listeners (`WindowEventFilter::SystemStyleChanged`) hear it in a pass of their own,
+        // after the frame that carries the new style - what a shell does at its next turn.
+        if self.layout_window.system_style_notice.is_pending() {
+            let told = self.process_window_events(0);
+            self.run_frame(told);
+        }
 
         self.arm_tween_timer();
 
@@ -1172,6 +1190,8 @@ impl Runner {
                 &lw.media_session_manager,
                 // Media playback (11c) — the six media events fire from here.
                 &lw.media_player_manager,
+                // The system's style changed (`set_system_accessibility` and the like).
+                &lw.system_style_notice,
             ];
             azul_layout::event_determination::determine_all_events(
                 &self.window_state,
@@ -1194,61 +1214,14 @@ impl Runner {
             .hover_manager
             .mark_hover_changes_delivered();
 
-        // PRESS-TARGET CAPTURE: the node a button was pressed on gets that
-        // button's release even when the pointer released elsewhere. The DLL
-        // does this immediately after determination (shell2/common/event.rs),
-        // and `HoverManager::apply_press_target_capture` says to "call once
-        // per pass, after `determine_all_events`, before dispatch" — this
-        // runner is a port of that pass and had not been given the call, so
-        // `press_targets` stayed empty here and the Click synthesis in
-        // `event_determination`, which is guarded on
-        // `press_target_for(seat).is_some()`, never fired. A pointer click
-        // therefore ran no handler in the harness while the device was fine.
-        {
-            let lw = &mut self.layout_window;
-            let layout_results = &lw.layout_results;
-            let in_release_path =
-                |press: DomNodeId, release: DomNodeId| -> bool {
-                    // Is `press` the release target or one of its DOM ancestors
-                    // (i.e. already on the release's propagation path)?
-                    if press.dom != release.dom {
-                        return false;
-                    }
-                    let (Some(press_node), Some(mut current)) = (
-                        press.node.into_crate_internal(),
-                        release.node.into_crate_internal(),
-                    ) else {
-                        return false;
-                    };
-                    let Some(lr) = layout_results.get(&release.dom) else {
-                        return false;
-                    };
-                    let hierarchy = lr.styled_dom.node_hierarchy.as_container();
-                    loop {
-                        if current == press_node {
-                            return true;
-                        }
-                        match hierarchy.get(current).and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id) {
-                            Some(parent) => current = parent,
-                            None => return false,
-                        }
-                    }
-                };
-            lw.hover_manager
-                .apply_press_target_capture(&mut synthetic_events, &in_release_path);
-        }
-
-        // POINTER CAPTURE: while a node holds the pointer (`CallbackInfo::capture_pointer`), the captured seat's moves and its release go
-        // to IT, not to whatever the hit test found, and the release ends the capture. The DLL does this right after the press-target
-        // capture (shell2/common/event.rs); this runner stored the capture (`CallbackChange::CapturePointer`) and never applied it, so
-        // a scenario's drag that left the node's box (a slider's thumb, a colour plane, any widget that captures) stopped following
-        // the mouse in the harness while it followed it on the device.
-        if let Some(captured) = self.layout_window.pointer_capture {
-            let released = crate::managers::hover::apply_pointer_capture(&mut synthetic_events, captured);
-            if released {
-                self.layout_window.pointer_capture = None;
-            }
-        }
+        // THE POINTER CAPTURES: the explicit one a node asked for (`CallbackInfo::capture_pointer`) and the press-target
+        // capture (the node a button was pressed on gets that button's release even when the pointer released
+        // elsewhere), in the one body the shells call (`LayoutWindow::apply_input_captures`, `input_capture.rs`). A pointer
+        // click ran no handler in this harness while the device was fine, once, because `press_targets` stayed empty here
+        // (the step had not been ported); the capture a widget stored (`CallbackChange::CapturePointer`) was never applied
+        // here either, so a scenario's drag that left the node's box stopped following the mouse. Called, not copied: the
+        // order of the two steps decides how many releases a capturing node hears.
+        self.layout_window.apply_input_captures(&mut synthetic_events);
 
         // Clear the one-shot pending-event flags now that this pass has
         // collected them — one event per change, not one per frame (the DLL
@@ -1256,6 +1229,7 @@ impl Runner {
         {
             let lw = &mut self.layout_window;
             lw.file_drop_manager.mark_events_delivered();
+            lw.system_style_notice.clear_pending_event();
             lw.sensor_manager.clear_pending_event();
             lw.gamepad_manager.clear_pending_event();
             lw.geolocation_manager.clear_pending_event();
@@ -1612,13 +1586,9 @@ impl Runner {
                         })
                     },
                     |dom_id, nid| {
-                        results.get(&dom_id).and_then(|lr| {
-                            lr.styled_dom
-                                .node_hierarchy
-                                .as_container()
-                                .get(nid)
-                                .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id)
-                        })
+                        results
+                            .get(&dom_id)
+                            .and_then(|lr| lr.styled_dom.event_parent_of(nid))
                     },
                     // Past a `VirtualView` page's root the walk goes on at
                     // its host (user ruling 2026-10-03).
@@ -3270,9 +3240,18 @@ impl Runner {
                     // A pointer the scrollbar took is not over the content:
                     // no hover re-resolve for it, as on a physical thumb drag.
                     if !pointer_to_scrollbar {
-                        if let Some(pos) = queued_state.mouse_state.cursor_position.get_position()
-                        {
-                            self.update_hit_test_at(pos);
+                        use azul_core::window::CursorPosition;
+                        match queued_state.mouse_state.cursor_position {
+                            CursorPosition::InWindow(pos) => self.update_hit_test_at(pos),
+                            // The pointer left the window: nothing is under it, as the shells' leave handlers
+                            // (X11 `LeaveNotify`, Wayland `handle_pointer_leave`) clear the hover chain.
+                            CursorPosition::OutOfWindow(_) => {
+                                self.layout_window.hover_manager.push_hit_test(
+                                    azul_layout::managers::hover::InputPointId::Mouse,
+                                    azul_core::hit_test::FullHitTest::empty(None),
+                                );
+                            }
+                            CursorPosition::Uninitialized => {}
                         }
                     }
 
@@ -3561,6 +3540,30 @@ impl Runner {
                     ProcessEventResult::DoNothing
                 }
             }
+            // A control INSIDE an overlay closes "its window": the user dismissing it, exactly as the
+            // shell's arm (`Dismissed`, the focus owed back, paid below by the focus return).
+            CallbackChange::DismissTransientWindow { node } => {
+                let Some(node_id) = node.node.into_crate_internal() else {
+                    return ProcessEventResult::DoNothing;
+                };
+                if node.dom != DomId::ROOT_ID {
+                    return ProcessEventResult::DoNothing;
+                }
+                if self.layout_window.dismiss_transient_window(node_id).is_some() {
+                    if let Some((target, visible)) = self
+                        .layout_window
+                        .transient_windows
+                        .take_pending_focus_restore()
+                    {
+                        self.layout_window
+                            .focus_manager
+                            .set_focused_node_with_visibility(Some(target), visible);
+                    }
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
             CallbackChange::SetTransientWindowTorn { node, torn } => {
                 let Some(node_id) = node.node.into_crate_internal() else {
                     return ProcessEventResult::DoNothing;
@@ -3821,6 +3824,73 @@ impl Runner {
                     ProcessEventResult::DoNothing
                 } else {
                     self.window_state.mode = target;
+                    ProcessEventResult::ShouldIncrementalRelayout
+                }
+            }
+            CallbackChange::SetAccessibilityOverride { preferences, reset } => {
+                // One window and no platform to ask: its style is the scenario's, and the
+                // preferences it reports are the override alone. A restyle of the mounted DOM
+                // re-reads them (a text scale re-solves every size), as a shell's adoption of
+                // the changed style does.
+                self.accessibility_override = if *reset {
+                    *preferences
+                } else {
+                    self.accessibility_override.overlaid(preferences)
+                };
+                // A window that never had a style (the headless one has none until something sets
+                // it) takes the default one first, as a shell's window takes its discovered one at
+                // creation: the first style is no change, the override is.
+                if self.layout_window.system_style.is_none() {
+                    self.layout_window
+                        .set_system_style(Arc::new(SystemStyle::default()));
+                }
+                let mut style = self
+                    .layout_window
+                    .system_style
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_default();
+                if style.preferences == self.accessibility_override {
+                    ProcessEventResult::DoNothing
+                } else {
+                    style.set_preferences(self.accessibility_override);
+                    self.layout_window.set_system_style(Arc::new(style));
+                    // (The window event `SystemStyleChanged` is told by the pass `service` runs
+                    // after this op's frame, as a shell's next turn does.)
+                    ProcessEventResult::ShouldIncrementalRelayout
+                }
+            }
+            CallbackChange::SetSystemLanguageOverride { locale } => {
+                // One window and no platform to ask: the language the style reports is the
+                // override, else the default style's. What a shell does when the system's language
+                // moves, in the shape this host has: the text of the mounted DOM is translated
+                // again in place (the mounted XML has no `layout()` to run), the style is the
+                // window's new one, and the pass `service` runs after this op's frame tells
+                // `SystemStyleChanged`.
+                self.system_language_override = azul_css::system::SystemLanguage::from_platform_tag(
+                    locale.as_str(),
+                    self.layout_window.known_languages.as_ref(),
+                );
+                if self.layout_window.system_style.is_none() {
+                    self.layout_window
+                        .set_system_style(Arc::new(SystemStyle::default()));
+                }
+                let mut style = self
+                    .layout_window
+                    .system_style
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_default();
+                // (`SystemStyle` has a `Drop`: a field cannot be moved out of its default; the language's own default is the same en-US.)
+                let wanted = self.system_language_override.clone().unwrap_or_default();
+                if style.language == wanted {
+                    ProcessEventResult::DoNothing
+                } else {
+                    style.language = wanted;
+                    self.layout_window.set_system_style(Arc::new(style));
+                    // The runner's text is the mounted document's: whatever it holds that the
+                    // localizer translates is translated into the language the window now has.
+                    let _ = self.layout_window.relocalize_laid_out_text();
                     ProcessEventResult::ShouldIncrementalRelayout
                 }
             }
@@ -8379,6 +8449,16 @@ mod window_leave_tests;
 #[cfg(test)]
 #[path = "hover_keys_tests.rs"]
 mod hover_keys_tests;
+
+// ==== the system's style changing is one window event ====
+#[cfg(test)]
+#[path = "system_style_event_tests.rs"]
+mod system_style_event_tests;
+
+// ==== reduced motion: the glides of the text editor ====
+#[cfg(test)]
+#[path = "reduced_motion_tween_tests.rs"]
+mod reduced_motion_tween_tests;
 
 // ==== what a plain mouse move over the text labels of a `VirtualView` costs ====
 #[cfg(test)]

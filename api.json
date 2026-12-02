@@ -7316,6 +7316,14 @@
                                         "System theme changed (light/dark mode)"
                                     ]
                                 },
+                                "SystemStyleChanged": {
+                                    "doc": [
+                                        "The system's style changed: the accessibility settings (text size, bold text, contrast,",
+                                        "reduced motion, ...), the language, the accent colour, the fonts. The window has been",
+                                        "restyled; an app that draws or measures on its own reads",
+                                        "`CallbackInfo::get_accessibility_preferences`."
+                                    ]
+                                },
                                 "WindowFocusReceived": {
                                     "doc": [
                                         "Window received OS-level focus"
@@ -27410,6 +27418,71 @@
                                     ]
                                 },
                                 "fn_body": "object.set_lifecycle_handler(data, azul_layout::callbacks::Callback::create(callback).to_core())"
+                            },
+                            "get_accessibility_preferences": {
+                                "doc": [
+                                    "Returns the user's accessibility and display settings (text size, bold text, contrast, reduced motion, ...) as this window lays out under them.",
+                                    "",
+                                    "An option the platform does not report is `Unknown`, which the engine treats as the default look. When the system changes one, the window is restyled and `WindowEventFilter::SystemStyleChanged` is delivered; inside `layout()` use `LayoutCallbackInfo::get_accessibility_preferences`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "AccessibilityPreferences",
+                                    "doc": [
+                                        "The typed `AccessibilityPreferences` of this window."
+                                    ]
+                                },
+                                "fn_body": "object.get_accessibility_preferences()"
+                            },
+                            "set_accessibility_override": {
+                                "doc": [
+                                    "Tells this window which accessibility settings the system reports, whatever the platform says, and restyles it at once (a text scale changes every size of text).",
+                                    "",
+                                    "Every field of `preferences` that is not `Unknown` replaces what the system reported; the others keep the system's value. A later change of an overridden setting in the system does not show until the override is dropped (`reset` with empty `preferences`). It is the hook of the `set_system_accessibility` e2e op and of an app that offers its own large-text or high-contrast mode; a text scale outside `MIN_TEXT_SCALE` and `MAX_TEXT_SCALE` (`azul_css::accessibility`) is read as the nearest end of the range."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "preferences": "AccessibilityPreferences"
+                                    },
+                                    {
+                                        "reset": "bool"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "preferences": [
+                                        "The settings to take; fields left `Unknown` are not overridden."
+                                    ],
+                                    "reset": [
+                                        "Drops the earlier override first when `true`."
+                                    ]
+                                },
+                                "fn_body": "object.set_accessibility_override(preferences, reset)"
+                            },
+                            "set_system_language_override": {
+                                "doc": [
+                                    "Tells this window which language the system reports, whatever the platform says, so that it follows it live: the laid-out text is translated again in place, and `layout()` runs again only where it read the locale (`LayoutCallbackInfo::get_locale`). An empty `locale` puts back the platform's language, and a language the app chose with `set_locale` keeps outranking the system's."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "locale": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "locale": [
+                                        "BCP-47 language tag (for example `\"de-DE\"`), or `\"\"` to follow the platform again."
+                                    ]
+                                },
+                                "fn_body": "object.set_system_language_override(locale)"
                             }
                         },
                         "repr": "C"
@@ -28317,6 +28390,25 @@
                                     ]
                                 },
                                 "fn_body": "object.get_display_features()"
+                            },
+                            "get_accessibility_preferences": {
+                                "doc": [
+                                    "Returns the user's accessibility and display settings (text size, contrast, reduced motion, ...) and declares that `layout()` depends on them.",
+                                    "",
+                                    "An option the platform does not report is `Unknown`. When one changes, `layout()` runs again; an app that only styles itself with `@media (prefers-contrast: more)` and its siblings needs no call, because the cascade reads them."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "AccessibilityPreferences",
+                                    "doc": [
+                                        "The typed `AccessibilityPreferences` the window lays out under."
+                                    ]
+                                },
+                                "fn_body": "object.get_accessibility_preferences()"
                             }
                         },
                         "repr": "C"
@@ -49653,9 +49745,11 @@
                             "- Linux: `gsettings` (`org.gnome.desktop.interface`, `org.gnome.desktop.a11y`)"
                         ],
                         "external": "azul_css::system::AccessibilitySettings",
+                        "custom_impls": [
+                            "Default"
+                        ],
                         "derive": [
                             "Debug",
-                            "Default",
                             "Clone",
                             "PartialEq",
                             "Copy"
@@ -75301,6 +75395,17 @@
                                         "Audio feedback preferences (event sounds, input sounds)"
                                     ]
                                 },
+                                "preferences": {
+                                    "type": "AccessibilityPreferences",
+                                    "doc": [
+                                        "What the user set in the system's accessibility and display settings: text size, bold",
+                                        "text, contrast, reduced motion, ... Every option may be `Unknown`.",
+                                        "",
+                                        "The source of truth: the fields `accessibility`, `prefers_reduced_motion` and",
+                                        "`prefers_high_contrast` above are mirrors of it kept for source compatibility",
+                                        "(`SystemStyle::set_preferences` writes all of them together)."
+                                    ]
+                                },
                                 "run_destructor": {
                                     "type": "bool",
                                     "doc": [
@@ -82424,6 +82529,13 @@
                                     "doc": [
                                         "Dark or light appearance mode (`@theme(dark)`, `prefers-color-scheme: dark`)."
                                     ]
+                                },
+                                "Accessibility": {
+                                    "type": "AccessibilityCondition",
+                                    "doc": [
+                                        "An accessibility preference: text scale, bold text, less contrast, forced colours,",
+                                        "reduced transparency, ... (`@media (min-text-scale: 1.3)`, `(forced-colors: active)`)"
+                                    ]
                                 }
                             }
                         ],
@@ -88185,6 +88297,506 @@
                                 "StyleTextDecorationStyle"
                             ]
                         }
+                    },
+                    "AccessibilityCondition": {
+                        "doc": [
+                            "A condition of a stylesheet on one of the accessibility preferences.",
+                            "",
+                            "The `@media` features that map to them (`prefers-contrast: less`, `forced-colors: active`,",
+                            "`prefers-reduced-transparency: reduce`, `inverted-colors: inverted`) and the azul-specific",
+                            "ones where no standard exists (`min-text-scale: 1.3`, `prefers-bold-text: bold`,",
+                            "`differentiate-without-color: active`, `button-shapes: active`, `on-off-labels: active`,",
+                            "`screen-reader: active`, `prefers-cross-fade: reduce`, `keyboard-navigation: active`).",
+                            "",
+                            "The reduced-motion and the \"more contrast\" features have their own selectors",
+                            "(`DynamicSelector::PrefersReducedMotion`, `DynamicSelector::PrefersHighContrast`), older than",
+                            "this enum.",
+                            "",
+                            "`Unknown` options answer as the default look: they do not satisfy a condition that asks for",
+                            "the option to be ON, and they do satisfy one that asks for it OFF (`no-preference`)."
+                        ],
+                        "external": "azul_css::accessibility::AccessibilityCondition",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "TextScaleAtLeast": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "`(min-text-scale: 1.3)`: the text scale is at least this many thousandths (1300)."
+                                    ]
+                                },
+                                "TextScaleAtMost": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "`(max-text-scale: 1.0)`: the text scale is at most this many thousandths."
+                                    ]
+                                },
+                                "BoldText": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(prefers-bold-text: bold)` (True) or `no-preference` (False)."
+                                    ]
+                                },
+                                "Contrast": {
+                                    "type": "ContrastPreference",
+                                    "doc": [
+                                        "`(prefers-contrast: less)`, `more` or `no-preference`. `More` also holds while a",
+                                        "contrast theme is in force (`forced-colors: active`), as in the browsers."
+                                    ]
+                                },
+                                "ForcedColors": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(forced-colors: active)` (True) or `none` (False)."
+                                    ]
+                                },
+                                "ReducedTransparency": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(prefers-reduced-transparency: reduce)` (True) or `no-preference` (False)."
+                                    ]
+                                },
+                                "InvertedColors": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(inverted-colors: inverted)` (True) or `none` (False)."
+                                    ]
+                                },
+                                "DifferentiateWithoutColor": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(differentiate-without-color: active)` (True) or `none` (False)."
+                                    ]
+                                },
+                                "ButtonShapes": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(button-shapes: active)` (True) or `none` (False)."
+                                    ]
+                                },
+                                "OnOffLabels": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(on-off-labels: active)` (True) or `none` (False)."
+                                    ]
+                                },
+                                "ScreenReader": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(screen-reader: active)` (True) or `none` (False)."
+                                    ]
+                                },
+                                "CrossFade": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(prefers-cross-fade: reduce)` (True) or `no-preference` (False)."
+                                    ]
+                                },
+                                "KeyboardNavigation": {
+                                    "type": "BoolCondition",
+                                    "doc": [
+                                        "`(keyboard-navigation: active)` (True) or `none` (False)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "AccessibilityPreferences": {
+                        "doc": [
+                            "What the user set in the accessibility and display settings of the system. `Default` knows",
+                            "nothing: every option `Unknown`.",
+                            "",
+                            "Fields are only appended, never reordered. A field a platform cannot read stays `Unknown`."
+                        ],
+                        "external": "azul_css::accessibility::AccessibilityPreferences",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "Hash",
+                            "Default"
+                        ],
+                        "struct_fields": [
+                            {
+                                "text_scale": {
+                                    "type": "OptionF32",
+                                    "doc": [
+                                        "How much bigger (or smaller) than its default the user wants text: 1.0 is the default.",
+                                        "iOS: the content size category; Android: `Configuration.fontScale`; Windows:",
+                                        "`UISettings.TextScaleFactor`; GNOME: `text-scaling-factor`; KDE: the font DPI against 96."
+                                    ]
+                                },
+                                "text_size_category": {
+                                    "type": "TextSizeCategory",
+                                    "doc": [
+                                        "The category the text scale is (iOS reports it; the other platforms derive it)."
+                                    ]
+                                },
+                                "bold_text": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "\"Bold text\" (iOS, Android 12+): heavier weights for all text."
+                                    ]
+                                },
+                                "bold_weight_adjustment": {
+                                    "type": "OptionI16",
+                                    "doc": [
+                                        "The weight Android adds to text (`Configuration.fontWeightAdjustment`, 300 with Bold",
+                                        "text on, 0 off); unknown elsewhere (the engine then uses `BOLD_TEXT_WEIGHT_STEP`)."
+                                    ]
+                                },
+                                "contrast": {
+                                    "type": "ContrastPreference",
+                                    "doc": [
+                                        "\"Increase contrast\" and its siblings."
+                                    ]
+                                },
+                                "forced_colors": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "A contrast theme replaces the colours of the app (Windows high contrast themes, the",
+                                        "GNOME `HighContrast` theme): the app must use the system's palette, not its own."
+                                    ]
+                                },
+                                "invert_colors": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "\"Invert colors\" (classic or smart)."
+                                    ]
+                                },
+                                "grayscale": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "Grayscale display."
+                                    ]
+                                },
+                                "color_filter": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "A colour filter or correction (Android daltonizer, Windows colour filters, iOS colour",
+                                        "filters)."
+                                    ]
+                                },
+                                "differentiate_without_color": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "\"Differentiate without colour\": information must not rest on colour alone."
+                                    ]
+                                },
+                                "reduced_transparency": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "\"Reduce transparency\" (iOS, macOS, Windows \"Transparency effects\" off)."
+                                    ]
+                                },
+                                "button_shapes": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "\"Button shapes\" (iOS): an underline or outline marks what is tappable."
+                                    ]
+                                },
+                                "on_off_labels": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "\"On/Off labels\" (iOS): a switch shows 0 and 1 as well as its colour."
+                                    ]
+                                },
+                                "reduced_motion": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "\"Reduce motion\" (iOS, macOS), \"Remove animations\" (Android), \"Show animations in",
+                                        "Windows\" off, GNOME `enable-animations` off, KDE's animation factor of 0."
+                                    ]
+                                },
+                                "cross_fade_transitions": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "iOS \"Prefer cross-fade transitions\": slides and zooms become fades."
+                                    ]
+                                },
+                                "animation_scale": {
+                                    "type": "OptionF32",
+                                    "doc": [
+                                        "The animation speed factor of the system (Android `animator_duration_scale`, KDE",
+                                        "`AnimationDurationFactor`): 1.0 normal, 0.0 animations off."
+                                    ]
+                                },
+                                "autoplay_animated_images": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "Animated images may play by themselves (iOS \"Auto-Play Animated Images\")."
+                                    ]
+                                },
+                                "autoplay_video": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "Video previews may play by themselves (iOS \"Auto-Play Video Previews\")."
+                                    ]
+                                },
+                                "dim_flashing_lights": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "\"Dim flashing lights\" (iOS 17+), Android \"Reduce bright colors\"."
+                                    ]
+                                },
+                                "screen_reader": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "A screen reader runs: `VoiceOver`, `TalkBack`, Narrator, `NVDA`, `JAWS`, Orca."
+                                    ]
+                                },
+                                "switch_access": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "Switch Control (iOS), Switch Access (Android)."
+                                    ]
+                                },
+                                "voice_control": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "Voice Control (iOS, macOS), Voice Access (Android), voice access (Windows 11)."
+                                    ]
+                                },
+                                "keyboard_navigation": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "Full keyboard navigation: every control can be reached with Tab (macOS \"Full Keyboard",
+                                        "Access\", iPadOS the same)."
+                                    ]
+                                },
+                                "magnifier": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "A screen magnifier runs (Zoom, Magnification, Magnifier)."
+                                    ]
+                                },
+                                "captions": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "Captions are wanted (closed captions, Live Captions)."
+                                    ]
+                                },
+                                "mono_audio": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "Mono audio."
+                                    ]
+                                },
+                                "haptics": {
+                                    "type": "SettingState",
+                                    "doc": [
+                                        "Haptic feedback is on in the system's settings."
+                                    ]
+                                },
+                                "pointer_scale": {
+                                    "type": "OptionF32",
+                                    "doc": [
+                                        "How much larger than usual the pointer is (1.0 normal)."
+                                    ]
+                                },
+                                "long_press_ms": {
+                                    "type": "OptionU32",
+                                    "doc": [
+                                        "The touch-and-hold delay the user chose, in milliseconds (Android",
+                                        "`LONG_PRESS_TIMEOUT`)."
+                                    ]
+                                },
+                                "action_timeout_ms": {
+                                    "type": "OptionU32",
+                                    "doc": [
+                                        "How long the user wants transient UI to stay, in milliseconds (Android \"Time to take",
+                                        "action\", Windows \"Show notifications for\")."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "ContrastPreference": {
+                        "doc": [
+                            "How much contrast the user asks for (`prefers-contrast` of CSS Media Queries 5)."
+                        ],
+                        "external": "azul_css::accessibility::ContrastPreference",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Unknown": {
+                                    "doc": [
+                                        "Not known (see `SettingState::Unknown`)."
+                                    ]
+                                },
+                                "NoPreference": {
+                                    "doc": [
+                                        "The platform answered and the user asks for nothing special."
+                                    ]
+                                },
+                                "More": {
+                                    "doc": [
+                                        "More contrast than usual: iOS / macOS \"Increase contrast\", Android's medium or high",
+                                        "\"Color contrast\" (14+) and \"High contrast text\", GNOME's high-contrast, the XDG portal's",
+                                        "`contrast`."
+                                    ]
+                                },
+                                "Less": {
+                                    "doc": [
+                                        "Less contrast than usual (the portal and CSS allow it; no mobile platform has it)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "SettingState": {
+                        "doc": [
+                            "One system option that may not be known: the platform has no such option, the platform",
+                            "answered nothing, or the shell has not asked yet."
+                        ],
+                        "external": "azul_css::accessibility::SettingState",
+                        "custom_impls": [
+                            "From"
+                        ],
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Unknown": {
+                                    "doc": [
+                                        "Not known: no such option here, no answer, or not asked yet. Every consumer treats it as",
+                                        "the default look."
+                                    ]
+                                },
+                                "Off": {
+                                    "doc": [
+                                        "The user turned the option off (or never turned it on, where the platform can tell)."
+                                    ]
+                                },
+                                "On": {
+                                    "doc": [
+                                        "The user turned the option on."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "TextSizeCategory": {
+                        "doc": [
+                            "The text size the user chose, in the categories of iOS's Dynamic Type (the other platforms",
+                            "derive the nearest one from their factor: `TextSizeCategory::nearest`)."
+                        ],
+                        "external": "azul_css::accessibility::TextSizeCategory",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Unknown": {
+                                    "doc": [
+                                        "Not known."
+                                    ]
+                                },
+                                "ExtraSmall": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryExtraSmall` (body text 14 pt)."
+                                    ]
+                                },
+                                "Small": {
+                                    "doc": [
+                                        "`UIContentSizeCategorySmall` (15 pt)."
+                                    ]
+                                },
+                                "Medium": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryMedium` (16 pt)."
+                                    ]
+                                },
+                                "Large": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryLarge`, the default (17 pt)."
+                                    ]
+                                },
+                                "ExtraLarge": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryExtraLarge` (19 pt)."
+                                    ]
+                                },
+                                "ExtraExtraLarge": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryExtraExtraLarge` (21 pt)."
+                                    ]
+                                },
+                                "ExtraExtraExtraLarge": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryExtraExtraExtraLarge` (23 pt)."
+                                    ]
+                                },
+                                "AccessibilityMedium": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryAccessibilityMedium`, AX1 (28 pt)."
+                                    ]
+                                },
+                                "AccessibilityLarge": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryAccessibilityLarge`, AX2 (33 pt)."
+                                    ]
+                                },
+                                "AccessibilityExtraLarge": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryAccessibilityExtraLarge`, AX3 (40 pt)."
+                                    ]
+                                },
+                                "AccessibilityExtraExtraLarge": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryAccessibilityExtraExtraLarge`, AX4 (47 pt)."
+                                    ]
+                                },
+                                "AccessibilityExtraExtraExtraLarge": {
+                                    "doc": [
+                                        "`UIContentSizeCategoryAccessibilityExtraExtraExtraLarge`, AX5 (53 pt)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
                     }
                 }
             },
