@@ -2948,8 +2948,9 @@ pub fn parse_style_text_decoration_thickness(
 
 #[cfg(feature = "parser")]
 /// Parses the `text-decoration` shorthand (`<'text-decoration-line'> ||
-/// <'text-decoration-style'> || <'text-decoration-color'> || <'text-decoration-thickness'>`),
-/// setting omitted properties to their initial values (CSS Text Decoration 3, 2.4).
+/// <'text-decoration-style'> || <'text-decoration-color'> || <'text-decoration-thickness'>`).
+///
+/// Omitted properties are set to their initial values (CSS Text Decoration 3, 2.4).
 ///
 /// # Errors
 ///

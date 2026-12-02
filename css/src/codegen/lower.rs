@@ -192,6 +192,7 @@ fn fixed_point_of(text: &str) -> isize {
 
 /// Expands constructor calls (`CssProperty::width`, `PixelValue::px`, `FloatValue::create`)
 /// into raw struct/variant IR nodes for bindings without constructor functions (e.g. Haskell).
+///
 /// `CssPropertyWithConditions::*` calls are kept because their `apply_if` field is a `Vec`.
 #[must_use]
 pub fn desugar_calls(e: &Expr) -> Expr {
