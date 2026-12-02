@@ -1,22 +1,21 @@
 //! What the buttons, switches, pickers and keys of AzClock do. Every button
 //! carries an [`Act`] (the app and an [`Action`]) and reaches [`on_act`]; the
-//! controls with a value of their own (a switch, the time picker, the repeat
-//! picker, a text field) have their own callbacks. Each change goes through
+//! controls with a value of their own (a switch, the time picker, a text
+//! field) have their own callbacks. Each change goes through
 //! `with_app`, which writes the files and hands the OS the new schedule.
 
 use azul::{
     dom::VirtualKeyCode,
     prelude::*,
     widgets::{
-        DateRepeatRule, ModalState, NumberInputState, OnTextInputReturn, SegmentedState, SwitchState,
-        TextInputState, TextInputValid, TimePickerState,
+        OnTextInputReturn, SwitchState, TextInputState, TextInputValid, TimePickerState,
     },
 };
 use azul_appkit::ui as kit;
 use chrono::{Local, Utc};
 
 use super::{
-    copy_laps, first_of, now_ms, rule_of, save_alarm, save_stopwatch, save_timer, save_world,
+    copy_laps, first_of, now_ms, repeat, rule_of, save_alarm, save_stopwatch, save_timer, save_world, snooze_length,
     with_app, AlarmDraft, ClockApp, Screen,
 };
 use crate::{
@@ -38,15 +37,21 @@ pub enum Action {
     EditorSave,
     EditorCancel,
     EditorDelete,
+    /// The editor's sound: a position in [`Sound::ALL`].
+    EditorSound(usize),
+    /// The editor's snooze length: one step of [`snooze_length::SNOOZE_MINUTES`], -1 shorter or 1 longer.
+    EditorSnooze(i32),
+    /// The Back button of a pushed page: the editor or the city search closes.
+    Back,
     /// The weekday chips' shortcuts: no repeat, every day, weekdays, weekends.
     RepeatPreset(u8),
+    /// A weekday chip of the editor (0 = Monday .. 6 = Sunday): lights the day or puts it out.
+    RepeatDay(u8),
     /// Add the city of a zone (the search's result).
     CityAdd(String),
     CityRemove(usize),
     CityUp(usize),
     CityDown(usize),
-    /// Show a city's time on the face (`None` = here).
-    FaceCity(Option<usize>),
     CloseCitySearch,
     /// Start a new timer of this many minutes.
     TimerPreset(u32),
@@ -65,6 +70,8 @@ pub enum Action {
     DismissNotice,
     /// A switch of the clock's settings, by its key in `settings.json`.
     Setting(String),
+    /// "Ring for": one step of the list of lengths, -1 shorter or 1 longer.
+    RingFor(i32),
 }
 
 /// A button's data: the app and what it does.
@@ -173,6 +180,15 @@ fn repeat_preset(d: &mut AlarmDraft, preset: u8) {
     d.rule = rule_of(rrule, first);
 }
 
+/// A weekday chip of the editor: the day lit if it was out, out if it was lit, the rule made of the
+/// days that are lit ([`repeat`](super::repeat)).
+fn repeat_day(d: &mut AlarmDraft, chip: u8) {
+    let today = Local::now().date_naive();
+    let first = first_of(&d.rule).unwrap_or(today);
+    let days = repeat::toggled(repeat::days_of(d.rule.to_rrule().as_str()), chip);
+    d.rule = rule_of(&repeat::rrule_of(days), first);
+}
+
 /// What a button does to the state.
 pub(crate) fn run(s: &mut ClockApp, info: &mut CallbackInfo, action: Action) {
     let now = now_ms();
@@ -192,6 +208,20 @@ pub(crate) fn run(s: &mut ClockApp, info: &mut CallbackInfo, action: Action) {
         }
         Action::EditorSave => save_draft(s),
         Action::EditorCancel => s.editor = None,
+        Action::Back => {
+            s.editor = None;
+            s.city_search = None;
+        }
+        Action::EditorSound(i) => {
+            if let Some(d) = s.editor.as_mut() {
+                d.sound = Sound::ALL.get(i).copied().unwrap_or_default();
+            }
+        }
+        Action::EditorSnooze(delta) => {
+            if let Some(d) = s.editor.as_mut() {
+                d.snooze_minutes = snooze_length::stepped(d.snooze_minutes, delta);
+            }
+        }
         Action::EditorDelete => {
             if let Some(id) = s.editor.take().and_then(|d| d.id) {
                 if let Some(i) = s.alarm_index(&id) {
@@ -210,6 +240,11 @@ pub(crate) fn run(s: &mut ClockApp, info: &mut CallbackInfo, action: Action) {
                 repeat_preset(d, p);
             }
         }
+        Action::RepeatDay(chip) => {
+            if let Some(d) = s.editor.as_mut() {
+                repeat_day(d, chip);
+            }
+        }
         Action::CityAdd(zone) => {
             if !s.cities.iter().any(|c| c.zone == zone) {
                 s.cities.push(City::of_zone(&zone));
@@ -221,7 +256,6 @@ pub(crate) fn run(s: &mut ClockApp, info: &mut CallbackInfo, action: Action) {
         Action::CityRemove(i) => {
             if i < s.cities.len() {
                 s.cities.remove(i);
-                s.face_city = None;
                 save_world(s);
             }
         }
@@ -235,7 +269,6 @@ pub(crate) fn run(s: &mut ClockApp, info: &mut CallbackInfo, action: Action) {
                 save_world(s);
             }
         }
-        Action::FaceCity(c) => s.face_city = c.filter(|i| *i < s.cities.len()),
         Action::CloseCitySearch => s.city_search = None,
         Action::TimerPreset(minutes) => {
             let mut t = CountdownTimer::new(&store::new_id(), "", i64::from(minutes) * MINUTE_MS);
@@ -299,13 +332,14 @@ pub(crate) fn run(s: &mut ClockApp, info: &mut CallbackInfo, action: Action) {
         Action::DismissNotice => s.toast = None,
         // A switch's own callback sets it.
         Action::Setting(_) => {}
+        Action::RingFor(delta) => ring_for(s, info, delta),
     }
 }
 
-/// The mode switch.
-pub extern "C" fn on_screen(mut data: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
+/// A place of the bottom bar was chosen: its index (the order of [`Screen::ALL`]).
+pub extern "C" fn on_tab(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     with_app(&mut data, &mut info, |s, info, _| {
-        set_screen(s, info, Screen::ALL[state.selected_index.min(Screen::ALL.len() - 1)]);
+        set_screen(s, info, Screen::ALL[index.min(Screen::ALL.len() - 1)]);
     })
 }
 
@@ -367,24 +401,6 @@ pub extern "C" fn on_editor_time(mut data: RefAny, mut info: CallbackInfo, state
     })
 }
 
-/// The editor's repeat (azul's DateRepeatPicker).
-pub extern "C" fn on_editor_repeat(mut data: RefAny, mut info: CallbackInfo, rule: DateRepeatRule) -> Update {
-    edit_draft(&mut data, &mut info, |d| d.rule = rule)
-}
-
-/// The editor's sound.
-pub extern "C" fn on_editor_sound(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    edit_draft(&mut data, &mut info, |d| {
-        d.sound = Sound::ALL.get(index).copied().unwrap_or_default();
-    })
-}
-
-/// The editor's snooze length.
-pub extern "C" fn on_editor_snooze(mut data: RefAny, mut info: CallbackInfo, state: NumberInputState) -> Update {
-    let minutes = state.number.round().clamp(1.0, MAX_SNOOZE_MINUTES as f32) as u32;
-    edit_draft(&mut data, &mut info, |d| d.snooze_minutes = minutes)
-}
-
 /// The editor's label: kept as typed, the field is not rebuilt.
 pub extern "C" fn on_editor_label(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     let text = state.get_text().as_str().to_string();
@@ -413,19 +429,6 @@ fn edit_draft(data: &mut RefAny, _info: &mut CallbackInfo, f: impl FnOnce(&mut A
         }
         None => Update::DoNothing,
     }
-}
-
-/// The editor's or the city search's Modal was closed (its X, Escape).
-pub extern "C" fn on_modal_close(mut data: RefAny, mut info: CallbackInfo, _state: ModalState) -> Update {
-    with_app(&mut data, &mut info, |s, _info, _| {
-        s.editor = None;
-        s.city_search = None;
-    })
-}
-
-/// The ringing overlay's close: dismiss.
-pub extern "C" fn on_ring_close(mut data: RefAny, mut info: CallbackInfo, _state: ModalState) -> Update {
-    with_app(&mut data, &mut info, |s, info, _| super::dismiss(s, info))
 }
 
 /// The city search: the results follow the query.
@@ -461,12 +464,15 @@ pub extern "C" fn on_setting_switch(mut data: RefAny, mut info: CallbackInfo, st
     })
 }
 
-/// "Ring for": the minutes a ring lasts by itself.
-pub extern "C" fn on_ring_minutes(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    with_app(&mut data, &mut info, |s, info, _| {
-        let minutes = super::views::RING_MINUTES.get(index).copied().unwrap_or(10);
-        kit::set_value(&s.kit, info, "ring-minutes", &minutes.to_string());
-    })
+/// "Ring for": the minutes a ring lasts by itself, one step of the list either way (the ends
+/// stay).
+fn ring_for(s: &mut ClockApp, info: &mut CallbackInfo, delta: i32) {
+    let list = &super::views::RING_MINUTES;
+    let now = s.ring_minutes();
+    let at = list.iter().position(|m| *m == now).unwrap_or(2);
+    let last = list.len() - 1;
+    let next = if delta < 0 { at.saturating_sub(1) } else { (at + 1).min(last) };
+    kit::set_value(&s.kit, info, "ring-minutes", &list[next].to_string());
 }
 
 /// The window's keys (after the kit's: settings, F1, Escape there).
