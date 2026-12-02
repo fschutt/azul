@@ -18,6 +18,8 @@
 #               demo-out/azdrive-shots; redesign_diag*.json assert nothing and print what the windows hold
 #   py          the older Python battery (scripts/azdrive_e2e.py: file operations, search, sync ...) over the QA build; AZDRIVE_PY_ARGS
 #               hands it switches (--skip 1,1c ...); its log and pictures are in demo-out/azdrive-py
+#   widget      the widget side of this branch (the additions to layout/src/widgets/sidebar.rs): SIDEBAR's `tests` (the family's tests of azul-layout by
+#               name, sidebar-tests.txt) and `clippy` (the CI's clippy line of azul-layout, -D warnings) steps of scripts/ci/sidebar_gate.sh
 #   before      (only when named, and always the LAST step: it builds a second library, 25 minutes or more) the BEFORE picture: the old
 #               AzDrive (the tree of $AZDRIVE_BEFORE_SHA, default master 181b930466) as a QA build in a second checkout, over the first
 #               look (examples/azul-drive/scripts/first_look.sh); the new tree's first look is the `scenarios` step's, the pair is
@@ -167,6 +169,13 @@ pysuite() {
   return "$code"
 }
 run py pysuite
+
+# the widget side: the family's tests and the CI's clippy line of azul-layout (what lands on master with the additions to sidebar.rs)
+widget() {
+  SIDEBAR_ONLY=tests,clippy bash scripts/ci/sidebar_gate.sh 2>&1 | tail -60
+  return "${PIPESTATUS[0]}"
+}
+run widget widget
 
 # the BEFORE picture: the old AzDrive, built as the QA build in a second checkout (the commit is fetched by its full SHA), over the same
 # first look. Last, so that a timeout costs this picture and nothing else. The old manifest does not say `e2e = true` for AzDrive: the
