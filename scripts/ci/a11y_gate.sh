@@ -14,7 +14,8 @@
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
 #   widgets_check  the AzWidgets example type-checks over the C ABI (after the autofix step's api.json)
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests
-#   doc_tests  `cargo test -p azul-doc` (the e2e ops' classification, the guide link lint)
+#   doc_tests  the CI's azul-doc tests (release, `--bins`: the e2e ops' classification, the guide link lint, the module map)
+#   dll_default_tests  the CI's `cd dll && cargo test` (default features)
 #   dll_tests  the dll's headless window tests of the work (localization_headless, android_language_contract, touch floor)
 #   srcgate    the srcgate tests alone (the env gate, the speech gate, ...): no bindings needed, a few minutes
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the
@@ -166,10 +167,27 @@ run srcgate srcgate
 
 # the tests of azul-doc: the e2e ops' classification (every `DebugEvent` variant has a row in `gene2e.rs::OP_POLICY`), the guide lints
 doc_tests() {
-  cargo test -p azul-doc --no-fail-fast 2>&1 | tee doc-tests.txt
-  return "${PIPESTATUS[0]}"
+  local code
+  # as the CI's "Run azul-doc tests" does: release (the tests generate every binding), the bindings first (the examples lint and the
+  # bug-class tests read target/codegen), and the zero-test guard
+  cargo run -r -p azul-doc -- codegen all || return 1
+  cargo test -r -p azul-doc --bins --no-fail-fast 2>&1 | tee doc-tests.txt
+  code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh --strict doc-tests.txt || code=1
+  return "$code"
 }
 run doc_tests doc_tests
+
+# the CI's "Run DLL tests": every test of the dll with its default features
+dll_default_tests() {
+  local code
+  cargo run -r -p azul-doc -- codegen all || return 1
+  (cd dll && cargo test 2>&1) | tee dll-default-tests.txt
+  code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh dll-default-tests.txt || code=1
+  return "$code"
+}
+run dll_default_tests dll_default_tests
 
 # the headless window tests of the dll that stand for the work: the system's language and preferences adopted by a real
 # (headless) window with a real layout callback and Fluent resources, the Android shell's source contracts, the touch floor
