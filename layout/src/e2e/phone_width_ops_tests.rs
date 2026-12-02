@@ -67,12 +67,12 @@ fn lay_out(name: &str, window: u16, column: f32, widget: Dom) -> (E2eTestResult,
     let result = run_e2e_test_with_dom(&test, Some(page(f32::from(window), column, widget)));
     let response = result.steps.get(1).and_then(|s| s.response.as_ref()).expect("the all-nodes step has a response");
     let nodes = find(response, "nodes").and_then(serde_json::Value::as_array).expect("the response lists the nodes");
-    let nodes = nodes
+    let nodes: Vec<Node> = nodes
         .iter()
         .filter_map(|n| {
             let rect = n.get("rect").filter(|r| !r.is_null())?;
             let number = |key: &str| rect.get(key).and_then(serde_json::Value::as_f64);
-            let classes = n
+            let classes: Vec<String> = n
                 .get("classes")
                 .and_then(serde_json::Value::as_array)
                 .map(|list| list.iter().filter_map(|c| c.as_str().map(str::to_owned)).collect())
