@@ -433,11 +433,16 @@ impl App {
         // Register embedded Material Icons if the feature is enabled. The
         // font bytes are embedded in the dll (downstream of codegen), not
         // in azul-layout, so we pass them in.
+        // The marks split the step: `app_create:icon_font_decompressed` (the brotli of 156 KB to a TTF of 357 KB),
+        // then the parse of the font and the registration of its 2234 icons (`icons_font_parse` and `icons_register` in
+        // `AZ_PROFILE=cpu`), `app_create:icons_registered` after them.
         if let Some(font_bytes) = crate::desktop::material_icons::get_material_icons_font_bytes() {
+            startup.mark("app_create:icon_font_decompressed");
             azul_layout::icon::register_embedded_material_icons(
                 &mut app_config.icon_provider,
                 font_bytes,
             );
+            startup.mark("app_create:icons_registered");
         }
 
         // Best-effort load of user icon remap rules (`~/.azul/icons/remap.json`) unless AZ_RICING=off.
