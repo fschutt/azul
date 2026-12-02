@@ -119,7 +119,7 @@ fn lay_out(width: f32, height: f32, top: f32, bottom: f32, keyboard: f32) -> Pho
 
     // The sheet: the engine's widget with the numbers of `ui::sheet` (the peek, a top margin that leaves the bar in sight, the keyboard).
     let root_height = height - top - bottom;
-    // what the full sheet leaves above itself: the bar's height and the gaps over and under it (`ui::TOP_ROOM`)
+    // what the full sheet leaves above itself: the bar's height and the gaps over and under it (`ui::Frame::top_room` at the default text size)
     let top_room = const_f32(UI, "BAR_HEIGHT") + 2.0 * const_f32(UI, "BAR_GAP");
     let mut content = Dom::create_div().with_css("display: flex; flex-direction: column;");
     for _ in 0..14 {

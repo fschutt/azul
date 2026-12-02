@@ -14,6 +14,7 @@ Every test is one picture set; the pictures are `take_screenshot` steps, numbere
 (AZ_E2E_SHOT_DIR), and each test's `description` names them in that order.
 """
 import json
+import math
 import os
 import sys
 
@@ -178,7 +179,7 @@ def phone_steps(root_top=None, root_height=None, width=None):
     s += grip_keys("Up") + shot()                                 # 5 full
     if boxes:
         # the full sheet leaves the search bar in sight: the top (8 px on a device, 44 under a host window's controls), the bar's 56
-        # and 8 px twice (ui::TOP_ROOM) under the root's top: 80 or 116 px
+        # and 8 px twice (ui::Frame::top_room) under the root's top: 80 or 116 px
         s += sheet_at(root_height - 98.0, root_top, root_height, tolerance=20.0)
     s += grip_keys("Down", "Down") + [op("assert_exists", selector="#__azmaps_place-route")]
     s += click("#__azmaps_place-route") + [op("assert_exists", selector="#__azmaps_travel")] + shot()  # 6 the way
@@ -268,9 +269,80 @@ def phone_files():
     return out
 
 
+# ---- the system's text size ----
+
+def grown(base, scale):
+    """ui::Frame::grown: `base` px as it stands for lines of text under the text size `scale` (growth only, capped at 2.0, 0.6 of the
+    text's growth), rounded half up as the app's f32::round does for these positive numbers."""
+    scale = min(max(scale, 1.0), 2.0)
+    return math.floor(base * (1.0 + 0.6 * (scale - 1.0)) + 0.5)
+
+
+def text_size_steps(scale, phone, root_top=None, root_height=None, width=None):
+    """The walk under the system text size `scale` (the e2e op `set_system_accessibility`: the layout reads it, the text grows with it, boxes in
+    px do not): the first look, the results, the place, the way, the settings page. On a phone with its bars known (a host window) the bar's
+    box and the sheet's peek are asserted: they are what the layout reserved for the text size (ui::Frame::bar_height / peek_height), so a
+    full sheet leaves the bar in sight and the place's keys fit the peek. The size is put back at the end."""
+    boxes = phone and root_top is not None
+    s = [op("set_mode", mode="light")] + [op("set_system_accessibility", text_scale=scale)] + frames(3) + [op("wait_settled")] + tiles()
+    s += [op("assert_exists", selector="#__azmaps_map"), op("assert_exists", selector="#__azmaps_search"),
+          op("assert_exists", selector="#__azmaps_zoom-in")]
+    if boxes:
+        s += [op("assert_layout", selector="#__azmaps_search-bar", property="height", expected=float(grown(56.0, scale)), tolerance=2.0)]
+    s += shot()                                                                                      # 1 first look
+    s += type_search("Stuttgart") + [op("assert_exists", selector="#__azmaps_results")] + shot()     # 2 the results
+    s += click("#__azmaps_suggestion-0") + [op("assert_exists", selector="#__azmaps_place")] + tiles() + shot()   # 3 the place
+    if boxes:
+        s += sheet_at(float(grown(168.0, scale)), root_top, root_height)
+    s += click("#__azmaps_place-route") + [op("assert_exists", selector="#__azmaps_travel")] + shot()  # 4 the way
+    s += settings_page(width if boxes else None)                                                     # 5 the settings page
+    s += [op("set_system_accessibility", reset=True)] + frames(2)
+    return s
+
+
+TEXT_PICTURES = "1 first look, 2 the results of 'Stuttgart', 3 the place, 4 the way, 5 the settings page"
+TEXT_SCALES = [(1.3, "1_3"), (2.0, "2_0")]
+
+
+def text_files():
+    out = {}
+    for scale, tag in TEXT_SCALES:
+        out[f"maps_text_desktop_{tag}.json"] = [{
+            "name": f"azul_maps_text_size_{tag}_desktop_panel",
+            "description": f"AzMaps on a desktop, 1280 x 800, with the system's text size at {scale}: the panel's text, the chips and the keys grow with "
+                           f"it. Pictures, in order: {TEXT_PICTURES}.",
+            "only_on": DESKTOPS,
+            "steps": window("desktop", 1280, 800, "off") + text_size_steps(scale, phone=False),
+        }]
+        out[f"maps_text_pixel8_{tag}.json"] = [{
+            "name": f"azul_maps_text_size_{tag}_phone_pixel8_host",
+            "description": f"AzMaps in a Pixel 8 sized window (411 x 914) with the system's text size at {scale}: the search bar, the chips and the sheet's "
+                           f"peek follow the text (the bar's and the peek's boxes are asserted). Pictures, in order: {TEXT_PICTURES}.",
+            "only_on": DESKTOPS,
+            "steps": window("pixel8", 411, 914, "pixel8") + text_size_steps(scale, phone=True, root_top=48.0, root_height=914.0 - 48.0 - 24.0, width=411.0),
+        }]
+        out[f"maps_text_device_{tag}.json"] = [{
+            "name": f"azul_maps_text_size_{tag}_phone_device",
+            "description": f"AzMaps on the phone itself with the text size overridden to {scale} (the platform's own size is what the harness sets, "
+                           f"this file overlays the same through the engine). Pictures, in order: {TEXT_PICTURES}.",
+            "only_on": PHONES,
+            "steps": text_size_steps(scale, phone=True),
+        }]
+    return out
+
+
 def files():
     """File name -> the tests it holds."""
     out = {"maps_desktop.json": desktop_file()}
+    out["maps_tablet.json"] = [{
+        "name": "azul_maps_tablet_panel_search_place_way_host",
+        "description": "AzMaps in an 834 x 1194 window (a tablet upright): wide, so the panel at the left as on a desktop. Pictures, in order: "
+                       "1 first look, 2 the results of 'Stuttgart', 3 the place, 3b Share, 4 the way, 5 a chip's search, 6 dark, 7 the panel folded "
+                       "away, 8 the settings page.",
+        "only_on": DESKTOPS,
+        "steps": window("tablet", 834, 1194, "off") + desktop_steps(),
+    }]
+    out.update(text_files())
     out["maps_search_limit.json"] = [{
         "name": "azul_maps_search_takes_at_most_256_characters_desktop",
         "description": "A text longer than the search takes (300 characters, a paste) is refused with a notice, not searched (no pictures).",

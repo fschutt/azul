@@ -693,6 +693,7 @@ impl MapState {
             size: self.size.get(),
             insets: Insets::default(),
             title: kit::TitleInsets { left: 0.0, right: 0.0, height: 0.0 },
+            text_scale: 1.0,
         })
     }
 
@@ -1642,7 +1643,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let raw = Insets::of(&info);
     let size = raw.root_size(window);
     s.size.set(size);
-    let frame = ui::Frame { size, insets: raw.inside_root(), title: kit::title_insets(&info) };
+    // `get_accessibility_preferences` declares that this layout depends on the user's settings: it runs again when the text size changes.
+    let text_scale = info.get_accessibility_preferences().text_scale.into_option().unwrap_or(1.0);
+    let frame = ui::Frame { size, insets: raw.inside_root(), title: kit::title_insets(&info), text_scale };
     s.frame.set(Some(frame));
     let content = if kit::settings_open(&s.kit) {
         // azul-appkit's settings page: Appearance, Data, Shortcuts, About.

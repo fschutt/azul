@@ -7,7 +7,12 @@ fn frame(width: f32, height: f32, top_inset: f32, keyboard: f32) -> Frame {
         size: (width, height),
         insets: Insets::new(top_inset, 0.0, 0.0, 0.0, keyboard),
         title: kit::TitleInsets { left: 0.0, right: 0.0, height: 28.0 },
+        text_scale: 1.0,
     }
+}
+
+fn frame_at(text_scale: f32) -> Frame {
+    Frame { text_scale, ..frame(411.0, 914.0, 48.0, 0.0) }
 }
 
 #[test]
@@ -52,7 +57,7 @@ fn the_sheets_heights_are_the_peek_half_the_screen_and_the_screen_less_the_bar()
     assert_eq!(sheet_height(SheetDetent::Peek, &f), PEEK_HEIGHT);
     assert_eq!(sheet_height(SheetDetent::Half, &f), 457.0);
     let full = sheet_height(SheetDetent::Full, &f);
-    assert_eq!(full, 914.0 - (48.0 + TOP_ROOM), "the search bar stays in sight above the full sheet");
+    assert_eq!(full, 914.0 - (48.0 + f.top_room()), "the search bar stays in sight above the full sheet");
 }
 
 #[test]
@@ -64,4 +69,40 @@ fn a_short_screen_keeps_the_sheets_heights_in_order() {
         sheet_height(SheetDetent::Full, &f),
     );
     assert!(peek <= half && half <= full && full <= 400.0, "{peek} {half} {full}");
+}
+
+#[test]
+fn the_numbers_of_the_default_text_size_are_the_constants() {
+    let f = frame_at(1.0);
+    assert_eq!((f.scale(), f.bar_height(), f.peek_height()), (1.0, BAR_HEIGHT, PEEK_HEIGHT));
+    assert_eq!(f.top_room(), BAR_HEIGHT + 2.0 * BAR_GAP);
+}
+
+#[test]
+fn a_bigger_text_makes_the_bar_and_the_peek_taller_by_part_of_its_growth() {
+    // 1.3: 56 * (1 + 0.6 * 0.3) = 66.08, 168 * 1.18 = 198.24; 2.0: 56 * 1.6 = 89.6, 168 * 1.6 = 268.8
+    assert_eq!((frame_at(1.3).bar_height(), frame_at(1.3).peek_height()), (66.0, 198.0));
+    assert_eq!((frame_at(2.0).bar_height(), frame_at(2.0).peek_height()), (90.0, 269.0));
+    assert_eq!(frame_at(2.0).top_room(), 90.0 + 2.0 * BAR_GAP);
+    // the keys above the sheet follow the peek: the sheet's own height at its peek is the number
+    assert_eq!(sheet_height(SheetDetent::Peek, &frame_at(2.0)), 269.0);
+}
+
+#[test]
+fn a_smaller_text_a_text_past_the_cap_and_no_number_are_kept_in_range() {
+    // a small text size makes nothing smaller (a finger does not shrink)
+    assert_eq!((frame_at(0.8).scale(), frame_at(0.8).peek_height()), (1.0, PEEK_HEIGHT));
+    // the engine's range runs to 4.0: the numbers stop at the cap
+    assert_eq!(frame_at(4.0).scale(), MAX_TEXT_SCALE);
+    assert_eq!(frame_at(99.0).peek_height(), frame_at(MAX_TEXT_SCALE).peek_height());
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(frame_at(bad).scale(), 1.0, "{bad}");
+    }
+}
+
+#[test]
+fn a_peek_that_grew_leaves_room_for_the_map_on_a_short_window() {
+    // a phone on a short window at the largest text: the sheet at its peek is under half of the window
+    let f = Frame { text_scale: MAX_TEXT_SCALE, ..frame(360.0, 640.0, 0.0, 0.0) };
+    assert!(sheet_height(SheetDetent::Peek, &f) < 0.5 * 640.0, "{}", sheet_height(SheetDetent::Peek, &f));
 }
