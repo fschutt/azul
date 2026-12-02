@@ -279,23 +279,7 @@ kit-update-skip = Diese Version überspringen
 kit-update-failed = Das Update konnte nicht gestartet werden: { $reason }
 kit-update-no-manager = AzInstallManager wurde nicht gefunden. Schließen Sie die App und öffnen Sie AzInstallManager, um das Update abzuschließen.
 
-## Die Schnellzugriffe des Fließtext-Editors (die Formatierungs-Knöpfe der eingeklappten Leiste einer Schreib-App)
-kit-flow-undo = Rückgängig
-kit-flow-redo = Wiederholen
-kit-flow-bold = Fett
-kit-flow-italic = Kursiv
-kit-flow-underline = Unterstrichen
-kit-flow-strike = Durchgestrichen
-kit-flow-code = Code
-kit-flow-size-down = Kleinerer Text
-kit-flow-size-up = Größerer Text
-kit-flow-bullets = Aufzählung
-kit-flow-numbers = Nummerierte Liste
-kit-flow-checklist = Checkliste
-kit-flow-heading = Überschrift
-kit-flow-quote = Zitat
-kit-flow-outdent = Einzug verkleinern
-kit-flow-indent = Einzug vergrößern
+## Eine Datei kommt an (azul_appkit::arrive): warum sie abgelehnt wurde
 kit-arrive-too-large = { $name } ist zu groß ({ $size } MiB; erlaubt sind { $limit } MiB)
 kit-arrive-not-text = { $name } ist keine Textdatei
 kit-arrive-missing = { $name } gibt es nicht mehr
