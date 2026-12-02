@@ -18,6 +18,10 @@
 #               demo-out/azdrive-shots; redesign_diag*.json assert nothing and print what the windows hold
 #   py          the older Python battery (scripts/azdrive_e2e.py: file operations, search, sync ...) over the QA build; AZDRIVE_PY_ARGS
 #               hands it switches (--skip 1,1c ...); its log and pictures are in demo-out/azdrive-py
+#   before      (only when named, and always the LAST step: it builds a second library, 25 minutes or more) the BEFORE picture: the old
+#               AzDrive (the tree of $AZDRIVE_BEFORE_SHA, default master 181b930466) as a QA build in a second checkout, over the first
+#               look (examples/azul-drive/scripts/first_look.sh); the new tree's first look is the `scenarios` step's, the pair is
+#               demo-out/azdrive-shots/first_look_before and first_look_after. A timeout here costs only this picture
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the script is
 # 0 only when every step that ran passed.
 set -uo pipefail
@@ -32,8 +36,8 @@ compiled=1
 run() {
   local name="$1"
   shift
-  # a step that edits the checkout runs only when it is named
-  if [ "$name" = clippy_fix ] && [ -z "$only" ]; then
+  # a step that edits the checkout, or builds a second library, runs only when it is named
+  if { [ "$name" = clippy_fix ] || [ "$name" = before ]; } && [ -z "$only" ]; then
     return 0
   fi
   case ",$only," in
@@ -43,7 +47,7 @@ run() {
   esac
   if [ "$compiled" -eq 0 ]; then
     case "$name" in
-      tests|build|scenarios|py)
+      tests|build|scenarios|py|before)
         echo "=== STEP $name: skipped, the check failed"
         names+=("$name")
         codes+=(99)
@@ -143,6 +147,11 @@ run tests tests
 
 scenarios() {
   bash examples/azul-drive/scripts/e2e_redesign.sh demo-out/apps/AzDrive-e2e-linux
+  local code=$?
+  # the first look of the new app: the AFTER of the pair the `before` step completes (the old app's picture)
+  bash examples/azul-drive/scripts/first_look.sh demo-out/apps/AzDrive-e2e-linux demo-out/azdrive-shots/first_look_after \
+    --screen home --sample --form desktop || code=1
+  return "$code"
 }
 run scenarios scenarios
 
@@ -158,6 +167,42 @@ pysuite() {
   return "$code"
 }
 run py pysuite
+
+# the BEFORE picture: the old AzDrive, built as the QA build in a second checkout (the commit is fetched by its full SHA), over the same
+# first look. Last, so that a timeout costs this picture and nothing else. The old manifest does not say `e2e = true` for AzDrive: the
+# checkout is edited on the runner, as this branch's manifest does (a runner is disposable; the first tree's build folder goes to make
+# room for the second library)
+before() {
+  local sha="${AZDRIVE_BEFORE_SHA:-181b9304665842cd7400626ef240f9b3967e9c63}"
+  local root="$PWD"
+  local old="$root/../azdrive-before"
+  mkdir -p demo-out/azdrive-before
+  git fetch --quiet origin "$sha" || return 1
+  git worktree add --detach "$old" "$sha" || return 1
+  python3 - "$old/scripts/demo_apps.toml" <<'PY' || return 1
+import sys
+path = sys.argv[1]
+out, done = [], False
+for line in open(path).read().split("\n"):
+    out.append(line)
+    if not done and line.strip() == 'dir = "examples/azul-drive"':
+        out.append("e2e = true")
+        done = True
+if not done:
+    sys.exit("the old manifest has no AzDrive entry")
+open(path, "w").write("\n".join(out))
+PY
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    cargo clean 2>&1 | tail -1
+  fi
+  (cd "$old" && cargo run -r -p azul-doc -- codegen all 2>&1 | tail -3 && bash scripts/ci/desktop_e2e_build.sh linux AzDrive 2>&1 | tail -60) \
+    | tee demo-out/azdrive-before/build.txt | tail -20
+  local code=${PIPESTATUS[0]}
+  [ "$code" -eq 0 ] || return "$code"
+  bash examples/azul-drive/scripts/first_look.sh "$old/demo-out/apps/AzDrive-e2e-linux" demo-out/azdrive-shots/first_look_before \
+    --screen home --sample
+}
+run before before
 
 echo
 bad=0
