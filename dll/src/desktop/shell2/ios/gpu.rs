@@ -78,14 +78,18 @@ impl PresentLog {
 enum WarmUp {
     /// The renderer was just made; the next frame starts the warm-up.
     Pending,
-    /// Compiling: since when, and how many ticks so far.
-    Running { since: Instant, ticks: u32 },
+    /// Compiling: since when, how many ticks so far, and when the CPU picture was put up last.
+    Running { since: Instant, ticks: u32, picture: Instant },
     /// Every program of the list is compiled: WebRender draws the frames.
     Done,
 }
 
 /// How long a display tick compiles: programs are compiled until this has passed (a program that was started is finished).
 static WARM_UP_SLICE: Duration = Duration::from_millis(40);
+
+/// How often the CPU renderer's picture is made again while the warm-up waits for the GL (a tick that finds the fence of the last program open does not need a new
+/// picture: rastering the layout takes longer than the tick, and the GL is compiling on the same cores).
+static WARM_UP_PICTURE_EVERY: Duration = Duration::from_millis(500);
 
 /// What an iOS window keeps while it runs on the GPU. `None` in [`IOSWindow`] for a window that draws on the CPU.
 pub(super) struct IosGpu {
@@ -890,7 +894,7 @@ impl IOSWindow {
     /// compiled the layer is shown again and the next tick draws the first GPU frame.
     fn gpu_warm_up_tick(&mut self) -> Result<(), GpuFallback> {
         let tick_started = Instant::now();
-        let first = {
+        let (first, picture_due) = {
             let gpu = self.gpu.as_ref().ok_or_else(no_gpu)?;
             let (Some(context), Some(drawable)) = (gpu.context.as_ref(), gpu.drawable.as_ref()) else {
                 return Err(no_gpu());
@@ -898,7 +902,10 @@ impl IOSWindow {
             context.make_current()?;
             drawable.bind();
             drawable.set_hidden(true);
-            gpu.warm == WarmUp::Pending
+            match gpu.warm {
+                WarmUp::Running { picture, .. } => (false, picture.elapsed() >= WARM_UP_PICTURE_EVERY),
+                _ => (true, true),
+            }
         };
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.layer_hidden = true;
@@ -906,7 +913,7 @@ impl IOSWindow {
         if first {
             log_info!(
                 LogCategory::Rendering,
-                "[iOS GPU] warm-up: the programs of the first frame are compiled {} ms of a display tick at a time, the CPU picture is shown meanwhile",
+                "[iOS GPU] warm-up: the programs of the first frame are compiled {} ms of a display tick at a time, the next one when the last is through, the CPU picture is shown meanwhile",
                 WARM_UP_SLICE.as_millis()
             );
             self.common.app.startup().mark_once("frame:warm_up_begin");
@@ -918,18 +925,20 @@ impl IOSWindow {
             None => true,
         };
         // the CPU renderer's picture of the layout as it is now: the window is not black while the GPU path gets ready
-        self.rerender_cpu();
-        let layer = self.gpu_view_layer() as *mut objc::runtime::Object;
-        super::blit_last_frame(self, layer);
-        // the first picture of the start is this one; `first_present` stays the first GPU frame's (the table prints once, with every mark up to it)
-        self.common.app.startup().mark_once("frame:warm_up_first_picture");
+        if picture_due {
+            self.rerender_cpu();
+            let layer = self.gpu_view_layer() as *mut objc::runtime::Object;
+            super::blit_last_frame(self, layer);
+            // the first picture of the start is this one; `first_present` stays the first GPU frame's (the table prints once, with every mark up to it)
+            self.common.app.startup().mark_once("frame:warm_up_first_picture");
+        }
         let tick_ms = tick_started.elapsed().as_millis();
         let Some(gpu) = self.gpu.as_mut() else {
             return Err(no_gpu());
         };
-        let (since, ticks) = match gpu.warm {
-            WarmUp::Running { since, ticks } => (since, ticks + 1),
-            _ => (tick_started, 1),
+        let (since, ticks, picture) = match gpu.warm {
+            WarmUp::Running { since, ticks, picture } => (since, ticks + 1, if picture_due { Instant::now() } else { picture }),
+            _ => (tick_started, 1, Instant::now()),
         };
         if done {
             gpu.warm = WarmUp::Done;
@@ -944,7 +953,7 @@ impl IOSWindow {
             );
             self.common.app.startup().mark_once("frame:warm_up_done");
         } else {
-            gpu.warm = WarmUp::Running { since, ticks };
+            gpu.warm = WarmUp::Running { since, ticks, picture };
         }
         // the next tick continues the warm-up or draws the first GPU frame
         self.needs_rerender = true;
