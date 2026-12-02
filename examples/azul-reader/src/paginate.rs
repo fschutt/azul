@@ -266,17 +266,30 @@ mod tests {
             FontCacheSnapshot::empty(),
             ImageCacheSnapshot::empty(),
         );
+        // The lines need a font: a machine without one lays the text out as nothing. Like the
+        // layout tests, skip there, and fail where the CI says it has the fonts
+        // (`AZ_REQUIRE_TEST_FONTS=1`).
+        if pages.page_count() < 3 && std::env::var_os("AZ_REQUIRE_TEST_FONTS").is_none() {
+            eprintln!(
+                "skipped: the text made {} page(s): no system font on this machine \
+                 (AZ_REQUIRE_TEST_FONTS=1 makes this a failure)",
+                pages.page_count()
+            );
+            return;
+        }
         assert!(pages.page_count() >= 3, "{} pages", pages.page_count());
+        // Every page's (top, height), for the message of a failure: which breaks the engine chose.
+        let spans: Vec<(f32, f32)> = (0..pages.page_count()).map(|p| pages.span(p)).collect();
         for page in 1..pages.page_count() {
             let (top, height) = pages.span(page);
             let into_line = top % 20.0;
             assert!(
                 into_line < 0.01 || into_line > 19.99,
-                "page {page} starts {into_line} px into a line (at {top})"
+                "page {page} starts {into_line} px into a line (at {top}); the pages are {spans:?}"
             );
             assert!(
                 height <= 105.0 + 0.01,
-                "page {page} is {height} px, the page 105"
+                "page {page} is {height} px, the page 105; the pages are {spans:?}"
             );
         }
     }
