@@ -58,6 +58,15 @@ fn at(haystack: &str, needle: &str, what: &str) {
     );
 }
 
+/// The body of `make_layout_window`: the helper `IOSWindow::new` makes its layout window with, and so does a view
+/// pushed over it (a second window of the app). What the window does before its first frame - the engine's gesture
+/// numbers from UIKit's table, the system UI font in the registry - is done there, once for every window of the shell.
+fn layout_window_maker() -> &'static str {
+    let new = body(IOS_MOD_RS, "pub fn new(");
+    at(new, "make_layout_window(", "IOSWindow::new");
+    body(IOS_MOD_RS, "fn make_layout_window(")
+}
+
 /// The code of `source` without its comments (line comments, doc comments): what a ban on a call
 /// has to look at, or a comment that explains the ban would trip it.
 fn code_of(source: &str) -> String {
@@ -630,8 +639,8 @@ fn a_frame_is_requested_from_the_layer_and_the_display_tick_produces_it_itself()
 /// system UI font file before its first layout when absent from the registry.
 #[test]
 fn the_ios_window_registers_the_system_ui_font_the_scan_does_not_list() {
-    let new = body(IOS_MOD_RS, "pub fn new(");
-    at(new, "system_font::ensure_system_ui_font(registry)", "IOSWindow::new");
+    let made = layout_window_maker();
+    at(made, "system_font::ensure_system_ui_font(registry)", "make_layout_window");
     let font = code_of(IOS_SYSTEM_FONT_RS);
     for needed in [
         "CTFontCreateUIFontForLanguage(",
@@ -847,7 +856,7 @@ fn the_ios_permission_backend_requests_one_capability_at_a_time_and_reads_quietl
 /// touch handler's slop is the table's pan threshold, not a number of its own.
 #[test]
 fn the_ios_window_feeds_the_engines_gesture_config_from_uikits_numbers() {
-    let new = body(IOS_MOD_RS, "pub fn new(");
+    let made = layout_window_maker();
     for needed in [
         "set_gesture_config(",
         "UIKIT_GESTURES.pan_threshold_points",
@@ -855,7 +864,7 @@ fn the_ios_window_feeds_the_engines_gesture_config_from_uikits_numbers() {
         "UIKIT_GESTURES.long_press_movement_points",
         "UIKIT_GESTURES.double_tap_ms",
     ] {
-        assert!(new.contains(needed), "IOSWindow::new: `{needed}` is missing");
+        assert!(made.contains(needed), "make_layout_window: `{needed}` is missing");
     }
     let touch = body(IOS_MOD_RS, "fn handle_touch(");
     at(touch, "UIKIT_GESTURES.pan_threshold_points", "handle_touch");
@@ -899,13 +908,13 @@ fn every_place_the_ios_shell_asks_the_system_for_a_permission_says_so_in_the_log
 /// (`set_system_gesture_insets`), and touch cancellations (`cancel_touch_gestures`) to the engine.
 #[test]
 fn the_engine_hears_uikits_gesture_numbers_the_system_gesture_zones_and_the_cancel_of_a_touch() {
-    let new = body(IOS_MOD_RS, "pub fn new(");
-    at(new, "set_gesture_config(", "IOSWindow::new");
-    at(new, "touch_slop: UIKIT_GESTURES.pan_threshold_points", "IOSWindow::new");
-    at(new, "long_press_timeout_ms: UIKIT_GESTURES.long_press_ms", "IOSWindow::new");
+    let made = layout_window_maker();
+    at(made, "set_gesture_config(", "make_layout_window");
+    at(made, "touch_slop: UIKIT_GESTURES.pan_threshold_points", "make_layout_window");
+    at(made, "long_press_timeout_ms: UIKIT_GESTURES.long_press_ms", "make_layout_window");
     assert!(
-        !code_of(new).contains("gesture_drag_manager.config ="),
-        "IOSWindow::new: the numbers go through set_gesture_config (it makes them usable), not into the manager's field"
+        !code_of(made).contains("gesture_drag_manager.config ="),
+        "make_layout_window: the numbers go through set_gesture_config (it makes them usable), not into the manager's field"
     );
     let layout = body(IOS_MOD_RS, "extern \"C\" fn layout_subviews(");
     at(layout, "gesture_zones(&display)", "layout_subviews");

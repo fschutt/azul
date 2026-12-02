@@ -1,0 +1,275 @@
+//! The window shell the document apps share (feature `azul`): AzWriter, AzSheets and AzShow stand in the same window, so what keeps their
+//! frame clear of the system and lays their tab strip out is written once, here, and not three times.
+//!
+//! ```text
+//! desktop                                         phone (the rail; the drawer pushes it all aside)
+//! +----+-----------------------------------+      +--------------------------+
+//! | ●●●| ^ File | Home | Insert | ...      |      | [^][H][I][..]            |  <- in the status bar's
+//! |    +-----------------------------------+      +-+------------------------+     band, round the camera
+//! |the | the document, all the room        |      |r| the document           |
+//! |side| (no standing Preview)             |      |a|                        |
+//! |bar |                                   |      |i|                        |
+//! |    +-----------------------------------+      +-+------------------------+
+//! |    | status bar                        |      | status bar               |
+//! +----+-----------------------------------+      +--------------------------+
+//! ```
+//!
+//! - [`is_phone`] is the engine's one rule for the phone layout, [`initial_sidebar`] where a window starts (a phone with the drawer shut, a
+//!   desktop with the sidebar open).
+//! - [`for_the_phone`] makes the window draw under the system bars (the tab strip takes the status bar's place); [`status_band`] is that band
+//!   now, [`pads`] how far the frame keeps clear of the cutout, the gesture bar and the keyboard on such a window.
+//! - [`Shell`] is the layout of one frame: the sidebar, the [`Strip`] the ribbon is laid out in and the width left for the document; its
+//!   [`Shell::frame`] puts the pieces the app built (ribbon, document, status bar, the phone's sheet) into the family's `AppFrame`.
+//!   [`dress_ribbon`] gives the app's `Ribbon` the options every document app sets.
+//! - [`clear_of_bars`] keeps a page that is no frame (the settings, the backstage) clear of the bars.
+
+use azul::{
+    callbacks::LayoutCallbackInfo,
+    css::{LogicalPosition, LogicalSize},
+    dom::Dom,
+    str::String as AzString,
+    svg::LogicalRect,
+    widgets::{
+        AppFrame, FormFactor, Preview, Ribbon, RibbonButtonFace, Sidebar, SidebarState, StatusBarBand,
+        TabLabels, TabsInTitlebar,
+    },
+    window::{SystemBarMode, WindowCreateOptions},
+};
+
+use crate::{frame, insets::Insets, ui};
+
+/// The sidebar's state at the start: a phone starts with the drawer shut (the rail), a desktop with the sidebar open (the open documents
+/// are what it is for).
+#[must_use]
+pub const fn initial_sidebar(phone: bool) -> SidebarState {
+    if phone {
+        SidebarState::Rail
+    } else {
+        SidebarState::Expanded
+    }
+}
+
+/// Whether the layout being built is a phone's: the engine's one rule (a touch platform, or a window simulating a phone, and a window
+/// narrower than 600 dp), asked while the DOM is built so that a resize across the width builds it again.
+#[must_use]
+pub fn is_phone() -> bool {
+    FormFactor::Auto.resolved() == FormFactor::Phone
+}
+
+/// Whether the window draws under the system bars: on a phone (an Android or iOS build). Elsewhere the engine keeps the root clear of the
+/// insets itself, and the app must not do it twice.
+#[must_use]
+pub const fn draws_under_the_bars() -> bool {
+    cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+/// The window of a phone draws under the system bars and into the cutout area, and hides the status bar (a swipe from the top edge shows
+/// it for a moment): the tab strip takes the place of the clock and the battery icons, a document app needs neither while a person works.
+/// Everything below the strip keeps clear of the insets itself ([`Shell`]). Any other window is returned as it is.
+#[must_use]
+pub fn for_the_phone(mut window: WindowCreateOptions) -> WindowCreateOptions {
+    if draws_under_the_bars() {
+        let flags = &mut window.window_state.flags;
+        flags.extend_into_safe_area = true;
+        flags.system_bars.status = SystemBarMode::HiddenTransient;
+        flags.system_bars.draw_into_cutout = true;
+    }
+    window
+}
+
+/// The status bar's band of the window now (its height and the lanes beside the camera), for a strip that takes the band's place - or
+/// `None` while the system still shows its status bar: a shell that does not hide the bar (the window asked for it in [`for_the_phone`])
+/// must not have a strip drawn over the clock. `None` on a desktop too (a window made narrow): the strip is an ordinary row at its top.
+#[must_use]
+pub fn status_band(info: &LayoutCallbackInfo) -> Option<StatusBarBand> {
+    if !draws_under_the_bars() {
+        return None;
+    }
+    let features = info.get_display_features();
+    if features.bars.status.into_option().is_some_and(|bar| bar.visible) {
+        return None;
+    }
+    Some(StatusBarBand::from_display(
+        &features,
+        &info.get_safe_area_insets(),
+        LogicalSize { width: info.get_window_width(), height: info.get_window_height() },
+    ))
+}
+
+/// How far the frame keeps from the window's left edge, its right edge and its bottom edge, px. A window the engine insets itself (a
+/// desktop, anything that does not draw under the bars) needs only the keyboard's lift; one that draws under the bars (a phone's) keeps
+/// clear of the cutout at the sides, of the gesture bar or the home indicator at the bottom (nothing of it while the keyboard stands on
+/// it) and rises by the keyboard.
+#[must_use]
+pub fn pads(insets: &Insets, draws_under_the_bars: bool) -> (f32, f32, f32) {
+    if draws_under_the_bars {
+        (insets.left, insets.right, insets.bottom_clear() + insets.lift())
+    } else {
+        (0.0, 0.0, insets.inside_root().lift())
+    }
+}
+
+/// A status band as a box padded by `left` and `right` at its sides sees it. The lanes of a band are in WINDOW coordinates; the strip lays
+/// itself out in the box it stands in, which the padding moved. (The cutout lanes already keep clear of the side insets: the padding must
+/// not move the strip twice.)
+#[must_use]
+pub fn band_in_box(band: StatusBarBand, left: f32, right: f32) -> StatusBarBand {
+    if left <= 0.0 && right <= 0.0 {
+        return band;
+    }
+    let lanes: Vec<LogicalRect> = band
+        .lanes
+        .as_slice()
+        .iter()
+        .map(|lane| LogicalRect {
+            origin: LogicalPosition { x: lane.origin.x - left, y: lane.origin.y },
+            size: lane.size,
+        })
+        .collect();
+    StatusBarBand {
+        lanes: lanes.into(),
+        height: band.height,
+        width: (band.width - left - right).max(0.0),
+    }
+}
+
+/// The frame's CSS padding box around it, or none while there is nothing to keep clear of.
+fn padded(frame: Dom, (left, right, bottom): (f32, f32, f32)) -> Dom {
+    if left <= 0.0 && right <= 0.0 && bottom <= 0.0 {
+        return frame;
+    }
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; min-width: 0px; \
+             box-sizing: border-box; padding: 0px {right}px {bottom}px {left}px;"
+        ))
+        .with_child(frame)
+}
+
+/// `content` (the settings page, the backstage) kept clear of the system bars on a window that draws under them: a box padded by the
+/// insets on all four sides, and risen by the keyboard. A window the engine insets itself gets the content as it is.
+#[must_use]
+pub fn clear_of_bars(content: Dom, info: &LayoutCallbackInfo) -> Dom {
+    if !draws_under_the_bars() {
+        return content;
+    }
+    let insets = Insets::of(info);
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; \
+             box-sizing: border-box; padding: {}px {}px {}px {}px;",
+            insets.top,
+            insets.right,
+            insets.bottom_clear() + insets.lift(),
+            insets.left
+        ))
+        .with_child(content)
+}
+
+/// The room the tab strip keeps at the window's edges for the OS's window controls the sidebar does not cover, the width it is laid out
+/// in, and where it stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strip {
+    /// Room before the first tab (macOS's traffic lights, as far as the sidebar leaves them).
+    pub left: f32,
+    /// Room after the last tab (Linux's and Windows's controls over the strip).
+    pub right: f32,
+    /// The width the ribbon is laid out in, px.
+    pub width: f32,
+    /// Whether the window is a phone's: the tabs are icon squares, the buttons icons.
+    pub phone: bool,
+    /// How far the ribbon's content band keeps from the window's left edge: the phone's rail stands beside it, below the tab row
+    /// (`Sidebar::phone_content_inset`); 0 elsewhere.
+    pub content_inset: f32,
+    /// The status bar's band the tabs stand in, beside the camera, on a phone that draws under its bars; none elsewhere (the tab row is an
+    /// ordinary row then).
+    pub band: Option<StatusBarBand>,
+}
+
+/// `ribbon` with the options every document app sets: the tab row is the window's title bar (no title row over it), the tabs are icon
+/// squares where they name an icon (a phone's) and text elsewhere, a button shows its words on a desktop and its icon on a phone (the
+/// words are its name and its tooltip there), the phone's rail keeps clear of the content band, the ONE chevron at the left end of the
+/// tab row folds the band away, and the strip takes the status bar's band where it has one.
+#[must_use]
+pub fn dress_ribbon(ribbon: Ribbon, strip: &Strip) -> Ribbon {
+    let platform = ui::tabs_in_titlebar();
+    let dressed = ribbon
+        .with_tabs_in_titlebar(TabsInTitlebar::create(platform.top, strip.left.max(0.0), strip.right.max(platform.right)))
+        .with_labels(TabLabels::Auto)
+        .with_button_face(if strip.phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Text })
+        .with_content_inset(strip.content_inset)
+        .with_content_toggle(true)
+        .with_available_width(strip.width);
+    match strip.band.clone() {
+        Some(band) => dressed.with_status_bar(band),
+        None => dressed,
+    }
+}
+
+/// The layout of one frame: what the app's pieces (the ribbon, the document) are built against, and the frame they go into.
+pub struct Shell {
+    /// The strip the ribbon is laid out in.
+    pub strip: Strip,
+    /// The width left for the document beside the sidebar, px.
+    pub main_width: f32,
+    /// How far the frame keeps from the left, the right and the bottom of the window ([`pads`]).
+    pub pad: (f32, f32, f32),
+    sidebar: Sidebar,
+    phone: bool,
+}
+
+impl Shell {
+    /// The layout of the window now around `sidebar` (the app's, with the window's width: `frame::sidebar_in_window`).
+    #[must_use]
+    pub fn new(info: &LayoutCallbackInfo, sidebar: Sidebar, phone: bool) -> Self {
+        let width = info.get_window_width();
+        let title = ui::title_insets(info);
+        let pad = pads(&Insets::of(info), draws_under_the_bars());
+        let band = status_band(info).map(|band| band_in_box(band, pad.0, pad.1));
+        let main_width = (width - pad.0 - pad.1 - sidebar.column().in_frame(width)).max(1.0);
+        let strip = Strip {
+            left: frame::tab_row_left_pad(&sidebar),
+            right: title.right,
+            width: main_width,
+            phone,
+            content_inset: sidebar.phone_content_inset(),
+            band,
+        };
+        Self { strip, main_width, pad, sidebar, phone }
+    }
+
+    /// The family's `AppFrame` around the pieces: the sidebar, `header` (the ribbon), `body` (the document), `footer` (the status bar),
+    /// the `preview` pane when the app has one open (opt-in: the document apps open it on demand) and the phone's `sheet` over it all,
+    /// padded by what the window keeps clear of. The frame carries `dom_id`.
+    #[must_use]
+    pub fn frame(
+        self,
+        header: Dom,
+        body: Dom,
+        footer: Dom,
+        preview: Option<Preview>,
+        sheet: Option<Dom>,
+        dom_id: AzString,
+    ) -> Dom {
+        let mut frame = AppFrame::create(header, body)
+            .with_sidebar(self.sidebar)
+            .with_footer(footer)
+            .with_dom_id(dom_id)
+            .with_form(if self.phone { FormFactor::Phone } else { FormFactor::Desktop });
+        // where the strip ends: below the band it stands in
+        if let Some(band) = self.strip.band.as_ref() {
+            frame = frame.with_rail_top(band.height);
+        }
+        if let Some(preview) = preview {
+            frame = frame.with_preview(preview);
+        }
+        if let Some(sheet) = sheet {
+            frame = frame.with_sheet(sheet);
+        }
+        padded(frame.dom(), self.pad)
+    }
+}
+
+#[cfg(test)]
+#[path = "shell_test.rs"]
+mod shell_test;

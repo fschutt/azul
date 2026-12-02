@@ -688,6 +688,17 @@ pub enum CallbackChange {
         open: bool,
     },
 
+    /// The `<transient-window>` at `node` is closed from INSIDE it: a control of the window (its
+    /// close box, a "Done" button, Escape in it) closes "its window" - what the user does to a window
+    /// of its own, and the engine answers as it does for the user's close: `Dismissed` on the node,
+    /// the focus back to what opened it. Pushed by
+    /// [`CallbackInfo::set_transient_window_open`] for an overlay (a popup a one-surface window shows
+    /// inside itself) the callback runs in; every other close stays
+    /// [`CallbackChange::SetTransientWindowOpen`].
+    DismissTransientWindow {
+        node: DomNodeId,
+    },
+
     /// Tear a `tearoff`-capable `<transient-window>` off into a free toplevel
     /// (`torn = true`) or dock it back onto its anchor (`false`) - what the
     /// user's drag of its `-azul-app-region: drag` strip does, available to a
@@ -836,6 +847,13 @@ pub enum CallbackChange {
         node_id: NodeId,
         extend_selection: bool,
     },
+    /// Select all the text of the editing host that contains the node (Ctrl+A).
+    SelectAllText {
+        dom_id: DomId,
+        node_id: NodeId,
+    },
+    /// The system's BACK, as the shell's `PlatformWindow::press_back` handles it (the e2e op `back`).
+    PressBack,
 
     // Multi-Cursor Operations
     /// Add an additional cursor at the specified position (Ctrl+Click from C API)
@@ -3450,6 +3468,9 @@ impl CallbackInfo {
         node_id: NodeId,
         properties: CssPropertyVec,
     ) {
+        // A property that moves boxes (`height`, `width`, a margin, ...) is laid out by the pass this write asks for, like any
+        // other write: the diff of the override is staged as css dirt for it (`LayoutWindow::apply_node_css_change`), since the
+        // layout pass reads node data and interaction states and the override is neither.
         self.push_change(CallbackChange::OverrideNodeCssProperties {
             dom_id,
             node_id,
@@ -3930,7 +3951,57 @@ impl CallbackInfo {
     /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
     /// * `open` - Boolean flag controlling `open` (`true` or `false`).
     pub fn set_transient_window_open(&mut self, node: DomNodeId, open: bool) {
+        // A close from inside an overlay - a popup this window shows inside itself - is the user
+        // closing "the window" they are in: the same words a control of a popup window says, and the
+        // engine answers them the same way (`Dismissed`, the focus back).
+        if !open && self.is_inside_open_overlay(node) {
+            self.push_change(CallbackChange::DismissTransientWindow { node });
+            return;
+        }
         self.push_change(CallbackChange::SetTransientWindowOpen { node, open });
+    }
+
+    /// Whether `node` is a `<transient-window>` this window shows as an OVERLAY
+    /// ([`crate::transient::OverlayBox`]) and the node this callback runs on - the one it was
+    /// pressed or heard on - is `node` itself or inside it.
+    fn is_inside_open_overlay(&self, node: DomNodeId) -> bool {
+        if node.dom != DomId::ROOT_ID {
+            return false;
+        }
+        let Some(overlay) = node.node.into_crate_internal() else {
+            return false;
+        };
+        let window = self.get_layout_window();
+        if !window
+            .transient_windows
+            .open_windows()
+            .iter()
+            .any(|w| w.source_node == overlay && w.overlay.is_some())
+        {
+            return false;
+        }
+        let hit = self.get_hit_node();
+        if hit.dom != DomId::ROOT_ID {
+            return false;
+        }
+        let Some(root) = window.layout_results.get(&DomId::ROOT_ID) else {
+            return false;
+        };
+        let hierarchy = root.styled_dom.node_hierarchy.as_container();
+        let mut current = hit.node.into_crate_internal();
+        // No acyclic walk up the tree is longer than the tree.
+        for _ in 0..hierarchy.len() {
+            let Some(n) = current else {
+                return false;
+            };
+            if n == overlay {
+                return true;
+            }
+            current = hierarchy
+                .get(n)
+                .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
+        }
+        false
     }
 
     /// Returns whether `<transient-window>` node `node` is currently open or queued to open in this window.
@@ -7312,6 +7383,20 @@ impl CallbackInfo {
         }
     }
 
+    /// Returns whether the key event being handled is the system's BACK (Android's Back key or gesture, a pushed view's
+    /// back swipe, the e2e op `back`), which reaches the app as an Escape.
+    ///
+    /// A widget that gives Escape a meaning of its own (a terminal's ESC byte, a field that clears itself) leaves a BACK
+    /// alone, so the app's handlers and the window's BACK handling (a popup closes, a pushed view pops) see it.
+    ///
+    /// # Returns
+    ///
+    /// `true` during the key pass of a BACK, `false` for a keyboard's Escape and outside a key callback.
+    #[must_use]
+    pub const fn is_system_back(&self) -> bool {
+        self.get_layout_window().is_back_key_pass()
+    }
+
     /// Returns intermediate high-rate touch samples captured since the previous frame, ordered oldest first.
     ///
     /// # Returns
@@ -8935,6 +9020,30 @@ impl CallbackInfo {
             node_id: target.node.into_crate_internal().unwrap_or(NodeId::ZERO),
             extend_selection,
         });
+    }
+
+    /// The system's BACK after the callback returns: the app's key handlers, a popup, a pushed view, in that order
+    /// (`PlatformWindow::press_back`). What the e2e op `back` asks for; the shell never leaves the app for it.
+    pub(crate) fn press_back(&mut self) {
+        self.push_change(CallbackChange::PressBack);
+    }
+
+    /// Selects all the text of the editing host that contains `target` after the callback returns (Ctrl+A).
+    ///
+    /// Typing then replaces the text of an editable field. A `target` outside any editing host selects the
+    /// selectable text inside `target` itself. To open a field with its text selected, focus it first and select
+    /// in the same callback: the changes are applied in order.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Node inside the text to select (`DomNodeId`, passed as `DomNodeId`).
+    pub fn select_all_text(&mut self, target: DomNodeId) {
+        if let Some(node_id) = target.node.into_crate_internal() {
+            self.push_change(CallbackChange::SelectAllText {
+                dom_id: target.dom,
+                node_id,
+            });
+        }
     }
 
     /// Queues a backward character deletion (Backspace) on `target` after the callback returns.

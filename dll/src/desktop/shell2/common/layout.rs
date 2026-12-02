@@ -90,6 +90,11 @@ struct PhaseTimer<'a> {
     marks: Vec<(&'static str, f64)>,
     /// The startup timeline (`AZ_STARTUP=1`): the pass's phases are marked on it as one line.
     startup: &'a crate::desktop::startup_timeline::StartupTimeline,
+    /// The way out this pass took and how much of the page it redid (the timeline's
+    /// `layout_exit` line, E78); `None` until the pass has left.
+    exit: Option<String>,
+    /// The ways out it turned down, each with the reason, in the order they are tried.
+    refused: Vec<String>,
 }
 
 impl<'a> PhaseTimer<'a> {
@@ -106,7 +111,33 @@ impl<'a> PhaseTimer<'a> {
             last: now,
             marks: Vec::new(),
             startup,
+            exit: None,
+            refused: Vec::new(),
         }
+    }
+
+    /// This pass leaves by `exit`; `detail` says how much of the page it was asked to redo
+    /// (built only when the pass is timed).
+    fn took(&mut self, exit: &'static str, detail: impl FnOnce() -> String) {
+        if !self.enabled {
+            return;
+        }
+        let detail = detail();
+        self.exit = Some(if detail.is_empty() {
+            exit.to_string()
+        } else {
+            format!("{exit} ({detail})")
+        });
+    }
+
+    /// This pass did not leave by `exit`, for the reason `why` gives (built only when the pass
+    /// is timed): the lines that make a pass of 900 ms say why it was not one of 20.
+    fn refused(&mut self, exit: &'static str, why: impl FnOnce() -> String) {
+        if !self.enabled {
+            return;
+        }
+        let why = why();
+        self.refused.push(format!("{exit}: {why}"));
     }
 
     fn mark(&mut self, name: &'static str) {
@@ -140,7 +171,46 @@ impl<'a> PhaseTimer<'a> {
         line.push_str(&format!(" rest {rest:.1}ms"));
         self.startup.mark_with("layout_phases", || line.clone());
         log_debug!(LogCategory::Window, "{}", line);
+        if let Some(exit) = &self.exit {
+            let mut said = format!("exit {exit}");
+            for refused in &self.refused {
+                said.push_str(" | refused ");
+                said.push_str(refused);
+            }
+            self.startup.mark_with("layout_exit", || said.clone());
+            log_debug!(LogCategory::Window, "{}", said);
+        }
     }
+}
+
+/// Why a build is not the one before, in words: the reason the exit `skip` of
+/// `regenerate_layout` was turned down (built only for a timed pass, `PhaseTimer::refused`).
+fn why_the_build_is_not_the_one_before(
+    build: Option<&azul_core::diff::DomFingerprints>,
+    before: Option<&azul_core::diff::DomFingerprints>,
+    theme_rebuild: bool,
+    decorations_changed: bool,
+    kept_nodes: Option<usize>,
+) -> String {
+    let Some(build) = build else {
+        return "an e2e mount stands in for the app's DOM".to_string();
+    };
+    let Some(before) = before else {
+        return "no build before this one".to_string();
+    };
+    if theme_rebuild {
+        return "a theme or mode rebuild".to_string();
+    }
+    if decorations_changed {
+        return "the decoration mode changed with the rebuild".to_string();
+    }
+    if build.structure_root != before.structure_root || build.style_root != before.style_root {
+        return azul_core::diff::describe_difference(before, build);
+    }
+    format!(
+        "the builds read alike, but the kept DOM holds {kept_nodes:?} nodes and the build {} (a window frame the engine draws, or an icon that resolves to several nodes, is added after the build)",
+        build.structure.len()
+    )
 }
 
 /// Returns `true` when `regenerate_layout` should refresh the font snapshot from `FcFontRegistry`.
@@ -595,6 +665,14 @@ pub fn regenerate_layout(
     let span_form_controls = azul_layout::probe::Probe::span("regen_form_controls");
     let _ = layout_window.resolve_form_controls_keeping_flat(&mut user_dom);
     drop(span_form_controls);
+    phases.mark("after_form_controls");
+
+    // 1.36. POPUPS OF A WINDOW WITH ONE SURFACE. A phone cannot open another window: the engine
+    // shows every popup and dialog inside this one, over the page, and gives them what the OS would
+    // have given a window of its own (`azul_layout::transient_overlay`). Before the fingerprint, so
+    // the retained-layout fast paths below see the DOM the window will show; a window that opens
+    // real windows is untouched.
+    let _ = layout_window.present_root_overlays(&mut user_dom, current_window_state);
 
     // 1.4. Pre-cascade DOM fingerprint check (two tiers: structure and style).
     // Matching on both tiers lets us skip `create_from_dom`, icon resolution, CSD injection,
@@ -611,6 +689,7 @@ pub fn regenerate_layout(
         None
     };
     drop(span_fingerprint);
+    phases.mark("after_fingerprint");
     let window_size_changed_precheck = {
         let old_dims = layout_window.current_window_state.size.dimensions;
         let new_dims = current_window_state.size.dimensions;
@@ -619,8 +698,10 @@ pub fn regenerate_layout(
             || (old_dims.height - new_dims.height).abs() > SIZE_CHANGE_THRESHOLD
     };
     // Safe-area changes (e.g. phone status bars or rotation) alter the root layout box even when
-    // the app DOM fingerprint is unchanged.
-    let safe_area_moved_precheck = layout_window.safe_area_moved_since_layout(current_window_state);
+    // the app DOM fingerprint is unchanged; so does the environment a node reads with `env()` (the soft
+    // keyboard a dialog's sheet stands on comes up after the dialog opened: the DOM is the same).
+    let safe_area_moved_precheck = layout_window.safe_area_moved_since_layout(current_window_state)
+        || layout_window.env_moved_since_layout(current_window_state);
     // Theme mode changes require re-cascading `@theme` and UA defaults even if the DOM structure matches.
     let theme_changed_precheck =
         layout_window.current_window_state.mode != current_window_state.mode;
@@ -652,6 +733,20 @@ pub fn regenerate_layout(
         }
         _ => false,
     };
+    if !precascade_skip {
+        phases.refused("skip", || {
+            why_the_build_is_not_the_one_before(
+                precascade.as_ref().map(|(fp, _)| fp),
+                layout_window.last_dom_fingerprints.as_ref(),
+                theme_rebuild,
+                csd_changed_precheck,
+                layout_window
+                    .layout_results
+                    .get(&azul_core::dom::DomId::ROOT_ID)
+                    .map(|lr| lr.styled_dom.node_data.as_ref().len()),
+            )
+        });
+    }
 
     if precascade_skip {
         let _span_exit = azul_layout::probe::Probe::span("regen_precascade_exit");
@@ -705,10 +800,15 @@ pub fn regenerate_layout(
 
         // Transient dock/undock changes require re-grafting the retained layout.
         let docks_changed = layout_window.transient_docks_changed();
+        // The same for the overlays of a one-surface window (a popup or dialog shown over the page):
+        // one opened, closed or moved since the root was laid out, so it has to be laid out again - not
+        // cold (that is a dock change), only for the overlay to be shown or placed.
+        let overlays_changed = layout_window.transient_overlays_changed();
         if !window_size_changed_precheck
             && !safe_area_moved_precheck
             && !states_changed
             && !docks_changed
+            && !overlays_changed
             && !theme_changed_precheck
             && !overlay_retires
         {
@@ -728,6 +828,7 @@ pub fn regenerate_layout(
             );
             azul_layout::probe::emit_phase_heap("end_precascade_unchanged");
             phases.mark("end_precascade_unchanged");
+            phases.took("skip", || "an identical build: the kept layout stands".to_string());
             phases.report();
             // Reconcile transient popups because `set_transient_window_open` leaves the DOM unchanged.
             reconcile_transient_windows(layout_window, current_window_state);
@@ -767,6 +868,10 @@ pub fn regenerate_layout(
             "[regenerate_layout] COMPLETE (pre-cascade skip, warm relayout)"
         );
         phases.mark("end_precascade_relayout");
+        phases.took("skip", || {
+            "an identical build, laid out again: the size, a state, the theme or the safe area moved"
+                .to_string()
+        });
         phases.report();
         // Reconcile transient popups before returning early so open/close state transitions propagate.
         reconcile_transient_windows(layout_window, current_window_state);
@@ -803,6 +908,34 @@ pub fn regenerate_layout(
                     && !azul_layout::window::styled_dom_declares_a_move(&lr.styled_dom)
             })
     });
+    if !texts_adoptable {
+        phases.refused("texts", || {
+            let kept = layout_window
+                .layout_results
+                .get(&azul_core::dom::DomId::ROOT_ID)
+                .map(|lr| lr.styled_dom.node_data.as_ref().len());
+            let built = precascade.as_ref().map(|(fp, _)| fp.structure.len());
+            match &changed_texts {
+                None => match (&precascade, layout_window.last_dom_fingerprints.as_ref()) {
+                    (Some((fp, _)), Some(before))
+                        if fp.structure_root == before.structure_root
+                            && fp.style_root == before.style_root =>
+                    {
+                        "the builds read alike".to_string()
+                    }
+                    _ => "more than texts changed, or the step is off, or the window's context moved with the rebuild"
+                        .to_string(),
+                },
+                Some(_) if kept != built => format!(
+                    "the kept DOM holds {kept:?} nodes against the build's {built:?} (a window frame the engine draws, or an icon that resolves to several nodes, is added after the build)"
+                ),
+                Some(changed) => format!(
+                    "{} texts changed; one has a handler or is localizable, or a node declares a move",
+                    changed.len()
+                ),
+            }
+        });
+    }
     if let (true, Some(changed)) = (texts_adoptable, changed_texts) {
         let _span_texts = azul_layout::probe::Probe::span("regen_texts_only");
         let (fp, transfers) = precascade.expect("a diff of two builds has this build's");
@@ -899,6 +1032,7 @@ pub fn regenerate_layout(
             "[regenerate_layout] COMPLETE (texts only, the cascade kept)"
         );
         phases.mark("end_texts_only");
+        phases.took("texts", || format!("{} nodes", changed.len()));
         phases.report();
         reconcile_transient_windows(layout_window, current_window_state);
         return Ok(LayoutRegenerateResult::LayoutChanged);
@@ -944,6 +1078,66 @@ pub fn regenerate_layout(
                     && layout_window.rebuild_can_restyle_in_place(&lr.styled_dom, changed)
             })
     });
+    if !nodes_adoptable {
+        phases.refused("nodes", || {
+            if theme_rebuild
+                || csd_changed_precheck
+                || theme_changed_precheck
+                || window_size_changed_precheck
+                || safe_area_moved_precheck
+            {
+                return "the window's context moved with the rebuild (theme, decorations, size or safe area)"
+                    .to_string();
+            }
+            let retained = layout_window
+                .layout_results
+                .get(&azul_core::dom::DomId::ROOT_ID)
+                .map(|lr| lr.styled_dom.node_data.as_ref());
+            let built = precascade.as_ref().map(|(fp, _)| fp.structure.len());
+            match &changed_nodes {
+                None => match (&precascade, layout_window.last_dom_fingerprints.as_ref()) {
+                    (Some((fp, _)), Some(before)) => format!(
+                        "not a change of nodes where they stand (or the step is off): {}",
+                        azul_core::diff::describe_difference(before, fp)
+                    ),
+                    _ => "no build before this one".to_string(),
+                },
+                Some(_) if retained.map(<[_]>::len) != built => format!(
+                    "the kept DOM holds {:?} nodes against the build's {built:?} (a window frame the engine draws, or an icon that resolves to several nodes, is added after the build)",
+                    retained.map(<[_]>::len)
+                ),
+                Some(changed) => match retained.and_then(|retained| {
+                    azul_core::diff::first_node_not_adoptable(
+                        retained,
+                        &user_dom,
+                        changed,
+                        layout_window.node_identity,
+                    )
+                }) {
+                    Some((index, why)) => {
+                        let node = layout_window
+                            .layout_results
+                            .get(&azul_core::dom::DomId::ROOT_ID)
+                            .map_or_else(
+                                || format!("node {index}"),
+                                |lr| azul_layout::dom_lint::describe_node(
+                                    &lr.styled_dom,
+                                    azul_core::id::NodeId::new(index),
+                                ),
+                            );
+                        format!(
+                            "{} nodes changed where they stand, but {node} cannot be written there: {why}",
+                            changed.len()
+                        )
+                    }
+                    None => format!(
+                        "{} nodes changed where they stand, but the kept DOM cannot be restyled in place (an animation or a declared move, generated content, a flora theme)",
+                        changed.len()
+                    ),
+                },
+            }
+        });
+    }
     if let (true, Some(changed)) = (nodes_adoptable, changed_nodes) {
         let _span_nodes = azul_layout::probe::Probe::span("regen_nodes_changed");
         let (fp, transfers) = precascade.expect("a diff of two builds has this build's");
@@ -1058,6 +1252,13 @@ pub fn regenerate_layout(
             "[regenerate_layout] COMPLETE (nodes changed, the styled DOM kept)"
         );
         phases.mark("end_nodes_changed");
+        phases.took("nodes", || {
+            format!(
+                "{} nodes changed where they stand, {} reached by the restyle",
+                changed.len(),
+                reached.iter().filter(|reached| **reached).count()
+            )
+        });
         phases.report();
         reconcile_transient_windows(layout_window, current_window_state);
         return Ok(LayoutRegenerateResult::LayoutChanged);
@@ -1256,6 +1457,53 @@ pub fn regenerate_layout(
         None
     };
     let reconciled_first = reconciled_before_styling.is_some();
+    if !reconciled_first {
+        phases.refused("tree", || {
+            if reconciles_first {
+                return format!(
+                    "the reconciliation needs both cascades: {}",
+                    layout_window.why_not_reconciled_before_styling(
+                        azul_core::dom::DomId::ROOT_ID,
+                        &styled_dom
+                    )
+                );
+            }
+            let mut why: Vec<&str> = Vec::new();
+            if !layout_window
+                .switches
+                .diff_first_step(azul_layout::window::DiffFirstStep::Tree)
+            {
+                why.push("the step is off");
+            }
+            if precascade.is_none() {
+                why.push("an e2e mount stands in for the app's DOM");
+            }
+            if prev_dom_fingerprints.is_none() {
+                why.push("no build before this one");
+            }
+            if theme_rebuild {
+                why.push("a theme or mode rebuild");
+            }
+            if csd_changed_precheck
+                || !matches!(
+                    csd::csd_injection_for(
+                        current_window_state.flags.has_decorations,
+                        current_window_state.flags.decorations,
+                    ),
+                    csd::CsdInjection::None
+                )
+            {
+                why.push("decorations are injected");
+            }
+            if !layout_window
+                .layout_results
+                .contains_key(&azul_core::dom::DomId::ROOT_ID)
+            {
+                why.push("no layout before this one");
+            }
+            format!("not tried: {}", why.join(", "))
+        });
+    }
     let mut pending = match reconciled_before_styling {
         Some(pending) => pending,
         None => {
@@ -1542,6 +1790,9 @@ pub fn regenerate_layout(
                 );
                 azul_layout::probe::emit_phase_heap("end_unchanged");
                 phases.mark("end_unchanged");
+                phases.took(if reconciled_first { "tree" } else { "full" }, || {
+                    "styled in full, the styled DOM read alike: the kept layout stands".to_string()
+                });
                 phases.report();
                 // Same reason as the pre-cascade exit above: the popup set can
                 // change while the tree does not.
@@ -1785,6 +2036,12 @@ pub fn regenerate_layout(
     log_debug!(LogCategory::Layout, "[regenerate_layout] COMPLETE");
     azul_layout::probe::emit_phase_heap("end");
     phases.mark("end");
+    phases.took(if reconciled_first { "tree" } else { "full" }, || {
+        match &precascade {
+            Some((fp, _)) => format!("{} nodes in the build", fp.structure.len()),
+            None => String::new(),
+        }
+    });
     phases.report();
 
     // Apply any deferred focus target from `create` immediately after the first layout pass.
@@ -2218,143 +2475,25 @@ fn layout_rect_to_logical(r: azul_css::props::basic::LayoutRect) -> azul_core::g
 
 /// Collects open `<transient-window>` nodes, measures their subtrees, and records the diff on
 /// `pending_transient_diff` (split out of `regenerate_layout` to separate root/popup borrows).
+/// The pass is the engine's ([`LayoutWindow::reconcile_transients`]), the same for every shell and for the
+/// overlays a one-surface window shows instead of windows; the shell supplies the screens around the window.
 pub(crate) fn reconcile_transient_windows(
     layout_window: &mut LayoutWindow,
     current_window_state: &FullWindowState,
 ) {
-    use azul_core::dom::DomId;
-    use azul_layout::transient::collect_open_transient_windows;
-
-    // Whether a popup held the keyboard when this pass's display list was
-    // built: the list rings the invoker only if none did.
-    let keyboard_owned_before = layout_window.transient_keyboard_owner().is_some();
-
-    // 1. What does the parent layout say is open, and where is each anchor?
-    let wanted = {
-        let Some(root) = layout_window.layout_results.get(&DomId::ROOT_ID) else {
-            return;
-        };
-        let styled = &root.styled_dom;
-        // Read anchor rects from the root DOM before laying out popups.
-        let forced: Vec<_> = layout_window.transient_windows.forced_open_nodes().to_vec();
-        // A window the user docked onto a drop zone anchors to the zone.
-        let overrides = layout_window.transient_windows.anchor_overrides();
-        // Use viewport-relative anchor rects so scroll offsets are accounted for.
-        let rects: Vec<_> = collect_open_transient_windows(styled, &forced, &overrides, |node| {
-            layout_window.get_node_rect_in_viewport(azul_core::dom::DomNodeId {
-                dom: DomId::ROOT_ID,
-                node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(node)),
-            })
-        });
-        rects
-    };
-    // `anchor="viewport"` overlays cover the entire current window viewport.
-    let viewport = current_window_state.size.dimensions;
-    let wanted: Vec<_> = wanted
-        .into_iter()
-        .map(|p| p.cover_viewport(viewport))
-        .collect();
-
-    // 2. Reconcile, measuring each popup's content on demand (on scratch caches — the popup window
-    //    lays the content out itself).
-    let diff = {
-        // `reconcile` wants a closure that reads layout_window while the
-        // manager is borrowed mutably — split the borrow by taking the
-        // manager out, reconciling, and putting it back.
-        let mut manager = core::mem::take(&mut layout_window.transient_windows);
-        // Where focus is as popups open: owed back on close, whichever way
-        // they opened (see `remember_focus_for_opened` below).
-        let focus_at_open = layout_window
-            .focus_manager
-            .get_focused_node()
-            .copied()
-            .map(|n| (n, layout_window.focus_manager.focus_is_visible));
-        // The screens around this window in its logical px, read once a pass and
-        // only when a popup is measured; each popup gets the room of the screen
-        // its anchor is on.
-        let window = layout_window.screen_mapping;
-        let mut screens = None;
-        let diff = manager.reconcile(&wanted, |content_dom, placement| {
-            let screens =
-                screens.get_or_insert_with(|| super::transient::screens_seen_from(window));
-            let room = super::transient::popup_room(
-                current_window_state.size.dimensions,
-                screens,
-                placement.anchor_rect,
-            );
-            // A window with a title bar has that much less room for its content.
-            let titled = layout_window
-                .layout_results
-                .get(&DomId::ROOT_ID)
-                .is_some_and(|r| {
-                    super::transient::transient_has_titlebar(
-                        &r.styled_dom,
-                        placement.node,
-                        placement.anchor,
-                    )
-                });
-            let room = super::transient::content_room(room, titled);
-            let measured = layout_window.layout_transient_content(
-                placement.node,
-                content_dom,
-                placement.size,
-                current_window_state,
-                room,
-            )?;
-            // Top/bottom popups (e.g. dropdowns and date pickers) are at least as wide as their
-            // anchor unless constrained by screen space; left/right side panels keep measured width.
-            let widened = if matches!(
-                placement.anchor,
-                azul_core::transient::TransientAnchor::Bottom
-                    | azul_core::transient::TransientAnchor::Top
-            ) {
-                azul_core::geom::LogicalSize::new(
-                    measured
-                        .width
-                        .max(placement.anchor_rect.size.width)
-                        .min(room.width.max(measured.width)),
-                    measured.height,
-                )
-            } else {
-                measured
-            };
-            Some(widened)
-        });
-        // Preserve opener focus for popups opened declaratively via the `open` attribute.
-        manager.remember_focus_for_opened(&diff, focus_at_open);
-        layout_window.transient_windows = manager;
-        diff
-    };
-
-    // The app's `torn` attribute tore a window off / docked it: the node
-    // hears about it like it hears about a drag.
-    for (node, torn, bounds) in &diff.torn_changes {
-        let now = std::time::Instant::now().into();
-        layout_window
-            .pending_lifecycle_events
-            .push(azul_core::diff::create_tearoff_event(
-                *node,
-                DomId::ROOT_ID,
-                &now,
-                *torn,
-                *bounds,
-            ));
-    }
-    if !diff.opened.is_empty() || !diff.closed.is_empty() || !diff.moved.is_empty() {
+    let window = layout_window.screen_mapping;
+    layout_window.reconcile_transients(current_window_state, &mut || {
+        super::transient::screens_seen_from(window)
+    });
+    let pending = &layout_window.pending_transient_diff;
+    if !pending.is_empty() {
         log_debug!(
             LogCategory::Layout,
-            "[transient] opened={} moved={} closed={}",
-            diff.opened.len(),
-            diff.moved.len(),
-            diff.closed.len()
+            "[transient] pending: opened={} moved={} closed={}",
+            pending.opened.len(),
+            pending.moved.len(),
+            pending.closed.len()
         );
-    }
-    // Merge diffs across passes so unconsumed open/close pairs cancel and avoid flicker.
-    layout_window.pending_transient_diff.merge(diff);
-
-    // Rebuild the focus ring if popup keyboard ownership changed during this reconcile.
-    if layout_window.transient_keyboard_owner().is_some() != keyboard_owned_before {
-        layout_window.refresh_focus_ring();
     }
 }
 

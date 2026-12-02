@@ -89,7 +89,7 @@ class TextSizeTests(unittest.TestCase):
 
     def test_ios_takes_the_largest_accessibility_size_and_puts_the_default_back(self):
         text = (HERE / "ios_qa.sh").read_text(encoding="utf-8")
-        self.assertEqual(text.count("content_size accessibility-extra-extra-extra-large"), 2)
+        self.assertGreaterEqual(text.count("content_size accessibility-extra-extra-extra-large"), 2)       # + the matrix's text-ax5 size (WP-A11Y, 2 Dec 2026)
         self.assertGreaterEqual(text.count("content_size large"), 2)        # after the plain start, after each extra app (and after the matrix's sizes)
         self.assertIn("device-text-xxxl.png", text)
         self.assertIn("$xn-text-xxxl.png", text)

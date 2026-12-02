@@ -58,8 +58,9 @@ else
 fi
 
 yes | sdkmanager --licenses >/dev/null 2>&1 || true
-sdkmanager --install "emulator" "platform-tools" "build-tools;34.0.0" "$image" >"$out/sdkmanager.log" 2>&1 \
-  || { echo "sdkmanager failed:"; tail -n 20 "$out/sdkmanager.log"; exit 2; }
+. "$(dirname "${BASH_SOURCE[0]}")/sdk_install.sh"
+AZ_SDK_LOG="$out/sdkmanager.log" az_sdk_install sdkmanager "emulator" "platform-tools" "build-tools;34.0.0" "$image" \
+  || { echo "sdkmanager failed (the lines of the failed tries are above and in $out/sdkmanager.log)"; exit 2; }
 emulator -version 2>&1 | head -n 3 | tee "$out/emulator-version.txt"
 
 badging="$("$aapt2" dump badging "$apk" 2>/dev/null || true)"
@@ -73,7 +74,7 @@ printf '%s\n' "$badging" >"$out/badging.txt"
 # Activity, scripts/floor-apk/build.sh) and measures it the same way on the same emulator
 floor_apk=""
 if [ "${AZ_FLOOR:-}" = 1 ]; then
-  yes | sdkmanager --install "platforms;android-34" >>"$out/sdkmanager.log" 2>&1 || true
+  AZ_SDK_LOG="$out/sdkmanager.log" az_sdk_install sdkmanager "platforms;android-34" || echo "platforms;android-34 is missing: the floor APK cannot be built"
   # an ABSOLUTE path: the floor script makes its work directory next to the APK and cd's into it (a relative demo-out/qa/floor-work.X broke the zip)
   out_abs="$(cd "$out" && pwd)"
   if JAVA_HOME="${JAVA_HOME_17_X64:-${JAVA_HOME:-}}" bash "$here/../floor-apk/build.sh" "$out_abs/AzFloor-android.apk" >"$out/floor-build.log" 2>&1; then
@@ -244,8 +245,8 @@ for mode in "${mode_list[@]}"; do
       n=$((n + 1)); adb exec-out screencap -p >"$d/a11y-live/$(printf '%02d' "$n")-$set.png" 2>/dev/null || true
     done
     a11y_reset
-    # THE LANGUAGE, flipped for real under the running app (E11): the scenario scripts/ci/a11y/language_live_system.json scrolls AzWidgets to the
-    # 'Words: the system's language' block, takes the engine's picture, says A11Y_LANG_READY in the log and waits; meanwhile this script takes the
+    # THE LANGUAGE, flipped for real under the running app (E11): the scenario scripts/ci/a11y/language_live_system.json takes the engine's pictures of
+    # AzWidgets (the top of the page, the 'Words: the system's language' block), goes back to the top, says A11Y_LANG_READY in the log and waits; meanwhile this script takes the
     # device's picture, changes the app's language with `cmd locale set-app-locales` (API 33+, the path of the person's per-app language) while the app
     # stays in front, takes the device's picture again and puts English back. The scenario then ASSERTS the German words are in the window (no restart)
     # and takes its second picture. The scenario is outside examples/*/e2e/ on purpose: the matrix runs of everybody would run it with nobody flipping.
@@ -340,7 +341,7 @@ for mode in "${mode_list[@]}"; do
       done
       adb shell settings put system font_scale 1.0; sleep 3
       adb shell am force-stop "$pkg" >/dev/null 2>&1
-      for part in ${AZ_QA_TABS_FILES:-tab_touch_phone tab_touch.json tab_touch_pictures tab_looks tab_touch_diag tab_overflow_phone tab_overflow_pictures tab_content_toggle tab_label_frames}; do
+      for part in ${AZ_QA_TABS_FILES:-tab_touch_phone tab_touch.json tab_touch_pictures tab_looks tab_touch_diag tab_overflow_phone tab_overflow_pictures tab_content_toggle tab_label_frames tab_ribbon_band}; do
         bring_settings
         vid="/sdcard/tabs-$orient-${part%.json}.mp4"
         ( adb shell screenrecord --time-limit 170 "$vid" >/dev/null 2>&1 & )

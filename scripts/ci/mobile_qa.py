@@ -711,9 +711,11 @@ TEXT_SIZE_IGNORED = "THE PAGE DID NOT CHANGE with {what} (the picture differs {d
 
 
 def text_size_hard():
-    """AZ_QA_TEXT_SIZE_HARD=1: the engine MUST follow the system text size, so the text size checks are required (a failure fails the step). Off until WP-A11Y's text scale is on master (the
-    engine ignored the system text size on every platform before it: 0.046 % of the pixels differ at font scale 1.5, 0 at the largest iOS size); the job scripts of a SHA that has it set it."""
-    return os.environ.get("AZ_QA_TEXT_SIZE_HARD", "") not in ("", "0")
+    """The engine MUST follow the system's settings live (the text size, the language): the checks are REQUIRED, a failure fails the step. ON by default since WP-A11Y's typed accessibility
+    preferences are on master (733264a967, 2 Dec 2026: the text scale is applied once in layout, E11 live language); AZ_QA_TEXT_SIZE_HARD=0 turns it off for a tree that does not have them
+    (before it the engine ignored the system text size on every platform: 0.046 % of the pixels differ at font scale 1.5, 0 at the largest iOS size)."""
+    return os.environ.get("AZ_QA_TEXT_SIZE_HARD", "1") not in ("", "0")
+
 
 STARTUP_METRIC_NOTE = ("Displayed and TotalTime are the system's metric: with the startup fix (the activity holds the window's first draw until the engine's first "
                        "present) it means 'the first Azul picture' and no longer 'the blank window at about 0.4 s', so it jumps by the first-layout time on every app "

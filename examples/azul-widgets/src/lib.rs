@@ -30,6 +30,9 @@ mod sidebar;
 mod materials;
 mod display_settings;
 mod video;
+mod words;
+
+use words::Words;
 
 #[derive(Clone)]
 struct Showcase {
@@ -41,6 +44,9 @@ struct Showcase {
     /// TextInput's, so a rebuild never depends on the engine still holding
     /// what was typed.
     textarea_text: azul::str::String,
+    /// The text of the rename dialog's field, handed back on every rebuild like the TextInput's: the dialog is part of the
+    /// page, and a rebuild (any other callback's `RefreshDom`) must not throw away what was typed into it.
+    rename_text: azul::str::String,
     checkbox_checked: bool,
     selected_radio: usize,
     selected_segment: usize,
@@ -97,9 +103,12 @@ struct Showcase {
     materials: materials::MaterialsDemo,
     /// The "Sidebar" section's state: the frame every heavy app shares (see `sidebar.rs`).
     sidebar: sidebar::SidebarDemo,
+    /// The "Display settings" section's sample check box (see `display_settings.rs`).
+    display: display_settings::DisplayDemo,
 }
 
-const CHOICES: &[&str] = &["Red", "Green", "Blue"];
+/// The drop-down's choices, as the keys of the page's messages (`Words::strs` says them).
+const CHOICES: &[&str] = &["choice-red", "choice-green", "choice-blue"];
 
 fn strs(items: &[&str]) -> Vec<azul::str::String> {
     items.iter().map(|s| (*s).into()).collect()
@@ -562,15 +571,14 @@ const TOOLBAR_CAPTION_CSS: &str =
 /// it is what makes a mode switch - or a desktop flip while on System -
 /// re-run this `layout()`; an app whose `layout()` never reads it is only
 /// re-styled, its DOM kept.
-fn toolbar(data: &RefAny, mode_index: usize, theme: UiTheme, shown: DarkLightMode) -> Dom {
-    let shown = match shown {
-        DarkLightMode::Dark => "dark",
-        DarkLightMode::Light => "light",
-    };
-    let mode_note = match mode_index {
-        1 | 2 => format!("pinned {shown}"),
-        _ => format!("System ({shown})"),
-    };
+fn toolbar(data: &RefAny, w: &Words, mode_index: usize, theme: UiTheme, shown: DarkLightMode) -> Dom {
+    // The note says which light / dark the window shows, pinned or following the system, in the page's language.
+    let mode_note = w.say(match (mode_index, shown) {
+        (1 | 2, DarkLightMode::Dark) => "mode-note-pinned-dark",
+        (1 | 2, DarkLightMode::Light) => "mode-note-pinned-light",
+        (_, DarkLightMode::Dark) => "mode-note-system-dark",
+        (_, DarkLightMode::Light) => "mode-note-system-light",
+    });
     let theme_index = match theme {
         UiTheme::Flat => 0,
         UiTheme::Flora => 1,
@@ -589,16 +597,16 @@ fn toolbar(data: &RefAny, mode_index: usize, theme: UiTheme, shown: DarkLightMod
              background-color: system:window-background;",
         )
         .with_child(group(
-            "Mode",
+            w.say("toolbar-mode").as_str(),
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;")
                 .with_child(
-                    Segmented::create(strs(&["System", "Light", "Dark"]))
+                    Segmented::create(w.strs(&["mode-system", "mode-light", "mode-dark"]))
                         .with_selected_index(mode_index)
                         .with_on_change(data.clone(), on_mode)
                         .with_theme(theme)
                         .dom()
-                        .with_accessibility_name("Mode"),
+                        .with_accessibility_name(w.say("toolbar-mode")),
                 )
                 .with_child(
                     Dom::create_span_with_text(mode_note.as_str())
@@ -606,13 +614,13 @@ fn toolbar(data: &RefAny, mode_index: usize, theme: UiTheme, shown: DarkLightMod
                 ),
         ))
         .with_child(group(
-            "Theme",
-            Segmented::create(strs(&["Flat", "Flora"]))
+            w.say("toolbar-theme").as_str(),
+            Segmented::create(w.strs(&["theme-flat", "theme-flora"]))
                 .with_selected_index(theme_index)
                 .with_on_change(data.clone(), on_theme)
                 .with_theme(theme)
                 .dom()
-                .with_accessibility_name("Theme"),
+                .with_accessibility_name(w.say("toolbar-theme")),
         ))
 }
 
@@ -655,6 +663,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         Some(s) => (*s).clone(),
         None => return Dom::create_body(),
     };
+    // The page's words in the language of this pass (asking for the language declares that this `layout()` depends on
+    // it: a change of the system's language builds the page again, and every word below comes out in the new one).
+    let w = Words::of(&info);
     // THE theme of this pass: the app theme (the toolbar's Flat / Flora, or
     // the debug server's `set_theme`); every widget below that has a theme
     // (`with_theme`) is built in it - flora for flora and its spins
@@ -667,29 +678,29 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     };
 
     let inputs = section(
-        "Inputs",
+        &w.say("section-inputs"),
         vec![
             labelled(
-                "TextInput",
+                &w.say("label-textinput"),
                 TextInput::create()
                     .with_text(s.text.clone())
-                    .with_placeholder("Type something...")
+                    .with_placeholder(w.say("placeholder-textinput"))
                     .with_on_text_input(data.clone(), on_text_input)
                     .with_theme(theme)
                     .dom(),
             ),
             labelled(
-                "NumberInput",
+                &w.say("label-numberinput"),
                 NumberInput::create(s.number)
                     .with_on_value_change(data.clone(), on_number)
                     .with_theme(theme)
                     .dom(),
             ),
             labelled(
-                "TextArea",
+                &w.say("label-textarea"),
                 TextArea::create()
                     .with_text(s.textarea_text.clone())
-                    .with_placeholder("Multi-line text area...")
+                    .with_placeholder(w.say("placeholder-textarea"))
                     .with_on_text_input(data.clone(), on_textarea_input)
                     .with_on_focus_lost(
                         data.clone(),
@@ -699,17 +710,17 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             ),
             captioned(
-                "ColorInput",
+                &w.say("label-colorinput"),
                 ColorInput::create(s.color)
-                    .with_accessibility_name("Accent colour")
+                    .with_accessibility_name(w.say("name-accent-colour"))
                     .with_on_value_change(data.clone(), on_color)
                     .with_theme(theme)
                     .dom(),
             ),
             captioned(
-                "Slider",
+                &w.say("label-slider"),
                 Slider::create(s.slider_value, 0.0, 100.0)
-                    .with_accessibility_name("Slider")
+                    .with_accessibility_name(w.say("label-slider"))
                     .with_on_value_change(
                         data.clone(),
                         on_slider,
@@ -718,9 +729,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             ),
             captioned(
-                "Switch",
+                &w.say("label-switch"),
                 Switch::create(s.switch_on)
-                    .with_accessibility_name("Switch")
+                    .with_accessibility_name(w.say("label-switch"))
                     .with_on_toggle(
                         data.clone(),
                         on_switch,
@@ -732,20 +743,20 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     );
 
     let selection = section(
-        "Selection",
+        &w.say("section-selection"),
         vec![
             captioned(
-                "CheckBox",
+                &w.say("label-checkbox"),
                 CheckBox::create(s.checkbox_checked)
-                    .with_accessibility_name("CheckBox")
+                    .with_accessibility_name(w.say("label-checkbox"))
                     .with_on_toggle(data.clone(), on_checkbox)
                     .with_theme(theme)
                     .dom(),
             ),
             captioned(
-                "RadioGroup",
+                &w.say("label-radiogroup"),
                 RadioGroup::create(strs(&["Option A", "Option B", "Option C"]))
-                    .with_accessibility_name("RadioGroup")
+                    .with_accessibility_name(w.say("label-radiogroup"))
                     .with_selected_index(s.selected_radio)
                     .with_on_change(
                         data.clone(),
@@ -755,8 +766,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             ),
             labelled(
-                "Segmented",
-                Segmented::create(strs(&["Day", "Week", "Month"]))
+                &w.say("label-segmented"),
+                Segmented::create(w.strs(&["segment-day", "segment-week", "segment-month"]))
                     .with_selected_index(s.selected_segment)
                     .with_on_change(
                         data.clone(),
@@ -766,8 +777,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             ),
             labelled(
-                "DropDown",
-                DropDown::create(strs(CHOICES))
+                &w.say("label-dropdown"),
+                DropDown::create(w.strs(CHOICES))
                     .with_selected(s.selected_choice)
                     .with_on_choice_change(data.clone(), on_dropdown)
                     .with_theme(theme)
@@ -775,9 +786,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             ),
             // ComboBox has no widget theme (yet): the same look in both.
             labelled(
-                "ComboBox",
-                ComboBox::create_with_items(strs(&["Apple", "Banana", "Cherry", "Date"]))
-                    .with_placeholder("Pick a fruit")
+                &w.say("label-combobox"),
+                ComboBox::create_with_items(w.strs(&["fruit-apple", "fruit-banana", "fruit-cherry", "fruit-date"]))
+                    .with_placeholder(w.say("placeholder-combobox"))
                     .with_text(s.combo_text.clone())
                     .with_on_select(
                         data.clone(),
@@ -789,37 +800,37 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     );
 
     let display = section(
-        "Display",
+        &w.say("section-display"),
         vec![
             labelled(
-                "Button (default / primary / danger)",
+                &w.say("label-button"),
                 Dom::create_div()
                     .with_css("display: flex; flex-direction: row;")
                     .with_child(
-                        Button::create("Default")
+                        Button::create(w.say("button-default"))
                             .with_on_click(data.clone(), on_button)
                             .with_theme(theme)
                             .dom()
                             .with_css("margin-right: 8px;"),
                     )
                     .with_child(
-                        Button::with_type("Primary", ButtonType::Primary)
+                        Button::with_type(w.say("button-primary"), ButtonType::Primary)
                             .with_theme(theme)
                             .dom()
                             .with_css("margin-right: 8px;"),
                     )
                     .with_child(
-                        Button::with_type("Danger", ButtonType::Danger)
+                        Button::with_type(w.say("button-danger"), ButtonType::Danger)
                             .with_theme(theme)
                             .dom(),
                     ),
             ),
             labelled(
-                "Badge",
+                &w.say("label-badge"),
                 Dom::create_div()
                     .with_css("display: flex; flex-direction: row;")
                     .with_child(
-                        Badge::with_kind("New", BadgeKind::Primary)
+                        Badge::with_kind(w.say("badge-new"), BadgeKind::Primary)
                             .with_theme(theme)
                             .dom()
                             .with_css("margin-right: 8px;"),
@@ -837,7 +848,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     ),
             ),
             labelled(
-                "Chip (removable)",
+                &w.say("label-chip"),
                 Chip::with_kind("Rust", ChipKind::Primary)
                     .with_removable(true)
                     .with_on_remove(
@@ -848,36 +859,36 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             ),
             labelled(
-                "Avatar",
+                &w.say("label-avatar"),
                 Avatar::create("FS")
                     .with_size(AvatarSize::Large)
                     .with_theme(theme)
                     .dom(),
             ),
             labelled(
-                "Card",
-                Card::create(Dom::create_p_with_text("Card body content").with_css("margin: 0px;"))
+                &w.say("label-card"),
+                Card::create(Dom::create_p_with_text(w.say("card-body")).with_css("margin: 0px;"))
                     .with_flex_grow(0.0)
                     .with_theme(theme)
                     .dom(),
             ),
             // A group box: the title names the group, the content is its own.
             captioned(
-                "Frame",
+                &w.say("label-frame"),
                 Frame::create(
-                    "Shipping",
-                    Dom::create_p_with_text("A titled group of related controls.")
+                    w.say("frame-title"),
+                    Dom::create_p_with_text(w.say("frame-body"))
                         .with_css("margin: 0px;"),
                 )
                 .with_flex_grow(0.0)
                 .with_theme(theme)
                 .dom(),
             ),
-            labelled("Divider", Divider::create().with_theme(theme).dom()),
+            labelled(&w.say("label-divider"), Divider::create().with_theme(theme).dom()),
             captioned(
-                "ProgressBar",
+                &w.say("label-progressbar"),
                 ProgressBar::create(s.progress)
-                    .with_accessibility_name("ProgressBar")
+                    .with_accessibility_name(w.say("label-progressbar"))
                     .with_theme(theme)
                     .dom()
                     .with_css("width: 240px;"),
@@ -885,22 +896,22 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             // No colour of its own: each theme paints its native ink (flat's
             // ring in the desktop accent, flora's spokes in its ink).
             captioned(
-                "Spinner (the theme's own / spokes / ring)",
+                &w.say("label-spinner"),
                 Dom::create_div()
                     .with_css("display: flex; flex-direction: row; align-items: center; gap: 24px;")
                     .with_child(spinner_sample(
-                        "Theme default",
+                        &w.say("spinner-default"),
                         Spinner::create().with_theme(theme).dom(),
                     ))
                     .with_child(spinner_sample(
-                        "Spokes",
+                        &w.say("spinner-spokes"),
                         Spinner::create()
                             .with_indicator(SpinnerStyle::Spokes)
                             .with_theme(theme)
                             .dom(),
                     ))
                     .with_child(spinner_sample(
-                        "Ring",
+                        &w.say("spinner-ring"),
                         Spinner::create()
                             .with_indicator(SpinnerStyle::Ring)
                             .with_theme(theme)
@@ -911,11 +922,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     );
 
     let feedback = section(
-        "Feedback",
+        &w.say("section-feedback"),
         vec![
             labelled(
-                "Alert (dismissible)",
-                Alert::with_kind("This is an informational alert.", AlertKind::Info)
+                &w.say("label-alert"),
+                Alert::with_kind(w.say("alert-info"), AlertKind::Info)
                     .with_dismissible(true)
                     .with_on_dismiss(
                         data.clone(),
@@ -927,23 +938,23 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             // The wrapper only listens for the hover that shows the tip; the
             // button inside is the control, named by its own text.
             captioned(
-                "Tooltip (hover the button)",
+                &w.say("label-tooltip"),
                 Tooltip::create(
-                    Button::create("Hover me").with_theme(theme).dom(),
-                    "I am a tooltip!",
+                    Button::create(w.say("tooltip-button")).with_theme(theme).dom(),
+                    w.say("tooltip-tip"),
                 )
                 .with_theme(theme)
                 .dom(),
             ),
             labelled(
-                "Dialog (modal: Escape, a button or \u{00D7} closes it)",
+                &w.say("label-dialog"),
                 Dom::create_div()
                     .with_css("display: flex; flex-direction: column; align-items: flex-start;")
                     .with_child(
-                        Dialog::create(dialog_body(&data, theme))
-                            .with_title("Delete \u{201C}report.pdf\u{201D}?")
+                        Dialog::create(dialog_body(&data, &w, theme))
+                            .with_title(w.say("dialog-delete-title"))
                             .with_invoker(
-                                Button::with_type("Delete file\u{2026}", ButtonType::Danger)
+                                Button::with_type(w.say("dialog-delete-open"), ButtonType::Danger)
                                     .with_theme(theme)
                                     .dom(),
                             )
@@ -961,9 +972,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     );
 
     let docking = section(
-        "Docking",
+        &w.say("section-docking"),
         vec![labelled(
-            "Dockable panel (drag the grip out; drop it on the other zone)",
+            &w.say("label-docking"),
             dock_zones(theme),
         )],
     );
@@ -986,6 +997,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             .into_option()
             .map_or_else(|| "unknown".to_string(), |scale| format!("{scale:.2}"));
         display_settings::display_settings_section(
+            &data,
+            &s.display,
             theme,
             &format!(
                 "text scale {scale}; bold text {:?}; contrast {:?}; reduced motion {:?}; reduced \
@@ -1001,14 +1014,14 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // `get_mode` DECLARES that this DOM depends on the light / dark the
     // window shows (the "System (dark)" note): a mode switch re-runs this
     // `layout()` rather than only re-styling the page.
-    let bar = toolbar(&data, s.mode_index, theme, info.get_mode());
+    let bar = toolbar(&data, &w, s.mode_index, theme, info.get_mode());
 
     let navigation = section(
-        "Navigation",
+        &w.say("section-navigation"),
         vec![
             labelled(
-                "Breadcrumb",
-                Breadcrumb::create(strs(&["Home", "Library", "Data"]))
+                &w.say("label-breadcrumb"),
+                Breadcrumb::create(w.strs(&["crumb-home", "crumb-library", "crumb-data"]))
                     .with_on_navigate(
                         data.clone(),
                         on_breadcrumb,
@@ -1017,7 +1030,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             ),
             labelled(
-                "Pagination",
+                &w.say("label-pagination"),
                 Pagination::create(s.current_page, 10)
                     .with_on_change(
                         data.clone(),
@@ -1027,8 +1040,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             ),
             labelled(
-                "Stepper",
-                Stepper::create(strs(&["Cart", "Shipping", "Payment", "Done"]))
+                &w.say("label-stepper"),
+                Stepper::create(w.strs(&["step-cart", "step-shipping", "step-payment", "step-done"]))
                     .with_current_step(s.current_step)
                     .with_on_step_change(
                         data.clone(),
@@ -1038,18 +1051,18 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             ),
             labelled(
-                "Accordion",
+                &w.say("label-accordion"),
                 Accordion::create_with_sections(vec![
                     AccordionSection {
-                        title: "What is Azul?".into(),
-                        content: Dom::create_p_with_text("A cross-platform Rust GUI framework.")
+                        title: w.say("accordion-what-title").into(),
+                        content: Dom::create_p_with_text(w.say("accordion-what-body"))
                             .with_css("margin: 0px;"),
                         count: azul::option::OptionUsize::None,
                         is_open: s.accordion_open.first().copied().unwrap_or(true),
                     },
                     AccordionSection {
-                        title: "How do widgets work?".into(),
-                        content: Dom::create_p_with_text("Each widget builds a styled Dom.")
+                        title: w.say("accordion-how-title").into(),
+                        content: Dom::create_p_with_text(w.say("accordion-how-body"))
                             .with_css("margin: 0px;"),
                         count: azul::option::OptionUsize::None,
                         is_open: s.accordion_open.get(1).copied().unwrap_or(false),
@@ -1066,18 +1079,16 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     );
 
     let overlays = section(
-        "Overlays",
+        &w.say("section-overlays"),
         vec![
             labelled(
-                "Popover (click outside, Escape or \u{00D7} closes it)",
+                &w.say("label-popover"),
                 Dom::create_div()
                     .with_css("display: flex; flex-direction: column; align-items: flex-start;")
                     .with_child(
-                        Dialog::create(Dom::create_p_with_text(
-                            "A non-modal dialog below its button.",
-                        ))
-                        .with_title("Popover")
-                        .with_invoker(Button::create("Open popover").with_theme(theme).dom())
+                        Dialog::create(Dom::create_p_with_text(w.say("popover-body")))
+                        .with_title(w.say("popover-title"))
+                        .with_invoker(Button::create(w.say("popover-open")).with_theme(theme).dom())
                         .with_closed_by(DialogClosedBy::Any)
                         .with_close_button(true)
                         .with_on_close(data.clone(), on_popover_close)
@@ -1086,11 +1097,29 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     ),
             ),
             labelled(
-                "SplitPane",
+                &w.say("label-dialog-field"),
+                Dom::create_div()
+                    .with_css("display: flex; flex-direction: column; align-items: flex-start;")
+                    .with_child(
+                        Dialog::create(rename_body(&data, &w, theme, s.rename_text.clone()))
+                            .with_title(w.say("dialog-rename-title"))
+                            .with_invoker(
+                                Button::create(w.say("dialog-rename-open"))
+                                    .with_theme(theme)
+                                    .dom(),
+                            )
+                            .with_modal(true)
+                            .with_close_button(true)
+                            .with_theme(theme)
+                            .dom(),
+                    ),
+            ),
+            labelled(
+                &w.say("label-splitpane"),
                 SplitPane::create(
                     SplitDirection::Horizontal,
-                    Dom::create_p_with_text("Left pane").with_css("margin: 0px;"),
-                    Dom::create_p_with_text("Right pane").with_css("margin: 0px;"),
+                    Dom::create_p_with_text(w.say("pane-left")).with_css("margin: 0px;"),
+                    Dom::create_p_with_text(w.say("pane-right")).with_css("margin: 0px;"),
                 )
                 .with_ratio(s.split_ratio)
                 .with_on_resize(
@@ -1105,10 +1134,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     );
 
     let datetime = section(
-        "Date & Time",
+        &w.say("section-datetime"),
         vec![
             labelled(
-                "DatePicker",
+                &w.say("label-datepicker"),
                 DatePicker::create(s.date.year, s.date.month, s.date.day)
                     .with_on_change(
                         data.clone(),
@@ -1118,7 +1147,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                     .dom(),
             ),
             labelled(
-                "TimePicker (24h)",
+                &w.say("label-timepicker"),
                 TimePicker::create(s.time.hour, s.time.minute)
                     .with_24h(s.time.is_24h)
                     .with_pm(s.time.is_pm)
@@ -1143,7 +1172,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The building blocks the apps share (rich text, selection, close guard, ...).
     let blocks = blocks::blocks_section(&data, &s.blocks, theme);
 
-    let heading = Dom::create_h1_with_text("Azul Widget Showcase").with_css(
+    let heading = Dom::create_h1_with_text(w.say("page-title")).with_css(
         "font-size: 26px; font-weight: bold; color: system:text; margin-top: 0px; \
          margin-bottom: 4px;",
     );
@@ -1154,7 +1183,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             "font-size: 13px; color: system:secondary-text; margin-top: 0px; margin-bottom: 20px;",
         )
         .with_child(
-            Dom::create_text_do_not_use_without_block_level_wrapper(counter_words(s.interactions))
+            Dom::create_text_do_not_use_without_block_level_wrapper(counter_words(&w, s.interactions))
                 .with_marker(azul::option::OptionString::Some(azul::str::String::from(
                     COUNTER_MARKER,
                 ))),
@@ -1163,7 +1192,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window is `NoTitle`: azul's own Titlebar draws the title row
     // (drag region, double-click, the traffic lights' room), as in every
     // azul app - the showcase shows the widget, not a hand-made copy of it.
-    let titlebar = Titlebar::create("Azul Widget Showcase").dom();
+    let titlebar = Titlebar::create(w.say("page-title")).dom();
     // On a simulated phone (the "A phone to try it on" buttons) the top of the page is the touch strip
     // IN the status bar's band, sliding around the camera, and the camera is a black dot over everything.
     let top = match tab_looks::phone_band(&info, &s.tab_looks) {
@@ -1240,9 +1269,9 @@ fn bump(data: &mut RefAny) -> Update {
 /// The marker on the subtitle's text: the count of the callbacks fired.
 const COUNTER_MARKER: &str = "callbacks-fired";
 
-/// The subtitle's words at `count` callbacks.
-fn counter_words(count: usize) -> String {
-    format!("Every built-in widget (callbacks fired so far: {count})")
+/// The subtitle's words at `count` callbacks, in the page's language.
+fn counter_words(w: &Words, count: usize) -> String {
+    w.say_with("page-subtitle", &[("count", i64::try_from(count).unwrap_or(i64::MAX))])
 }
 
 /// A callback that changed nothing the page shows but the count: the count
@@ -1261,7 +1290,9 @@ fn count_only(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         .into_option()
     {
         Some(node) => {
-            info.change_node_text(node, azul::str::String::from(counter_words(count)));
+            // The same message the layout pass says, in the window's language (the engine's `translate`).
+            let words = words::said_in_callback(info, "page-subtitle", &[("count", i64::try_from(count).unwrap_or(i64::MAX))]);
+            info.change_node_text(node, azul::str::String::from(words));
             Update::DoNothing
         }
         None => Update::RefreshDom,
@@ -1384,30 +1415,83 @@ extern "C" fn on_alert_dismiss(mut data: RefAny, mut info: CallbackInfo, _: Aler
 }
 /// The modal dialog's content: a message and two buttons that close it
 /// with a return value (HTML `dialog.close(value)`).
-fn dialog_body(data: &RefAny, theme: UiTheme) -> Dom {
+fn dialog_body(data: &RefAny, w: &Words, theme: UiTheme) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
         .with_child(
-            Dom::create_p_with_text("It will be deleted permanently. This cannot be undone.")
+            Dom::create_p_with_text(w.say("dialog-delete-body"))
                 .with_css("color: system:text; margin-bottom: 16px;"),
         )
         .with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; justify-content: flex-end;")
                 .with_child(
-                    Button::create("Keep")
+                    Button::create(w.say("dialog-keep"))
                         .with_on_click(data.clone(), on_dialog_keep)
                         .with_theme(theme)
                         .dom()
                         .with_css("margin-right: 8px;"),
                 )
                 .with_child(
-                    Button::with_type("Delete", ButtonType::Danger)
+                    Button::with_type(w.say("dialog-delete"), ButtonType::Danger)
                         .with_on_click(data.clone(), on_dialog_delete)
                         .with_theme(theme)
                         .dom(),
                 ),
         )
+}
+/// The body of the rename dialog: a text field and two buttons (the dialog closes by itself; nothing is renamed).
+fn rename_body(data: &RefAny, w: &Words, theme: UiTheme, text: azul::str::String) -> Dom {
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column;")
+        .with_child(
+            TextInput::create()
+                .with_text(text)
+                .with_placeholder(w.say("dialog-rename-field"))
+                .with_accessibility_name(w.say("dialog-rename-field"))
+                .with_on_text_input(data.clone(), on_rename_text_input)
+                .with_theme(theme)
+                .dom()
+                .with_id("rename-field")
+                .with_css("margin-bottom: 16px;"),
+        )
+        .with_child(
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: row; justify-content: flex-end;")
+                .with_child(
+                    Button::create(w.say("dialog-cancel"))
+                        .with_on_click(RefAny::new(()), on_dialog_keep)
+                        .with_theme(theme)
+                        .dom()
+                        .with_css("margin-right: 8px;"),
+                )
+                .with_child(
+                    Button::with_type(w.say("dialog-rename"), ButtonType::Primary)
+                        .with_on_click(RefAny::new(()), on_dialog_rename)
+                        .with_theme(theme)
+                        .dom(),
+                ),
+        )
+}
+/// What was typed into the rename dialog's field is kept in the page's state (see `Showcase::rename_text`).
+extern "C" fn on_rename_text_input(
+    mut data: RefAny,
+    _: CallbackInfo,
+    state: TextInputState,
+) -> OnTextInputReturn {
+    if let Some(mut s) = data.downcast_mut::<Showcase>() {
+        s.rename_text = state.get_text().as_str().into();
+        s.interactions += 1;
+    }
+    OnTextInputReturn {
+        update: Update::DoNothing,
+        valid: TextInputValid::Yes,
+    }
+}
+extern "C" fn on_dialog_rename(_data: RefAny, info: CallbackInfo) -> Update {
+    let hit = info.get_hit_node();
+    let _ = Dialog::close_from(info, hit, "rename");
+    Update::DoNothing
 }
 extern "C" fn on_dialog_keep(_data: RefAny, info: CallbackInfo) -> Update {
     let hit = info.get_hit_node();
@@ -1483,6 +1567,7 @@ pub fn start() {
         number: 42.0,
         text: "".into(),
         textarea_text: "".into(),
+        rename_text: "".into(),
         checkbox_checked: true,
         selected_radio: 0,
         selected_segment: 1,
@@ -1537,6 +1622,7 @@ pub fn start() {
         tab_looks: tab_looks::TabLooksDemo::default(),
         materials: materials::MaterialsDemo::default(),
         sidebar: sidebar::SidebarDemo::default(),
+        display: display_settings::DisplayDemo::default(),
     });
     // `None` follows the desktop - the default, spelled out: an app that
     // starts pinned passes `OptionDarkLightMode::Some(DarkLightMode::Dark)`.
@@ -1545,9 +1631,9 @@ pub fn start() {
     let mut config = AppConfig::create()
         .with_mode(OptionDarkLightMode::None)
         .with_theme("flora");
-    // The words of the "Language" block, in English and German: the window speaks the system's language,
-    // and follows it when it changes.
-    config.fluent_locales = display_settings::language_resources();
+    // The page's words (the chrome of the page, the "Language" block) in English and German: the window speaks the
+    // system's language and follows it when it changes.
+    config.fluent_locales = words::resources();
     let app = App::create(data, config);
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.title = "Azul Widget Showcase".into();

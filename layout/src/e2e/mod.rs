@@ -138,10 +138,28 @@ mod tab_strip_ops_tests;
 #[cfg(test)]
 mod tab_content_toggle_ops_tests;
 
+// `list_popups`: the open popups, dialogs and popovers of the window, the same question on every host.
+#[cfg(test)]
+mod popup_ops_tests;
+
+// A callback selects all the text of a field (`CallbackInfo::select_all_text`): typing then replaces it, through the real dispatcher.
+#[cfg(test)]
+mod select_all_ops_tests;
+
+// A callback that writes a layout property on the override channel is laid out by the pass the write asks for, on every
+// write: the touch ops (no hover to ride on) and the mouse, through the real dispatcher.
+#[cfg(test)]
+mod override_dirt_tests;
+
 // A click by text lands where the text is DRAWN in a scrolled page (the label inside a button has no
 // hit-test area; its laid-out box is in content coordinates).
 #[cfg(test)]
 mod click_on_screen_tests;
+
+// A scripted click on a window that sits on a phone is a tap: the pointer leaves with the finger, so the
+// control it tapped is not left in its hover face.
+#[cfg(test)]
+mod click_tap_tests;
 
 // The key names `key_down` / `key_up` accept: punctuation and the numeric
 // keypad, so a scenario can type an operator (`plus`, `numpad_multiply`).
@@ -210,6 +228,11 @@ mod damage_which_tests;
 // rest (a scrollbar still to fade out is not), or fails at its deadline naming what moves.
 #[cfg(test)]
 mod wait_settled_tests;
+
+// The user's text size and the boxes that hold text: a ribbon group's caption under the labels of its buttons, a tab
+// pill and its row growing with their text.
+#[cfg(test)]
+mod text_scale_chrome_tests;
 
 // A mounted virtual view: the rows it materializes follow the scroll offset, the document stays
 // whole for the scroll bar, and a view that cannot land is refused at the `mount` (E2E-M1).

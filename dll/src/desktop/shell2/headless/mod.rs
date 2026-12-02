@@ -1010,6 +1010,20 @@ impl HeadlessWindow {
                 );
                 pending_create.window_state.window_id = free.into();
             }
+            // A window with one surface shows a second window of the app as a view that fills
+            // the surface: its size, its density and the display it is on are the surface's,
+            // whatever the app asked for a window of its own.
+            let is_view = PlatformWindow::has_one_surface(self)
+                && matches!(
+                    pending_create.window_state.flags.window_type,
+                    azul_core::window::WindowType::Normal | azul_core::window::WindowType::Dialog
+                );
+            if is_view {
+                let surface = self.common.current_window_state();
+                pending_create.window_state.size = surface.size;
+                pending_create.window_state.monitor_id = surface.monitor_id;
+                pending_create.window_state.flags.display_preset = surface.flags.display_preset;
+            }
             log_debug!(
                 LogCategory::Window,
                 "[Headless] Spawning sub-HeadlessWindow (type: {:?})",
@@ -1036,6 +1050,13 @@ impl HeadlessWindow {
                 Ok(mut child) => {
                     if let Some(registered_fonts) = &registered_fonts {
                         child.share_registered_fonts(registered_fonts);
+                    }
+                    // A view over a window with one surface: the engine draws its app bar when its
+                    // window decorations ask for one (`azul_layout::view_bar`).
+                    if is_view {
+                        if let Some(layout_window) = child.common.layout_window.as_mut() {
+                            layout_window.transient_windows.set_pushed_view(true);
+                        }
                     }
                     child.common.owner_window_id = owner;
                     child.regenerate_all = self.regenerate_all.clone();
@@ -8645,6 +8666,70 @@ mod tests {
         Dom::create_body().with_child(ribbon.dom()).with_child(doc)
     }
 
+    /// The phone's window of [`ribbon_band_layout`].
+    const BAND_W: f32 = 411.0;
+    const BAND_H: f32 = 800.0;
+
+    /// A ribbon of six tabs in the status bar's band of a Pixel 8 (`TabStyle::TouchPills`, the camera between two lanes),
+    /// the tab shown from [`RibbonUiState::active_tab`]: what the showcase's "Ribbon in the band" and a phone's `AzWriter` show.
+    extern "C" fn ribbon_band_layout(data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+        six_tab_ribbon(data, true)
+    }
+
+    /// The same six tabs as a plain row of touch pills, with no status bar band (no camera, no lanes).
+    extern "C" fn ribbon_row_layout(data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+        six_tab_ribbon(data, false)
+    }
+
+    fn six_tab_ribbon(mut data: RefAny, in_the_band: bool) -> Dom {
+        use azul_core::{
+            display_features::{DisplayFeatures, DisplayPreset},
+            geom::LogicalSize,
+        };
+        use azul_layout::widgets::{
+            ribbon::{Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, RibbonTabVec},
+            tab_strip::StatusBarBand,
+            tabs::TabStyle,
+            themes::UiTheme,
+        };
+
+        let active = data
+            .downcast_ref::<RibbonUiState>()
+            .map(|s| s.active_tab)
+            .unwrap_or(0);
+        let size = LogicalSize::new(BAND_W, BAND_H);
+        let preset = DisplayPreset::Pixel8;
+        let band = StatusBarBand::from_display(
+            &DisplayFeatures::simulate(preset, size),
+            &preset.safe_area(size),
+            size,
+        );
+        let tabs: Vec<RibbonTab> = ["Home", "Insert", "Draw", "Design", "Layout", "Review"]
+            .iter()
+            .map(|name| {
+                RibbonTab::new((*name).into()).with_group(
+                    RibbonGroup::new("Clipboard".into()).with_item(RibbonItem::LargeButton(
+                        RibbonButton::new("content_paste".into(), "Paste".into()),
+                    )),
+                )
+            })
+            .collect();
+        let mut ribbon = Ribbon::new(RibbonTabVec::from_vec(tabs))
+            .with_active_tab(active)
+            .with_tab_style(TabStyle::TouchPills)
+            .with_theme(UiTheme::Flora)
+            .with_on_tab_click(
+                data.clone(),
+                on_ribbon_tab as azul_layout::widgets::ribbon::RibbonOnTabClickCallbackType,
+            );
+        if in_the_band {
+            ribbon = ribbon.with_status_bar(band);
+        }
+        Dom::create_body()
+            .with_css("margin: 0px;")
+            .with_child(ribbon.dom_desktop())
+    }
+
     /// On-screen rects of every laid-out node carrying `class`, left to right.
     fn rects_by_class(window: &HeadlessWindow, class: &str) -> Vec<azul_core::geom::LogicalRect> {
         use azul_core::{
@@ -8705,6 +8790,95 @@ mod tests {
         ))
     }
 
+    /// What the layout holds for the nodes of the ribbon's rows (the classes the tab rows carry), as one line: for each, its
+    /// parent, whether the layout tree has a box for it and how big the box is. What a test prints when a pill has none.
+    fn explain_rows(window: &HeadlessWindow) -> String {
+        use azul_core::dom::{DomId, IdOrClass, NodeId};
+
+        let Some(lw) = window.common.layout_window.as_ref() else {
+            return "no layout window".to_string();
+        };
+        let Some(result) = lw.layout_results.get(&DomId { inner: 0 }) else {
+            return "no layout result".to_string();
+        };
+        let nodes = result.styled_dom.node_data.as_container();
+        let hierarchy = result.styled_dom.node_hierarchy.as_container();
+        let mut out = format!(
+            "{} dom nodes, {} layout nodes, {} dom_to_layout entries, {} positions, cache tree {:?} nodes; ",
+            nodes.internal.len(),
+            result.layout_tree.nodes.len(),
+            result.layout_tree.dom_to_layout.len(),
+            result.calculated_positions.len(),
+            lw.layout_cache.tree.as_ref().map(|t| t.nodes.len()),
+        );
+        for (i, data) in nodes.internal.iter().enumerate() {
+            let ids_and_classes = data.get_ids_and_classes();
+            let classes: Vec<&str> = ids_and_classes
+                .iter()
+                .filter_map(|c| match c {
+                    IdOrClass::Class(s)
+                        if s.as_str().starts_with("__azul-native-ribbon")
+                            || s.as_str().starts_with("__azul-native-tabs") =>
+                    {
+                        Some(s.as_str().trim_start_matches("__azul-native-"))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if classes.is_empty() {
+                continue;
+            }
+            let id = NodeId::new(i);
+            let boxes: Option<Vec<usize>> = result
+                .layout_tree
+                .dom_to_layout
+                .get(&id)
+                .map(|b| b.iter().map(|k| k.index()).collect());
+            let size = boxes
+                .as_ref()
+                .and_then(|b| b.first())
+                .and_then(|k| result.layout_tree.nodes.get(*k))
+                .and_then(|n| n.used_size)
+                .map(|s| (s.width, s.height));
+            let parent = hierarchy.internal.get(i).and_then(|h| h.parent_id()).map(|p| p.index());
+            // The `display` the cascade resolved for the node and every `display` its own style declares, in order
+            // (priority, number of conditions, value): the tab bar hides itself on a phone-width viewport by a conditional
+            // declaration that the chrome's own unconditional one comes after.
+            let resolved = {
+                use azul_css::props::property::CssPropertyType;
+                let cache = result.styled_dom.get_css_property_cache();
+                let styled_nodes = result.styled_dom.styled_nodes.as_container();
+                let state = &styled_nodes[id].styled_node_state;
+                cache
+                    .get_property(data, &id, state, &CssPropertyType::Display)
+                    .map(|p| format!("{p:?}"))
+            };
+            let declared: Vec<String> = data
+                .style
+                .rules
+                .as_ref()
+                .iter()
+                .flat_map(|rule| {
+                    rule.declarations.as_ref().iter().filter_map(move |d| match d {
+                        azul_css::css::CssDeclaration::Static(p)
+                            if p.get_type() == azul_css::props::property::CssPropertyType::Display =>
+                        {
+                            Some(format!("{:?}/{}/{p:?}", rule.priority, rule.conditions.as_ref().len()))
+                        }
+                        _ => None,
+                    })
+                })
+                .collect();
+            let shown = if classes.iter().any(|c| c.ends_with("tabbar") || c.ends_with("touch-band")) {
+                format!(" resolved display {resolved:?} declared {declared:?}")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("[{i} parent {parent:?} {classes:?} boxes {boxes:?} size {size:?}{shown}] "));
+        }
+        out
+    }
+
     /// Measures the laid-out bottom edge of the ribbon so the control surface stays strictly below
     /// it.
     fn ribbon_bottom(window: &HeadlessWindow) -> f32 {
@@ -8754,6 +8928,22 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Lets the CSS transitions of `window` run out, a frame at a time on the layout window's own clock.
+    ///
+    /// A click that changes a tab's kind starts the fades of its pills (a face over 120 ms, a label that holds its old
+    /// colour for the first part of that and then steps): the frame right after the click paints the held colours, a
+    /// page built in the new state the final ones. The colour a text is painted in is the same in both once the
+    /// transitions have run out, which is what the comparisons below are about.
+    fn settle_transitions(window: &mut HeadlessWindow) {
+        if let Some(lw) = window.common.layout_window.as_mut() {
+            for _ in 0..180 {
+                let _ = lw.tick_animations(1.0 / 60.0);
+                let _ = lw.serve_animation_frame_work();
+            }
+            assert!(lw.css_transitions.is_empty(), "the transitions have run out: {:?}", lw.css_transitions.len());
+        }
     }
 
     /// Builds a pair of windows at `active_tab = 1`: one reached by clicking, and one initialized
@@ -8838,7 +9028,8 @@ mod tests {
     /// glyph-run colors.
     #[test]
     fn clicking_a_ribbon_tab_re_resolves_the_deactivated_tabs_text_colour() {
-        let (window, fresh, x, y, _damage) = switched_and_fresh();
+        let (mut window, fresh, x, y, _damage) = switched_and_fresh();
+        settle_transitions(&mut window);
         let (a, b) = (dl_texts(&window), dl_texts(&fresh));
         assert_eq!(a.len(), b.len(), "same state must emit the same Text items");
         for (i, (ta, tb)) in a.iter().zip(b.iter()).enumerate() {
@@ -8848,6 +9039,279 @@ mod tests {
                  colour it resolved before the switch"
             );
         }
+    }
+
+    /// A tab of the ribbon in the status bar's band, clicked through the shell's own rebuild (the diff-first reconciliation, the
+    /// states of the click carried over, the marker's `AfterMount`): the row keeps its six pills laid out. On a phone (and on the
+    /// host) both lanes of the row were EMPTY after the first click, the selected tab without a box.
+    #[test]
+    fn clicking_a_tab_of_the_ribbon_in_the_band_keeps_the_pills_laid_out() {
+        let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
+            active_tab: 0,
+            bordered: false,
+        })));
+        let mut window = make_window_sized(&state, ribbon_band_layout, BAND_W, BAND_H);
+        window.regenerate_layout().expect("initial layout");
+        window.regenerate_layout().expect("settle");
+
+        let check = |stage: &str, window: &HeadlessWindow| {
+            let boxes = rects_by_class(window, "__azul-native-ribbon-tab");
+            assert_eq!(boxes.len(), 6, "{stage}: the six tabs are laid out: {boxes:?}; {}", explain_rows(window));
+            for (i, r) in boxes.iter().enumerate() {
+                assert!(
+                    r.size.width > 0.0 && r.size.height > 0.0 && r.origin.x.is_finite() && r.origin.x < BAND_W * 3.0,
+                    "{stage}: tab {i} has the box {r:?}: {boxes:?}"
+                );
+            }
+            boxes
+        };
+        check("at first", &window);
+        let Some((x, y)) = tab_header_centre(&window, 1) else {
+            panic!("no ribbon tab headers in the layout");
+        };
+        click_at(&mut window, x, y);
+        window.regenerate_layout().expect("post-click relayout");
+        assert_eq!(active_tab_of(&state), Some(1), "the click at ({x}, {y}) did not reach the tab");
+        check("right after the click", &window);
+        settle_transitions(&mut window);
+        let settled = check("after the fades", &window);
+        window.regenerate_layout().expect("one more layout");
+        let again = check("after one more layout", &window);
+        assert_eq!(settled, again, "a layout of an unchanged DOM moves nothing");
+    }
+
+    /// How the six pills of a ribbon in the band can be lost, one way at a time, each in a window of its own: a click on another
+    /// tab, the state changed with no input at all, the pointer over a tab, a tab pressed and not released, a click on the tab
+    /// that is shown already, two changes in a row, and the same click and change in a row of pills with no band. The pills
+    /// are counted after every step, and the answer of every scenario is in the one message.
+    #[test]
+    fn the_pills_of_a_ribbon_in_the_band_survive_every_kind_of_rebuild() {
+        use azul_core::events::MouseButton;
+
+        type Layout = extern "C" fn(RefAny, LayoutCallbackInfo) -> Dom;
+        let fresh = |layout: Layout| {
+            let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
+                active_tab: 0,
+                bordered: false,
+            })));
+            let mut window = make_window_sized(&state, layout, BAND_W, BAND_H);
+            window.regenerate_layout().expect("initial layout");
+            window.regenerate_layout().expect("settle");
+            (state, window)
+        };
+        let set_tab = |state: &Arc<RefCell<RefAny>>, idx: usize| {
+            let mut g = state.borrow_mut();
+            let r: &mut RefAny = &mut g;
+            if let Some(mut s) = r.downcast_mut::<RibbonUiState>() {
+                s.active_tab = idx;
+            };
+        };
+        let pills = |window: &HeadlessWindow| rects_by_class(window, "__azul-native-ribbon-tab").len();
+
+        let mut report: Vec<String> = Vec::new();
+        let mut lost: Vec<String> = Vec::new();
+        let mut note = |name: &str, steps: Vec<(&str, usize)>, window: &HeadlessWindow| {
+            let counts = steps.iter().map(|(what, n)| format!("{what} {n}")).collect::<Vec<_>>().join(", ");
+            report.push(format!("{name}: {counts}"));
+            if steps.iter().any(|(_, n)| *n != 6) {
+                lost.push(format!("{name}: {}", explain_rows(window)));
+            }
+        };
+
+        for (name, layout) in [("band", ribbon_band_layout as Layout), ("row", ribbon_row_layout as Layout)] {
+            // the click on another tab
+            let (state, mut window) = fresh(layout);
+            let (x, y) = tab_header_centre(&window, 1).expect("the second tab");
+            let at_first = pills(&window);
+            click_at(&mut window, x, y);
+            let after_click = pills(&window);
+            window.regenerate_layout().expect("relayout");
+            let after_layout = pills(&window);
+            assert_eq!(active_tab_of(&state), Some(1), "{name}: the click reached the tab");
+            note(
+                &format!("{name}: a click on tab 1"),
+                vec![("first", at_first), ("after the click", after_click), ("after a layout", after_layout)],
+                &window,
+            );
+
+            // the state changed, no input at all
+            let (state, mut window) = fresh(layout);
+            set_tab(&state, 1);
+            window.regenerate_layout().expect("relayout");
+            let after_change = pills(&window);
+            window.regenerate_layout().expect("relayout again");
+            note(
+                &format!("{name}: the state changed to tab 1, no input"),
+                vec![("after the change", after_change), ("after a layout", pills(&window))],
+                &window,
+            );
+
+            // two changes in a row
+            let (state, mut window) = fresh(layout);
+            set_tab(&state, 1);
+            window.regenerate_layout().expect("relayout");
+            let one = pills(&window);
+            set_tab(&state, 2);
+            window.regenerate_layout().expect("relayout");
+            note(
+                &format!("{name}: the state changed to tab 1, then to tab 2"),
+                vec![("after the first", one), ("after the second", pills(&window))],
+                &window,
+            );
+
+            // the pointer over a tab, nothing pressed
+            let (_state, mut window) = fresh(layout);
+            let (x, y) = tab_header_centre(&window, 1).expect("the second tab");
+            step(&mut window, HeadlessEvent::MouseMove { x, y });
+            let over = pills(&window);
+            window.regenerate_layout().expect("relayout");
+            note(
+                &format!("{name}: the pointer over tab 1"),
+                vec![("over", over), ("after a layout", pills(&window))],
+                &window,
+            );
+
+            // a tab pressed, not released
+            let (_state, mut window) = fresh(layout);
+            let (x, y) = tab_header_centre(&window, 1).expect("the second tab");
+            step(&mut window, HeadlessEvent::MouseMove { x, y });
+            step(&mut window, HeadlessEvent::MouseDown { button: MouseButton::Left });
+            let pressed = pills(&window);
+            window.regenerate_layout().expect("relayout");
+            note(
+                &format!("{name}: tab 1 pressed"),
+                vec![("pressed", pressed), ("after a layout", pills(&window))],
+                &window,
+            );
+
+            // the click on the tab that is shown already
+            let (_state, mut window) = fresh(layout);
+            let (x, y) = tab_header_centre(&window, 0).expect("the first tab");
+            click_at(&mut window, x, y);
+            let after = pills(&window);
+            window.regenerate_layout().expect("relayout");
+            note(
+                &format!("{name}: a click on tab 0, shown already"),
+                vec![("after the click", after), ("after a layout", pills(&window))],
+                &window,
+            );
+        }
+        assert!(lost.is_empty(), "pills were lost.\n{}\n\nEvery scenario:\n{}", lost.join("\n"), report.join("\n"));
+    }
+
+    /// A ribbon of twelve tabs of 80 px (`TabStyle::Pills`: the desktop's row of buttons) with an application button and a box
+    /// at the end of its row, the tab shown from [`RibbonUiState::active_tab`]: in a window narrower than its tabs the row
+    /// scrolls, and the selected tab brings itself into view.
+    extern "C" fn ribbon_row_scroll_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+        use azul_css::{
+            dynamic_selector::{CssPropertyWithConditions, CssPropertyWithConditionsVec},
+            props::{layout::LayoutMinWidth, property::CssProperty},
+        };
+        use azul_layout::widgets::{
+            ribbon::{Ribbon, RibbonAppButton, RibbonTab, RibbonTabVec},
+            tabs::TabStyle,
+            themes::UiTheme,
+        };
+
+        let active = data
+            .downcast_ref::<RibbonUiState>()
+            .map(|s| s.active_tab)
+            .unwrap_or(0);
+        let tabs: Vec<RibbonTab> = (0..12)
+            .map(|i| {
+                RibbonTab::new(format!("Tab {i}").into()).with_style(CssPropertyWithConditionsVec::from_vec(vec![
+                    CssPropertyWithConditions::simple(CssProperty::const_min_width(LayoutMinWidth::const_px(80))),
+                ]))
+            })
+            .collect();
+        let ribbon = Ribbon::new(RibbonTabVec::from_vec(tabs))
+            .with_active_tab(active)
+            .with_app_button(RibbonAppButton::new("FILE".into()))
+            .with_strip_end(Dom::create_div().with_css("width: 60px; height: 22px; flex-shrink: 0;"))
+            .with_tab_style(TabStyle::Pills)
+            .with_theme(UiTheme::Flora)
+            .with_on_tab_click(
+                data.clone(),
+                on_ribbon_tab as azul_layout::widgets::ribbon::RibbonOnTabClickCallbackType,
+            );
+        Dom::create_body()
+            .with_css("margin: 0px;")
+            .with_child(ribbon.dom_desktop())
+    }
+
+    /// The scroll offset (x) of the first node carrying `class`, from the scroll manager.
+    fn scroll_x_of_class(window: &HeadlessWindow, class: &str) -> Option<f32> {
+        use azul_core::dom::{DomId, IdOrClass};
+
+        let lw = window.common.layout_window.as_ref()?;
+        let dom = lw.layout_results.get(&DomId { inner: 0 })?;
+        let node = dom
+            .styled_dom
+            .node_data
+            .as_container()
+            .internal
+            .iter()
+            .position(|data| {
+                data.get_ids_and_classes()
+                    .iter()
+                    .any(|c| matches!(c, IdOrClass::Class(s) if s.as_str() == class))
+            })?;
+        Some(
+            lw.scroll_manager
+                .get_current_offset(DomId { inner: 0 }, azul_core::dom::NodeId::new(node))
+                .map_or(0.0, |p| p.x),
+        )
+    }
+
+    /// The desktop ribbon's row of tabs, wider than its window, is brought to the selected tab by itself - when the window shows
+    /// the ribbon with its last tab selected, and when the selection moves to the first - through the marker in the selected
+    /// tab (`AfterMount`), as the touch strip's is.
+    #[test]
+    fn the_selected_tab_of_a_desktop_ribbons_row_comes_into_view() {
+        const ROW: &str = "__azul-native-ribbon-tab-scroll";
+        let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
+            active_tab: 11,
+            bordered: false,
+        })));
+        let mut window = make_window_sized(&state, ribbon_row_scroll_layout, 480.0, 300.0);
+        window.regenerate_layout().expect("initial layout");
+        window.regenerate_layout().expect("settle");
+
+        // Time passes on the layout window's own clock until the row has moved (or ten seconds of frames have gone by).
+        let run_until = |window: &mut HeadlessWindow, done: &dyn Fn(f32) -> bool| -> f32 {
+            let mut x = scroll_x_of_class(window, ROW).unwrap_or(f32::NAN);
+            for _ in 0..600 {
+                if done(x) {
+                    break;
+                }
+                let _ = azul_core::task::advance_test_clock_ms(16);
+                let _ = window.process_timers_and_threads();
+                if let Some(lw) = window.common.layout_window.as_mut() {
+                    let _ = lw.tick_animations(1.0 / 60.0);
+                }
+                x = scroll_x_of_class(window, ROW).unwrap_or(f32::NAN);
+            }
+            x
+        };
+        let at_the_end = run_until(&mut window, &|x| x > 1.0);
+        assert!(
+            at_the_end > 1.0,
+            "the row of twelve tabs of 80 px in a window of 480 px is scrolled to its last, selected tab: offset {at_the_end}"
+        );
+
+        // The selection moves to the first tab: the new marker mounts in it and the row comes back.
+        {
+            let mut g = state.borrow_mut();
+            let r: &mut RefAny = &mut g;
+            if let Some(mut s) = r.downcast_mut::<RibbonUiState>() {
+                s.active_tab = 0;
+            };
+        }
+        window.regenerate_layout().expect("relayout");
+        window.regenerate_layout().expect("settle");
+        let back = run_until(&mut window, &|x| x < 1.0);
+        azul_core::task::reset_test_clock();
+        assert!(back < 1.0, "the row is back at the first, selected tab: offset {back} (it was {at_the_end})");
     }
 
     /// Verifies that clicking a ribbon tab does not damage the document below (currently ignored
@@ -9026,6 +9490,7 @@ mod tests {
         };
         click_at(&mut window, x, y);
         window.regenerate_layout().expect("post-click relayout");
+        settle_transitions(&mut window);
 
         let fresh_state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
             active_tab: 1,
@@ -12075,6 +12540,21 @@ mod tests {
     // A start lays the page out once, and no event that nothing answered lays it out again
     // (`tests/a_start_lays_the_page_out_once_and_no_unasked_event_lays_it_out_again.rs`, E76).
     mod a_start_lays_the_page_out_once_and_no_unasked_event_lays_it_out_again;
+
+    // A layout pass names the exit it took and why it did not take the cheaper ones: the
+    // timeline's `layout_exit` line (`tests/a_pass_names_the_exit_it_took_and_why_not_the_others.rs`,
+    // E78).
+    mod a_pass_names_the_exit_it_took_and_why_not_the_others;
+
+    // What a rebuild that changed one node costs, by what it changed: the table of E78
+    // (`tests/the_cost_of_one_changed_node_by_what_it_changed.rs`).
+    mod the_cost_of_one_changed_node_by_what_it_changed;
+
+    // A rebuild that comes with a change of the window's environment (the bars of a phone, the
+    // keyboard, a few pixels of height) leaves what the full path leaves, and is reconciled before
+    // it is styled where no node reads the environment
+    // (`tests/a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves.rs`, E78).
+    mod a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves;
 
     // A file drop is one event, a drag move one hover, however many passes they cost
     // (`tests/file_drop.rs`).
@@ -15616,6 +16096,7 @@ mod child_window_tests {
             torn: None,
             anchor_override: None,
             attr_torn: false,
+            overlay: None,
         };
         crate::desktop::shell2::common::transient::popup_create_options(
             0,
