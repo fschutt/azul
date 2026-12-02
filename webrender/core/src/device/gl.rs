@@ -1174,6 +1174,11 @@ pub struct Experiments {
     pub txt_flags_highp: bool,
     /// The quads do not antialias their edges.
     pub txt_no_aa: bool,
+    /// The vertex stage of the textured quad writes what it computes to eight `out` variables (`v_dbg0` is `gl_Position`), the program is linked to capture them
+    /// (transform feedback), and every draw of the program is made once more with the rasterizer off to read them: the draw probe prints them.
+    pub tf_quad: bool,
+    /// The scissor test is never switched on.
+    pub scissor_off: bool,
 }
 
 impl Experiments {
@@ -1214,6 +1219,8 @@ impl Experiments {
                 "txt_flags_highp" => e.txt_flags_highp = true,
                 "txt_quad_flag" => e.txt_quad_flag = true,
                 "txt_no_aa" => e.txt_no_aa = true,
+                "tf_quad" => e.tf_quad = true,
+                "scissor_off" => e.scissor_off = true,
                 _ => {}
             }
         }
@@ -1240,6 +1247,7 @@ impl Experiments {
             || self.txt_part_all
             || self.txt_seg_invalid
             || self.txt_no_aa
+            || self.tf_quad
     }
 
     /// The shader source with the text switches applied.
@@ -1247,6 +1255,8 @@ impl Experiments {
         const WORDS: [&str; 3] = ["samplerExternal", "image_external", "YUV_target"];
         let textured_quad_fragment =
             source.contains("// shader: ps_quad_textured") && source.contains("#define WR_FRAGMENT_SHADER");
+        let textured_quad_vertex =
+            source.contains("// shader: ps_quad_textured") && source.contains("#define WR_VERTEX_SHADER");
         let mut out = String::with_capacity(source.len());
         let mut skipping_block = false;
         for line in source.lines() {
@@ -1286,18 +1296,19 @@ impl Experiments {
             if self.txt_size_2048 && trimmed.starts_with("vec2 texture_size = vec2(TEX_SIZE(sColor0));") {
                 text = "    vec2 texture_size = vec2(2048.0);".to_owned();
             }
-            if self.txt_no_device_clip && trimmed.starts_with("if ((quad_flags & QF_APPLY_DEVICE_CLIP) != 0) {") {
+            if self.txt_no_device_clip && textured_quad_vertex && trimmed.starts_with("if ((quad_flags & QF_APPLY_DEVICE_CLIP) != 0) {") {
                 text = "    if (false) {".to_owned();
             }
             if self.txt_pos_cover
+                && textured_quad_vertex
                 && trimmed.starts_with("gl_Position = uTransform * vec4(device_pos + final_offset * world_pos.w, z * world_pos.w, world_pos.w);")
             {
                 text = "    gl_Position = vec4(aPosition * 2.0 - 1.0, 0.5, 1.0);".to_owned();
             }
-            if self.txt_part_all && trimmed.starts_with("switch (qi.part_index) {") {
+            if self.txt_part_all && textured_quad_vertex && trimmed.starts_with("switch (qi.part_index) {") {
                 text = "    switch (5) {".to_owned();
             }
-            if self.txt_seg_invalid && trimmed.starts_with("if (qi.segment_index == INVALID_SEGMENT_INDEX) {") {
+            if self.txt_seg_invalid && textured_quad_vertex && trimmed.starts_with("if (qi.segment_index == INVALID_SEGMENT_INDEX) {") {
                 text = "    if (true) {".to_owned();
             }
             if self.txt_flags_highp && trimmed.starts_with("flat varying lowp ivec4 v_flags;") {
@@ -1332,6 +1343,26 @@ impl Experiments {
             }
             out.push_str(&text);
             out.push('\n');
+            // The debug outputs of the textured quad's vertex stage (`tf_quad`): declared once, assigned where the values exist.
+            if self.tf_quad && textured_quad_vertex {
+                if trimmed.starts_with("PER_INSTANCE in ivec4 aData;") {
+                    for i in 0..8 {
+                        out.push_str(&format!("out highp vec4 v_dbg{i};\n"));
+                    }
+                }
+                if trimmed.starts_with("vec2 local_pos = mix(local_coverage_rect.p0, local_coverage_rect.p1, aPosition);") {
+                    out.push_str("    v_dbg1 = vec4(float(qi.part_index), float(qi.segment_index), float(qi.quad_flags), float(qi.edge_flags));\n");
+                    out.push_str("    v_dbg2 = vec4(seg.rect.p0, seg.rect.p1);\n");
+                    out.push_str("    v_dbg3 = vec4(seg.uv_rect.p0, seg.uv_rect.p1);\n");
+                    out.push_str("    v_dbg4 = vec4(local_coverage_rect.p0, local_coverage_rect.p1);\n");
+                    out.push_str("    v_dbg5 = vec4(prim.clip.p0, prim.clip.p1);\n");
+                    out.push_str("    v_dbg6 = vec4(task.task_rect.p0, task.content_origin);\n");
+                    out.push_str("    v_dbg7 = vec4(task.task_rect.p1, task.device_pixel_scale, z);\n");
+                }
+                if trimmed.starts_with("v_color = prim.color;") {
+                    out.push_str("    v_dbg0 = gl_Position;\n");
+                }
+            }
         }
         out
     }
@@ -2842,6 +2873,10 @@ impl Device {
                     gl::PROGRAM_BINARY_RETRIEVABLE_HINT,
                     gl::TRUE as gl::GLint,
                 );
+            }
+
+            if self.experiments.tf_quad && info.full_name().starts_with("ps_quad_textured") {
+                self.tf_declare_varyings(program.id);
             }
 
             // Link!
@@ -4431,6 +4466,106 @@ impl Device {
         }
     }
 
+    /// EXPERIMENT (`tf_quad`): names the eight debug outputs of the textured quad's vertex stage as the varyings to capture; before the program is linked.
+    fn tf_declare_varyings(&self, program: gl::GLuint) {
+        let declare = self.gl.glTransformFeedbackVaryings;
+        if declare.is_null() {
+            return;
+        }
+        let names: Vec<std::ffi::CString> = (0..8)
+            .map(|i| std::ffi::CString::new(format!("v_dbg{i}")).unwrap_or_default())
+            .collect();
+        let pointers: Vec<*const std::os::raw::c_char> = names.iter().map(|name| name.as_ptr()).collect();
+        // SAFETY: the entry point is glTransformFeedbackVaryings(GLuint, GLsizei, const GLchar *const *, GLenum); the names outlive the call.
+        unsafe {
+            let declare: extern "system" fn(gl::GLuint, gl::GLsizei, *const *const std::os::raw::c_char, gl::GLenum) =
+                std::mem::transmute(declare);
+            declare(program, pointers.len() as gl::GLsizei, pointers.as_ptr(), gl::INTERLEAVED_ATTRIBS);
+        }
+    }
+
+    /// EXPERIMENT (`tf_quad`): what the vertex stage of the textured quad computes for the draw about to be made. The draw is made once with transform
+    /// feedback and the rasterizer off; the eight vectors the stage wrote per vertex (`v_dbg0` = `gl_Position`) go to the draw probe's lines.
+    fn tf_capture_quads(&self, index_count: i32, instance_count: i32) {
+        const FLOATS_PER_VERTEX: usize = 8 * 4;
+        let vertices = index_count.max(0) as usize * instance_count.max(0) as usize;
+        let bytes = vertices * FLOATS_PER_VERTEX * 4;
+        if bytes == 0 || bytes > (1 << 20) {
+            return;
+        }
+        let (begin, end) = (self.gl.glBeginTransformFeedback, self.gl.glEndTransformFeedback);
+        if begin.is_null() || end.is_null() {
+            self.probe_note("tf: the context has no transform feedback entry points".to_owned());
+            return;
+        }
+        let number = self.draw_probe.borrow().as_ref().map_or(0, |probe| probe.draws + 1);
+        let buffer = self.gl.gen_buffers(1)[0];
+        self.gl.bind_buffer(gl::TRANSFORM_FEEDBACK_BUFFER, buffer);
+        self.gl
+            .buffer_data_untyped(gl::TRANSFORM_FEEDBACK_BUFFER, bytes as isize, std::ptr::null(), gl::STATIC_READ);
+        self.gl.bind_buffer_base(gl::TRANSFORM_FEEDBACK_BUFFER, 0, buffer);
+        self.gl.enable(gl::RASTERIZER_DISCARD);
+        // SAFETY: glBeginTransformFeedback(GLenum) and glEndTransformFeedback(void).
+        unsafe {
+            let begin: extern "system" fn(gl::GLenum) = std::mem::transmute(begin);
+            begin(gl::TRIANGLES);
+        }
+        self.gl
+            .draw_elements_instanced(gl::TRIANGLES, index_count, gl::UNSIGNED_SHORT, 0, instance_count);
+        unsafe {
+            let end: extern "system" fn() = std::mem::transmute(end);
+            end();
+        }
+        self.gl.disable(gl::RASTERIZER_DISCARD);
+        let mut data = vec![f32::NAN; vertices * FLOATS_PER_VERTEX];
+        let mapped = self
+            .gl
+            .map_buffer_range(gl::TRANSFORM_FEEDBACK_BUFFER, 0, bytes as isize, gl::MAP_READ_BIT);
+        if mapped.is_null() {
+            self.probe_note(format!("tf draw {number}: the buffer could not be mapped"));
+        } else {
+            // SAFETY: the mapping is `bytes` long and holds f32s; `data` has room for all of them.
+            unsafe {
+                std::ptr::copy_nonoverlapping(mapped as *const f32, data.as_mut_ptr(), data.len());
+            }
+            self.gl.unmap_buffer(gl::TRANSFORM_FEEDBACK_BUFFER);
+        }
+        self.gl.bind_buffer_base(gl::TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+        self.gl.bind_buffer(gl::TRANSFORM_FEEDBACK_BUFFER, 0);
+        self.gl.delete_buffers(&[buffer]);
+        let rect = |v: &[f32]| format!("({:.1},{:.1})-({:.1},{:.1})", v[0], v[1], v[2], v[3]);
+        for instance in 0..(instance_count.max(0) as usize).min(8) {
+            let first = instance * index_count.max(0) as usize;
+            let vertex = |k: usize| &data[(first + k) * FLOATS_PER_VERTEX..(first + k + 1) * FLOATS_PER_VERTEX];
+            let ndc: Vec<String> = (0..index_count.max(0) as usize)
+                .map(|k| {
+                    let p = &vertex(k)[0..4];
+                    format!("({:.3},{:.3},{:.3},w{:.2})", p[0] / p[3], p[1] / p[3], p[2] / p[3], p[3])
+                })
+                .collect();
+            let v = vertex(0);
+            self.probe_note(format!(
+                "tf draw {number} instance {instance}: ndc {} | part {} segment {} quad_flags {} edge_flags {} | seg.rect {} seg.uv_rect {} coverage {} clip {} | task {} content_origin ({:.1},{:.1}) task.p1 ({:.1},{:.1}) scale {:.3} z {:.1}",
+                ndc.join(" "),
+                v[4],
+                v[5],
+                v[6],
+                v[7],
+                rect(&v[8..12]),
+                rect(&v[12..16]),
+                rect(&v[16..20]),
+                rect(&v[20..24]),
+                format!("({:.1},{:.1})", v[24], v[25]),
+                v[26],
+                v[27],
+                v[28],
+                v[29],
+                v[30],
+                v[31]
+            ));
+        }
+    }
+
     pub fn draw_triangles_u16(&mut self, first_vertex: i32, index_count: i32) {
         debug_assert!(self.inside_frame);
         #[cfg(debug_assertions)]
@@ -4557,7 +4692,21 @@ impl Device {
             None
         };
 
+        if self.experiments.tf_quad
+            && self.draw_probe_active()
+            && self.bound_program_name.to_string_lossy().starts_with("ps_quad_textured")
+        {
+            self.tf_capture_quads(index_count, instance_count);
+        }
         let probe = self.probe_read();
+        // EXPERIMENT: whether any sample of the draw passes the tests (scissor, depth), as the driver counts them.
+        let query = if self.draw_probe_active() {
+            let id = self.gl.gen_queries(1)[0];
+            self.gl.begin_query(gl::ANY_SAMPLES_PASSED, id);
+            Some(id)
+        } else {
+            None
+        };
         if self.experiments.finish_each_draw {
             self.gl.finish();
         }
@@ -4580,7 +4729,16 @@ impl Device {
         if self.experiments.finish_each_draw {
             self.gl.finish();
         }
+        let passed = query.map(|id| {
+            self.gl.end_query(gl::ANY_SAMPLES_PASSED);
+            let passed = self.gl.get_query_object_uiv(id, gl::QUERY_RESULT);
+            self.gl.delete_queries(&[id]);
+            passed
+        });
         self.probe_report(probe, "draw_indexed_triangles_instanced_u16", index_count, instance_count);
+        if let Some(passed) = passed {
+            self.probe_note(format!("samples passed (any) for that draw: {passed}"));
+        }
     }
 
     pub fn end_frame(&mut self) {
@@ -4700,6 +4858,9 @@ impl Device {
     }
 
     pub fn enable_scissor(&self) {
+        if self.experiments.scissor_off {
+            return;
+        }
         self.gl.enable(gl::SCISSOR_TEST);
     }
 

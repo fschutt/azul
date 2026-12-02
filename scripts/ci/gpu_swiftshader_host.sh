@@ -102,9 +102,22 @@ for entry in $stacks; do
         timeout 300 $runner env "${extra[@]}" LD_LIBRARY_PATH="$ld" "$bin" "desktop::shell2::common::gles_host_test::webrender_over_gles_draws_the_page_the_cpu_renderer_draws" --exact --test-threads=1 --nocapture >"$out/$name-page-$exp.log" 2>&1
       grep -E "^page:|test result|experiment" "$out/$name-page-$exp.log" | cut -c1-260 | head -n 4
       grep -E "^\[probe\] (draw (8|9|10) |sampled gl 5)" "$out/$name-page-$exp.log" | cut -c1-230 | head -n 6
+      grep -E "^\[probe\] (tf draw|samples passed)" "$out/$name-page-$exp.log" | cut -c1-700 | head -n 40
     done
   fi
 done
+# the control for the transform feedback capture: the same page and the same switch on the runner's Mesa (llvmpipe), where the page draws right
+if [ -n "${AZ_SW_MESA_EXPERIMENTS:-}" ]; then
+  sudo apt-get install -y libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libglapi-mesa >/dev/null 2>&1 || true
+  for exp in $AZ_SW_MESA_EXPERIMENTS; do
+    echo "=== mesa (the runner's llvmpipe) / page with AZ_GPU_EXPERIMENT=$exp"
+    mkdir -p "$PWD/$out/pixels-mesa-$exp"
+    env EGL_PLATFORM=surfaceless AZ_REQUIRE_GLES=1 AZ_GLES_HOST_TESTS=1 AZ_GPU_DRAWS=1 AZ_GPU_EXPERIMENT="$exp" AZ_GPU_PIXELS_DIR="$PWD/$out/pixels-mesa-$exp" \
+      timeout 300 "$bin" "desktop::shell2::common::gles_host_test::webrender_over_gles_draws_the_page_the_cpu_renderer_draws" --exact --test-threads=1 --nocapture >"$out/mesa-page-$exp.log" 2>&1
+    grep -E "^page:|test result|experiment" "$out/mesa-page-$exp.log" | cut -c1-260 | head -n 4
+    grep -E "^\[probe\] (tf draw|samples passed)" "$out/mesa-page-$exp.log" | cut -c1-700 | head -n 40
+  done
+fi
 ls -la "$out" | head -n 60
 echo "gpu swiftshader host: done"
 exit 0
