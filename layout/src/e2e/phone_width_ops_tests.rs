@@ -111,6 +111,16 @@ fn farthest(nodes: &[Node]) -> f64 {
     nodes.iter().filter(|n| n.id > column).map(|n| n.right).fold(0.0, f64::max)
 }
 
+/// The node `farthest` measures, for a message that says which one it is.
+fn farthest_node(nodes: &[Node]) -> String {
+    let column = nodes.iter().find(|n| n.has("column")).expect("the column is laid out").id;
+    nodes
+        .iter()
+        .filter(|n| n.id > column)
+        .max_by(|a, b| a.right.total_cmp(&b.right))
+        .map_or_else(String::new, |n| format!("node {} {:?}: x {}..{}, {} x {}", n.id, n.classes, n.left, n.right, n.width, n.height))
+}
+
 #[test]
 fn a_pagination_of_ten_pages_wraps_in_the_column_of_a_phone() {
     let edge = f64::from(COLUMN_LEFT + PHONE_COLUMN);
@@ -223,7 +233,12 @@ fn the_settings_dialogs_panes_stand_over_each_other_in_a_window_of_a_phones_widt
         );
         assert!(sections.width >= f64::from(PHONE_COLUMN) * 0.9, "{theme:?}: the sections take the width of the dialog: {}", sections.width);
         assert!(rail.width >= f64::from(PHONE_COLUMN) * 0.9, "{theme:?}: so do the categories: {}", rail.width);
-        assert!(farthest(&phone) <= edge + 0.5, "{theme:?}: nothing of the dialog crosses its column's edge ({edge}): {}", farthest(&phone));
+        assert!(
+            farthest(&phone) <= edge + 0.5,
+            "{theme:?}: nothing of the dialog crosses its column's edge ({edge}): {}, {}",
+            farthest(&phone),
+            farthest_node(&phone)
+        );
     }
 }
 
