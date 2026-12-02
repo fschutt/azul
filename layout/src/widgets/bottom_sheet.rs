@@ -979,7 +979,9 @@ fn build(sheet: BottomSheet) -> Dom {
             // the press must land on the sheet; everything after it is followed wherever the pointer goes
             cb(EventFilter::Hover(HoverEventFilter::MouseDown), state.clone(), on_press),
             cb(EventFilter::Hover(HoverEventFilter::TouchStart), state.clone(), on_press),
-            cb(EventFilter::Window(WindowEventFilter::MouseOver), state.clone(), on_move),
+            // `MouseMove` fires for any movement of the pointer; `MouseOver` is the ENTRY of a node (W3C), which a pointer that stays on
+            // the grip row (the sheet's edge follows it) never makes again after the first step.
+            cb(EventFilter::Window(WindowEventFilter::MouseMove), state.clone(), on_move),
             cb(EventFilter::Window(WindowEventFilter::TouchMove), state.clone(), on_move),
             cb(EventFilter::Window(WindowEventFilter::MouseUp), state.clone(), on_release),
             cb(EventFilter::Window(WindowEventFilter::TouchEnd), state.clone(), on_release),

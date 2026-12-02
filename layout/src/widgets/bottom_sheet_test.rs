@@ -164,7 +164,7 @@ fn every_pointer_event_is_wired_on_the_root_and_the_keys_on_the_grip_only() {
     let expected: Vec<(EventFilter, usize)> = vec![
         (EventFilter::Hover(HoverEventFilter::MouseDown), on_press as usize),
         (EventFilter::Hover(HoverEventFilter::TouchStart), on_press as usize),
-        (EventFilter::Window(WindowEventFilter::MouseOver), on_move as usize),
+        (EventFilter::Window(WindowEventFilter::MouseMove), on_move as usize),
         (EventFilter::Window(WindowEventFilter::TouchMove), on_move as usize),
         (EventFilter::Window(WindowEventFilter::MouseUp), on_release as usize),
         (EventFilter::Window(WindowEventFilter::TouchEnd), on_release as usize),

@@ -267,6 +267,43 @@ fn a_mouse_that_leaves_the_sheet_with_the_button_down_keeps_dragging_it() {
 }
 
 #[test]
+fn a_mouse_that_stays_on_the_grip_moves_the_sheet_at_every_small_step() {
+    // The pointer stays on the grip row, the sheet's top edge follows it: the node under the pointer does not change, so an event of
+    // ENTRY (`MouseOver`) is made for the first step only, and the sheet would stop after it. Down on the grip's middle (686), 10 px up
+    // decides the drag (130 + 10 = 140), then 6 px at a time: 146, 152; let go, a short fling, nearest the peek.
+    let (result, events) = run(
+        "sheet_mouse_small_steps",
+        SheetDetent::Peek,
+        &[
+            frame(),
+            mouse("mouse_move", 686.0),
+            frame(),
+            mouse("mouse_down", 686.0),
+            frame(),
+            mouse("mouse_move", 676.0),
+            frame(),
+            height_is(140.0),
+            mouse("mouse_move", 670.0),
+            frame(),
+            height_is(146.0),
+            mouse("mouse_move", 664.0),
+            frame(),
+            height_is(152.0),
+            tick(150),
+            mouse("mouse_up", 664.0),
+            frame(),
+            frame(),
+            height_is(130.0),
+        ],
+    );
+    assert_passes(&result, &events);
+    let last = events.last().expect("the app was told");
+    assert_eq!((last.kind, last.detent), (BottomSheetEventKind::Settled, SheetDetent::Peek), "{events:?}");
+    let steps = events.iter().filter(|e| e.kind == BottomSheetEventKind::Dragged).count();
+    assert!(steps >= 3, "one report per move: {events:?}");
+}
+
+#[test]
 fn the_keys_on_the_focused_grip_settle_the_sheet_and_the_layout_follows() {
     let (result, events) = run(
         "sheet_keys",
