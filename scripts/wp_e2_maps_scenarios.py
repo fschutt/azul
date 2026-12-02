@@ -199,7 +199,8 @@ def back_steps(root_top=None, root_height=None):
     # in the search field: the list of results closes first, then the field lets go of the focus, then the search's text goes
     s += type_search("Stuttgart") + [op("assert_exists", selector="#__azmaps_results")]
     s += press("Escape") + [op("assert_not_exists", selector="#__azmaps_results"), op("assert_exists", selector="#__azmaps_search-clear")]
-    s += press("Escape") + press("Escape") + [op("assert_not_exists", selector="#__azmaps_search-clear")]
+    s += press("Escape") + [op("assert_exists", selector="#__azmaps_search-clear")]       # the field lets go of the focus, the text stays
+    s += press("Escape") + [op("assert_not_exists", selector="#__azmaps_search-clear")]    # the next one takes the text
     s += type_search("Stuttgart") + click("#__azmaps_suggestion-0") + [op("assert_exists", selector="#__azmaps_place")]
     s += click("#__azmaps_place-route") + [op("assert_exists", selector="#__azmaps_travel")]
     s += press("Escape") + [op("assert_exists", selector="#__azmaps_place"), op("assert_not_exists", selector="#__azmaps_travel")]

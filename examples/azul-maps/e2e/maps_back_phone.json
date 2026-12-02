@@ -135,6 +135,10 @@
         "op": "wait_frame"
       },
       {
+        "op": "assert_exists",
+        "selector": "#__azmaps_search-clear"
+      },
+      {
         "op": "key_down",
         "key": "Escape"
       },
