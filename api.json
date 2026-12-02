@@ -128329,6 +128329,14 @@
                                         "A grid that is looked at, not edited: no edits, no fill, no paste,",
                                         "no delete (selection, copy and resizing still work)."
                                     ]
+                                },
+                                "grid_dots": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Draw a DOT in the corner of every cell instead of lines (where the grid lines are off:",
+                                        "[`CellGrid::show_grid_lines`] wins when it is on). A cell with a fill of its own and a selected",
+                                        "cell show their fill and no dot. APPENDED for ABI stability."
+                                    ]
                                 }
                             }
                         ],
@@ -129193,6 +129201,37 @@
                                     "type": "CellGrid"
                                 },
                                 "fn_body": "object.with_merges(merges)"
+                            },
+                            "set_grid_dots": {
+                                "doc": [
+                                    "Draws a dot in the corner of every cell where the grid lines are off (or none)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "dots": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_grid_dots(dots)"
+                            },
+                            "with_grid_dots": {
+                                "doc": [
+                                    "Builder method for `set_grid_dots`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "dots": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CellGrid"
+                                },
+                                "fn_body": "object.with_grid_dots(dots)"
                             }
                         },
                         "repr": "C"

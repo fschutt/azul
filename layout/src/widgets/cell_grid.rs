@@ -798,6 +798,10 @@ pub struct CellGrid {
     /// A grid that is looked at, not edited: no edits, no fill, no paste,
     /// no delete (selection, copy and resizing still work).
     pub read_only: bool,
+    /// Draw a DOT in the corner of every cell instead of lines (where the grid lines are off:
+    /// [`CellGrid::show_grid_lines`] wins when it is on). A cell with a fill of its own and a selected
+    /// cell show their fill and no dot. APPENDED for ABI stability.
+    pub grid_dots: bool,
 }
 
 /// Excel's sheet size: 1,048,576 rows.
@@ -854,6 +858,7 @@ impl CellGrid {
             show_grid_lines: true,
             fill_handle: true,
             read_only: false,
+            grid_dots: false,
         }
     }
 
@@ -1178,6 +1183,18 @@ impl CellGrid {
     #[must_use]
     pub const fn with_show_grid_lines(mut self, show: bool) -> Self {
         self.set_show_grid_lines(show);
+        self
+    }
+
+    /// Draws a dot in the corner of every cell where the grid lines are off (or none).
+    pub const fn set_grid_dots(&mut self, dots: bool) {
+        self.grid_dots = dots;
+    }
+
+    /// Builder method for `set_grid_dots`.
+    #[must_use]
+    pub const fn with_grid_dots(mut self, dots: bool) -> Self {
+        self.set_grid_dots(dots);
         self
     }
 
@@ -2133,6 +2150,9 @@ pub(crate) struct CellGridLook {
     pub no_line_right: Vec<CssPropertyWithConditions>,
     /// The bottom edge without grid lines.
     pub no_line_bottom: Vec<CssPropertyWithConditions>,
+    /// A cell's dot in its bottom-right corner ([`CellGrid::grid_dots`]): the layer, its place and its
+    /// repeat (`decl::corner_dot`).
+    pub dot: Vec<CssPropertyWithConditions>,
     /// Added to a selected cell (the active one stays clear).
     pub selected: Vec<CssPropertyWithConditions>,
     /// The freeze line.
@@ -2489,16 +2509,21 @@ const fn edge(which: Dir, color: ColorU) -> [CssPropertyWithConditions; 3] {
 }
 
 /// The declarations a cell's own style adds: font, fill, ink, alignment,
-/// custom borders (in place of the grid line on that edge).
+/// custom borders (in place of the grid line on that edge), and the dot of a grid without lines
+/// (`dots`: not for a cell with a fill of its own, and not for a selected one: they show their colour).
 fn cell_style_props(
     style: &CellGridCellStyle,
     kind: CellGridCellKind,
     zoom: f32,
     look: &CellGridLook,
     grid_lines: bool,
+    dots: bool,
     selected: bool,
 ) -> Vec<CssPropertyWithConditions> {
     let mut v = Vec::new();
+    if dots && !grid_lines && !selected && style.fill.is_none() {
+        v.extend(look.dot.iter().cloned());
+    }
     v.extend(match style.border_right.into_option() {
         Some(c) => edge(Dir::Right, c).to_vec(),
         None if grid_lines => look.grid_line_right.clone(),
@@ -2748,6 +2773,7 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
                 zoom,
                 look,
                 grid.show_grid_lines,
+                grid.grid_dots,
                 shaded,
             ));
             let mut states = Vec::new();
@@ -2821,6 +2847,7 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
             zoom,
             look,
             grid.show_grid_lines,
+            grid.grid_dots,
             view.is_selected(first) && first != view.active,
         ));
         let text = if view.is_editing() && view.active == first {
@@ -4575,3 +4602,7 @@ mod cell_grid_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cell_grid_dots_test.rs"]
+mod cell_grid_dots_test;
