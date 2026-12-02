@@ -130,6 +130,11 @@ struct Pass {
     wall_ms: f64,
     /// The spans that took the longest, `name x count = ms`, by total time (nested spans count in their parents too).
     spans: Vec<String>,
+    /// The spans that took the longest of their OWN time (what is left of a span when its children are taken off).
+    own: Vec<String>,
+    /// What the layout cache says the pass did: boxes reused and built fresh, intrinsic sizes recomputed, whether the list was
+    /// patched, how many full lists were built.
+    counters: String,
     /// How many passes the rebuild made (one is the design).
     passes: usize,
 }
@@ -155,37 +160,85 @@ fn details(timeline: &StartupTimeline, name: &str, skip: usize) -> Vec<String> {
         .collect()
 }
 
-/// One rebuild of a page of `rows` rows after `change`, with `steps` of the diff-first pipeline on.
-fn measure(rows: usize, change: Change, steps: &[DiffFirstStep]) -> Pass {
+/// `(wall ms, spans by total time, spans by own time)` of `work`, as `AZ_PROFILE=cpu` records them.
+///
+/// A span is emitted when it closes, carrying the depth it opened at: a span's own time is its duration less the durations of
+/// the spans that closed since it opened one level below.
+fn profiled(work: impl FnOnce()) -> (f64, Vec<String>, Vec<String>) {
     use azul_layout::probe::{EventKind, Probe};
     use std::collections::BTreeMap;
-
-    let (mut window, timeline, state) = rows_window(rows);
-    change.apply(&mut window, &state);
-    let before = timeline.marks().len();
 
     let _recording = Probe::record_on_this_thread(true);
     let _ = Probe::drain();
     let started = std::time::Instant::now();
-    df_rebuild(&mut window, steps);
+    work();
     let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
     let events = Probe::drain();
 
-    let mut spans: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    let mut total: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    let mut own: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    // Closed spans whose parent has not closed yet: (depth, duration).
+    let mut open_below: Vec<(u16, u64)> = Vec::new();
     for event in &events {
-        if let EventKind::Span { dur_ns } = event.kind {
-            let entry = spans.entry(event.name).or_default();
-            entry.0 += 1;
-            entry.1 += dur_ns;
+        let EventKind::Span { dur_ns } = event.kind else {
+            continue;
+        };
+        let mut children = 0_u64;
+        while let Some(&(depth, dur)) = open_below.last() {
+            if depth <= event.depth {
+                break;
+            }
+            if depth == event.depth + 1 {
+                children += dur;
+            }
+            open_below.pop();
         }
+        open_below.push((event.depth, dur_ns));
+        let entry = total.entry(event.name).or_default();
+        entry.0 += 1;
+        entry.1 += dur_ns;
+        let entry = own.entry(event.name).or_default();
+        entry.0 += 1;
+        entry.1 += dur_ns.saturating_sub(children);
     }
-    let mut by_time: Vec<_> = spans.into_iter().collect();
-    by_time.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
-    let spans = by_time
-        .into_iter()
-        .take(12)
-        .map(|(name, (count, ns))| format!("{name} x{count} = {:.1}ms", ns as f64 / 1.0e6))
-        .collect();
+    let top = |spans: BTreeMap<&'static str, (u64, u64)>, take: usize| -> Vec<String> {
+        let mut by_time: Vec<_> = spans.into_iter().collect();
+        by_time.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+        by_time
+            .into_iter()
+            .take(take)
+            .map(|(name, (count, ns))| format!("{name} x{count} = {:.1}ms", ns as f64 / 1.0e6))
+            .collect()
+    };
+    (wall_ms, top(total, 12), top(own, 16))
+}
+
+/// What the window's layout cache says its last pass did.
+fn counters_of(window: &HeadlessWindow) -> String {
+    window
+        .common
+        .layout_window
+        .as_ref()
+        .map_or_else(String::new, |lw| {
+            format!(
+                "boxes reused {} fresh {}, intrinsic recomputed {}, list patched {}, full lists {}, layout passes {}",
+                lw.layout_cache.last_reconcile_reused,
+                lw.layout_cache.last_reconcile_fresh,
+                lw.layout_cache.last_intrinsic_dirty,
+                lw.frame_report.last_dl_build_patched,
+                lw.frame_report.dl_rebuilds,
+                lw.frame_report.layout_passes,
+            )
+        })
+}
+
+/// One rebuild of a page of `rows` rows after `change`, with `steps` of the diff-first pipeline on.
+fn measure(rows: usize, change: Change, steps: &[DiffFirstStep]) -> Pass {
+    let (mut window, timeline, state) = rows_window(rows);
+    change.apply(&mut window, &state);
+    let before = timeline.marks().len();
+
+    let (wall_ms, spans, own) = profiled(|| df_rebuild(&mut window, steps));
 
     let phases = details(&timeline, "layout_phases", before);
     Pass {
@@ -197,6 +250,8 @@ fn measure(rows: usize, change: Change, steps: &[DiffFirstStep]) -> Pass {
         passes: phases.len(),
         phases: phases.last().cloned().unwrap_or_default(),
         spans,
+        own,
+        counters: counters_of(&window),
     }
 }
 
@@ -318,6 +373,23 @@ fn composing_step(
     (ms, result, built(window).saturating_sub(before))
 }
 
+/// One character typed into the editor of [`typing_window`] (`CreateTextInput`: the one text pipeline), followed at the weight the
+/// pass classified it: `(ms it took, what the pass classified)`.
+fn typed_character(window: &mut HeadlessWindow, text: &str) -> (f64, azul_core::events::ProcessEventResult) {
+    use crate::desktop::shell2::common::event::{IncrementalRelayout, PlatformWindow};
+
+    let started = std::time::Instant::now();
+    window.snapshot_window_state_baseline("test.typed_character");
+    let result = window.apply_text_input_event(text);
+    if matches!(result, azul_core::events::ProcessEventResult::ShouldIncrementalRelayout) {
+        let mut debug_messages = None;
+        window
+            .incremental_relayout_dispatching(IncrementalRelayout::Restyle, &mut debug_messages)
+            .expect("the incremental relayout");
+    }
+    (started.elapsed().as_secs_f64() * 1000.0, result)
+}
+
 /// A step of a composition, followed at the weight the pass classified it, builds the app's DOM no time: the shell of today
 /// builds it once per step. The step's pass is no DOM regeneration, and nothing is left pending.
 ///
@@ -389,28 +461,55 @@ fn the_table_of_what_one_changed_node_costs() {
             median.exit
         ));
         lines.push(format!("[E78 table]   phases: {}", median.phases));
-        lines.push(format!("[E78 table]   spans: {}", median.spans.join(" | ")));
+        lines.push(format!("[E78 table]   counters: {}", median.counters));
+        lines.push(format!("[E78 table]   spans (total): {}", median.spans.join(" | ")));
+        lines.push(format!("[E78 table]   spans (own time): {}", median.own.join(" | ")));
     }
     for how in [Follows::ARebuildOfTheDom, Follows::TheLadder] {
-        let mut runs: Vec<(f64, azul_core::events::ProcessEventResult, u32)> = (0..REPEAT)
+        let mut runs: Vec<(f64, azul_core::events::ProcessEventResult, u32, Vec<String>, String)> = (0..REPEAT)
             .map(|_| {
                 let mut window = typing_window(ROWS);
                 // A composition is a run of steps; the third is the one measured, the first two warm what a start leaves cold.
                 let _ = composing_step(&mut window, "k", how);
                 let _ = composing_step(&mut window, "ka", how);
-                composing_step(&mut window, "kai", how)
+                let mut step = None;
+                let (_, _, own) = profiled(|| step = Some(composing_step(&mut window, "kai", how)));
+                let (ms, result, built) = step.expect("the step ran");
+                (ms, result, built, own, counters_of(&window))
             })
             .collect();
         runs.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (ms, result, built) = runs[REPEAT / 2];
+        let (ms, result, built, own, counters) = &runs[REPEAT / 2];
+        let name = match how {
+            Follows::ARebuildOfTheDom => "one composing step, Android shell of today",
+            Follows::TheLadder => "one composing step, followed at its weight",
+        };
         lines.push(format!(
-            "[E78 table] {:<44} | call {ms:>8.1} ms | the app's DOM built {built} times | the pass classified: {result:?}",
-            match how {
-                Follows::ARebuildOfTheDom => "one composing step, Android shell of today",
-                Follows::TheLadder => "one composing step, followed at its weight",
-            }
+            "[E78 table] {name:<44} | call {ms:>8.1} ms | the app's DOM built {built} times | the pass classified: {result:?}"
         ));
+        lines.push(format!("[E78 table]   counters: {counters}"));
+        lines.push(format!("[E78 table]   spans (own time): {}", own.join(" | ")));
     }
+    // A typed character (a commit: what every shell does for a key of a hardware keyboard and for the soft keyboard's
+    // commit), followed at the weight the pass classified.
+    let mut runs: Vec<(f64, azul_core::events::ProcessEventResult, Vec<String>, String)> = (0..REPEAT)
+        .map(|_| {
+            let mut window = typing_window(ROWS);
+            let _ = typed_character(&mut window, "k");
+            let mut step = None;
+            let (_, _, own) = profiled(|| step = Some(typed_character(&mut window, "a")));
+            let (ms, result) = step.expect("the step ran");
+            (ms, result, own, counters_of(&window))
+        })
+        .collect();
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (ms, result, own, counters) = &runs[REPEAT / 2];
+    lines.push(format!(
+        "[E78 table] {:<44} | call {ms:>8.1} ms | the pass classified: {result:?}",
+        "one typed character, followed at its weight"
+    ));
+    lines.push(format!("[E78 table]   counters: {counters}"));
+    lines.push(format!("[E78 table]   spans (own time): {}", own.join(" | ")));
     for line in &lines {
         println!("{line}");
     }
