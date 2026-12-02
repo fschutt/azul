@@ -1285,6 +1285,63 @@ mod semantic_and_a11y_lint_tests {
         azul_core::diagnostics::clear();
     }
 
+    /// `tabindex=-1` is no Tab stop: a node that has it and declares no accessibility is nothing the Tab key lands on (the window
+    /// node of every `Dialog`), so it is no "keyboard-focusable node with no accessibility info"; one with a tab index Tab does
+    /// visit is.
+    #[test]
+    fn a_node_that_no_tab_key_reaches_is_not_reported_as_focusable_without_accessibility() {
+        let _g = azul_core::diagnostics::test_lock().lock();
+        azul_core::diagnostics::clear();
+
+        let page = |index| {
+            styled(Dom::create_body().with_child(Dom::create_div().with_tab_index(index)))
+        };
+        warn_a11y_shape_in(&page(azul_core::dom::TabIndex::NoKeyboardFocus), 4101);
+        assert!(
+            !azul_core::diagnostics::any_contains("KEYBOARD-FOCUSABLE"),
+            "tabindex=-1 is no stop of the Tab key: {:?}",
+            azul_core::diagnostics::recorded()
+        );
+        warn_a11y_shape_in(&page(azul_core::dom::TabIndex::Auto), 4102);
+        assert!(
+            azul_core::diagnostics::any_contains("KEYBOARD-FOCUSABLE"),
+            "a Tab stop with no accessibility info is still the finding: {:?}",
+            azul_core::diagnostics::recorded()
+        );
+        azul_core::diagnostics::clear();
+    }
+
+    /// A live region with no name is no finding: it starts empty and is announced by what it comes to say (a chart's tooltip); the
+    /// same node that is no live region is.
+    #[test]
+    fn a_live_region_is_not_reported_as_anonymous() {
+        let _g = azul_core::diagnostics::test_lock().lock();
+        azul_core::diagnostics::clear();
+
+        let region = |live| {
+            let info = azul_core::a11y::AccessibilityInfo {
+                role: azul_core::a11y::AccessibilityRole::Tooltip,
+                is_live_region: live,
+                ..Default::default()
+            };
+            styled(Dom::create_body().with_child(Dom::create_div().with_accessibility_info(info)))
+        };
+        warn_a11y_shape_in(&region(true), 4103);
+        assert!(
+            !azul_core::diagnostics::any_contains("neither an `accessibility_name`"),
+            "a live region needs no name: {:?}",
+            azul_core::diagnostics::recorded()
+        );
+        // the same node that is no live region is the finding: the check above looks for a message the lint does say
+        warn_a11y_shape_in(&region(false), 4104);
+        assert!(
+            azul_core::diagnostics::any_contains("neither an `accessibility_name`"),
+            "a node of the same shape that is no live region still has no name: {:?}",
+            azul_core::diagnostics::recorded()
+        );
+        azul_core::diagnostics::clear();
+    }
+
     /// A `<button>` element whose declared role is left `Unknown` (the "not
     /// specified" default) IS a button to both accessibility trees, which fall
     /// back to the element's own role. Naming it must not make the lint call
@@ -2152,7 +2209,9 @@ fn shape_finding(
     use azul_core::a11y::{AccessibilityRole, AccessibilityState};
 
     let interactive = is_user_interactive(node);
-    let focusable = node.get_tab_index().is_some();
+    // `tabindex=-1` (`NoKeyboardFocus`) is focusable by script and never a stop of the Tab key: the window node of a `<dialog>` is
+    // one (its name is an aria-label, its role stands on the panel inside it), and Tab never lands on it
+    let focusable = node.get_tab_index().is_some() && is_tab_stop(node);
 
     let Some(info) = node.accessibility.as_ref() else {
         // The interactive no-a11y case is warn_interactive_without_accessibility's.
@@ -2215,6 +2274,12 @@ fn shape_finding(
     // has nothing to be called. Demanding a name here would make every
     // toolbar's dividers findings (the find bar of AzCode, the formatting bar).
     if matches!(role, AccessibilityRole::Separator) && !has_name && !interactive && !focusable {
+        return None;
+    }
+
+    // A live region (a chart's tooltip, a status line) starts empty and is announced by what it comes to say, not by a name: ARIA's
+    // `aria-live` regions need none.
+    if info.is_live_region && !interactive && !focusable {
         return None;
     }
 

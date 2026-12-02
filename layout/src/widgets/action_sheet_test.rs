@@ -30,6 +30,15 @@ fn first<'a>(dom: &'a Dom, class: &str) -> Option<&'a Dom> {
     all(dom, class).into_iter().next()
 }
 
+/// Whether the node has a `background` declaration that PARSED: `background: currentColor` is no value the CSS parser knows, the
+/// declaration was dropped and the mark it was written for (a grip) was not there.
+fn paints_a_background(dom: &Dom) -> bool {
+    use azul_css::props::property::CssPropertyType;
+    dom.root.style.iter_inline_properties().any(|(property, _)| {
+        matches!(property.get_type(), CssPropertyType::BackgroundContent | CssPropertyType::BackgroundColor)
+    })
+}
+
 fn texts(dom: &Dom, out: &mut Vec<String>) {
     if let azul_core::dom::NodeType::Text(t) = dom.root.get_node_type() {
         out.push(t.as_ref().as_str().to_string());
@@ -208,5 +217,15 @@ fn a_row_of_the_sheet_is_as_tall_as_its_text_needs_above_the_finger_floor() {
     for row in rows {
         assert!(declares(&row.root.style, CssPropertyType::MinHeight));
         assert!(!declares(&row.root.style, CssPropertyType::Height));
+    }
+}
+
+#[test]
+fn the_pill_of_the_grab_handle_paints_a_background_in_every_surface() {
+    for surface in [SidebarSurface::Theme, SidebarSurface::Inherit, SidebarSurface::Leather, SidebarSurface::BlueJeans, SidebarSurface::Aluminium, SidebarSurface::Vellum] {
+        let dom = files().with_surface(surface).dom();
+        let handle = first(&dom, SHEET_HANDLE_CLASS).expect("the panel has its grab handle");
+        let pill = handle.children.as_ref().first().expect("the handle holds the pill");
+        assert!(paints_a_background(pill), "{surface:?}: the pill's background parsed (it is the surface's ink)");
     }
 }

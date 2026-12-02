@@ -31,8 +31,8 @@ step build bash scripts/ci/desktop_e2e_build.sh linux AzWidgets
 mkdir -p demo-out/overlay-shots demo-out/e2e-overlays
 matrix="python3 scripts/ci/e2e_matrix.py desktop --repo . --bin AzWidgets=demo-out/apps/AzWidgets-e2e-linux"
 step scenario env AZ_E2E_SHOT_DIR="$PWD/demo-out/overlay-shots" $matrix --only overlays_phone --out demo-out/e2e-overlays
-# the matrix exits 0 on a FAIL verdict: read them (the reader of the tab strip's job reads any directory of verdicts)
-step verdicts python3 scripts/ci/tabs_verdicts.py demo-out/e2e-overlays
+# the matrix exits 0 on a FAIL verdict: read them (the reader of the tab strip's job reads <dir>/*/e2e-desktop.json: the directory above e2e-overlays)
+step verdicts python3 scripts/ci/tabs_verdicts.py demo-out
 
 echo
 bad=0

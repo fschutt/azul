@@ -248,7 +248,15 @@ fn contents(app: &RefAny, st: &AppState) -> Dom {
                     ""
                 }
             ))
-            .with_accessibility_name(entry.label.as_str())
+            // an entry that goes to a chapter is a link in the book; a heading of the contents only says what follows
+            .with_accessibility_info(AccessibilityInfo::named(
+                entry.label.as_str(),
+                if entry.chapter.is_some() {
+                    AccessibilityRole::Link
+                } else {
+                    AccessibilityRole::StaticText
+                },
+            ))
             .with_child(Dom::create_span_with_text(entry.label.as_str()));
         if on {
             row.add_class(ids::TOC_CURRENT_CLASS);
@@ -292,6 +300,10 @@ fn bookmarks(app: &RefAny, st: &AppState) -> Dom {
         let percent = position::percent_label(position::book_progress(&open.weights, mark.position));
         let mut body = Dom::create_div()
             .with_css("display: flex; flex-direction: column; justify-content: center; flex-grow: 1; cursor: pointer; min-width: 0px; min-height: 48px;")
+            .with_accessibility_info(AccessibilityInfo::named(
+                format!("{}, {} - {percent}", mark.label, mark.chapter_title),
+                AccessibilityRole::Link,
+            ))
             .with_child(text(
                 &format!("{} - {percent}", mark.chapter_title),
                 "font-size: 12px; color: system:secondary-text;",
