@@ -166,7 +166,7 @@ pub fn sample_cities() -> Vec<City> {
 
 /// Moves city `i` one place down (`down`) or up - its menu's Move down / Move up:
 /// `false` when it cannot (the first up, the last down, no such city).
-pub fn step_city(cities: &mut Vec<City>, i: usize, down: bool) -> bool {
+pub fn step_city(cities: &mut [City], i: usize, down: bool) -> bool {
     let to = if down { i + 1 } else { i.wrapping_sub(1) };
     if i >= cities.len() || to >= cities.len() {
         return false;
