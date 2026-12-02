@@ -4227,7 +4227,7 @@ impl CallbackInfo {
 
     /// Add an additional selection range (multi-cursor editing).
     ///
-    /// Returns the SelectionId of the new selection.
+    /// Returns the `SelectionId` of the new selection.
     ///
     /// # Arguments
     ///
@@ -4316,7 +4316,7 @@ impl CallbackInfo {
             .and_then(|mc| mc.get_primary().copied())
     }
 
-    /// Get the number of active cursors/selections in the MultiCursorState.
+    /// Get the number of active cursors/selections in the `MultiCursorState`.
     ///
     /// # Arguments
     ///
@@ -7381,7 +7381,7 @@ impl CallbackInfo {
         self.get_pen_state().map(|pen| pen.tool_kind)
     }
 
-    /// Get current pen tilt angles (x_tilt, y_tilt) in degrees
+    /// Get current pen tilt angles (`x_tilt`, `y_tilt`) in degrees
     /// Returns None if no pen is active
     ///
     /// # Returns
@@ -9143,7 +9143,7 @@ pub struct RenderImageCallback {
 impl_callback!(RenderImageCallback, RenderImageCallbackType);
 
 impl RenderImageCallback {
-    /// Creates a new RenderImageCallback from a function pointer
+    /// Creates a new `RenderImageCallback` from a function pointer
     ///
     /// # Arguments
     ///
@@ -9278,7 +9278,7 @@ impl RenderImageCallbackInfo {
         }
     }
 
-    /// Returns the context RefAny for FFI callbacks
+    /// Returns the context `RefAny` for FFI callbacks
     ///
     /// # Returns
     ///

@@ -88,9 +88,9 @@ pub struct CheckBox {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct CheckBoxStateWrapper {
-    /// Content (image or text) of this CheckBox, centered by default
+    /// Content (image or text) of this `CheckBox`, centered by default
     pub inner: CheckBoxState,
-    /// Optional: Function to call when the CheckBox is toggled
+    /// Optional: Function to call when the `CheckBox` is toggled
     pub on_toggle: OptionCheckBoxOnToggle,
 }
 

@@ -15118,7 +15118,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -15163,7 +15163,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -15218,7 +15218,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -16636,7 +16636,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -16689,7 +16689,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -16737,7 +16737,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -16911,7 +16911,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -19228,7 +19228,7 @@
                                 "doc": [
                                     "Add an additional selection range (multi-cursor editing).",
                                     "",
-                                    "Returns the SelectionId of the new selection."
+                                    "Returns the `SelectionId` of the new selection."
                                 ],
                                 "fn_args": [
                                     {
@@ -19292,7 +19292,7 @@
                             },
                             "get_selection_count": {
                                 "doc": [
-                                    "Get the number of active cursors/selections in the MultiCursorState."
+                                    "Get the number of active cursors/selections in the `MultiCursorState`."
                                 ],
                                 "fn_args": [
                                     {
@@ -20127,7 +20127,7 @@
                             },
                             "get_pen_tilt": {
                                 "doc": [
-                                    "Get current pen tilt angles (x_tilt, y_tilt) in degrees",
+                                    "Get current pen tilt angles (`x_tilt`, `y_tilt`) in degrees",
                                     "Returns None if no pen is active"
                                 ],
                                 "fn_args": [
@@ -29325,7 +29325,7 @@
                             },
                             "serialize_to_json": {
                                 "doc": [
-                                    "Serialize this RefAny to JSON using its registered serialize function.",
+                                    "Serialize this `RefAny` to JSON using its registered serialize function.",
                                     "",
                                     "Returns Some(Json) on success, or None if serialization is not supported."
                                 ],
@@ -29589,7 +29589,7 @@
                             },
                             "get_ctx": {
                                 "doc": [
-                                    "Returns the context RefAny for FFI callbacks"
+                                    "Returns the context `RefAny` for FFI callbacks"
                                 ],
                                 "fn_args": [
                                     {
@@ -31514,7 +31514,7 @@
                     "UpdateCheckInfo": {
                         "doc": [
                             "Everything one completed update check knows, delivered to the",
-                            "app's UpdateCheckCallback on the main thread."
+                            "app's `UpdateCheckCallback` on the main thread."
                         ],
                         "external": "azul_layout::updater::UpdateCheckInfo",
                         "derive": [
@@ -48326,7 +48326,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new RenderImageCallback from a function pointer"
+                                    "Creates a new `RenderImageCallback` from a function pointer"
                                 ],
                                 "fn_args": [
                                     {
@@ -90407,7 +90407,7 @@
                                 "inner": {
                                     "type": "CheckBoxState",
                                     "doc": [
-                                        "Content (image or text) of this CheckBox, centered by default"
+                                        "Content (image or text) of this `CheckBox`, centered by default"
                                     ]
                                 }
                             },
@@ -90415,7 +90415,7 @@
                                 "on_toggle": {
                                     "type": "OptionCheckBoxOnToggle",
                                     "doc": [
-                                        "Optional: Function to call when the CheckBox is toggled"
+                                        "Optional: Function to call when the `CheckBox` is toggled"
                                     ]
                                 }
                             }
@@ -94328,7 +94328,7 @@
                     },
                     "ListViewRow": {
                         "doc": [
-                            "Row of the ListView"
+                            "Row of the `ListView`"
                         ],
                         "external": "azul_layout::widgets::list_view::ListViewRow",
                         "derive": [
@@ -116791,7 +116791,7 @@
                                     "type": "String",
                                     "doc": [
                                         "The key that jumps to the search box, shown at the field's end while",
-                                        "it is empty and not focused (\"CmdF\", \"Ctrl+F\"); empty shows none. The",
+                                        "it is empty and not focused (`\"CmdF\"`, `\"Ctrl+F\"`); empty shows none. The",
                                         "app names the key it binds, in the platform's spelling."
                                     ]
                                 }
@@ -157920,7 +157920,7 @@
                                 "new_tab_key": {
                                     "type": "String",
                                     "doc": [
-                                        "The \"New tab\" row's shortcut (\"CtrlT\")."
+                                        "The \"New tab\" row's shortcut (`\"CtrlT\"`)."
                                     ]
                                 },
                                 "footer": {
@@ -180638,7 +180638,7 @@
                             },
                             "encode_png": {
                                 "doc": [
-                                    "Encodes the RawImage in the PNG image format"
+                                    "Encodes the `RawImage` in the PNG image format"
                                 ],
                                 "priority": 75.0,
                                 "fn_args": [
@@ -180653,7 +180653,7 @@
                             },
                             "encode_jpeg": {
                                 "doc": [
-                                    "Encodes the RawImage in the JPG image format.",
+                                    "Encodes the `RawImage` in the JPG image format.",
                                     "Quality is a value from 0 to 100."
                                 ],
                                 "fn_args": [
@@ -181828,7 +181828,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -253485,7 +253485,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new ThreadWriteBackMsg with the given callback and data"
+                                    "Creates a new `ThreadWriteBackMsg` with the given callback and data"
                                 ],
                                 "fn_args": [
                                     {
@@ -263400,7 +263400,7 @@
                                 "capabilities": {
                                     "type": "u32",
                                     "doc": [
-                                        "TABLET_CAP_* bitset: 1 pressure, 2 tilt, 4 rotation, 8 slider, 16 wheel, 32 touch-ring."
+                                        "`TABLET_CAP_*` bitset: 1 pressure, 2 tilt, 4 rotation, 8 slider, 16 wheel, 32 touch-ring."
                                     ]
                                 }
                             },
@@ -270700,7 +270700,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -270745,7 +270745,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -270790,7 +270790,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -271677,7 +271677,7 @@
                             },
                             "as_string": {
                                 "doc": [
-                                    "Returns the path as an AzString"
+                                    "Returns the path as an `AzString`"
                                 ],
                                 "fn_args": [
                                     {
