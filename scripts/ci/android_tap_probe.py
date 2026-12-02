@@ -47,15 +47,17 @@ def swipe_for(y, width, height):
     """The real swipe that brings a node centred at `y` (px) to the middle of the screen, or None when it is in the band a finger can tap.
     A node that is not known at all (y is None) is somewhere further down the page: a swipe forward. -> (x1, y1, x2, y2, ms) | None"""
     x = width // 2
-    top, bottom = height * 0.14, height * 0.86
+    # The band is the lower middle of the screen: the page's own header (title, mode and theme rows) stays on top of what scrolls under it, and a
+    # tap there would press the header, not the control.
+    top, bottom, aim = height * 0.35, height * 0.80, height * 0.58
     if y is None:
         return (x, int(height * 0.78), x, int(height * 0.38), 700)
     if y > bottom:
-        dist = min(height * 0.40, y - height * 0.50)
+        dist = min(height * 0.40, y - aim)
         return (x, int(height * 0.80), x, int(height * 0.80 - dist), 700)
     if y < top:
-        dist = min(height * 0.40, height * 0.50 - y)
-        return (x, int(height * 0.30), x, int(height * 0.30 + dist), 700)
+        dist = min(height * 0.40, aim - y)
+        return (x, int(height * 0.45), x, int(height * 0.45 + dist), 700)
     return None
 
 
@@ -153,6 +155,20 @@ def engine_lines(log, limit=160):
     return lines[-limit:]
 
 
+def debug_log_lines(answer, limit=200):
+    """The lines of the debug server's own log buffer (`get_logs`: data.logs = [{timestamp_us, level, category, message}]) that are about touches,
+    callbacks and popups, newest last. The buffer holds every record the engine wrote at `AZ_LOG=debug`; logcat's ring buffer may drop them."""
+    entries = q.find_key(answer, "logs") if isinstance(answer, (dict, list)) else None
+    out = []
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue
+        text = f"{e.get('level')} {e.get('category')} {e.get('message')}"
+        if any(k in text.lower() for k in ENGINE_LINES) or str(e.get("category")).lower() in ("input", "callbacks"):
+            out.append(f"{e.get('timestamp_us')} {text}"[:400])
+    return out[-limit:]
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True)
@@ -239,6 +255,16 @@ def main(argv):
         (logs / f"{name}{tag}-raw.txt").write_text("\n".join(log.splitlines()[-400:]) + "\n", encoding="utf-8")
         dev.adb("logcat", "-c")
 
+    def debug_log(name=None):
+        """The debug server's log buffer since its last read (`get_logs` empties it); the lines about touches and popups into logs/<name>-debuglog.txt."""
+        try:
+            lines = debug_log_lines(srv.op("get_logs", timeout=30))
+        except Exception:  # noqa: BLE001 - no answer: no lines
+            return []
+        if name:
+            (logs / f"{name}{tag}-debuglog.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return lines
+
     def present(xml, nodes, wanted):
         """Is `wanted` on the screen: in uiautomator's dump or in the engine's tree (a node of the window). -> (bool, which witnesses said so)"""
         in_dump = has_label(xml, wanted)
@@ -255,7 +281,12 @@ def main(argv):
             hit = locate(wanted, f"{name}-{turn}")
             move = swipe_for(hit[2] if hit else None, screen["w"], screen["h"])
             if hit and move is None:
-                return hit
+                # The page may still be flinging after the last swipe: the control counts when it stands in the band at the same place a moment later.
+                time.sleep(1.5)
+                again = locate(wanted, f"{name}-{turn}-again")
+                if again and abs(again[2] - hit[2]) <= 6 and abs(again[1] - hit[1]) <= 6 and swipe_for(again[2], screen["w"], screen["h"]) is None:
+                    return again
+                continue
             dev.swipe(*move)
             time.sleep(2.0)
         return None
@@ -289,6 +320,7 @@ def main(argv):
         before = shot(f"{name}-before")
         was_there, _how = present(dump(f"{name}-before"), tree(), wanted)
         dev.adb("logcat", "-c")
+        debug_log()
         action()
         now = engine_popups(f"{name}-right-after")
         time.sleep(3.0)
@@ -296,6 +328,7 @@ def main(argv):
         diff = differs(shot(name), before)
         xml, nodes = dump(name), tree(name)
         is_there, how = present(xml, nodes, wanted)
+        debug_log(name)
         keep_engine_log(name)
         return SimpleNamespace(now=now, later=later, was_there=was_there, is_there=is_there, how=how, diff=diff, xml=xml, nodes=nodes)
 
