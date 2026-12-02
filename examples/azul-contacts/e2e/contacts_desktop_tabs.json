@@ -221,7 +221,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Share: Copy vCard, Export contact and Export list, Print contact and Print list"
+        "text": "SHOT Share: Share (where the platform has a share sheet, as a scripted run does), Copy vCard, Export contact and Export list, Print contact and Print list"
       },
       {
         "op": "take_screenshot"

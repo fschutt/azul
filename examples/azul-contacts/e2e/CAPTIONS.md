@@ -19,7 +19,7 @@ The ribbon's four tabs, each a band as tall as the others: File is the LOCATION 
 
 1. Home, the tab the window starts on: New contact, the contact's Edit / Favourite / Delete, Call and Mail, Import and Merge duplicates
 2. File, the first tab, is the location: Contacts as the crumb, the name of what the list shows big and bold, the ... for File's old items
-3. Share: Copy vCard, Export contact and Export list, Print contact and Print list
+3. Share: Share (where the platform has a share sheet, as a scripted run does), Copy vCard, Export contact and Export list, Print contact and Print list
 4. View: the order (first name, last name) and the Preview and Sidebar toggles
 5. Back on Home
 
@@ -170,7 +170,7 @@ AzContacts with the phone's layout (AZCONTACTS_FORM=phone, 411 x 760): the tab r
 On a phone the tab headers are icon squares and a band's buttons are icons (the words are their names for a screen reader and their tooltips).
 
 1. Home on a phone: icon buttons for New contact, Edit, Favourite, Delete, Call, Mail, Import and Merge
-2. Share: Copy vCard, Export, Print
+2. Share: Share (where the platform has a share sheet, as a scripted run does), Copy vCard, Export, Print
 3. View: the order, the Preview and the Sidebar
 4. File: the location block with the ... on a phone
 5. The chevron folded the band away: the list has the room of the band

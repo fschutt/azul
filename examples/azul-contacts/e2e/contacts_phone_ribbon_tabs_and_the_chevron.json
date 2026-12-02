@@ -97,7 +97,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Share: Copy vCard, Export, Print"
+        "text": "SHOT Share: Share (where the platform has a share sheet, as a scripted run does), Copy vCard, Export, Print"
       },
       {
         "op": "take_screenshot"
