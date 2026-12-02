@@ -46,6 +46,8 @@ tag="$os${heavy:+-heavy}"
 echo "##### $tag: COLD (page cache dropped), the default thread count"
 if [ "$os" = Linux ] && sudo -n true 2>/dev/null; then
   sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+elif [ "$os" = Darwin ] && sudo -n true 2>/dev/null; then
+  sync; sudo purge   # empties the disk cache of the Mac
 else
   echo "(no root here: the page cache is as it is, so the first scan is cold only for files nothing has read lately)"
 fi

@@ -3,7 +3,7 @@
 #
 # Builds the `scan_digest` example of rust-fontconfig at both refs (the example of <new ref> is copied into the base checkout, which
 # does not have it), runs each on this machine's fonts, and compares the lines: every face of every font file with a digest of its
-# pattern and the hash of its file. Then the cold scans: the page cache is dropped (Linux, with root) before each run, alternating
+# pattern and the hash of its file. Then the cold scans: the page cache is dropped (Linux drop_caches, macOS purge, with root) before each run, alternating
 # base and new, three of each.
 #
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/font_scan_equal.sh feat/builder-threads feat/scan-stats heavy' --artifacts 'out/equal-*.txt'
@@ -35,7 +35,11 @@ for which in base new; do
   [ -x "$root/$which/target/release/examples/scan_digest" ] || { echo "$which did not build"; exit 3; }
 done
 
-drop() { if [ "$(uname -s)" = Linux ] && sudo -n true 2>/dev/null; then sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null; fi; }
+drop() {
+  if [ "$(uname -s)" = Linux ] && sudo -n true 2>/dev/null; then sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+  elif [ "$(uname -s)" = Darwin ] && sudo -n true 2>/dev/null; then sync; sudo purge
+  fi
+}
 run() { "$root/$1/target/release/examples/scan_digest" ${2:+--threads $2}; }
 
 echo "##### the faces"

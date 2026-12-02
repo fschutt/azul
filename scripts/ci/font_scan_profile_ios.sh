@@ -1,26 +1,33 @@
 #!/usr/bin/env bash
-# font_scan_profile_ios.sh [<rust-fontconfig ref: a branch, a tag or a commit>]: where the time of a font scan goes in the iOS Simulator.
+# font_scan_profile_ios.sh [<rust-fontconfig ref>[,<ref>...]]: where the time of a font scan goes in the iOS Simulator.
 #
-# Builds the `scan_profile` example of rust-fontconfig for aarch64-apple-ios-sim, boots a Simulator (the newest runtime, a modern
-# iPhone, as ios_smoke.sh picks them) and runs the binary in it with `xcrun simctl spawn`: the scout lists the fonts through
-# CoreText there, as it does in an app. A cold scan (the first after the boot), a sweep of the builder threads, the slowest
-# files, the manifest and a look at every font file.
+# Builds the `scan_profile` example of rust-fontconfig for aarch64-apple-ios-sim at each ref (a branch, a tag or a commit), boots a
+# Simulator (the newest runtime, a modern iPhone, as ios_smoke.sh picks them) and runs each binary in it with `xcrun simctl spawn`:
+# the scout lists the fonts through CoreText there, as it does in an app. Per ref: a cold scan (the disk cache of the Mac purged
+# first), a sweep of the builder threads, the slowest files, the manifest and a look at every font file. Two refs in one job (the
+# commit before a change and the commit after it) run on the same Simulator and the same Mac, one after the other.
 #
-#   scripts/remote.sh run <sha> macos-15 'bash scripts/ci/font_scan_profile_ios.sh feat/scan-stats' --artifacts 'out/scan-*.txt'
+#   scripts/remote.sh run <sha> macos-15 'bash scripts/ci/font_scan_profile_ios.sh ed73d92,feat/scan-stats' --artifacts 'out/scan-*.txt'
 set +e
-ref="${1:-feat/scan-stats}"
+refs="${1:-feat/scan-stats}"
 mkdir -p out
 echo "=== runner: $(uname -a)"
 echo "=== cpu: $(sysctl -n machdep.cpu.brand_string), cores $(sysctl -n hw.ncpu), vmm $(sysctl -n kern.hv_vmm_present 2>&1), memory $(sysctl -n hw.memsize)"
 rustup target add aarch64-apple-ios-sim
-dir="${RUNNER_TEMP:-/tmp}/rfc-scan-profile"
-rm -rf "$dir"
-git clone -q https://github.com/fschutt/rust-fontconfig "$dir" && git -C "$dir" checkout -q "$ref" || { echo "cannot clone $ref"; exit 3; }
-export CARGO_TARGET_DIR="$dir/target"
-( cd "$dir" && echo "=== rust-fontconfig at $(git rev-parse --short HEAD) ($ref)" \
-  && cargo build --release --target aarch64-apple-ios-sim --features "async-registry cache" --example scan_profile 2>&1 | tail -15 )
-bin="$dir/target/aarch64-apple-ios-sim/release/examples/scan_profile"
-[ -x "$bin" ] || { echo "the example did not build"; exit 3; }
+
+bins=(); labels=(); n=0
+for ref in $(echo "$refs" | tr ',' ' '); do
+  n=$((n + 1))
+  dir="${RUNNER_TEMP:-/tmp}/rfc-scan-profile-$n"
+  rm -rf "$dir"
+  git clone -q https://github.com/fschutt/rust-fontconfig "$dir" && git -C "$dir" checkout -q "$ref" || { echo "cannot clone $ref"; exit 3; }
+  label="$(git -C "$dir" rev-parse --short HEAD)"
+  ( cd "$dir" && echo "=== rust-fontconfig at $label ($ref)" \
+    && CARGO_TARGET_DIR="$dir/target" cargo build --release --target aarch64-apple-ios-sim --features "async-registry cache" --example scan_profile 2>&1 | tail -15 )
+  bin="$dir/target/aarch64-apple-ios-sim/release/examples/scan_profile"
+  [ -x "$bin" ] || { echo "the example did not build at $ref"; exit 3; }
+  bins+=("$bin"); labels+=("$label")
+done
 
 pick="$(python3 - <<'PY'
 import json, re, subprocess
@@ -52,7 +59,14 @@ xcrun simctl bootstatus "$udid" -b >out/boot.log 2>&1 || { tail -n 20 out/boot.l
 echo "simulator booted in $(( $(date +%s) - boot_start )) s: $udid"
 sleep 15
 
-echo "##### iOS Simulator: the first scan after the boot"
-xcrun simctl spawn "$udid" "$bin" --top 15 2>&1 | tee out/scan-ios-cold.txt
-echo "##### iOS Simulator: a sweep of the builder threads, two scans each"
-xcrun simctl spawn "$udid" "$bin" --threads 1 --threads 2 --threads 3 --repeat 2 --top 4 2>&1 | tee out/scan-ios-sweep.txt
+i=0
+while [ "$i" -lt "${#bins[@]}" ]; do
+  label="${labels[$i]}"
+  bin="${bins[$i]}"
+  if sudo -n true 2>/dev/null; then sync; sudo purge; else echo "(no root here: the disk cache of the Mac is not emptied)"; fi
+  echo "##### iOS Simulator, rust-fontconfig $label: a cold scan"
+  xcrun simctl spawn "$udid" "$bin" --top 15 2>&1 | tee "out/scan-ios-$label-cold.txt"
+  echo "##### iOS Simulator, rust-fontconfig $label: a sweep of the builder threads, two scans each"
+  xcrun simctl spawn "$udid" "$bin" --threads 1 --threads 2 --threads 3 --repeat 2 --top 4 2>&1 | tee "out/scan-ios-$label-sweep.txt"
+  i=$((i + 1))
+done
