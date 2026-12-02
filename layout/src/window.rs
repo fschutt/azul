@@ -9731,6 +9731,30 @@ impl LayoutWindow {
             .then_some((self.current_window_state.size.dimensions.height - keyboard).max(0.0))
     }
 
+    /// Where the viewport of the scroll box `node` of `dom` starts on the window and how high it is (logical px), for the keyboard's cut.
+    ///
+    /// `scrollport` is the box's scrollport in its dom. In the window's own dom that is its place less the scroll of the boxes above
+    /// it; in a nested dom the box is taken where it is drawn and lifted through the `VirtualView` that mounts the dom. `None` when
+    /// that cannot be told.
+    fn scroll_box_viewport_on_window(&self, dom: DomId, node: NodeId, scrollport: LogicalRect) -> Option<(f32, f32)> {
+        if dom == DomId::ROOT_ID {
+            let outside = self.scroll_manager.ancestor_scroll_offset(dom, node).y;
+            return Some((scrollport.origin.y - outside, scrollport.size.height));
+        }
+        let drawn = self.get_node_laid_out_bounds_on_screen(DomNodeId {
+            dom,
+            node: NodeHierarchyItemId::from_crate_internal(Some(node)),
+        })?;
+        let window = crate::headless::nested_dom_rect_to_window(
+            &self.layout_results,
+            dom,
+            drawn,
+            &|d, n| self.scroll_manager.get_current_offset(d, n),
+            &|d, n| self.painted_transform_of(d, n),
+        )?;
+        Some((window.origin.y, window.size.height))
+    }
+
     /// Store the insets a shell reports; the ONE writer of [`Self::safe_area_insets`] for a shell.
     ///
     /// When the keyboard comes up or changes height and a node is focused, that node is scrolled
@@ -25703,16 +25727,15 @@ impl LayoutWindow {
             ),
             container_rect.size,
         );
-        let visible_area = crate::managers::scroll_into_view::visible_rect_above_the_keyboard(
-            visible_area,
-            scroll_container.dom,
-            container_rect.origin.y,
-            container_rect.size.height,
-            self.scroll_manager
-                .ancestor_scroll_offset(scroll_container.dom, scrollable_node_internal)
-                .y,
-            self.keyboard_top_edge(),
-        );
+        let visible_area = match self.scroll_box_viewport_on_window(scroll_container.dom, scrollable_node_internal, container_rect) {
+            Some((top, height)) => crate::managers::scroll_into_view::visible_rect_above_the_keyboard(
+                visible_area,
+                top,
+                height,
+                self.keyboard_top_edge(),
+            ),
+            None => visible_area,
+        };
 
         // WHAT to reveal. A range is shown whole while it fits the
         // scrollport (with the reveal padding on both sides); a wider one

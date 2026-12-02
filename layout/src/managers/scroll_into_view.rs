@@ -148,18 +148,12 @@ pub(crate) fn scroll_rect_into_view(
     // Transform target_rect relative to each scroll container and calculate deltas
     let mut current_rect = target_rect;
 
-    // The keyboard covers the window below `covered_below`. What moves a container on the screen
-    // is the scroll offset of the containers OUTSIDE it (in its own dom): the walk goes from the
-    // innermost out, so those have not scrolled yet when this one is measured.
-    let covered_below = scroll_manager.covered_below();
-    let outer_offsets: Vec<f32> = (0..scroll_ancestors.len())
-        .map(|i| {
-            scroll_ancestors[i + 1..]
-                .iter()
-                .filter(|outer| outer.dom_id == scroll_ancestors[i].dom_id)
-                .map(|outer| outer.offset_y)
-                .sum()
-        })
+    // The keyboard covers the window below `keyboard_top`: a reveal aims at the part of each container that lies above it.
+    // Where each container's viewport starts on the window is told before the walk moves any of them: it goes from the
+    // innermost out, so the boxes outside a container have not scrolled yet when it is measured.
+    let keyboard_top = scroll_manager.covered_below();
+    let viewport_tops: Vec<Option<f32>> = (0..scroll_ancestors.len())
+        .map(|i| viewport_top_on_window(&scroll_ancestors, i, hop))
         .collect();
 
     for (index, ancestor) in scroll_ancestors.into_iter().enumerate() {
@@ -170,7 +164,9 @@ pub(crate) fn scroll_rect_into_view(
         compare_rect.origin.y += ancestor.target_lift.y;
 
         // The part of the container that the keyboard does not cover: a reveal aims at that.
-        let visible_rect = visible_above_the_keyboard(&ancestor, outer_offsets[index], covered_below);
+        let visible_rect = viewport_tops[index].map_or(ancestor.visible_rect, |top| {
+            visible_rect_above_the_keyboard(ancestor.visible_rect, top, ancestor.scrollport_height, keyboard_top)
+        });
 
         // Calculate the scroll delta based on options
         let delta = calculate_scroll_delta(
@@ -481,51 +477,47 @@ fn check_if_scrollable(
     })
 }
 
-/// The part of a scroll container's visible rect that the on-screen keyboard does not cover.
+/// Where the viewport of `ancestors[i]` starts on the window (logical px); `None` when that cannot be told.
 ///
-/// `covered_below` is the window-space y of the keyboard's top edge; it applies to the containers of
-/// the window's own dom (the nested doms of a `VirtualView` keep theirs: the walk continues outward
-/// and the container that holds the view sees the rect already moved). `outer_offset` is how far the
-/// containers outside this one have scrolled, which moves its scrollport up on the screen. A
-/// container the keyboard does not reach, or no keyboard, leaves the rect as it is.
-fn visible_above_the_keyboard(
-    ancestor: &ScrollableAncestor,
-    outer_offset: f32,
-    covered_below: Option<f32>,
-) -> LogicalRect {
-    visible_rect_above_the_keyboard(
-        ancestor.visible_rect,
-        ancestor.dom_id,
-        ancestor.scrollport_top,
-        ancestor.scrollport_height,
-        outer_offset,
-        covered_below,
-    )
+/// Its scrollport's place in its own dom, less the scroll of the boxes outside it in that dom, lifted to the window through the
+/// `VirtualView` its dom is mounted in (the host's place and content offset, less the scroll of the window's own boxes outside the
+/// host). A view inside a view is not lifted: `None`, and the container is not cut.
+fn viewport_top_on_window(ancestors: &[ScrollableAncestor], i: usize, hop: NestedDomHop<'_>) -> Option<f32> {
+    let this = &ancestors[i];
+    let outside = &ancestors[i + 1..];
+    let scrolled_in_dom: f32 = outside.iter().filter(|o| o.dom_id == this.dom_id).map(|o| o.offset_y).sum();
+    let top = this.scrollport_top - scrolled_in_dom;
+    if this.dom_id == DomId::ROOT_ID {
+        return Some(top);
+    }
+    let (parent, _host, offset) = hop(this.dom_id)?;
+    if parent != DomId::ROOT_ID {
+        return None;
+    }
+    let scrolled_in_window: f32 = outside.iter().filter(|o| o.dom_id == DomId::ROOT_ID).map(|o| o.offset_y).sum();
+    Some(top + offset.y - scrolled_in_window)
 }
 
-/// [`visible_above_the_keyboard`] for a caller that has the pieces: the caret reveal measures its own container.
+/// The part of a container's visible rect that the on-screen keyboard does not cover.
 ///
-/// `visible` is the container's visible rect (its scrollport shifted by its scroll offset), `scrollport_top`
-/// and `scrollport_height` the scrollport in its dom's static space.
+/// The container's viewport starts at `viewport_top` on the window and is `viewport_height` high; `keyboard_top` is the window-space y
+/// of the keyboard's top edge (`None` while no keyboard is up). The rect loses the height of the viewport that lies below the
+/// keyboard's top edge, never more than all but a pixel of it: a keyboard higher than the container leaves it something to aim at.
 #[must_use]
 pub(crate) fn visible_rect_above_the_keyboard(
     visible: LogicalRect,
-    dom_id: DomId,
-    scrollport_top: f32,
-    scrollport_height: f32,
-    outer_offset: f32,
-    covered_below: Option<f32>,
+    viewport_top: f32,
+    viewport_height: f32,
+    keyboard_top: Option<f32>,
 ) -> LogicalRect {
     let mut visible = visible;
-    let Some(covered) = covered_below.filter(|_| dom_id == DomId::ROOT_ID) else {
+    let Some(keyboard_top) = keyboard_top else {
         return visible;
     };
-    let top = scrollport_top - outer_offset;
-    let bottom = top + scrollport_height;
-    if covered < bottom {
-        // never less than a pixel: a keyboard higher than the container leaves it something to aim at
-        let cut = bottom - covered.max(top);
-        visible.size.height = (visible.size.height - cut).max(1.0);
+    let viewport_bottom = viewport_top + viewport_height;
+    if keyboard_top < viewport_bottom {
+        let covered = viewport_bottom - keyboard_top.max(viewport_top);
+        visible.size.height = (visible.size.height - covered).max(1.0);
     }
     visible
 }
@@ -710,6 +702,10 @@ fn get_node_rect(
 
     Some(LogicalRect::new(position, size))
 }
+
+#[cfg(test)]
+#[path = "scroll_into_view_keyboard_test.rs"]
+mod scroll_into_view_keyboard_test;
 
 #[cfg(test)]
 mod autotest_generated {
