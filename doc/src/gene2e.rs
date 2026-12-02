@@ -4704,11 +4704,12 @@ impl ApiCostTracker {
 /// Anthropic API list rates as `(input, output, cache_write_5m, cache_read)` USD per 1M tokens.
 fn model_rates_usd_per_mtok(api_model: &str) -> Option<(f64, f64, f64, f64)> {
     let m = api_model.to_ascii_lowercase();
-    if m.starts_with("claude-opus-5-5") {
-        // 5.5 tiers discount cache reads aggressively; use conservative 0.10x unless noted.
-        Some((4.00, 20.00, 5.00, 0.40))
+    if m.starts_with("claude-fable-5-2") || m.starts_with("claude-mythos-5-2") {
+        Some((8.00, 40.00, 10.00, 0.20))
+    } else if m.starts_with("claude-opus-5-5") {
+        Some((4.00, 20.00, 5.00, 0.20))
     } else if m.starts_with("claude-sonnet-5-5") {
-        Some((2.00, 10.00, 2.50, 0.20))
+        Some((2.00, 10.00, 2.50, 0.10))
     } else if m.starts_with("claude-haiku-5-5") {
         Some((0.10, 0.50, 0.125, 0.01))
     } else if m.starts_with("claude-opus-4") || m.starts_with("claude-opus-5") {
@@ -4768,6 +4769,7 @@ fn resolve_api_model(model: &str) -> &str {
         "opus" => "claude-opus-5-5",
         "sonnet" => "claude-sonnet-5-5",
         "haiku" => "claude-haiku-5-5",
+        "fable" => "claude-fable-5-2",
         other => other,
     }
 }
