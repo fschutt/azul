@@ -2542,9 +2542,6 @@ pub struct CommonWindowState {
     /// Whether a callback called `prevent_default()` on the keyboard pass that ran last
     /// ([`PlatformWindow::press_back`] reads it: the app took the key).
     pub key_default_prevented: bool,
-    /// The keyboard pass that runs now is the system's BACK ([`PlatformWindow::press_back`] sets it for the
-    /// pass): the app's handlers hear its Escape, the key's own default actions do not run.
-    pub back_pass: bool,
     /// True when an E2E script owns the animation clock so wall-clock animation drivers stay disarmed.
     pub scripted_animation_clock: bool,
     /// An outside press dismissed this window's fallback menus, so its matching release must also be swallowed.
@@ -2825,7 +2822,6 @@ impl CommonWindowState {
             renderer_clear_color: None,
             close_unconfirmed: false,
             key_default_prevented: false,
-            back_pass: false,
             scripted_animation_clock: super::debug_server::scripted_run_owns_the_clock(),
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
@@ -3716,9 +3712,15 @@ pub trait PlatformWindow {
             .get_layout_window()
             .and_then(|lw| lw.focus_manager.get_focused_node().copied());
         self.get_common_mut().key_default_prevented = false;
-        self.get_common_mut().back_pass = true;
+        // The layout window knows the pass is a BACK: the key's default actions do not run, and a callback can ask
+        // (`CallbackInfo::is_system_back`) so a widget that gives Escape a meaning of its own leaves it alone.
+        if let Some(layout_window) = self.get_layout_window_mut() {
+            layout_window.set_back_key_pass(true);
+        }
         let result = self.press_shortcut_keys(&[azul_core::window::VirtualKeyCode::Escape], "back");
-        self.get_common_mut().back_pass = false;
+        if let Some(layout_window) = self.get_layout_window_mut() {
+            layout_window.set_back_key_pass(false);
+        }
         let prevented = self.get_common_mut().key_default_prevented;
         let focus_after = self
             .get_layout_window()
@@ -11418,7 +11420,9 @@ pub trait PlatformWindow {
 
         // The Escape of the system's BACK (`press_back`) is heard by the handlers above; its default action (clear
         // the focus) is not BACK's: it does not run.
-        let back_pass = self.get_common_mut().back_pass;
+        let back_pass = self
+            .get_layout_window()
+            .is_some_and(LayoutWindow::is_back_key_pass);
         if !prevent_default && !back_pass {
             let has_key_event = pre_filter
                 .user_events

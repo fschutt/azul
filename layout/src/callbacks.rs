@@ -7383,6 +7383,20 @@ impl CallbackInfo {
         }
     }
 
+    /// Returns whether the key event being handled is the system's BACK (Android's Back key or gesture, a pushed view's
+    /// back swipe, the e2e op `back`), which reaches the app as an Escape.
+    ///
+    /// A widget that gives Escape a meaning of its own (a terminal's ESC byte, a field that clears itself) leaves a BACK
+    /// alone, so the app's handlers and the window's BACK handling (a popup closes, a pushed view pops) see it.
+    ///
+    /// # Returns
+    ///
+    /// `true` during the key pass of a BACK, `false` for a keyboard's Escape and outside a key callback.
+    #[must_use]
+    pub fn is_system_back(&self) -> bool {
+        self.get_layout_window().is_back_key_pass()
+    }
+
     /// Returns intermediate high-rate touch samples captured since the previous frame, ordered oldest first.
     ///
     /// # Returns

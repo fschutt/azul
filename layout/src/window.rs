@@ -2001,6 +2001,7 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         display_features: _,
         laid_out_env: _,
         laid_out_insets: _,
+        back_key_pass: _,
         frame_titlebar: _,
         drawn_titlebar: _,
         currently_dragging_thumb: _,
@@ -2905,6 +2906,10 @@ pub struct LayoutWindow {
     /// keep a layout whose root was placed for other insets (the bars of a
     /// phone arrive AFTER its first frame, a rotation moves them).
     laid_out_insets: [f32; 4],
+    /// The keyboard pass that runs now is the system's BACK, delivered as an Escape (`PlatformWindow::press_back` raises it
+    /// for the pass): the shell runs no default action for the key, and a callback can ask
+    /// ([`Self::is_back_key_pass`]) so a widget that gives Escape a meaning of its own leaves a BACK alone.
+    back_key_pass: bool,
     /// What the window's frame measured of the title bar it draws, written by
     /// the platform shell like [`Self::safe_area_insets`]: the macOS shell
     /// measures `AppKit`'s buttons and the band the title bar covers.
@@ -4777,6 +4782,7 @@ impl LayoutWindow {
             display_features: azul_core::display_features::DisplayFeatures::none(),
             laid_out_env: 0,
             laid_out_insets: [0.0; 4],
+            back_key_pass: false,
             frame_titlebar: azul_css::system::TitlebarReport::Unmeasured,
             drawn_titlebar: azul_css::system::TitlebarReport::Unmeasured,
             timers: BTreeMap::new(),
@@ -9810,6 +9816,17 @@ impl LayoutWindow {
     #[must_use]
     pub fn safe_area_moved_since_layout(&self, window_state: &FullWindowState) -> bool {
         self.root_insets(window_state) != self.laid_out_insets
+    }
+
+    /// Whether the keyboard pass that runs now is the system's BACK (delivered as an Escape).
+    #[must_use]
+    pub const fn is_back_key_pass(&self) -> bool {
+        self.back_key_pass
+    }
+
+    /// The shell raises (and lowers) the flag around the Escape of the system's BACK ([`Self::is_back_key_pass`]).
+    pub const fn set_back_key_pass(&mut self, on: bool) {
+        self.back_key_pass = on;
     }
 
     /// Whether the window environment that `env()` and the `system:` lengths resolve to is not the one
@@ -35559,6 +35576,7 @@ impl LayoutWindow {
             display_features: _,
             laid_out_env: _,
             laid_out_insets: _,
+            back_key_pass: _,
             frame_titlebar: _,
             drawn_titlebar: _,
             // App-level animation CONFIG (durations + fn pointers), no node ids.
