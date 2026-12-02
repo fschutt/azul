@@ -1311,6 +1311,30 @@ mod semantic_and_a11y_lint_tests {
         azul_core::diagnostics::clear();
     }
 
+    /// A live region with no name is no finding: it starts empty and is announced by what it comes to say (a chart's tooltip); a
+    /// control that is a live region and has no name still is.
+    #[test]
+    fn a_live_region_is_not_reported_as_anonymous() {
+        let _g = azul_core::diagnostics::test_lock().lock();
+        azul_core::diagnostics::clear();
+
+        let region = |role| {
+            let info = azul_core::a11y::AccessibilityInfo {
+                role,
+                is_live_region: true,
+                ..Default::default()
+            };
+            styled(Dom::create_body().with_child(Dom::create_div().with_accessibility_info(info)))
+        };
+        warn_a11y_shape_in(&region(azul_core::a11y::AccessibilityRole::Tooltip), 4103);
+        assert!(
+            !azul_core::diagnostics::any_contains("neither an `accessibility_name`"),
+            "a live region needs no name: {:?}",
+            azul_core::diagnostics::recorded()
+        );
+        azul_core::diagnostics::clear();
+    }
+
     /// A `<button>` element whose declared role is left `Unknown` (the "not
     /// specified" default) IS a button to both accessibility trees, which fall
     /// back to the element's own role. Naming it must not make the lint call
@@ -2243,6 +2267,12 @@ fn shape_finding(
     // has nothing to be called. Demanding a name here would make every
     // toolbar's dividers findings (the find bar of AzCode, the formatting bar).
     if matches!(role, AccessibilityRole::Separator) && !has_name && !interactive && !focusable {
+        return None;
+    }
+
+    // A live region (a chart's tooltip, a status line) starts empty and is announced by what it comes to say, not by a name: ARIA's
+    // `aria-live` regions need none.
+    if info.is_live_region && !interactive && !focusable {
         return None;
     }
 
