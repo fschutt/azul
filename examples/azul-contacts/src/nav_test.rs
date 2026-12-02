@@ -337,16 +337,36 @@ fn sections() -> Vec<(char, Vec<usize>)> {
 #[test]
 fn the_rows_are_a_header_per_letter_then_its_contacts() {
     assert_eq!(
-        rows_of(&sections()),
+        rows_of(&sections(), 0),
         vec![None, Some(4), Some(0), None, Some(2), None, Some(1), Some(3)]
     );
-    assert!(rows_of(&[]).is_empty());
+    assert!(rows_of(&[], 0).is_empty());
     assert_eq!(letters_of(&sections()), vec!['A', 'B', '#']);
 }
 
 #[test]
+fn the_line_that_says_how_many_are_left_out_is_a_row_without_a_contact() {
+    let rows = rows_of(&sections(), 12);
+    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.last().copied(), Some(None));
+    assert_eq!(rows_of(&sections(), 0).len(), 8);
+}
+
+#[test]
+fn a_long_list_is_cut_and_says_how_many_it_leaves_out() {
+    let view: Vec<usize> = (0..MAX_LIST_ROWS + 5).collect();
+    let (shown, more) = capped(&view);
+    assert_eq!(shown.len(), MAX_LIST_ROWS);
+    assert_eq!(more, 5);
+    assert_eq!(shown.last().copied(), Some(MAX_LIST_ROWS - 1), "the first ones, in order");
+    let (all, none) = capped(&view[..10]);
+    assert_eq!((all.len(), none), (10, 0));
+    assert_eq!(capped(&[]).1, 0);
+}
+
+#[test]
 fn a_contact_is_found_at_its_row_and_a_stranger_is_not() {
-    let rows = rows_of(&sections());
+    let rows = rows_of(&sections(), 0);
     assert_eq!(row_of(&rows, 4), Some(1));
     assert_eq!(row_of(&rows, 2), Some(4));
     assert_eq!(row_of(&rows, 3), Some(7));
@@ -356,7 +376,7 @@ fn a_contact_is_found_at_its_row_and_a_stranger_is_not() {
 #[test]
 fn the_top_edge_names_the_contact_of_the_first_row_or_the_next_one_below_a_header() {
     // the rule is azul_appkit::follow's; here the rows are the ones the list builds
-    let rows = rows_of(&sections());
+    let rows = rows_of(&sections(), 0);
     let top = |first: usize| rows.iter().enumerate().skip(first).find_map(|(row, item)| item.map(|key| (row, key)));
     assert_eq!(top(0), Some((1, 4)), "a header at the top: the contact under it");
     assert_eq!(top(2), Some((2, 0)));
@@ -413,4 +433,24 @@ fn the_badge_of_none_is_empty() {
     assert_eq!(badge(0), "");
     assert_eq!(badge(7), "7");
     assert_eq!(badge(412), "412");
+}
+
+#[test]
+fn a_file_is_named_after_the_contact_in_plain_ascii() {
+    assert_eq!(file_stem("anna berger"), "anna-berger");
+    assert_eq!(file_stem("  anna   berger  "), "anna-berger");
+    assert_eq!(file_stem("o'brien, pat (work)"), "o-brien-pat-work");
+    assert_eq!(file_stem("kruger"), "kruger");
+    assert_eq!(file_stem("../../etc/passwd"), "etc-passwd", "no path gets through");
+    assert_eq!(file_stem(".hidden"), "hidden");
+    assert_eq!(file_stem(""), "contact");
+    assert_eq!(file_stem("   "), "contact");
+    assert_eq!(file_stem("\u{738b}\u{82b3}"), "contact", "a name with no ascii letter in it");
+}
+
+#[test]
+fn a_long_name_is_cut() {
+    let long = "x".repeat(200);
+    assert_eq!(file_stem(&long).len(), 48);
+    assert!(!file_stem(&format!("{} {}", "y".repeat(47), "z".repeat(10))).ends_with('-'));
 }

@@ -526,15 +526,30 @@ pub(crate) fn place_of(shown: &Shown, screen: Screen, words: &PlaceWords) -> Pla
 
 // ---- the list the Preview follows ----
 
-/// The rows of the list in the order of the DOM: a header (`None`) for each letter, then its
-/// contacts (`Some(index into the book)`). `azul_appkit::follow` reads this to say which contact is
-/// at the list's top edge; the list's scroll box has exactly these children.
+/// The most contacts the list builds rows for; the rest is left out and the list says how many
+/// (a search or a group narrows it). A window with ten thousand rows is a window nobody can scroll.
+pub(crate) const MAX_LIST_ROWS: usize = 2_000;
+
+/// The contacts of `view` the list builds rows for, and how many it leaves out.
 #[must_use]
-pub(crate) fn rows_of(sections: &[(char, Vec<usize>)]) -> Vec<Option<usize>> {
-    let mut rows = Vec::with_capacity(sections.iter().map(|(_, members)| members.len() + 1).sum());
+pub(crate) fn capped(view: &[usize]) -> (&[usize], usize) {
+    let shown = &view[..view.len().min(MAX_LIST_ROWS)];
+    (shown, view.len() - shown.len())
+}
+
+/// The rows of the list in the order of the DOM: a header (`None`) for each letter, then its
+/// contacts (`Some(index into the book)`), and, when the list leaves contacts out (`more`), the line
+/// that says so (`None` too: it holds no contact). `azul_appkit::follow` reads this to say which
+/// contact is at the list's top edge; the list's scroll box has exactly these children.
+#[must_use]
+pub(crate) fn rows_of(sections: &[(char, Vec<usize>)], more: usize) -> Vec<Option<usize>> {
+    let mut rows = Vec::with_capacity(sections.iter().map(|(_, members)| members.len() + 1).sum::<usize>() + 1);
     for (_, members) in sections {
         rows.push(None);
         rows.extend(members.iter().map(|&i| Some(i)));
+    }
+    if more > 0 {
+        rows.push(None);
     }
     rows
 }
@@ -565,6 +580,35 @@ pub(crate) fn step(view: &[usize], current: Option<usize>, down: bool) -> Option
         (Some(p), false) => p.saturating_sub(1),
     };
     view.get(next).copied()
+}
+
+// ---- the names of the files a print makes ----
+
+/// The longest the name part of an exported file is.
+const MAX_STEM: usize = 48;
+
+/// The name part of a file made from a contact's name (already folded to lower case without
+/// diacritics): letters and digits of ASCII, a hyphen for each run of anything else, none at the
+/// ends; `contact` for a name with nothing in it.
+#[must_use]
+pub(crate) fn file_stem(folded: &str) -> String {
+    let mut stem = String::new();
+    for c in folded.chars() {
+        if c.is_ascii_alphanumeric() {
+            stem.push(c.to_ascii_lowercase());
+        } else if !stem.ends_with('-') && !stem.is_empty() {
+            stem.push('-');
+        }
+        if stem.len() >= MAX_STEM {
+            break;
+        }
+    }
+    let stem = stem.trim_end_matches('-');
+    if stem.is_empty() {
+        "contact".to_string()
+    } else {
+        stem.to_string()
+    }
 }
 
 // ---- Call and Mail ----
