@@ -171,6 +171,7 @@ fn the_assertion_needs_a_keyboard_and_the_op_a_height() {
             { "op": "assert_above_keyboard", "selector": "#field" },
             { "op": "set_keyboard_inset", "height": -5 },
             { "op": "set_keyboard_inset", "height": 120 },
+            { "op": "wait_frame" },
             { "op": "assert_above_keyboard", "selector": "#nothing" },
             { "op": "assert_above_keyboard", "selector": "" },
             { "op": "assert_above_keyboard" },

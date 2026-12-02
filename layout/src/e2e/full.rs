@@ -3196,7 +3196,8 @@ pub enum DebugEvent {
     /// What a phone's shell reports when the system keyboard shows or hides: the window stores it as its
     /// keyboard inset (`get_safe_area_insets().keyboard`), the layout is built again for it, and the
     /// focused node is scrolled above the keyboard. A desktop has no keyboard of its own, so this is how
-    /// a scenario puts one up. Refuses a negative or non-finite height.
+    /// a scenario puts one up. Refuses a negative or non-finite height. The change is applied when the
+    /// step is done: a `wait_frame` after it lets the window catch up before anything is asserted.
     ///
     /// `curl -s -X POST localhost:8765/ -d '{"op":"set_keyboard_inset","height":336}'`
     SetKeyboardInset {
