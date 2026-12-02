@@ -362,6 +362,30 @@ pub fn get_node_text_scale(styled_dom: &StyledDom, dom_id: NodeId) -> f32 {
     }
 }
 
+/// The cap of the user's text scale ([`TEXT_SCALE_MAX_PROPERTY`]) that applies at ONE node as it is declared - on the node or on an
+/// ancestor, a custom property inherits - and `None` where no cap applies. A `VirtualView`'s content is a document of its own that
+/// sees no ancestor of its host, so what its host sees has to be handed to it (`LayoutWindow::carry_text_scale_cap`).
+#[must_use]
+pub fn get_node_text_scale_cap(styled_dom: &StyledDom, dom_id: NodeId) -> Option<f32> {
+    // no caps on the web lift, as in `get_node_text_scale`
+    #[cfg(feature = "web_lift")]
+    {
+        let _ = (styled_dom, dom_id);
+        None
+    }
+    #[cfg(not(feature = "web_lift"))]
+    {
+        styled_dom
+            .css_property_cache
+            .ptr
+            .resolved_text_scale_caps
+            .get_or_init(|| compute_all_text_scale_caps(styled_dom))
+            .get(dom_id.index())
+            .copied()
+            .filter(|cap| cap.is_finite())
+    }
+}
+
 /// Whether the document is laid out under a text scale other than 1.0 (the font-size memo then
 /// answers through the scale, and the style of a node is resolved by [`get_element_font_size`]).
 #[must_use]
