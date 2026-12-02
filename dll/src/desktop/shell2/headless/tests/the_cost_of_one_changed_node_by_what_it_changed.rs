@@ -516,3 +516,19 @@ fn the_table_of_what_one_changed_node_costs() {
     // Something was measured: every line names a pass.
     assert!(lines.iter().all(|line| !line.contains("no exit named")), "every rebuild names its exit");
 }
+
+/// One change of a page of 2,702 nodes, alone, for a profiler (`scripts/ci/one_node_callgrind.sh`): the page is built and settled,
+/// the change is made, and ONE rebuild runs. Which change is `AZ_E78_CHANGE` (`text`, `class`, `row`, `bars`; default `text`).
+#[test]
+#[ignore = "for a profiler: scripts/ci/one_node_callgrind.sh"]
+fn one_changed_node_of_a_page_of_2702_nodes_for_a_profiler() {
+    let change = match std::env::var("AZ_E78_CHANGE").as_deref() {
+        Ok("class") => Change::Class,
+        Ok("row") => Change::RowCame,
+        Ok("bars") => Change::BarsAndText,
+        _ => Change::Text,
+    };
+    let (mut window, _timeline, state) = rows_window(900);
+    change.apply(&mut window, &state);
+    df_rebuild(&mut window, &DiffFirstStep::ALL);
+}
