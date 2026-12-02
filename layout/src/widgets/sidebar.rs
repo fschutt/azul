@@ -145,6 +145,9 @@ pub const SIDEBAR_SELECTED_CLASS: &str = "__azul-native-sidebar-selected";
 pub const SIDEBAR_DISCLOSURE_CLASS: &str = "__azul-native-sidebar-disclosure";
 /// A row's count.
 pub const SIDEBAR_BADGE_CLASS: &str = "__azul-native-sidebar-badge";
+
+/// The name `Sidebar::create` gives the list: the words of the engine take its place in the accessibility tree (`azul-sidebar-label`).
+const DEFAULT_LABEL: &str = "Sidebar";
 /// A document row's own pie (its sync state).
 pub const SIDEBAR_ROW_PIE_CLASS: &str = "__azul-native-sidebar-row-pie";
 /// A document row's collaboration icon.
@@ -1131,7 +1134,7 @@ impl Sidebar {
             sections: SidebarSectionVec::from_const_slice(&[]),
             statuses: SidebarStatusVec::from_const_slice(&[]),
             quick_access: SidebarQuickActionVec::from_const_slice(&[]),
-            label: AzString::from_const_str("Sidebar"),
+            label: AzString::from_const_str(DEFAULT_LABEL),
             help: AzString::from_const_str(""),
             dom_id: AzString::from_const_str(""),
             theme: OptionUiTheme::None,
@@ -1821,7 +1824,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
              align-items: center; justify-content: center; margin-left: -4px;"))
         .with_ids_and_classes(classes(SIDEBAR_DISCLOSURE_CLASS, &[]))
         .with_accessibility_info(AccessibilityInfo::named(
-            if row.expanded { "Collapse" } else { "Expand" },
+            AzString::tr(if row.expanded { "azul-sidebar-disclosure-collapse" } else { "azul-sidebar-disclosure-expand" }),
             AccessibilityRole::PushButton,
         ));
         children.push(on(
@@ -1923,10 +1926,10 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         .with_ids_and_classes(classes(SIDEBAR_COLLAB_CLASS, &[]))
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::PushButton,
-            accessibility_name: azul_css::OptionString::Some(AzString::from(if lit {
-                "Collaboration is on, turn it off"
+            accessibility_name: azul_css::OptionString::Some(AzString::tr(if lit {
+                "azul-sidebar-collaboration-on"
             } else {
-                "Activate collaboration"
+                "azul-sidebar-collaboration-off"
             })),
             states: AccessibilityStateVec::from_vec(alloc::vec![if lit {
                 AccessibilityState::CheckedTrue
@@ -2448,13 +2451,13 @@ const STATUS_BLOCK_CSS: &str = "display: block; width: 100%;";
 
 /// A button of the rail's foot (help, the toggle): an icon in a face with its slop, its label a
 /// tooltip.
-fn rail_foot_button(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: SidebarEvent) -> Dom {
+fn rail_foot_button(ctx: &Ctx, icon_name: &str, name: AzString, label: &str, class: &'static str, ev: SidebarEvent) -> Dom {
     let mut css = face_css(ctx);
     face_states(ctx, &mut css, false);
     let face: Vec<Dom> = alloc::vec![rail_icon(icon_name, RAIL_ICON_PX, ctx.look.quiet), slop(ctx)];
     let node = styled(Dom::create_div().with_children(DomVec::from_vec(face)), &css)
         .with_ids_and_classes(classes(class, &[]))
-        .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::PushButton))
+        .with_accessibility_info(AccessibilityInfo::named(name, AccessibilityRole::PushButton))
         .with_tab_index(TabIndex::Auto);
     let mut list = alloc::vec![callback(EventFilter::Hover(HoverEventFilter::Click), ctx.part(ev), on_part_click)];
     list.extend(tip_callbacks(&AzString::from(label), false));
@@ -2462,7 +2465,7 @@ fn rail_foot_button(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str
 }
 
 /// A row of the expanded sidebar's foot (help, the toggle).
-fn foot_row(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: SidebarEvent) -> Dom {
+fn foot_row(ctx: &Ctx, icon_name: &str, name: AzString, label: &str, class: &'static str, ev: SidebarEvent) -> Dom {
     let h = ctx.row_h();
     let mut css = format!(
         "display: flex; flex-direction: row; align-items: center; gap: 8px; box-sizing: border-box; \
@@ -2483,7 +2486,7 @@ fn foot_row(ctx: &Ctx, icon_name: &str, label: &str, class: &'static str, ev: Si
     ];
     let node = styled(Dom::create_div().with_children(DomVec::from_vec(children)), &css)
         .with_ids_and_classes(classes(class, &[]))
-        .with_accessibility_info(AccessibilityInfo::named(label, AccessibilityRole::PushButton))
+        .with_accessibility_info(AccessibilityInfo::named(name, AccessibilityRole::PushButton))
         .with_tab_index(TabIndex::Auto);
     on(node, EventFilter::Hover(HoverEventFilter::Click), ctx.part(ev), on_part_click)
 }
@@ -2575,6 +2578,8 @@ fn build(sb: Sidebar) -> Dom {
         frame_width,
         handle_in_cycle,
     } = sb;
+    // the default name of the list (`Sidebar::create`: a const fn cannot declare a key) is the engine's word, in the window's language
+    let label = if label.as_str() == DEFAULT_LABEL { AzString::tr("azul-sidebar-label") } else { label };
     let phone = form.is_phone();
     let look = surface.look();
     let mut col = column_width(state, form, expanded_width, controls_left);
@@ -2671,7 +2676,7 @@ fn build(sb: Sidebar) -> Dom {
             Dom::create_div().with_child(grab),
             "display: flex; align-items: center; justify-content: center; flex-grow: 1; width: 100%; cursor: pointer;",
         )
-        .with_accessibility_info(AccessibilityInfo::named("Show the sidebar", AccessibilityRole::PushButton))
+        .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-sidebar-show"), AccessibilityRole::PushButton))
         .with_tab_index(TabIndex::Auto);
         let next = state.from_handle();
         let handle = on(
@@ -2765,6 +2770,7 @@ fn build(sb: Sidebar) -> Dom {
             foot.push(rail_foot_button(
                 &ctx,
                 "help",
+                help.clone(),
                 help.as_str(),
                 SIDEBAR_HELP_CLASS,
                 event(SidebarEventKind::HelpClicked, state),
@@ -2776,6 +2782,7 @@ fn build(sb: Sidebar) -> Dom {
         foot.push(rail_foot_button(
             &ctx,
             "chevron_right",
+            AzString::tr("azul-sidebar-expand"),
             "Expand the sidebar",
             SIDEBAR_TOGGLE_CLASS,
             event(SidebarEventKind::StateChanged, state.toggled(handle_in_cycle)),
@@ -2858,6 +2865,7 @@ fn build(sb: Sidebar) -> Dom {
         foot.push(foot_row(
             &ctx,
             "help",
+            help.clone(),
             help.as_str(),
             SIDEBAR_HELP_CLASS,
             event(SidebarEventKind::HelpClicked, state),
@@ -2869,6 +2877,7 @@ fn build(sb: Sidebar) -> Dom {
     foot.push(foot_row(
         &ctx,
         "chevron_left",
+        AzString::tr("azul-sidebar-collapse"),
         "Collapse the sidebar",
         SIDEBAR_TOGGLE_CLASS,
         event(SidebarEventKind::StateChanged, state.toggled(handle_in_cycle)),

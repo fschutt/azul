@@ -25,6 +25,23 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     ("azul-csd-maximize-restore", "Maximize or restore", "Maximieren oder Wiederherstellen"),
     ("azul-csd-maximize", "Maximize", "Maximieren"),
     ("azul-csd-restore", "Restore", "Wiederherstellen"),
+    // the sidebar and its rail
+    ("azul-sidebar-label", "Sidebar", "Seitenleiste"),
+    ("azul-sidebar-show", "Show the sidebar", "Seitenleiste einblenden"),
+    ("azul-sidebar-expand", "Expand the sidebar", "Seitenleiste ausklappen"),
+    ("azul-sidebar-collapse", "Collapse the sidebar", "Seitenleiste einklappen"),
+    ("azul-sidebar-disclosure-expand", "Expand", "Aufklappen"),
+    ("azul-sidebar-disclosure-collapse", "Collapse", "Zuklappen"),
+    ("azul-sidebar-collaboration-off", "Activate collaboration", "Zusammenarbeit aktivieren"),
+    ("azul-sidebar-collaboration-on", "Collaboration is on, turn it off", "Zusammenarbeit ist aktiv, ausschalten"),
+    // the location block of the first tab
+    ("azul-locbar-location", "Location", "Ort"),
+    ("azul-locbar-edit", "Edit the location", "Ort bearbeiten"),
+    ("azul-locbar-more", "More", "Mehr"),
+    // the phone's quick-action sheet and the preview's grip
+    ("azul-sheet-close", "Close", "Schlie\u{00DF}en"),
+    ("azul-sheet-actions", "Actions", "Aktionen"),
+    ("azul-preview-resize", "Resize", "Gr\u{00F6}\u{00DF}e \u{00E4}ndern"),
 ];
 
 /// The engine's word for `key` in `language` (a BCP 47 tag: `de-DE`): German for a `de` language, English for every other one;

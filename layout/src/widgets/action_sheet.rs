@@ -490,7 +490,7 @@ fn build(sheet: ActionSheet) -> Dom {
         "display: flex; align-items: center; justify-content: center; flex-shrink: 0; height: 24px; width: 100%; cursor: pointer;",
     )
     .with_ids_and_classes(classes(&[SHEET_HANDLE_CLASS]))
-    .with_accessibility_info(AccessibilityInfo::named("Close", AccessibilityRole::PushButton))
+    .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-sheet-close"), AccessibilityRole::PushButton))
     .with_callbacks(
         alloc::vec![cb(EventFilter::Hover(HoverEventFilter::Click), dismiss(&on_event), on_part_click)].into(),
     );
@@ -593,7 +593,7 @@ fn build(sheet: ActionSheet) -> Dom {
     )
     .with_ids_and_classes(classes(&[SHEET_PANEL_CLASS]))
     .with_accessibility_info(AccessibilityInfo::named(
-        if title.as_str().is_empty() { "Actions" } else { title.as_str() },
+        if title.as_str().is_empty() { AzString::tr("azul-sheet-actions") } else { title.clone() },
         AccessibilityRole::Dialog,
     ));
 

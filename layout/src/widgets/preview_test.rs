@@ -148,7 +148,8 @@ fn the_grip_is_a_named_focusable_splitter_with_the_size_as_its_value() {
     let grip = first(&dom, PREVIEW_GRIP_CLASS).expect("a grip");
     let a11y = grip.root.get_accessibility_info().expect("an a11y info");
     assert_eq!(a11y.role, AccessibilityRole::Grip);
-    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("Resize Preview"));
+    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("azul-preview-resize"), "the engine's word for Resize, by its key");
+    assert_eq!(a11y.description.as_ref().map(|n| n.as_str()), Some("Preview"), "what is resized");
     assert_eq!(a11y.accessibility_value.as_ref().map(|n| n.as_str()), Some("200"));
     assert_eq!(grip.root.get_tab_index(), Some(TabIndex::Auto));
 }

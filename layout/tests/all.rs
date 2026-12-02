@@ -1537,3 +1537,5 @@ mod the_thread_that_asked_for_a_layout_pass_is_named;
 mod a_step_of_text_editing_builds_the_list_of_the_page_once;
 #[path = "every_css_string_of_the_widget_family_keeps_all_its_declarations.rs"]
 mod every_css_string_of_the_widget_family_keeps_all_its_declarations;
+#[path = "the_sidebar_family_names_its_controls_in_the_windows_language.rs"]
+mod the_sidebar_family_names_its_controls_in_the_windows_language;

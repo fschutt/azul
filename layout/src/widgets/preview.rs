@@ -1187,7 +1187,9 @@ fn build(i: Preview) -> Dom {
     .with_ids_and_classes(classes(&[PREVIEW_GRIP_CLASS]))
     .with_accessibility_info(AccessibilityInfo {
         role: AccessibilityRole::Grip,
-        accessibility_name: azul_css::OptionString::Some(AzString::from(format!("Resize {}", title.as_str()))),
+        // "Resize" (the engine's word, in the window's language) and what is resized as the description
+        accessibility_name: azul_css::OptionString::Some(AzString::tr("azul-preview-resize")),
+        description: azul_css::OptionString::Some(title.clone()),
         accessibility_value: azul_css::OptionString::Some(AzString::from(format!("{}", size.round()))),
         ..Default::default()
     })

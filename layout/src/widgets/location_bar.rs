@@ -726,7 +726,7 @@ fn build(bar: LocationBar) -> Dom {
         };
         let mut input = TextInput::create()
             .with_text(start)
-            .with_accessibility_name(AzString::from_const_str("Location"))
+            .with_accessibility_name(AzString::tr("azul-locbar-location"))
             .with_on_text_input(shared.clone(), on_input)
             .with_on_virtual_key_down(shared.clone(), on_key)
             .with_on_focus_lost(shared.clone(), on_blur);
@@ -789,7 +789,7 @@ fn build(bar: LocationBar) -> Dom {
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_PEN_CLASS]))
-            .with_accessibility_info(AccessibilityInfo::named("Edit the location", AccessibilityRole::PushButton))
+            .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-locbar-edit"), AccessibilityRole::PushButton))
             .with_tab_index(TabIndex::Auto);
             row.push(click(pen, shared));
         }
@@ -810,7 +810,7 @@ fn build(bar: LocationBar) -> Dom {
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_MORE_CLASS]))
-            .with_accessibility_info(AccessibilityInfo::named("More", AccessibilityRole::PushButton))
+            .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-locbar-more"), AccessibilityRole::PushButton))
             .with_tab_index(TabIndex::Auto);
             row.push(click(button, more_data));
         }

@@ -4,17 +4,28 @@
 use super::*;
 
 /// The widgets whose sources name the keys of the table.
-const WIDGET_SOURCES: [&str; 1] = [include_str!("widgets/titlebar.rs")];
+const WIDGET_SOURCES: [&str; 5] = [
+    include_str!("widgets/titlebar.rs"),
+    include_str!("widgets/sidebar.rs"),
+    include_str!("widgets/location_bar.rs"),
+    include_str!("widgets/action_sheet.rs"),
+    include_str!("widgets/preview.rs"),
+];
 
-/// The keys a source says: its literals that begin with `azul-csd-` (a widget hands the key to the helper that makes the
-/// declaration, so no call names it by `AzString::tr("..")` itself).
+/// The prefixes of the keys the widgets say: the title bar's, the sidebar's, the location block's, the sheet's and the preview's.
+const KEY_PREFIXES: [&str; 5] = ["azul-csd-", "azul-sidebar-", "azul-locbar-", "azul-sheet-", "azul-preview-"];
+
+/// The keys a source says: its literals that begin with one of the [`KEY_PREFIXES`] (a widget hands the key to the helper that makes
+/// the declaration, or to `AzString::tr` itself).
 fn keys_said_by(source: &str) -> Vec<String> {
     let mut keys = Vec::new();
-    let mut rest = source;
-    while let Some(at) = rest.find("\"azul-csd-") {
-        rest = &rest[at + 1..];
-        if let Some(end) = rest.find('"') {
-            keys.push(rest[..end].to_string());
+    for prefix in KEY_PREFIXES {
+        let mut rest = source;
+        while let Some(at) = rest.find(&format!("\"{prefix}")) {
+            rest = &rest[at + 1..];
+            if let Some(end) = rest.find('"') {
+                keys.push(rest[..end].to_string());
+            }
         }
     }
     keys
