@@ -58,8 +58,9 @@ use azul_core::{
 };
 use azul_css::{
     dynamic_selector::CssPropertyWithConditions, impl_option, impl_vec,
-    impl_vec_clone, impl_vec_debug, impl_vec_eq, impl_vec_mut, impl_vec_partialeq, AzString,
-    OptionString,
+    impl_vec_clone, impl_vec_debug, impl_vec_eq, impl_vec_mut, impl_vec_partialeq,
+    props::basic::color::OptionColorU,
+    AzString, OptionString,
 };
 
 use crate::{
@@ -192,6 +193,12 @@ pub enum RichTextCommand {
     /// The clipboard's content replaces the selection (or goes in at the
     /// caret), as Ctrl/Cmd+V does.
     Paste,
+    /// The selection takes this ink (`None`: the editor's own); at a caret,
+    /// the text typed next.
+    SetFontColor(OptionColorU),
+    /// The selection gets this highlight behind it (`None`: none); at a
+    /// caret, the text typed next.
+    SetHighlight(OptionColorU),
 }
 
 /// The size of a new table.
@@ -1191,6 +1198,17 @@ fn run_dom(ctx: &RenderCtx<'_>, run: &RichRun) -> Dom {
             css.push_str(&(points / ctx.body_pt * ctx.font_px).to_string());
             css.push_str("px;");
         }
+    }
+    // The run's own ink and the highlight behind it (a link's colour, set below, wins over the ink).
+    if let Some(color) = run.font.color.as_ref() {
+        css.push_str("color: ");
+        css.push_str(&rich_html::css_color(*color));
+        css.push(';');
+    }
+    if let Some(highlight) = run.font.highlight.as_ref() {
+        css.push_str("background-color: ");
+        css.push_str(&rich_html::css_color(*highlight));
+        css.push(';');
     }
     let mut node = match run.link_str() {
         Some(url) => {
@@ -2691,11 +2709,16 @@ impl RichTextEditorState {
             }
             RichTextCommand::RemoveLink => self.link_spans(&spans, block, byte, None),
             RichTextCommand::ToggleCheck => self.doc.toggle_check(block),
-            RichTextCommand::SetFontFamily(_) | RichTextCommand::SetFontSize(_) => {
-                let (family, half_points) = match command {
-                    RichTextCommand::SetFontFamily(family) => (Some(family.clone()), None),
-                    RichTextCommand::SetFontSize(size) => (None, Some(*size)),
-                    _ => (None, None),
+            RichTextCommand::SetFontFamily(_)
+            | RichTextCommand::SetFontSize(_)
+            | RichTextCommand::SetFontColor(_)
+            | RichTextCommand::SetHighlight(_) => {
+                let (family, half_points, color, highlight) = match command {
+                    RichTextCommand::SetFontFamily(family) => (Some(family.clone()), None, None, None),
+                    RichTextCommand::SetFontSize(size) => (None, Some(*size), None, None),
+                    RichTextCommand::SetFontColor(color) => (None, None, Some(*color), None),
+                    RichTextCommand::SetHighlight(highlight) => (None, None, None, Some(*highlight)),
+                    _ => (None, None, None, None),
                 };
                 if spans.is_empty() {
                     // At a caret: the typing style of what is typed next,
@@ -2719,6 +2742,12 @@ impl RichTextEditorState {
                     if let Some(half_points) = half_points {
                         font.half_points = half_points;
                     }
+                    if let Some(color) = color {
+                        font.color = color;
+                    }
+                    if let Some(highlight) = highlight {
+                        font.highlight = highlight;
+                    }
                     self.typing = OptionRichTypingStyle::Some(RichTypingStyle {
                         block,
                         at: byte,
@@ -2730,6 +2759,7 @@ impl RichTextEditorState {
                     let mut changed = false;
                     for (b, s, e) in &spans {
                         changed |= self.doc.set_font(*b, *s, *e, family.clone(), half_points);
+                        changed |= self.doc.set_font_paint(*b, *s, *e, color, highlight);
                     }
                     changed
                 }
@@ -3690,6 +3720,86 @@ mod tests {
         let typing = state.typing.as_ref().cloned().expect("a typing style");
         assert_eq!(typing.font.half_points, 28);
         assert_eq!(state.current_font().half_points, 28);
+    }
+
+    /// An ink and a highlight picked with nothing selected are the typing style, as a size is: the text typed next takes
+    /// them, the document does not change, and the ribbon reads them back.
+    #[test]
+    fn an_ink_and_a_highlight_picked_at_a_caret_are_the_typing_style() {
+        use azul_css::props::basic::color::ColorU;
+
+        let red = ColorU::new(204, 0, 0, 255);
+        let yellow = ColorU::new(255, 255, 0, 255);
+        for (command, ink) in [
+            (RichTextCommand::SetFontColor(OptionColorU::Some(red)), true),
+            (RichTextCommand::SetHighlight(OptionColorU::Some(yellow)), false),
+        ] {
+            let (editor, log) = logged(fixtures::sample().with_theme(UiTheme::Flat));
+            let button = command_button(&editor, command);
+            let styled = StyledDom::create_from_dom(Dom::create_body().with_children(
+                vec![editor.content_dom(), button].into(),
+            ));
+            let clickable = clickables(&styled);
+            let (update, _) = rv::fire(
+                &styled,
+                node(*clickable.last().expect("the colour button")),
+                EventFilter::Hover(HoverEventFilter::Click),
+            )
+            .expect("the button takes the click");
+            assert_eq!(update, Update::DoNothing, "the document did not change");
+            let state = log.lock().expect("log").last().cloned().expect("a state");
+            let typing = state.typing.as_ref().cloned().expect("a typing style");
+            let (want_ink, want_highlight) = if ink {
+                (OptionColorU::Some(red), OptionColorU::None)
+            } else {
+                (OptionColorU::None, OptionColorU::Some(yellow))
+            };
+            assert_eq!(typing.font.color, want_ink);
+            assert_eq!(typing.font.highlight, want_highlight);
+            assert_eq!(state.current_font().color, want_ink);
+            assert_eq!(state.current_font().highlight, want_highlight);
+        }
+    }
+
+    /// A run with an ink and a highlight draws the ink, and the engine's structural edits, which clone the editor's own
+    /// elements, read both back from what the editor rendered.
+    #[test]
+    fn a_run_with_an_ink_and_a_highlight_draws_the_ink_and_reads_both_back() {
+        use azul_css::props::basic::color::ColorU;
+
+        let red = ColorU::new(204, 0, 0, 255);
+        let yellow = ColorU::new(255, 255, 0, 255);
+        let font = RichFont::create()
+            .with_color(OptionColorU::Some(red))
+            .with_highlight(OptionColorU::Some(yellow));
+        let runs = vec![RichRun::plain("plain "), RichRun::plain("marked").with_font(font)];
+        let doc = RichTextDoc::from_blocks(vec![RichBlock::new(RichBlockKind::Paragraph, runs.clone())]);
+        let dom = RichTextEditor::create(RichTextEditorState::create(doc)).content_dom();
+        let blocks = rich_html::blocks_from_doms(dom.children.as_ref());
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].runs, runs);
+        let styled = StyledDom::create_from_dom(dom);
+        assert!(
+            styled
+                .node_data
+                .as_ref()
+                .iter()
+                .any(|n| n.has_class("__azul-rte-font-highlight-ffff00ff")),
+            "the run's box names its highlight"
+        );
+        let marked = styled
+            .node_data
+            .as_ref()
+            .iter()
+            .position(|n| matches!(n.get_node_type(), NodeType::Text(t) if t.as_ref().as_str() == "marked"))
+            .expect("the run's text");
+        let props = crate::solver3::getters::get_style_properties(
+            &styled,
+            NodeId::new(marked),
+            None,
+            azul_css::props::basic::PhysicalSize::new(800.0, 600.0),
+        );
+        assert_eq!(props.color, red, "the text takes the run's ink");
     }
 
     #[test]

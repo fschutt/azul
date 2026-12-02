@@ -138642,6 +138642,20 @@
                                         "The clipboard's content replaces the selection (or goes in at the",
                                         "caret), as Ctrl/Cmd+V does."
                                     ]
+                                },
+                                "SetFontColor": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "The selection takes this ink (`None`: the editor's own); at a caret,",
+                                        "the text typed next."
+                                    ]
+                                },
+                                "SetHighlight": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "The selection gets this highlight behind it (`None`: none); at a",
+                                        "caret, the text typed next."
+                                    ]
                                 }
                             }
                         ],
@@ -160457,7 +160471,8 @@
                         "doc": [
                             "Font family and size override for a rich-text run (empty/unset values inherit the editor's body font).",
                             "",
-                            "- Size is stored as an exact integer in half-points (e.g. `22` = 11 pt, `21` = 10.5 pt) for exact comparison, merging, and serialization, rendered relative to `RichTextEditor::body_points`."
+                            "- Size is stored as an exact integer in half-points (e.g. `22` = 11 pt, `21` = 10.5 pt) for exact comparison, merging, and serialization, rendered relative to `RichTextEditor::body_points`.",
+                            "- A run may also carry an ink (`color`) and a highlight behind its text (`highlight`), each `None` for the editor's own; they travel in a style attribute as hex colours (`color: #cc0000; background-color: #ffff00`)."
                         ],
                         "external": "azul_layout::widgets::rich_text::doc::RichFont",
                         "derive": [
@@ -160482,6 +160497,20 @@
                                     "doc": [
                                         "The size in half points; 0 is the editor's body size."
                                     ]
+                                },
+                                "color": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "The ink of the run's text; `None` is the editor's own. APPENDED for ABI",
+                                        "stability."
+                                    ]
+                                },
+                                "highlight": {
+                                    "type": "OptionColorU",
+                                    "doc": [
+                                        "The highlight behind the run's text (a marker); `None` is none. APPENDED",
+                                        "for ABI stability."
+                                    ]
                                 }
                             }
                         ],
@@ -160501,8 +160530,9 @@
                             },
                             "from_style_attr": {
                                 "doc": [
-                                    "The font a `style` attribute names: its `font-family` and its",
-                                    "`font-size` (in `pt`, or `px` at 96 dpi); everything else is ignored."
+                                    "The font a `style` attribute names: its `font-family`, its",
+                                    "`font-size` (in `pt`, or `px` at 96 dpi), its `color` and its",
+                                    "`background-color` (hex values); everything else is ignored."
                                 ],
                                 "fn_args": [
                                     {
@@ -160526,7 +160556,7 @@
                         "functions": {
                             "is_default": {
                                 "doc": [
-                                    "Neither a family nor a size of its own."
+                                    "Neither a family nor a size nor a colour of its own."
                                 ],
                                 "fn_args": [
                                     {
@@ -160585,6 +160615,40 @@
                                     "type": "RichFont"
                                 },
                                 "fn_body": "object.with_half_points(half_points)"
+                            },
+                            "with_color": {
+                                "doc": [
+                                    "The font with this ink (`None`: the editor's)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "color": "OptionColorU"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichFont"
+                                },
+                                "fn_body": "object.with_color(color)"
+                            },
+                            "with_highlight": {
+                                "doc": [
+                                    "The font with this highlight behind its text (`None`: none)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "highlight": "OptionColorU"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "RichFont"
+                                },
+                                "fn_body": "object.with_highlight(highlight)"
                             }
                         },
                         "repr": "C"
