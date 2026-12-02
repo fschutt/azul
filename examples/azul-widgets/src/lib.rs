@@ -28,6 +28,7 @@ mod sounds;
 mod tab_looks;
 mod sidebar;
 mod materials;
+mod display_settings;
 mod video;
 
 #[derive(Clone)]
@@ -96,6 +97,8 @@ struct Showcase {
     materials: materials::MaterialsDemo,
     /// The "Sidebar" section's state: the frame every heavy app shares (see `sidebar.rs`).
     sidebar: sidebar::SidebarDemo,
+    /// The "Display settings" section's sample check box (see `display_settings.rs`).
+    display: display_settings::DisplayDemo,
 }
 
 const CHOICES: &[&str] = &["Red", "Green", "Blue"];
@@ -975,6 +978,28 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let tabs = tabs_section(&data, &s.tabs, s.active_tab);
     let tab_looks = tab_looks::tab_looks_section(&data, &s.tab_looks, theme);
     let materials = materials::materials_section(&data, &s.materials, theme);
+    // `get_accessibility_preferences` declares that this `layout()` reads the user's settings: the page is
+    // built again when one changes, and the readout of the section follows.
+    let display_settings = {
+        let p = info.get_accessibility_preferences();
+        let scale = p
+            .text_scale
+            .into_option()
+            .map_or_else(|| "unknown".to_string(), |scale| format!("{scale:.2}"));
+        display_settings::display_settings_section(
+            &data,
+            &s.display,
+            theme,
+            &format!(
+                "text scale {scale}; bold text {:?}; contrast {:?}; reduced motion {:?}; reduced \
+                 transparency {:?}; differentiate without colour {:?}",
+                p.bold_text, p.contrast, p.reduced_motion, p.reduced_transparency, p.differentiate_without_color,
+            ),
+            // `get_locale` declares that this `layout()` depends on the language: a change of the
+            // system's language builds the page again, and the Fluent keys come out in the new one.
+            info.get_locale().as_str(),
+        )
+    };
     let sidebar = sidebar::sidebar_section(&data, &s.sidebar, theme);
     // `get_mode` DECLARES that this DOM depends on the light / dark the
     // window shows (the "System (dark)" note): a mode switch re-runs this
@@ -1183,6 +1208,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                 .with_child(tab_looks)
                 .with_child(sidebar)
                 .with_child(materials)
+                .with_child(display_settings)
                 .with_child(docking)
                 .with_child(navigation)
                 .with_child(overlays)
@@ -1514,14 +1540,18 @@ pub fn start() {
         tab_looks: tab_looks::TabLooksDemo::default(),
         materials: materials::MaterialsDemo::default(),
         sidebar: sidebar::SidebarDemo::default(),
+        display: display_settings::DisplayDemo::default(),
     });
     // `None` follows the desktop - the default, spelled out: an app that
     // starts pinned passes `OptionDarkLightMode::Some(DarkLightMode::Dark)`.
     // The showcase starts in the Flora theme (the toolbar's Flat / Flora switch stays); the engine's own
     // default is Flat.
-    let config = AppConfig::create()
+    let mut config = AppConfig::create()
         .with_mode(OptionDarkLightMode::None)
         .with_theme("flora");
+    // The words of the "Language" block, in English and German: the window speaks the system's language,
+    // and follows it when it changes.
+    config.fluent_locales = display_settings::language_resources();
     let app = App::create(data, config);
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.title = "Azul Widget Showcase".into();
