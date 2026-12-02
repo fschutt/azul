@@ -152,7 +152,7 @@ pub(crate) fn merge_totals(
 pub(crate) fn totals_due(usage: Option<&DriveUsage>, now: u64) -> bool {
     usage
         .and_then(|u| u.totals_at)
-        .map_or(true, |at| now.saturating_sub(at) >= TOTALS_EVERY_SECS)
+        .is_none_or(|at| now.saturating_sub(at) >= TOTALS_EVERY_SECS)
 }
 
 /// Whether the node's count is due again: never while an ask runs; at once after writes;
@@ -166,7 +166,7 @@ pub(crate) fn space_due(usage: Option<&DriveUsage>, now: u64) -> bool {
         && (usage.written
             || usage
                 .space_at
-                .map_or(true, |at| now.saturating_sub(at) >= SPACE_EVERY_SECS))
+                .is_none_or(|at| now.saturating_sub(at) >= SPACE_EVERY_SECS))
 }
 
 /// The status line's part: "38 GB available" (of the quota, in stored bytes; an estimate:

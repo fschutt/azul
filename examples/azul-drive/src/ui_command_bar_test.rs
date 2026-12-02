@@ -19,9 +19,11 @@ fn a_search_and_a_colon_command_are_the_windows_own_lines() {
 /// with a command typed in it, a program's output or a notice stays open.
 #[test]
 fn the_line_folds_when_a_search_closed_and_nothing_keeps_it_open() {
-    let mut bar = CommandBar::default();
-    bar.expanded = true;
-    bar.input = String::from("  ");
+    let mut bar = CommandBar {
+        expanded: true,
+        input: String::from("  "),
+        ..CommandBar::default()
+    };
     fold_if_idle(&mut bar);
     assert!(!bar.expanded, "empty and idle: back to the status");
 

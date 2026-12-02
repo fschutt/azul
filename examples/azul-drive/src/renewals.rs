@@ -531,9 +531,9 @@ extern "C" fn on_renew(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     if plan {
-        cancel_plan(&mut info, &handle, &mut *s, &drive_id);
+        cancel_plan(&mut info, &handle, &mut s, &drive_id);
     } else {
-        open_renew(&mut info, &handle, &mut *s, &drive_id);
+        open_renew(&mut info, &handle, &mut s, &drive_id);
     }
     Update::RefreshDom
 }

@@ -152,7 +152,7 @@ pub(crate) fn plan_shares(people: &[Person]) -> Result<Vec<Option<MemberPublic>>
                 t_args("azdrive-contacts-bad-key", &[("name", Arg::from(name))])
             })?)
         };
-        if key.is_some() && keys.iter().any(|known| *known == key) {
+        if key.is_some() && keys.contains(&key) {
             return Err(t_args("azdrive-contacts-key-twice", &[("name", Arg::from(name))]));
         }
         keys.push(key);

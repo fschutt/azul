@@ -86,7 +86,7 @@ fn a_local_file_has_a_share_row_after_open_where_the_platform_shares() {
     assert_eq!(labels[2], "azdrive-sheet-share");
     assert_eq!(with[2].act, ItemAct::Share);
     assert!(!with[2].danger);
-    assert!(!labels.iter().any(|l| *l == "azdrive-sheet-share") == false);
+    assert!(labels.contains(&"azdrive-sheet-share"));
     assert_eq!(item_rows(&file("a.pdf"), true, true).len(), 7, "a cloud file: no Share");
     assert_eq!(item_rows(&folder("src"), false, true).len(), 7, "a folder: no Share");
     assert_eq!(item_rows(&file("a.pdf"), false, false).len(), 7, "no share sheet: no Share");

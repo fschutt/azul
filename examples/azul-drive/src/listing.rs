@@ -58,7 +58,7 @@ pub const HEADER_PX: f32 = 30.0;
 pub fn listed_name(name: &str, at_root: bool) -> bool {
     let temporary =
         name.starts_with('.') && name.contains(".azul-storage-") && name.ends_with(".tmp");
-    !temporary && !(at_root && azul_storage::names::Protected::is_bookkeeping(name))
+    !temporary && (!at_root || !azul_storage::names::Protected::is_bookkeeping(name))
 }
 
 /// The row of an entry the folder read gave (`azul_storage::dir_read`): known at once when the
@@ -201,7 +201,7 @@ fn line_at(tops: &[f32], total: f32, y: f32) -> usize {
 /// cut at the bottom too). Empty for no lines or no height.
 #[must_use]
 pub fn lines_in_view(tops: &[f32], total: f32, scroll_y: f32, viewport: f32) -> Range<usize> {
-    if tops.is_empty() || !(viewport > 0.0) || !scroll_y.is_finite() {
+    if tops.is_empty() || viewport.is_nan() || viewport <= 0.0 || !scroll_y.is_finite() {
         return 0..0;
     }
     // An offset kept from a longer listing may lie past this one's end: the last screen.
@@ -377,7 +377,7 @@ pub fn grouped_digits(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

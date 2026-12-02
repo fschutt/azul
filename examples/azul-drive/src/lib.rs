@@ -168,6 +168,12 @@
 //! plain drive's own listing waited for).
 //! An Azlin drive is "Read-only (payment due)" when its token server's drive status says so.
 
+// `azul_storage::DriveError` and `azcloud_kit::CloudResult` are large (the service's answer sits in them inline), so
+// every function of the app that returns one trips `result_large_err`. Boxing the error is the storage crate's and the
+// kit's change, not something 33 signatures of the app can do alone (the kit carries ~1,000 of these itself, see
+// lints/clippy.toml): the gate lets them pass here and the finding is the storage / kit owner's.
+#![allow(clippy::result_large_err)]
+
 mod actions;
 /// One notice per user action that moves files: what it does, then how it went.
 mod transfer_actions;
@@ -1105,6 +1111,9 @@ pub(crate) struct PropertiesState {
 }
 
 /// The dialog (or the inline sheet) open over the window.
+// A window has one popup at a time, moved whole; boxing the Add drive dialog would put a pointer in front of each of
+// the places that read it.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Popup {
     /// "Add drive": Buy storage or Connect data source (or new secrets for a drive whose keyring
     /// entry is gone: the dialog's `editing`).
@@ -1562,7 +1571,7 @@ impl DriveState {
         (self.settings.show_hidden || !e.is_hidden())
             && browse::matches_search(e, &self.search)
             && (!self.editing_path || browse::matches_search(e, &self.location_text))
-            && self.picker.as_ref().map_or(true, |p| p.shows(&e.name, e.is_folder))
+            && self.picker.as_ref().is_none_or(|p| p.shows(&e.name, e.is_folder))
     }
 
     /// The rows shown: the search's results while a search is open (the walk left the hidden
@@ -3932,7 +3941,7 @@ pub(crate) fn with_state(
     let Some(mut guard) = data.downcast_mut::<DriveState>() else {
         return Update::DoNothing;
     };
-    f(info, &app, &mut *guard);
+    f(info, &app, &mut guard);
     // A dialog that waited for the one the user just closed.
     guard.popup.show_waiting();
     Update::RefreshDom

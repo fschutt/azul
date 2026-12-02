@@ -327,7 +327,7 @@ const SSH_VALUE_OPTIONS: &str = "BbcDEeFIiJLlmOopQRSWw";
 /// of a pipeline or a list (`|`, `&&`, `||`, `;`) is looked at.
 #[must_use]
 pub fn needs_terminal(line: &str) -> Option<String> {
-    line.split(|c| c == '|' || c == ';' || c == '&')
+    line.split(['|', ';', '&'])
         .find_map(|part| command_needing_terminal(part.split_whitespace().collect()))
 }
 
@@ -336,9 +336,7 @@ fn command_needing_terminal(words: Vec<&str>) -> Option<String> {
     let mut rest = words.as_slice();
     // Variables set for the command (`EDITOR=x less file`) and launchers with their options.
     loop {
-        let Some(word) = rest.first() else {
-            return None;
-        };
+        let word = rest.first()?;
         if word.contains('=') && !word.starts_with('-') {
             rest = &rest[1..];
             continue;

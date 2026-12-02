@@ -235,7 +235,6 @@ impl Selection {
     pub fn focus(&self) -> Option<&str> {
         self.inner
             .focus
-            .clone()
             .into_option()
             .and_then(|k| self.name_of(k))
     }
@@ -346,8 +345,8 @@ impl Selection {
             .collect();
         let mut out = ListSelection::create();
         out.select_keys(picked);
-        out.anchor = self.inner.anchor.clone().into_option().and_then(&position).into();
-        out.focus = self.inner.focus.clone().into_option().and_then(&position).into();
+        out.anchor = self.inner.anchor.into_option().and_then(&position).into();
+        out.focus = self.inner.focus.into_option().and_then(&position).into();
         out
     }
 
@@ -358,8 +357,8 @@ impl Selection {
         let at = |i: u64| usize::try_from(i).ok().and_then(|i| keys.get(i).copied());
         let chosen: Vec<u64> = picked.keys.as_slice().iter().filter_map(|i| at(*i)).collect();
         self.inner.select_keys(chosen);
-        self.inner.anchor = picked.anchor.clone().into_option().and_then(&at).into();
-        self.inner.focus = picked.focus.clone().into_option().and_then(&at).into();
+        self.inner.anchor = picked.anchor.into_option().and_then(&at).into();
+        self.inner.focus = picked.focus.into_option().and_then(&at).into();
     }
 }
 
@@ -1332,7 +1331,7 @@ mod tests {
 
     #[test]
     fn grouping_keeps_the_sorted_order_inside_each_group() {
-        let entries = vec![
+        let entries = [
             folder("zeta"),
             file("apple", 1, 0),
             file("Zoo", 1, 0),
@@ -1452,8 +1451,8 @@ mod tests {
         s.extend("a/z.txt", &order);
         let grid = s.positions(&order);
         assert_eq!(grid.keys.as_slice(), &[1, 2, 3]);
-        assert_eq!(grid.anchor.clone().into_option(), Some(1));
-        assert_eq!(grid.focus.clone().into_option(), Some(3));
+        assert_eq!(grid.anchor.into_option(), Some(1));
+        assert_eq!(grid.focus.into_option(), Some(3));
         // The grid selected its first item alone.
         let mut next = ListSelection::create();
         next.click(0);

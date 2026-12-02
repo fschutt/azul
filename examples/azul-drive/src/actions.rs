@@ -514,7 +514,7 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             // The system's folder dialog, at the open folder when it is on this computer.
             let start = s
                 .current_drive()
-                .and_then(|i| s.local_dir(i, &s.prefix().to_string()))
+                .and_then(|i| s.local_dir(i, s.prefix()))
                 .map(|dir| AzString::from(dir.to_string_lossy().into_owned()));
             let _request = FileDialog::open_directory(
                 label(match kind {
@@ -1029,7 +1029,7 @@ fn open_new_window(s: &mut DriveState) {
 fn open_terminal(s: &mut DriveState, azterm: bool) {
     let Some(dir) = s
         .current_drive()
-        .and_then(|i| s.local_dir(i, &s.prefix().to_string()))
+        .and_then(|i| s.local_dir(i, s.prefix()))
     else {
         return;
     };

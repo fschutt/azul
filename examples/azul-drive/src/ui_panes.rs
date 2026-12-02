@@ -84,7 +84,7 @@ pub(crate) fn preview_pane(s: &DriveState, app: &RefAny, _dark: bool) -> Dom {
     let current = s
         .preview
         .as_ref()
-        .filter(|p| subject.map_or(true, |e| e.key == p.key))
+        .filter(|p| subject.is_none_or(|e| e.key == p.key))
         .or(keep);
     let body = match (current, subject) {
         (None, Some(entry)) => note(&t_args(

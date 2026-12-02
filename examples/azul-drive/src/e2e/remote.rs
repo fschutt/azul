@@ -569,7 +569,7 @@ impl FaultDrive {
         }
         if let Some(every) = faults.rate_limit_every {
             c.limit_count += 1;
-            if c.limit_count % every == 0 {
+            if c.limit_count.is_multiple_of(every) {
                 c.rate_limited += 1;
                 c.blocked_until = Some(now + Duration::from_secs(faults.retry_after));
                 c.refused += 1;

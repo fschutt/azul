@@ -76,7 +76,7 @@ pub(crate) fn guess(window_locale: &str, var: impl Fn(&str) -> Option<String>) -
     region_of_locale(window_locale).or_else(|| {
         ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
-            .filter_map(|name| var(*name))
+            .filter_map(|name| var(name))
             .find_map(|locale| region_of_locale(&locale))
     })
 }
