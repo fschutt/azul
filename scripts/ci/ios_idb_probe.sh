@@ -21,6 +21,8 @@ limit() {
 out=demo-out/idb-probe
 mkdir -p "$out"
 brew tap facebook/fb >"$out/brew-tap.log" 2>&1 || true
+# a recent Homebrew refuses to load a formula from a tap that is not trusted ("Refusing to load formula ... from untrusted tap": run 46902243957 stopped there)
+brew trust facebook/fb >>"$out/brew-tap.log" 2>&1 || brew trust --formula facebook/fb/idb-companion >>"$out/brew-tap.log" 2>&1 || true
 # a bottle installs in a minute; a build from source (no bottle for this macOS) would take long: stopped after 20 minutes, the verdict says so
 limit 1200 brew install idb-companion >"$out/install.log" 2>&1 || { echo "idb-companion did not install (status $?; a build from source takes more than 20 minutes: no bottle for this macOS)" | tee "$out/verdict.txt"; tail -n 20 "$out/install.log"; exit 0; }
 limit 300 pip3 install --user fb-idb >>"$out/install.log" 2>&1 || limit 300 python3 -m pip install --user --break-system-packages fb-idb >>"$out/install.log" 2>&1 || true
