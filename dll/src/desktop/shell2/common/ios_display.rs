@@ -1,19 +1,10 @@
-//! What an iPhone's display has built in, in the window's own coordinates, without UIKit: the cutout (the notch, the
-//! Dynamic Island), the rounded corners, the bars, Touch ID's button. Host-compiled and tested like `ios_logic`;
-//! `shell2/ios` turns the answer into the engine's `DisplayFeatures` and hands it to the layout window next to the
-//! safe-area insets.
+//! iOS display geometry and system UI layout derived without private UIKit APIs.
 //!
-//! WHAT iOS TELLS AND WHAT IT DOES NOT. `UIView.safeAreaInsets` is the one number the system gives: how far the content
-//! must stay from each edge. The SHAPE of the notch or the island, the radius of the display's corners and the bars'
-//! frames are not public API (`UIScreen._displayCornerRadius` is private and is not used: no private API in a shipped
-//! app). So the shape comes from a table of the display classes, found by the screen's size in points (the portrait
-//! size names the class: 402 x 874 is an iPhone 16 Pro), and every cutout is reported `approximate` so that an app keeps
-//! a margin around it. Where the size is in no row, the safe area still tells that there IS a cutout (a top inset of 40
-//! points or more on a phone), and the island of the common sizes stands in for it: better a margin around a camera
-//! that is not there than a tab under one that is.
-//!
-//! The measured numbers are used where UIKit gives them: the home indicator is the bottom inset (21 points on a phone on
-//! its side, 34 upright), the status bar of an iPad is the top inset.
+//! `UIView.safeAreaInsets` reports edge clearances, while notch/Dynamic Island shapes, corner radii,
+//! and bar dimensions come from [`IOS_DISPLAY_CLASSES`] keyed by portrait point size (falling back
+//! to [`UNKNOWN_CUTOUT_CLASS`] when a phone top/side inset is at least `CUTOUT_INSET_POINTS`), with
+//! cutouts marked `approximate`. Measured insets supply home-indicator height (21 pt landscape,
+//! 34 pt portrait) and iPad status-bar height.
 
 /// The kind of cutout a class of iPhone has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,12 +17,11 @@ pub enum IosCutout {
     Island,
 }
 
-/// The fingerprint sensor of the device, as far as iOS lets anyone tell: Face ID has none, a home button phone has the
-/// button below the display, and a device with Touch ID that is not such a phone (an iPad) has one whose place and kind
-/// the system does not say. No sensor of an iPhone is ever under the glass.
+/// Device fingerprint sensor placement observable on iOS (`Front` for home-button iPhones,
+/// `Unknown` when Touch ID is present on iPads, `None` for Face ID or no biometric sensor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IosFingerprint {
-    /// No fingerprint sensor (Face ID, or nothing).
+    /// No fingerprint sensor (Face ID or no Touch ID hardware).
     None,
     /// The Touch ID button below the display of a home button phone.
     Front,
@@ -57,9 +47,8 @@ pub struct IosDisplayClass {
     pub long: f32,
     /// What the display has in its top edge.
     pub cutout: IosCutout,
-    /// The width and the height of the cutout when the phone stands upright, points. Where several models share the
-    /// size (the notch of an iPhone 12 is 209 x 30, that of an iPhone 13 is narrower and taller) the table keeps the
-    /// larger of each: a margin too wide costs nothing, a tab under the camera does.
+    /// Upright cutout `(width, height)` in points (uses the largest dimensions among models sharing
+    /// a screen size so app content keeps a safe margin).
     pub cutout_size: (f32, f32),
     /// How far the cutout is from the top edge of the glass (0 for a notch).
     pub cutout_top: f32,
@@ -95,10 +84,8 @@ const fn class(
     }
 }
 
-/// The display classes of the iPhones iOS 17 and later runs on, by portrait size in points. The numbers are the
-/// community's measurements of the hardware (Apple publishes the sizes of the screens, not the shape of the cutout):
-/// the island is 126 x 37 points 11 points below the top edge (125 x 37, 14 points down on the 16 Pro), the widest notch
-/// 209 x 30, the corner radii 39 (the X family) to 62 (the 16 Pro).
+/// Hardware display classes for iOS 17+ devices by portrait point dimensions (Dynamic Island,
+/// notch, and home-button models), using community-measured cutout sizes and corner radii.
 pub static IOS_DISPLAY_CLASSES: [IosDisplayClass; 12] = [
     // Dynamic Island
     class(440.0, 956.0, IosCutout::Island, (125.0, 37.0), 14.0, 62.0, 54.0, false), // 16 Pro Max
@@ -145,7 +132,7 @@ pub struct IosDisplay {
     pub cutout: Option<(IosRect, IosCutout)>,
     /// The radius of every corner of the display, points (0: square corners, or not known).
     pub corner_radius: f32,
-    /// The status bar's rect WHEN SHOWN (an iPhone on its side has none: `None`).
+    /// Status bar bounds when visible (`None` in landscape on iPhone).
     pub status_bar: Option<IosRect>,
     /// The home indicator's rect (the bottom inset), `None` where there is none.
     pub home_indicator: Option<IosRect>,
@@ -158,16 +145,14 @@ pub struct IosDisplay {
 pub enum Turn {
     /// Upright (or upside down on an iPad).
     Portrait,
-    /// On its side with the top of the phone (the cutout) at the LEFT edge of the screen:
-    /// `UIInterfaceOrientationLandscapeRight` (the home button is on the right).
+    /// Landscape with the top/cutout at the left edge (`UIInterfaceOrientationLandscapeRight`).
     CutoutLeft,
-    /// On its side with the top of the phone at the RIGHT edge: `UIInterfaceOrientationLandscapeLeft`.
+    /// Landscape with the top/cutout at the right edge (`UIInterfaceOrientationLandscapeLeft`).
     CutoutRight,
 }
 
-/// The turn of the window from its size and, where UIKit says it, the interface orientation (`1` upright, `2` upside
-/// down, `3` landscape right, `4` landscape left); `0` or any other number: unknown. A window wider than tall that
-/// does not say which side takes the cutout at the left.
+/// Determines [`Turn`] from window dimensions and `UIInterfaceOrientation` (`1` portrait,
+/// `2` upside down, `3` landscape right, `4` landscape left; defaults landscape to `CutoutLeft`).
 #[must_use]
 pub const fn turn_of(width: f32, height: f32, interface_orientation: i64) -> Turn {
     if width <= height {
@@ -179,10 +164,8 @@ pub const fn turn_of(width: f32, height: f32, interface_orientation: i64) -> Tur
     }
 }
 
-/// The display of the phone (or iPad) the window sits on: the cutout, the corners, the bars. `insets` are UIKit's
-/// `safeAreaInsets` as the shell read them (top, right, bottom, left, points); `is_pad` is
-/// `userInterfaceIdiom == iPad` (an iPad has no cutout and no corner radius that is public); `touch_id_hardware` is
-/// `LAContext.biometryType == .touchID` (asked once, quietly: it never shows a sheet).
+/// Computes [`IosDisplay`] geometry from window dimensions, `safeAreaInsets` `(top, right, bottom,
+/// left)` in points, `is_pad` idiom flag, `touch_id_hardware` capability, and [`Turn`].
 #[must_use]
 pub fn ios_display(
     width: f32,
@@ -224,8 +207,7 @@ pub fn ios_display(
     IosDisplay { cutout, corner_radius, status_bar, home_indicator, fingerprint }
 }
 
-/// The cutout's bounding rect for the window's turn: centred on the top edge upright, centred on the left or the right
-/// edge on its side (the phone's top is where the cutout is, and the phone's top is that edge).
+/// Computes the cutout bounding rectangle centered along the device's top edge in the current [`Turn`].
 fn cutout_rect(class: &IosDisplayClass, width: f32, height: f32, turn: Turn) -> Option<(IosRect, IosCutout)> {
     if class.cutout == IosCutout::None {
         return None;
@@ -269,10 +251,8 @@ pub const EDGE_TOP: u64 = 1;
 /// `UIRectEdgeBottom`.
 pub const EDGE_BOTTOM: u64 = 4;
 
-/// What the app's window options come to on iOS. A hidden bar is what the app asked for, and a gesture that would have
-/// shown it needs a SECOND swipe: the system gesture of that edge is deferred (the first swipe shows the bar for a
-/// moment, the second is the system's own), the iOS spelling of "hidden, a swipe reveals it". `icons`: `0` the
-/// system's choice, `1` light, `2` dark.
+/// Maps bar visibility and icon style (`0` auto, `1` light, `2` dark) to [`IosSystemUi`],
+/// deferring edge gestures on hidden bars so a second swipe is required to reveal system overlays.
 #[must_use]
 pub const fn system_ui_of(status_hidden: bool, navigation_hidden: bool, icons: u8) -> IosSystemUi {
     let mut deferred_edges = 0;
@@ -298,28 +278,24 @@ pub const fn system_ui_of(status_hidden: bool, navigation_hidden: bool, icons: u
 /// width of the screen-edge recogniser strip UIKit documents for its own edge gestures is about this.
 pub const SYSTEM_EDGE_STRIP_POINTS: f32 = 20.0;
 
-/// Where iOS takes the swipes of its own gestures, in points from each edge: the numbers behind the engine's
-/// `SystemGestureInsets` (the shell puts them in it). APPROXIMATE like the cutouts, and for the same reason: iOS
-/// publishes no such rectangle, the numbers come from the display class and the bars' frames.
+/// Approximate system gesture inset zones in points from each screen edge for `SystemGestureInsets`.
 ///
-/// There is no left or right zone on purpose: iOS takes an edge swipe at the sides only for the back swipe of a
-/// `UINavigationController`, which this shell never uses (ledger GI-10), so an app may use the side edges.
+/// Side edges have no reserved zone because the shell does not use `UINavigationController`
+/// edge-back gestures.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct IosGestureZones {
     /// The band along the top edge where a swipe down is Notification Center or Control Center. The app may ask for a
     /// second swipe (`preferredScreenEdgesDeferringSystemGestures`), not take it away.
     pub top_normal: f32,
-    /// The strip along the bottom edge of a phone WITH a home button, where a swipe up is Control Center; the app may
-    /// defer it.
+    /// Bottom edge strip on home-button devices where an upward swipe opens Control Center.
     pub bottom_normal: f32,
     /// The home indicator's band: a swipe up there is the home gesture and the app switcher, the system's whatever the
     /// app asks (an app may defer it to a second swipe and hide the indicator, it cannot have the swipe).
     pub bottom_mandatory: f32,
 }
 
-/// The zones of a display. The top band is the status bar's height where the bar is shown and the edge strip where an
-/// iPhone on its side hides it (a pull-down from the top still brings the bar and the centres); the home indicator's
-/// own height is the mandatory bottom band; a phone without an indicator that has the Touch ID button has the strip.
+/// Derives [`IosGestureZones`] from [`IosDisplay`] (status bar height or edge strip at top,
+/// home indicator or home-button Control Center strip at bottom).
 #[must_use]
 pub fn gesture_zones(display: &IosDisplay) -> IosGestureZones {
     let top_normal = display

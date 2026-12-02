@@ -1,6 +1,5 @@
-//! The rules of the model store, over a transport that is a few lines of test code: what each policy does,
-//! what consent and offline mean, what a stopped download leaves and what resumes it, and what a file that
-//! is not the pinned one does. No network, no real model.
+//! Unit tests for [`ModelStore`] download policies, consent, resume, checksum validation,
+//! and offline/HTTPS guards using an in-memory [`ModelFetch`] seam.
 
 use std::{
     path::{Path, PathBuf},
@@ -192,7 +191,7 @@ fn with_ask_nothing_is_fetched_until_the_app_allows_it() {
         told.fetch_add(1, Ordering::SeqCst);
     }));
     assert_eq!(store.policy(), DownloadPolicy::Ask, "the default asks");
-    // The recognizer needs it, again and again: nothing happens, the state says what to ask.
+    // Repeated requests without consent remain idle in `NeedsConsent`.
     for _ in 0..3 {
         let state = store.request();
         assert_eq!(state.phase, ModelPhase::NeedsConsent);
@@ -393,7 +392,7 @@ fn no_folder_is_a_state_and_naming_one_lets_the_consent_given_before_count() {
     drop(std::fs::remove_dir_all(&dir));
 }
 
-/// Nothing is fetched over a plain connection, whoever allowed it; the pinned model's address is https.
+/// Rejects non-HTTPS model URLs regardless of policy or consent.
 #[test]
 fn nothing_is_fetched_over_a_plain_connection() {
     let dir = scratch("plain");

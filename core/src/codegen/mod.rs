@@ -1,25 +1,8 @@
-//! Markup, a DOM and component libraries → source code in every language azul
-//! has bindings for: the DOM half of azul's code generator.
+//! DOM half of Azul's code generator (enabled with the `codegen` feature).
 //!
-//! Compiled only with the `codegen` cargo feature, the twin of azul-css's
-//! `codegen` feature (the CSS half). There is ONE code generator: this crate
-//! LOWERS markup to azul-css's language-neutral IR
-//! ([`azul_css::codegen::ir`]), and azul-css's per-language printers
-//! ([`azul_css::codegen::lang`], one per binding language) PRINT it, the same
-//! printers that print stylesheets.
-//!
-//! ```text
-//! markup (XmlNodeChild) --dom::lower_*--> ir::Module --backend(lang)--> source / project
-//! ```
-//!
-//! * [`dom`] - markup → IR: elements, their CSS and attributes, template
-//!   placeholders, component instances as calls of their functions.
-//! * [`project`] - the two generators together (DOM + CSS) on top of the
-//!   component API: a project for a language (the "zip"), markup as a
-//!   function or an app, a component library, pasted HTML.
-//!
-//! Entry point for printing: [`backend`] (one "unknown language" answer for
-//! every caller).
+//! [`dom`] lowers XML markup into [`azul_css::codegen::ir`], and [`project`] combines DOM and CSS
+//! lowering to emit source files or full projects via [`azul_css::codegen::lang`].
+//! Use [`backend`] as the entry point to look up a target language printer.
 
 use alloc::{boxed::Box, string::String};
 
@@ -43,8 +26,8 @@ pub fn backend(language: &str) -> Result<Box<dyn CodegenBackend>, String> {
 }
 
 /// `render_<base>` in snake case: the name of the render function the code
-/// export gives a subtree, a page or a component (`card` → `render_card`,
-/// `my-card` → `render_my_card`).
+/// export gives a subtree, a page, or a component (`card` -> `render_card`,
+/// `my-card` -> `render_my_card`).
 #[must_use]
 pub fn render_fn_name(base: &str) -> String {
     format!("render_{}", Ident::from_text(base).snake())

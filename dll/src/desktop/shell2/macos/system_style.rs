@@ -4,7 +4,7 @@
 //! queries semantic NSColor values, NSFont, NSEvent, NSScroller, and
 //! NSWorkspace accessibility APIs, then immediately unloads the libraries.
 //!
-//! No external crates are required — all calls go through raw `dlopen`/`dlsym`.
+//! No external crates are required -- all calls go through raw `dlopen`/`dlsym`.
 
 use core::ffi::c_void;
 
@@ -34,25 +34,14 @@ type Id = *mut c_void;
 type Sel = *mut c_void;
 type Class = *mut c_void;
 
-/// A thin wrapper around the Objective-C runtime loaded via dlopen.
-///
-/// Holds function pointers to `objc_getClass`, `sel_registerName`, and
-/// `objc_msgSend`.  Closing the library handles is done in `Drop`.
+/// Runtime-loaded Objective-C runtime and AppKit handles; closed on `Drop`.
 struct ObjcLib {
     get_class: unsafe extern "C" fn(*const u8) -> Class,
     sel_reg: unsafe extern "C" fn(*const u8) -> Sel,
-    /// Raw `objc_msgSend` pointer — cast to the correct signature at each call-site.
+    /// Raw `objc_msgSend` symbol, transmuted to the target signature at each call site.
     msg_send: *mut c_void,
-    /// The entry point for messages that RETURN A STRUCT LARGER THAN 16 BYTES.
-    /// On x86-64 such a struct comes back through a hidden pointer in the
-    /// first argument register, and that is a different function:
-    /// `objc_msgSend_stret`. Calling plain `objc_msgSend` with a struct-return
-    /// signature there shifts every argument by one slot — the receiver lands
-    /// in the sret slot, the selector in the receiver slot — and the runtime
-    /// dereferences garbage (EXC_BAD_ACCESS at 0x18 in `App::create`, the
-    /// first thing every Intel-Mac user of libazul.x86_64.dylib hit). arm64
-    /// has no separate entry point (the indirect-result register is x8, outside
-    /// the argument registers), so there it is `objc_msgSend` itself.
+    /// Entry point for struct returns larger than 16 bytes (`objc_msgSend_stret` on x86_64, which
+    /// uses a hidden sret pointer; identical to `objc_msgSend` on arm64).
     msg_send_stret: *mut c_void,
     _h_objc: *mut c_void,
     _h_appkit: *mut c_void,
@@ -118,50 +107,45 @@ impl ObjcLib {
         (self.sel_reg)(name.as_ptr())
     }}
 
-    /// `[target sel]` → Id
+    /// `[target sel]` -> `Id`
     #[inline]
     unsafe fn send_id(&self, target: Id, sel: Sel) -> Id { unsafe {
         let f: unsafe extern "C" fn(Id, Sel) -> Id = core::mem::transmute(self.msg_send);
         f(target, sel)
     }}
 
-    /// `[target sel]` → f64
+    /// `[target sel]` -> `f64`
     #[inline]
     unsafe fn send_f64(&self, target: Id, sel: Sel) -> f64 { unsafe {
-        // A `double` comes back in xmm0 on x86-64 and d0 on arm64, which plain
-        // objc_msgSend passes through untouched. `objc_msgSend_fpret` exists
-        // only for x87 `long double` returns (and 32-bit x86), so it is not
-        // needed here. The struct-returning sends are the exception — see
-        // `msg_send_stret`.
+        // `f64` returns in `xmm0`/`d0` on x86-64/arm64 via plain `objc_msgSend` (`objc_msgSend_fpret`
+        // is only needed for x87 `long double`); only >16-byte structs need `msg_send_stret`.
         let f: unsafe extern "C" fn(Id, Sel) -> f64 = core::mem::transmute(self.msg_send);
         f(target, sel)
     }}
 
-    /// `[target sel]` → i64
+    /// `[target sel]` -> `i64`
     #[inline]
     unsafe fn send_i64(&self, target: Id, sel: Sel) -> i64 { unsafe {
         let f: unsafe extern "C" fn(Id, Sel) -> i64 = core::mem::transmute(self.msg_send);
         f(target, sel)
     }}
 
-    /// `[target sel]` → bool (BOOL = signed char on arm64, int on x86_64)
+    /// `[target sel]` -> `bool` (`BOOL` is `i8` on arm64 / `int` on x86_64)
     #[inline]
     unsafe fn send_bool(&self, target: Id, sel: Sel) -> bool { unsafe {
         let f: unsafe extern "C" fn(Id, Sel) -> i8 = core::mem::transmute(self.msg_send);
         f(target, sel) != 0
     }}
 
-    /// `[target sel:arg]` → Id  (one Id argument)
+    /// `[target sel:arg]` -> `Id`
     #[inline]
     unsafe fn send_id_id(&self, target: Id, sel: Sel, arg: Id) -> Id { unsafe {
         let f: unsafe extern "C" fn(Id, Sel, Id) -> Id = core::mem::transmute(self.msg_send);
         f(target, sel, arg)
     }}
 
-    /// `[target respondsToSelector:sel]`. Sent to a CLASS it answers for
-    /// the class's own methods - which is what guards a class-method send
-    /// that older AppKit releases do not implement (an unknown selector is
-    /// an uncaught Objective-C exception, not a nil).
+    /// `[target respondsToSelector:sel]` (queries class methods when passed a `Class`) to guard
+    /// selectors added in newer AppKit releases against Objective-C exceptions.
     #[inline]
     unsafe fn responds_to(&self, target: Id, sel: Sel) -> bool { unsafe {
         let f: unsafe extern "C" fn(Id, Sel, Sel) -> i8 = core::mem::transmute(self.msg_send);
@@ -201,7 +185,7 @@ impl Drop for ObjcLib {
     }
 }
 
-// ── Colour extraction ────────────────────────────────────────────────────
+// Color extraction.
 
 /// Convert an NSColor object to an sRGB `ColorU`, or `None` on failure
 /// (e.g. pattern colours that cannot be converted).
@@ -313,15 +297,8 @@ pub(crate) fn discover_timed(
             }
         }
 
-        // ── 2. Semantic colours from NSColor ─────────────────────────
-        // MAKE THE APP'S APPEARANCE CURRENT FIRST. Every colour below is a
-        // DYNAMIC NSColor: it has no RGB value of its own and resolves against
-        // whatever `NSAppearance.currentAppearance` happens to be. Left unset
-        // that is the default LIGHT appearance, so on a dark desktop the block
-        // below resolved a full set of light values and overwrote the dark
-        // defaults step 1 had just chosen — the theme came out `Dark` while
-        // every colour in it said "light", which is why a dark-mode window
-        // painted a white canvas with black text.
+        // Resolve semantic NSColors against the app's `effectiveAppearance` (without setting
+        // `NSAppearance.currentAppearance`, dynamic colors resolve to the default Light palette).
         let ns_appearance_cls = lib.cls(b"NSAppearance\0");
         let previous_appearance = lib.send_id(ns_appearance_cls, lib.sel(b"currentAppearance\0"));
         if !effective_appearance.is_null() {
@@ -362,10 +339,7 @@ pub(crate) fn discover_timed(
         q!(separator, b"separatorColor\0");
         q!(grid, b"gridColor\0");
 
-        // The remaining semantic slots. Most arrived with Mojave's dark
-        // appearance (10.14), so each send is guarded: where AppKit does not
-        // know the colour the slot stays as it was, and a `system:` keyword
-        // naming it takes its own default for the theme.
+        // Guard selectors introduced in macOS 10.14+; unsupported slots keep theme defaults.
         macro_rules! q_if_known {
             ($field:ident, $sel:expr) => {{
                 let sel = lib.sel($sel);
@@ -384,14 +358,12 @@ pub(crate) fn discover_timed(
         q_if_known!(control_background, b"controlBackgroundColor\0");
         q_if_known!(placeholder_text, b"placeholderTextColor\0");
         q_if_known!(text_selection_background, b"selectedTextBackgroundColor\0");
-        // The desktop's own error, caution and success colours (`system:danger`,
-        // `system:warning`, `system:success`), in the current appearance. AppKit
-        // publishes no text colour for a fill of them: those keep the theme's.
+        // Semantic status colors (`system:danger`, `system:warning`, `system:success`); foreground
+        // text colors keep theme defaults.
         q_if_known!(danger, b"systemRedColor\0");
         q_if_known!(warning, b"systemOrangeColor\0");
         q_if_known!(success, b"systemGreenColor\0");
-        // Sidebars are a vibrancy MATERIAL on macOS, not a colour AppKit
-        // publishes: `sidebar_background` / `sidebar_selection` stay unset.
+        // Sidebars use vibrancy materials on macOS, so `sidebar_background` / `sidebar_selection` stay unset.
 
         // Put back whatever was current, so this probe cannot leak an
         // appearance into unrelated AppKit drawing on this thread.
@@ -403,7 +375,7 @@ pub(crate) fn discover_timed(
             );
         }
 
-        // Focus ring colour lives in FocusVisuals, not SystemColors
+        // Focus ring color lives in FocusVisuals, not SystemColors.
         if let Some(c) = extract_color(
             &lib,
             lib.send_id(nsc, lib.sel(b"keyboardFocusIndicatorColor\0")),
@@ -513,12 +485,8 @@ pub(crate) fn discover_timed(
         let nspi = lib.cls(b"NSProcessInfo\0");
         let pi = lib.send_id(nspi, lib.sel(b"processInfo\0"));
         if !pi.is_null() {
-            // operatingSystemVersion returns a 24-byte struct { major, minor,
-            // patch } (3 × NSInteger). Larger than 16 bytes, so it comes back
-            // through the indirect-result convention: x8 on arm64 (plain
-            // objc_msgSend), a hidden first argument on x86-64
-            // (objc_msgSend_stret) — `msg_send_stret` is the right entry point
-            // on both. This send was the x86-64 crash in App::create.
+            // `NSOperatingSystemVersion` is 24 bytes (3 x NSInteger, >16 bytes), requiring
+            // `msg_send_stret` (`objc_msgSend_stret` on x86-64, `objc_msgSend` on arm64).
             #[repr(C)]
             struct NSOperatingSystemVersion {
                 major: i64,
@@ -574,17 +542,14 @@ pub(crate) fn discover_timed(
     startup.mark("style:cli_extras");
     // OS version: if native detection did not set it, try sw_vers
     if style.os_version == OsVersion::MACOS_SONOMA {
-        // Native may have set it to SONOMA as default; try CLI for a better answer
+        // Native detection defaults unknown versions to `MACOS_SONOMA`; refine via CLI if needed.
         let cli_version = detect_macos_version();
         if cli_version != OsVersion::MACOS_SONOMA {
             style.os_version = cli_version;
         }
     }
 
-    // Reduced motion / high contrast: the command line answers only where NSWorkspace did not (it did not run: the
-    // library did not load, the class was not there). It used to run for everyone whose answer is False - nearly everyone -
-    // and `defaults read` twice cost 12 ms of the first 61 of `App::create` on the window's thread, for the answer the
-    // native query had already given.
+    // Only shell out to `defaults read` if `NSWorkspace` failed to answer accessibility flags.
     use crate::desktop::shell2::common::style_discovery::cli_fallback_wanted;
     if cli_fallback_wanted(native_accessibility, style.prefers_reduced_motion) {
         style.prefers_reduced_motion = detect_macos_reduced_motion();
@@ -593,14 +558,10 @@ pub(crate) fn discover_timed(
         style.prefers_high_contrast = detect_macos_high_contrast();
     }
 
-    // The user's stylesheets (`~/.azul/css/<theme>/`, and the legacy
-    // `~/Library/Application Support/azul/styles/<exe>.css`) are not a system
-    // style: the rice loader (`azul_css::rice`) reads them for every window.
+    // User stylesheets (`~/.azul/css/<theme>/` and legacy Application Support paths) are loaded
+    // separately by `azul_css::rice`.
 
-    // `AZ_MODE=light|dark` overrides the lot — see
-    // `azul_css::system::apply_env_mode_pin`. Applied last so it outranks
-    // every probe above, and reaching the SYSTEM style (not just the cascade)
-    // is what keeps a pinned capture's BACKGROUND in the theme it asked for.
+    // Apply `AZ_MODE=light|dark` last so system colors and backgrounds reflect the override.
     azul_css::system::apply_env_mode_pin(
         &mut style,
         defaults::macos_modern_light,
@@ -662,9 +623,7 @@ fn discover_macos_cli_extras(
 ) {
     let timeout = core::time::Duration::from_millis(500);
 
-    // ── Dark mode detection ─────────────────────────────────────────────
-    // Only where the application's own appearance could not be read: a native light is an answer, and asking
-    // `defaults read -g AppleInterfaceStyle` for it again is a process on the window's thread.
+    // Dark mode fallback when `NSApplication.effectiveAppearance` could not be read.
     if !native_appearance && style.mode == DarkLightMode::Light {
         if let Ok(val) =
             run_command_with_timeout("defaults", &["read", "-g", "AppleInterfaceStyle"], timeout)
@@ -731,10 +690,7 @@ fn discover_macos_cli_extras(
     }
 }
 
-/// Detect the macOS version by running `sw_vers -productVersion`.
-///
-/// Returns a best-effort `OsVersion`, falling back to `MACOS_SONOMA` if
-/// the command fails or the version is unrecognised.
+/// Detects the macOS version via `sw_vers -productVersion`, falling back to `MACOS_SONOMA`.
 fn detect_macos_version() -> OsVersion {
     let timeout = core::time::Duration::from_millis(500);
     let version_str = match run_command_with_timeout("sw_vers", &["-productVersion"], timeout) {
@@ -831,31 +787,13 @@ fn detect_language_macos() -> AzString {
     AzString::from(String::new())
 }
 
-// ============================================================================
-// Runtime light/dark switching
-// ============================================================================
+// Runtime light/dark switching.
 
-/// The current `NSApp.effectiveAppearance`, as a [`Theme`].
-///
-/// This is the same probe `discover()` performs at startup, lifted out so it can
-/// be re-read while the app runs — the whole reason a macOS dark-mode toggle did
-/// nothing until restart is that `discover()` ran once and nothing called it
-/// again.
-///
-/// MAIN THREAD ONLY. `effectiveAppearance` is AppKit, so unlike the Linux
-/// backend — where the equivalent probe is a blocking D-Bus round trip that has
-/// to be pushed onto a watcher thread — this one must NOT be moved off the loop
-/// thread. It is affordable there: one `objc_msgSend` pair and a short string
-/// read, no IPC and no subprocess.
+/// Queries `NSApp.effectiveAppearance` on the main thread (AppKit must stay on the loop thread;
+/// reading it is a fast in-process `objc_msgSend` without IPC or subprocesses).
 pub(crate) fn probe_effective_appearance() -> Option<DarkLightMode> {
-    // Loaded ONCE, not per poll. `ObjcLib::load()` dlopens libobjc + AppKit and
-    // its Drop dlcloses them, so calling it from a 500 ms poll would open and
-    // close AppKit twice a second on the main thread forever. The handles are
-    // process-lifetime anyway — `discover()` already holds one for the duration
-    // of the call — so keeping one alive costs nothing and removes the churn.
-    //
-    // Thread-local rather than a global: this is main-thread-only (AppKit), and
-    // `ObjcLib` holds raw handles that are not worth proving Sync for.
+    // Cache `ObjcLib` per thread so periodic polls do not repeatedly `dlopen`/`dlclose` AppKit
+    // (AppKit is main-thread-only, avoiding `Sync` requirements on raw handles).
     std::thread_local! {
         static LIB: Option<ObjcLib> = ObjcLib::load();
     }
@@ -887,41 +825,18 @@ fn probe_with(lib: &ObjcLib) -> Option<DarkLightMode> {
     }
 }
 
-/// How often the BACKSTOP re-reads the appearance.
-///
-/// The primary path is not this poll: AppKit announces an appearance change to
-/// every view through `viewDidChangeEffectiveAppearance`, and the backend's
-/// override of it (`macos/mod.rs`) adopts the new style the instant the switch
-/// happens, with no latency at all.
-///
-/// The poll stays because that notification is about the APPEARANCE only.
-/// `discover()` also reads the accent/highlight colour, the UI font and the
-/// "reduce transparency"/"increase contrast" accessibility switches, and none of
-/// those change the view's effective appearance — flipping the accent from blue
-/// to pink fires no view callback whatsoever. Two seconds is imperceptible for a
-/// human-driven settings change and the probe is one `objc_msgSend` pair on a
-/// handle that is already open.
+/// Backstop poll interval for system style properties that do not trigger
+/// `viewDidChangeEffectiveAppearance` (such as accent/highlight colors, fonts, and accessibility flags).
 const APPEARANCE_POLL_INTERVAL: core::time::Duration = core::time::Duration::from_secs(2);
 
 std::thread_local! {
-    /// Last time this thread probed. A thread-local rather than a field on the
-    /// window: the probe is main-thread-only anyway, and every window on that
-    /// thread wants the same answer, so one timer serves all of them without
-    /// touching either window struct.
+    /// Timestamp of the last main-thread appearance probe, shared across windows on this thread.
     static LAST_APPEARANCE_POLL: core::cell::Cell<Option<std::time::Instant>> =
         const { core::cell::Cell::new(None) };
 }
 
-/// Re-read the system appearance and adopt it into `common`, returning the
-/// RE-DISCOVERED style when it changed and `None` when it did not.
-///
-/// Safe to call every frame: it self-throttles, and returns `None` when the
-/// theme already matches, so a no-op poll never costs a relayout.
-///
-/// The new style is RETURNED rather than installed here: choosing between a
-/// full rebuild and a restyle needs both ends of the transition, and it is
-/// `PlatformWindow::adopt_system_style` — which the caller owes, along with the
-/// event pump — that makes that choice.
+/// Polls system appearance (throttled to `APPEARANCE_POLL_INTERVAL`) and returns a re-discovered
+/// `SystemStyle` if the desktop theme changed, letting the caller apply `adopt_system_style`.
 pub(crate) fn adopt_observed_theme(
     common: &mut crate::desktop::shell2::common::event::CommonWindowState,
 ) -> Option<alloc::sync::Arc<SystemStyle>> {
@@ -940,17 +855,8 @@ pub(crate) fn adopt_observed_theme(
     adopt_probed_theme(common)
 }
 
-/// Adopt the appearance AppKit just announced, skipping the poll throttle.
-///
-/// The counterpart of [`adopt_observed_theme`] for the EVENT-driven path:
-/// `NSView`'s `viewDidChangeEffectiveAppearance` is AppKit telling us the
-/// appearance already changed, so re-reading it is not a poll and must not be
-/// rate-limited — a switch landing 100 ms after the last backstop probe would
-/// otherwise be deferred by up to a full interval, which is precisely the
-/// latency the notification exists to remove.
-///
-/// The backstop's clock is advanced as a side effect: the appearance has just
-/// been read, so the next poll has nothing to add for another interval.
+/// Immediately handles `viewDidChangeEffectiveAppearance` without poll throttling, advancing
+/// `LAST_APPEARANCE_POLL` so the next backstop poll waits a full interval.
 pub(crate) fn adopt_announced_theme(
     common: &mut crate::desktop::shell2::common::event::CommonWindowState,
 ) -> Option<alloc::sync::Arc<SystemStyle>> {
@@ -969,10 +875,8 @@ fn adopt_probed_theme(
         DarkLightMode::Dark => DarkLightMode::Dark,
         DarkLightMode::Light => DarkLightMode::Light,
     };
-    // The DESKTOP's light / dark, which is not necessarily the window's: an
-    // app that pins its mode keeps its window where it is, but the desktop is
-    // still recorded and its style re-discovered, so switching the app back
-    // to "follow the system" lands on the desktop's current mode at once.
+    // Track desktop appearance separately from pinned window themes so switching back to
+    // system-following mode restores the current desktop theme immediately.
     if common.desktop_theme() == theme {
         return None;
     }
@@ -987,16 +891,8 @@ fn adopt_probed_theme(
         common.update_unsynced_state(|ws| ws.mode = window_theme);
     }
 
-    // RE-DISCOVER the style, the way the Windows backend does on
-    // WM_THEMECHANGED. Flipping `ws.theme` alone told the app the theme had
-    // changed while leaving it every colour and metric from the OLD
-    // appearance — an Aqua light/dark switch kept the light palette and only
-    // the `@theme` CSS conditions moved.
-    //
-    // The held language is the one the app's known languages resolved at
-    // startup; handing it back as the known list keeps its RTL-ness across
-    // the switch (an empty list re-resolved every language as LTR, so an
-    // Arabic UI flipped to left-to-right on its first appearance change).
+    // Re-discover the full `SystemStyle` (matching Windows `WM_THEMECHANGED`) so dynamic colors
+    // and metrics update, preserving the resolved startup language for RTL detection.
     let held_language = common.system_style.language.clone();
     Some(rediscovered_style_for(
         theme,
@@ -1004,13 +900,8 @@ fn adopt_probed_theme(
     ))
 }
 
-/// The re-discovered style for an appearance, discovered ONCE per switch.
-///
-/// `adopt_observed_theme` runs per WINDOW, and discovery is a pile of AppKit
-/// round trips; doing it once per window per switch would multiply the cost by
-/// the window count for an identical answer. Cached against the theme it was
-/// discovered for, so a switch BACK re-discovers rather than serving a stale
-/// entry.
+/// Caches the re-discovered `SystemStyle` per theme switch so multiple windows on the same
+/// switch do not repeat AppKit queries while still refreshing if the user switches back.
 fn rediscovered_style_for(theme: azul_core::window::DarkLightMode, known_languages: &[azul_css::system::SystemLanguage]) -> alloc::sync::Arc<SystemStyle> {
     use std::sync::Mutex;
 
@@ -1036,10 +927,7 @@ fn rediscovered_style_for(theme: azul_core::window::DarkLightMode, known_languag
 
 #[cfg(test)]
 mod semantic_colour_tests {
-    /// AppKit's semantic reds, oranges and greens are the desktop's error,
-    /// caution and success colours (`system:danger`, `system:warning`,
-    /// `system:success`), in the current appearance; the style took none of
-    /// them, so the keywords answered azul's neutral defaults on a Mac.
+    /// Verifies macOS populates semantic `danger`, `warning`, and `success` colors from AppKit.
     #[test]
     fn the_mac_names_its_danger_warning_and_success_colours() {
         let style = super::discover(&[]);

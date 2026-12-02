@@ -1,25 +1,9 @@
-//! The thread WPE `WebKit` runs on (`azul-webview`), one per process.
+//! Dedicated GLib main-loop thread (`azul-webview`) owning all WPE `WebKit` objects (one per process).
 //!
-//! `WebKit` is driven by a GLib main context. The X11 and Wayland loops park
-//! in `poll(2)` on their own descriptors and never iterate GLib, so the web
-//! views live on a thread of their own that runs the default main context
-//! (`g_main_loop_run`) and owns every `WebKit` object: no `WebKit` call is
-//! ever made from a window's thread, and no window state is touched from
-//! this one.
-//!
-//! The two sides talk through mailboxes. A window's backend
-//! (`super::webview::WpeWebViews`) queues [`Command`]s in the [`INBOX`] and
-//! wakes this thread with `g_idle_add` (thread-safe); the thread answers into
-//! the window's [`Mail`] - reports for the app's callbacks, the newest frame
-//! of each view - and wakes the window's loop (`loop_waker::wake`).
-//!
-//! Per view: a `WPEBackend-fdo` exportable view backend exporting
-//! shared-memory frames (each copied into the mail, released and answered
-//! with `frame_complete`), a `WebKitWebViewBackend` around it, and a
-//! `WebKitWebView` in the store its config asks for. Its signals:
-//! `decide-policy` holds the `WebKitPolicyDecision` until the app answered
-//! (`Command::Decide`), `load-changed` / `load-failed` / `notify::title` /
-//! `web-process-terminated` become reports.
+//! Window threads communicate with this thread via [`INBOX`] (`Command`s woken by `g_idle_add`)
+//! and per-window [`Mail`] (`WebViewReport`s and latest SHM `WpeFrame`s woken via `loop_waker::wake`).
+//! Each view wraps a `WPEBackend-fdo` exportable backend, `WebKitWebViewBackend`, and `WebKitWebView`,
+//! forwarding `decide-policy`, `load-*`, `notify::title`, and `web-process-terminated` events.
 
 use core::ptr;
 use std::{
@@ -113,11 +97,8 @@ static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
 /// instead of freezing the window.
 const SETUP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Start the thread (once per process) and wait until WPE is set up on it:
-/// `Err(reason)` - for every web view of the process - when it cannot be.
-///
-/// `directories` are the app's persistent web data and cache directories
-/// ([`persistent_directories`]); the first window that starts the thread decides them.
+/// Starts the process-wide `azul-webview` thread once and waits up to `SETUP_DEADLINE` for WPE
+/// initialization; the first caller's `directories` configure persistent web data and cache paths.
 pub(super) fn start(directories: (CString, CString)) -> Result<(), String> {
     STARTED
         .get_or_init(|| {
@@ -372,7 +353,7 @@ fn report(mailbox: &Mailbox, id: WebViewId, request: u64, event: WebViewEvent) {
     crate::desktop::loop_waker::wake();
 }
 
-/// A NUL-terminated C string as a Rust one; empty for NULL.
+/// Converts a NUL-terminated C string pointer to `String` (empty if null).
 unsafe fn c_string(s: *const c_char) -> String {
     if s.is_null() {
         return String::new();

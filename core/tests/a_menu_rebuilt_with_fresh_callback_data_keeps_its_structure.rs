@@ -1,14 +1,5 @@
-//! A menu bar built again with fresh callback data is the same menu to the
-//! platform: only its callbacks moved.
-//!
-//! The user's report: dragging a slider in AzWidgets makes the macOS menu bar
-//! flicker. Every value change rebuilds the DOM, the layout callback builds
-//! its menu bar again with a `RefAny::new` per item, and the identity of that
-//! data is part of `Menu::get_hash`. So the shell saw a new menu on every
-//! frame of the drag and installed it again. What the platform menu shows -
-//! labels, shortcuts, states, the tree - did not change, and that is what
-//! `get_structure_hash` answers; `leaf_callbacks` hands the new callbacks over
-//! in the order the native menus number their items.
+//! Tests that rebuilding a menu bar with fresh `RefAny` callback data preserves
+//! `Menu::get_structure_hash` while updating `Menu::leaf_callbacks` in native item order.
 
 use azul_core::{
     menu::{Menu, MenuItem, MenuItemState, StringMenuItem},

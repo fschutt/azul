@@ -1,8 +1,5 @@
-//! A headless window closed during a turn of its event loop ends the loop at
-//! once, also with nothing left to wake it (no timer, no thread, no debug
-//! server). The turn went on to the loop's wait, which then had no wake
-//! source, and the process stayed up with no window (AzPaint after its
-//! "Save changes?" exported the drawing and closed from a callback).
+//! Verifies that closing a headless window during an event-loop turn exits the loop immediately
+//! even when no timers, worker threads, or debug servers remain to wake it.
 
 use std::{
     cell::RefCell,
@@ -33,7 +30,7 @@ extern "C" fn layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     Dom::create_body().with_child(Dom::create_p_with_text("a drawing"))
 }
 
-/// Closes the window and ends itself: afterwards nothing is left to wake the loop.
+/// Closes the window and terminates this timer so no wake source remains.
 extern "C" fn close_now(_data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     info.callback_info.close_window();
     TimerCallbackReturn {
@@ -44,8 +41,7 @@ extern "C" fn close_now(_data: RefAny, mut info: TimerCallbackInfo) -> TimerCall
 
 #[test]
 fn a_window_closed_in_a_turn_ends_its_event_loop() {
-    // The loop must return long before this; a loop that waits for a wake
-    // that never comes would hang the test run instead of failing it.
+    // Fail promptly instead of hanging the test runner if the loop blocks waiting for a wake.
     let returned = Arc::new(AtomicBool::new(false));
     let watched = returned.clone();
     std::thread::spawn(move || {

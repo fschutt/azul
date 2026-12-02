@@ -27,10 +27,14 @@ use azul_core::{
 use crate::window::FrameDamage;
 
 /// The function a frame tap calls: the data the app registered, and the frame.
+///
+/// # Arguments
+///
+/// * Caller-owned recorder or frame buffer consumer state wrapped in a `RefAny`.
+/// * Rendered CPU frame (`FrameTapInfo`) containing pixel dimensions, stride, and damaged dirty rectangles.
 pub type FrameTapCallbackType = extern "C" fn(RefAny, FrameTapInfo);
 
-/// A frame tap's function, as the functions of the C interface take it. (A plain function: a language
-/// that registers its callables through a host handle has no way to tap a frame yet.)
+/// C-ABI frame tap callback function pointer (plain function pointer; host-handle callables are not supported).
 #[repr(C)]
 pub struct FrameTapCallback {
     /// The function called with each frame.
@@ -47,13 +51,21 @@ impl From<FrameTapCallbackType> for FrameTapCallback {
 
 impl FrameTapCallback {
     /// A function (of Rust or of C) as a tap's callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `cb` - Callback of type `FrameTapCallbackType` invoked by `FrameTapCallback::create` (`FrameTapCallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FrameTapCallback` instance ready for configuration or use.
     #[must_use]
     pub const fn create(cb: FrameTapCallbackType) -> Self {
         Self { cb }
     }
 }
 
-/// What a window's frame tap hears of one frame.
+/// Frame metadata, damage rectangles (or full-frame flag), and borrowed RGBA pixel buffer delivered to a window's frame tap callback.
 #[repr(C)]
 #[derive(Clone)]
 pub struct FrameTapInfo {
@@ -69,13 +81,11 @@ pub struct FrameTapInfo {
     /// The whole frame changed (the first frame, a resize, a change of scale or of the colour of the
     /// canvas): `damage` is empty then.
     pub full: bool,
-    /// What changed, when `full` is not set: rectangles in device pixels, `x, y, width, height` one
-    /// after the other, each rounded out to whole pixels and inside the frame. The pixels outside them
-    /// are the ones the tap heard before.
+    /// Changed regions in device pixels (`[x, y, width, height, ...]`) when `full` is `false`, rounded outward to whole pixels inside the frame (pixels outside retain prior contents).
     pub damage: I32VecRef,
-    /// The frame: `stride * height` bytes of RGBA, 8 bits a channel, top row first, as the renderer keeps
-    /// it (alpha premultiplied, 255 everywhere in a window with a solid background). Borrowed: valid
-    /// until the tap returns. What lies past `width * 4` in a row is not the frame's.
+    /// Borrowed premultiplied RGBA8 framebuffer (`stride * height` bytes, top row first; alpha is `255` on opaque windows).
+    ///
+    /// - Valid only until the tap callback returns; bytes beyond `width * 4` in each row are row padding.
     pub pixels: U8VecRef,
 }
 

@@ -1,20 +1,8 @@
-//! The Java helpers of the platform extras (web view, biometric prompt) must not turn what a device does into the
-//! end of the app or into a wrong answer, pinned in source: the JVM cannot run where the tests run, and these are
-//! what the review of 2026-11-26 found in the glue (ledger rows O-09, O-10 of
-//! briefs/mobile_review_android_2026-11-26.md):
+//! Source-level contract tests for the Android Java helpers (`AzulWebView`, `AzulBiometric`,
+//! `AzulKeyring`, `AzulFilePicker`, `AzulGeolocation`, `AzulPermissions`).
 //!
-//! * a device without a WebView provider: `new WebView` throws there (`WebViewFactory.MissingWebViewPackageException`,
-//!   a RuntimeException), and an exception nobody catches on the UI thread is the death of the process;
-//! * a rejected finger is not the end of a biometric attempt: "onAuthenticationFailed: Called when a biometric
-//!   (e.g. fingerprint, face, etc.) is presented but not recognized as belonging to the user" - the prompt stays up,
-//!   and the terminal answer comes from onAuthenticationSucceeded or onAuthenticationError. The Rust side resolves a
-//!   request at its FIRST result, so reporting the rejection made the later success a dropped call;
-//! * a location request whose preferred provider is switched off falls back to the OTHER provider (the code asked for
-//!   GPS again when GPS was the one that was off: no fix ever came);
-//! * a picked document is copied off the UI thread: `onActivityResult` runs on it, and a cloud provider streams the
-//!   file while it is read (minutes for a video): "input dispatching timed out" after five seconds, the ANR dialog.
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_extras_java_glue_contract.rs -o /tmp/t && /tmp/t
+//! Run standalone with:
+//! `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_extras_java_glue_contract.rs -o /tmp/t && /tmp/t`
 
 use std::{fs, path::Path};
 
@@ -54,13 +42,8 @@ fn method_body<'a>(src: &'a str, signature: &str) -> &'a str {
     panic!("unbalanced braces after `{signature}`");
 }
 
-/// `<webview>` on a device that has no WebView provider (an emulator image without one, a de-Googled phone,
-/// a provider that is being updated or was disabled): `new WebView(context)` and `CookieManager.getInstance()`
-/// throw `MissingWebViewPackageException` (android.webkit.WebViewFactory), and `AzulWebView.create` ran them
-/// inside `runOnUiThread` with nothing to catch it: an uncaught exception on the UI thread ends the process.
-/// The app asked for a page, not for its own death: the engine's view is told the load failed.
-///
-/// Mutation: the creation outside a try block (the state of 0f3e1eb093).
+/// Verifies that `AzulWebView.create` wraps `new WebView` and `clearStore` in `try/catch (Throwable)`
+/// and reports `nativeOnLoadFailed` instead of crashing when no WebView provider is installed.
 #[test]
 fn a_device_without_a_web_view_provider_does_not_take_the_app_with_it() {
     let src = java_code("scripts/android/AzulWebView.java");
@@ -78,10 +61,8 @@ fn a_device_without_a_web_view_provider_does_not_take_the_app_with_it() {
     assert!(try_at < clear_at, "`clearStore` (CookieManager.getInstance) needs the provider too: inside the try block");
 }
 
-/// The prompt stays up after a rejected finger, and the Rust side resolves the request at the first result it
-/// gets: the rejection must not be reported (the later `onAuthenticationSucceeded` would find no request).
-///
-/// Mutation: `nativeOnBiometricResult(handle, RESULT_FAILED)` in `onAuthenticationFailed` (the state of 0f3e1eb093).
+/// Verifies that `onAuthenticationFailed` leaves the biometric prompt open without resolving the
+/// Rust request prematurely.
 #[test]
 fn a_rejected_finger_does_not_end_the_biometric_attempt() {
     let src = java_code("scripts/android/AzulBiometric.java");
@@ -97,12 +78,9 @@ fn a_rejected_finger_does_not_end_the_biometric_attempt() {
     assert!(error.contains("nativeOnBiometricResult(handle, mapError(code))"));
 }
 
-/// One cause per biometric result (the model of 2026-11-28): the user closing the sheet - back, outside, the negative
-/// button, a timeout - is Cancelled and NEVER a fall back to the passcode (the old mapping answered FellBackToPasscode
-/// for the negative button and Failed for everything it did not know, lockouts included); too many tries are
-/// LockedOut; nothing enrolled is NotEnrolled; a passcode is reported only when the system says it was USED.
-///
-/// Mutation: `case ERR_NEGATIVE_BUTTON` returning `allowFallback ? RESULT_FALLBACK : RESULT_CANCELLED`.
+/// Verifies `AzulBiometric.mapError` maps cancellations to `RESULT_CANCELLED`, lockouts to
+/// `RESULT_LOCKED_OUT`, missing enrollment to `RESULT_NOT_ENROLLED`, and only reports passcode
+/// fallback when `onAuthenticationSucceeded` confirms `AUTHENTICATION_RESULT_TYPE_DEVICE_CREDENTIAL`.
 #[test]
 fn a_biometric_result_names_one_cause() {
     let src = java_code("scripts/android/AzulBiometric.java");
@@ -130,11 +108,8 @@ fn a_biometric_result_names_one_cause() {
     assert!(src.contains("RESULT_LOCKED_OUT = 6") && src.contains("RESULT_NOT_ENROLLED = 7"), "the codes the Rust side maps");
 }
 
-/// The keyring model on Android (briefs/mobile_capabilities_ledger_2026-11-28.md, MODEL): ONE Keystore key PER ENTRY
-/// (the old master key made the first store decide `setUserAuthenticationRequired` for every entry, and a protected
-/// read never went through the BiometricPrompt: the key was bound to the sensor on paper only).
-///
-/// Mutation: a constant `KEY_ALIAS = "azul_keyring_master"` used for every entry.
+/// Verifies that `AzulKeyring` creates one per-entry Keystore key (with per-use user auth on
+/// protected entries) rather than sharing a single master key.
 #[test]
 fn every_keyring_entry_has_a_keystore_key_of_its_own() {
     let src = java_code("scripts/android/AzulKeyring.java");
@@ -162,11 +137,8 @@ fn every_keyring_entry_has_a_keystore_key_of_its_own() {
     );
 }
 
-/// The secret of a protected entry is released by the secure hardware only after the sheet: the cipher of the entry's
-/// key is the sheet's CryptoObject and the secret is decrypted with the cipher the SUCCESSFUL sheet hands back. A quiet
-/// read of a protected item answers Denied (Invalidated when its key is gone) and never decrypts.
-///
-/// Mutation: `unlock` decrypting with `o.cipher` straight after the sheet (a boolean 'the finger matched').
+/// Verifies that protected `AzulKeyring` reads decrypt only via the `CryptoObject` cipher returned
+/// after biometric confirmation, while quiet reads return `WOULD_PROMPT` / `INVALIDATED`.
 #[test]
 fn a_protected_secret_is_released_only_by_the_cipher_of_the_sheet() {
     let src = java_code("scripts/android/AzulKeyring.java");
@@ -186,7 +158,7 @@ fn a_protected_secret_is_released_only_by_the_cipher_of_the_sheet() {
     );
     let get = method_body(&src, "public static void get(");
     assert!(get.contains("quiet(activity, OP_GET, key, null)"), "the async read is the quiet one: it never shows a sheet");
-    // Storing needs no sheet: the data key is wrapped with the PUBLIC half of the entry's key pair.
+    // Storing wraps the data key with the public half of the key pair, so no biometric sheet is shown.
     let store = method_body(&src, "public static void store(");
     assert!(!store.contains("sheet("), "a store shows no sheet");
     assert!(store.contains("wrap.init(Cipher.ENCRYPT_MODE, pub, OAEP)"), "the data key is wrapped with the public key");
@@ -194,11 +166,8 @@ fn a_protected_secret_is_released_only_by_the_cipher_of_the_sheet() {
     assert!(store.contains("deleteKey(id)"), "a failed store leaves no key behind");
 }
 
-/// The result codes of the model, and what makes a protected item Invalidated rather than NotFound: the meta record
-/// (level, made when) is readable without a sheet and outlives the key, and a key the Keystore invalidated is
-/// KeyPermanentlyInvalidatedException at the cipher init.
-///
-/// Mutation: `open` answering NOT_FOUND when the key is missing but the meta record is there.
+/// Verifies `AzulKeyring` result codes and that missing/permanently invalidated keys with an
+/// intact metadata record report `INVALIDATED` rather than `NOT_FOUND`.
 #[test]
 fn a_protected_item_whose_key_is_gone_is_invalidated_not_missing() {
     let src = java_code("scripts/android/AzulKeyring.java");
@@ -229,10 +198,8 @@ fn a_protected_item_whose_key_is_gone_is_invalidated_not_missing() {
     assert!(src.contains("public static int support(Activity activity, int level)"));
 }
 
-/// The copy of a picked document into the app's cache (`uriToCachedFile`: `ContentResolver.openInputStream`
-/// and a loop of reads) must not run on the thread `onActivityResult` is delivered on, the UI thread.
-///
-/// Mutation: `uriToCachedFile` called straight from `onActivityResultProxy` (the state of 0f3e1eb093).
+/// Verifies that `AzulFilePicker.onActivityResultProxy` copies picked URIs on a background thread
+/// so slow cloud-provider streams do not trigger ANRs on the UI thread.
 #[test]
 fn a_picked_document_is_copied_off_the_ui_thread() {
     let src = java_code("scripts/android/AzulFilePicker.java");
@@ -249,12 +216,8 @@ fn a_picked_document_is_copied_off_the_ui_thread() {
     assert!(worker.contains("nativeOnResult("));
 }
 
-/// `LocationManager.requestLocationUpdates` on a provider the user switched off delivers nothing. The fallback when
-/// the preferred provider is off must be the OTHER one: it was `fine ? GPS : NETWORK`, which is GPS again for the
-/// (usual) case that GPS was preferred and is off. GPS needs the fine permission; the network provider works with
-/// either.
-///
-/// Mutation: the fallback `provider = fine ? LocationManager.GPS_PROVIDER : LocationManager.NETWORK_PROVIDER`.
+/// Verifies that `AzulGeolocation.subscribe` checks `isProviderEnabled(other)` when falling back
+/// from a disabled provider instead of selecting the disabled provider again.
 #[test]
 fn a_switched_off_location_provider_falls_back_to_the_other_one() {
     let src = java_code("scripts/android/AzulGeolocation.java");
@@ -280,13 +243,8 @@ fn rust_code(rel: &str) -> String {
         .collect()
 }
 
-/// A permission dialog comes from a person, once: a denial is REMEMBERED by the app (Android reads "never asked" and
-/// "denied, don't ask again" the same, so a denial forgotten at the next start was asked about again at every launch)
-/// and the diff-driven path (a probe node in the DOM) never asks again; only a person's explicit request does, once,
-/// while the system still offers a rationale (the rule is `android_table::may_show_dialog`, tested there).
-///
-/// Mutation: `handle_event` calling `request(capability)` (the state of 1dc25e2a8a: a rebuild that added the probe node
-/// asked again after every denial).
+/// Verifies that `AzulPermissions` persists denied permissions so diff-driven probe nodes do not
+/// re-prompt on rebuild, while explicit user requests check `may_show_dialog`.
 #[test]
 fn a_denied_permission_is_remembered_and_only_a_person_asks_again() {
     let java = java_code("scripts/android/AzulPermissions.java");

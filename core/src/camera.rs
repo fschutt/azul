@@ -1,19 +1,7 @@
-//! POD types for the camera-capture surface
-//! (SUPER_PLAN_2 §4 Priority 6 + research/01).
+//! POD types for camera capture (`CaptureStreamId`, `CameraFacing`, `CameraConfig`).
 //!
-//! Camera frames are GPU textures, not scalar samples, so the stateful side
-//! is heavier than the sensors': `azul_layout::managers::camera` owns a
-//! `CameraStream` per capture, each holding a shared `ImageRef` texture the
-//! capture thread writes into (zero-copy - clones see new bytes via the
-//! `ImageRef` `Arc`). A `CameraPreview` node renders that texture and, by
-//! appearing in the DOM, declares "I need the camera" to the permission
-//! layer (research/01 §"permission-as-DOM").
-//!
-//! Defined here in `azul-core` so the config / id / status types cross the
-//! FFI without `azul-layout` (or AVFoundation / Camera2) as a dependency -
-//! these are what an app passes to `start_camera` and reads back from a
-//! stream. The `Nv12` zero-copy output format is a `RawImageFormat` addition
-//! deferred to the backend tick; configs default to `BGRA8`.
+//! Lives in `azul-core` so configuration and status types cross the FFI boundary
+//! without depending on `azul-layout` or platform capture backends; defaults to `BGRA8`.
 
 use crate::resources::RawImageFormat;
 
@@ -58,19 +46,19 @@ pub enum StreamState {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CaptureOrientation {
-    /// Upright (0°).
+    /// Upright (0 degrees).
     Up,
-    /// Upside down (180°).
+    /// Upside down (180 degrees).
     Down,
-    /// Rotated 90° counter-clockwise.
+    /// Rotated 90 degrees counter-clockwise.
     Left,
-    /// Rotated 90° clockwise.
+    /// Rotated 90 degrees clockwise.
     Right,
     /// Horizontally mirrored (typical for the front camera).
     Mirror,
 }
 
-/// Why a capture stream failed ([`StreamState::Error`]).
+/// Failure reason for a capture stream in [`StreamState::Error`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CaptureErrorCode {

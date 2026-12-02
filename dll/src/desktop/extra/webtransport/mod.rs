@@ -1,18 +1,9 @@
-//! WebTransport room-transport handle — `WebTransport` (replaces the old `Udp`).
+//! WebTransport room-transport handle (`WebTransport`) for `azul-meet`.
 //!
-//! The real-time "chat room" primitive for azul-meet: send camera/screen video,
-//! microphone audio, chat and system messages to a coordination server that fans
-//! them out to other participants, and receive the same back tagged by sender.
-//!
-//! C-ABI handle convention (`ptr` + `run_destructor`, custom Clone/Default/Drop)
-//! like `Udp` / `AudioSink`. Delivery is **poll-based** (`recv()` like `Udp`): a
-//! background engine thread owns the connection and pushes [`WtEvent`]s into a
-//! queue the app drains from a timer.
-//!
-//! v1 ships a **stub/loopback engine** (echoes the caller's own sends back as a
-//! synthetic peer, id 999) so the azul-meet UI can be built and tested with no
-//! server. The real WebTransport (HTTP/3 / QUIC via `web-transport-quinn`) engine
-//! lands behind a `webtransport-native` feature — see `doc/webtransport-plan.md`.
+//! Follows the C-ABI handle convention (`ptr` + `run_destructor`) with poll-based event
+//! delivery (`recv()`), drained from a timer while a background thread owns the connection.
+//! v1 ships a loopback stub (echoing sends from synthetic peer ID 999); native HTTP/3 / QUIC
+//! transport (`web-transport-quinn`) lives behind the `webtransport-native` feature.
 
 use core::{
     ffi::c_void,
@@ -26,11 +17,9 @@ use std::{
 use azul_core::audio::AudioFrame;
 use azul_css::{AzString, F32Vec, U8Vec};
 
-// ---------------------------------------------------------------------------
-// POD types (the wire-facing API surface)
-// ---------------------------------------------------------------------------
+// POD types (wire-facing API surface)
 
-/// Per-send reliability / quality knob.
+/// Per-send reliability / quality knob for `WebTransport` sends.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum WtReliability {
@@ -48,17 +37,25 @@ impl Default for WtReliability {
     }
 }
 
-/// Discriminant for [`WtEvent`].
+/// Discriminant for `WtEvent`.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum WtEventKind {
+    /// Connection to the WebTransport room succeeded.
     Connected,
+    /// Session disconnected from the room (`text` may contain reason).
     Disconnected,
+    /// A remote peer (`peer_id`) entered the room.
     PeerJoined,
+    /// A remote peer (`peer_id`) left the room.
     PeerLeft,
+    /// An encoded video frame arrived from `peer_id` on `track_id` in `data`.
     Video,
+    /// A decoded audio frame arrived from `peer_id` on `track_id` in `audio`.
     Audio,
+    /// A text chat message arrived from `peer_id` in `text`.
     Chat,
+    /// An informational or warning system message arrived in `text`.
     System,
 }
 
@@ -68,31 +65,42 @@ impl Default for WtEventKind {
     }
 }
 
-/// Connection stats for app-side throttling (sourced from QUIC; all zero for the
-/// v1 stub engine).
+/// Connection stats for app-side throttling (from QUIC; zero for the v1 stub).
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 pub struct WtStats {
+    /// Smoothed QUIC round-trip time to the relay or peer, in microseconds.
     pub rtt_us: u64,
+    /// Current QUIC congestion window size, in bytes.
     pub cwnd_bytes: u64,
+    /// Bytes currently queued locally waiting to be transmitted.
     pub send_queue_bytes: u64,
+    /// Total bytes transmitted over the WebTransport session.
     pub bytes_sent: u64,
+    /// Total bytes received over the WebTransport session.
     pub bytes_recv: u64,
+    /// Observed packet loss rate scaled by `1000` (for example `15` equals `1.5%`).
     pub packet_loss_x1000: u32,
 }
 
-/// One inbound event from the room. Inspect `kind`; only the relevant fields are
-/// set (others are default/empty). `audio` is ready for `AudioSink::play`; `data`
-/// (for `Video`) is the encoded frame, ready for a `VideoDecoder`.
+/// Inbound WebTransport room event; inspect `kind` for populated fields (`audio` feeds
+/// `AudioSink::play`; `data` on `Video` holds an encoded frame for `VideoDecoder`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct WtEvent {
+    /// Discriminant indicating which WebTransport room event occurred and which payload fields apply.
     pub kind: WtEventKind,
+    /// Numeric identifier of the remote peer associated with this event (`0` for local/room-wide events).
     pub peer_id: u64,
+    /// Media track identifier for `Video` and `Audio` frame events.
     pub track_id: u32,
+    /// Whether the encoded `Video` frame in `data` is an independent keyframe.
     pub is_keyframe: bool,
+    /// Text payload for `Chat` messages, or informational message text for `System` / `Disconnected` events.
     pub text: AzString,
+    /// Decoded PCM audio frame delivered for `Audio` events, ready for `AudioSink::play`.
     pub audio: AudioFrame,
+    /// Raw encoded byte payload delivered for `Video` events, ready for `VideoDecoder`.
     pub data: U8Vec,
 }
 
@@ -160,8 +168,7 @@ impl WtEvent {
     }
 }
 
-/// Optional [`WtEvent`] returned by [`WebTransport::recv`] (`None` when nothing
-/// is queued).
+/// Optional `WtEvent` returned by `WebTransport::recv()` (`None` when the receive queue is empty).
 #[repr(C, u8)]
 #[derive(Debug, Clone)]
 pub enum OptionWtEvent {
@@ -175,9 +182,7 @@ impl Default for OptionWtEvent {
     }
 }
 
-// ---------------------------------------------------------------------------
-// engine command + boxed state
-// ---------------------------------------------------------------------------
+// Engine commands and boxed state
 
 enum WtCmd {
     Video {
@@ -210,12 +215,10 @@ struct WtInner {
     join: Option<JoinHandle<()>>,
 }
 
-// ---------------------------------------------------------------------------
-// the handle
-// ---------------------------------------------------------------------------
+// Public handle
 
-/// A room-transport connection. Open with [`connect`](Self::connect), poll
-/// [`recv`](Self::recv) from a timer, and `send_*` your media/chat/control.
+/// A room-transport connection. Open with `connect`, poll
+/// `recv` from a timer, and `send_*` your media/chat/control.
 #[repr(C)]
 pub struct WebTransport {
     /// Opaque pointer to the engine-side `WtInner` (null when not connected).
@@ -387,13 +390,8 @@ impl WebTransport {
     }
 }
 
-// ---------------------------------------------------------------------------
-// v1 stub / loopback engine
-//
-// Echoes the caller's own sends back as if from a synthetic peer (id 999), so
-// the azul-meet UI is fully testable with no server. The real engine
-// (web-transport-quinn) replaces this behind the `webtransport-native` feature.
-// ---------------------------------------------------------------------------
+// v1 loopback stub: echoes sends as synthetic peer ID 999 (replaced by web-transport-quinn
+// under the `webtransport-native` feature).
 
 fn spawn_engine(
     _url: String,

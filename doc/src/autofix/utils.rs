@@ -443,25 +443,33 @@ pub fn normalize_spacing(s: &str) -> String {
     result
 }
 
-/// Extract doc comments from attributes as a multi-line array
-/// Each line of documentation becomes a separate element in the vector
+/// Extract doc comments from attributes as a multi-line array.
+/// Preserves internal blank lines for paragraph breaks while trimming
+/// one leading rustdoc space and outer empty lines.
 pub fn extract_doc_comments(attrs: &[syn::Attribute]) -> Option<Vec<String>> {
-    let doc_lines: Vec<String> = attrs
+    let mut doc_lines: Vec<String> = attrs
         .iter()
         .filter(|attr| attr.path().is_ident("doc"))
         .filter_map(|attr| {
             if let syn::Meta::NameValue(meta) = &attr.meta {
                 if let syn::Expr::Lit(expr_lit) = &meta.value {
                     if let syn::Lit::Str(lit_str) = &expr_lit.lit {
-                        return Some(lit_str.value().trim().to_string());
+                        let raw = lit_str.value();
+                        let line = raw.strip_prefix(' ').unwrap_or(&raw).trim_end();
+                        return Some(line.to_string());
                     }
                 }
             }
             None
         })
-        // Filter out empty lines
-        .filter(|s| !s.is_empty())
         .collect();
+
+    while doc_lines.first().is_some_and(|l| l.is_empty()) {
+        doc_lines.remove(0);
+    }
+    while doc_lines.last().is_some_and(|l| l.is_empty()) {
+        doc_lines.pop();
+    }
 
     if doc_lines.is_empty() {
         None

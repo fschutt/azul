@@ -1,14 +1,8 @@
-//! The real process environment reaches the settings of an app, once, through the one reader.
+//! Process-environment integration tests for `AppSettings::from_lookup(&ProcessEnv::new())`.
 //!
-//! Everything the engine asks of the environment is a plain value built at the start of an app
-//! by `AppSettings::from_lookup(&ProcessEnv::new())`; nothing downstream asks the process again.
-//! The unit tests prove each switch with a `MapEnv`; this proves the seam itself with REAL
-//! variables of a REAL process: the test binary runs itself as a child with the variables set (or
-//! with none), the child builds the settings the way `App::create` does and prints them, and the
-//! parent reads what the child saw.
-//!
-//! The parent never writes its own environment (a test that did would race every other test of
-//! the binary); the child's environment is made with `Command::env`.
+//! Spawns the test binary as a child process with controlled `Command::env` variables
+//! (to avoid mutating the parent process environment across parallel tests) and checks the
+//! resolved settings output.
 
 use std::process::Command;
 
@@ -103,7 +97,7 @@ fn the_real_environment_reaches_the_settings_once() {
     assert!(asked.contains("hinting=false"), "AZ_TEXT_HINTING: {asked}");
     assert!(asked.contains("atlas=2048"), "AZ_WR_ATLAS_SIZE: {asked}");
 
-    // An empty environment is the default of everything: the shipped behaviour.
+    // An empty environment uses all default settings (default shipped behavior).
     let none = probe(&[]);
     assert!(none.contains("backend=None"), "{none}");
     assert!(none.contains("headless_snapshot=None"), "{none}");
@@ -136,8 +130,7 @@ fn the_real_environment_reaches_the_settings_once() {
     }
 }
 
-/// The reader of a process with no Android properties is the process environment and nothing
-/// else.
+/// Without Android properties, the reader queries only the process environment.
 #[test]
 fn the_reader_of_a_desktop_is_the_process_environment() {
     use azul_css::env::EnvSource;
@@ -158,9 +151,8 @@ fn probe_backend_word() -> String {
         .to_string()
 }
 
-/// An app that asks whether it can notify while it builds its state, BEFORE `App::create` has
-/// read the environment (AzClock's `ClockApp::new`), is told that a headless run records: the
-/// process itself is asked, through the one reader.
+/// Queries made before `App::create` (such as notification capability probes) still
+/// read the live process environment through the single environment reader.
 #[test]
 fn a_probe_before_the_app_exists_sees_the_headless_backend() {
     const PROBE_CHILD: &str = "AZ_ENV_PROCESS_NOTIFICATION_CHILD";

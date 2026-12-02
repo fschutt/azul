@@ -48,6 +48,15 @@ pub enum PatchOperation {
     Remove(RemoveOperation),
     /// Move a type to a different module
     MoveModule(MoveModuleOperation),
+    /// Set module-level documentation
+    SetModuleDoc(SetModuleDocOperation),
+}
+
+/// Set module-level documentation
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetModuleDocOperation {
+    pub module: String,
+    pub doc: Vec<String>,
 }
 
 /// Modify an existing type
@@ -193,6 +202,36 @@ pub enum ModifyChange {
         /// The element type this depends on (e.g., "MenuItem")
         element_type: String,
     },
+    /// Set/replace/clear the class doc comment (`doc: []` clears existing)
+    SetDoc { doc: Vec<String> },
+    /// Set/replace/clear a struct field's doc comment
+    SetFieldDoc { field: String, doc: Vec<String> },
+    /// Set/replace/clear an enum variant's doc comment
+    SetVariantDoc { variant: String, doc: Vec<String> },
+    /// Set/replace/clear a constructor's doc comment
+    SetConstructorDoc { ctor_name: String, doc: Vec<String> },
+    /// Set/replace/clear a constructor argument's doc comment (`[]` clears)
+    SetConstructorArgDoc {
+        ctor_name: String,
+        arg_name: String,
+        doc: Vec<String>,
+    },
+    /// Set/replace/clear a constructor return type's doc comment
+    SetConstructorReturnDoc { ctor_name: String, doc: Vec<String> },
+    /// Set/replace/clear a function's doc comment
+    SetFunctionDoc { fn_name: String, doc: Vec<String> },
+    /// Set/replace/clear a function argument's doc comment (`[]` clears)
+    SetFunctionArgDoc {
+        fn_name: String,
+        arg_name: String,
+        doc: Vec<String>,
+    },
+    /// Set/replace/clear a function return type's doc comment
+    SetFunctionReturnDoc { fn_name: String, doc: Vec<String> },
+    /// Set/replace/clear a callback_typedef argument's doc comment
+    SetCallbackArgDoc { arg_index: usize, doc: Vec<String> },
+    /// Set/replace/clear a callback_typedef return type's doc comment
+    SetCallbackReturnDoc { doc: Vec<String> },
 }
 
 /// Struct field definition for complete field replacement
@@ -458,6 +497,13 @@ impl AutofixPatch {
                     lines.push(format!("MOVE {}", m.type_name));
                     lines.push(format!("  {} → {}", m.from_module, m.to_module));
                 }
+                PatchOperation::SetModuleDoc(m) => {
+                    lines.push(format!(
+                        "SET MODULE DOC {} ({} line(s))",
+                        m.module,
+                        m.doc.len()
+                    ));
+                }
             }
         }
 
@@ -643,6 +689,101 @@ fn explain_change(change: &ModifyChange) -> String {
                 "+ {} type: {} (for element {})",
                 dependency_kind, dependency_type, element_type
             )
+        }
+        ModifyChange::SetDoc { doc } => {
+            if doc.is_empty() {
+                "- clear class doc".to_string()
+            } else {
+                format!("~ class doc ({} line(s))", doc.len())
+            }
+        }
+        ModifyChange::SetFieldDoc { field, doc } => {
+            if doc.is_empty() {
+                format!("- clear field doc: {}", field)
+            } else {
+                format!("~ field doc: {} ({} line(s))", field, doc.len())
+            }
+        }
+        ModifyChange::SetVariantDoc { variant, doc } => {
+            if doc.is_empty() {
+                format!("- clear variant doc: {}", variant)
+            } else {
+                format!("~ variant doc: {} ({} line(s))", variant, doc.len())
+            }
+        }
+        ModifyChange::SetConstructorDoc { ctor_name, doc } => {
+            if doc.is_empty() {
+                format!("- clear constructor doc: {}", ctor_name)
+            } else {
+                format!("~ constructor doc: {} ({} line(s))", ctor_name, doc.len())
+            }
+        }
+        ModifyChange::SetConstructorArgDoc {
+            ctor_name,
+            arg_name,
+            doc,
+        } => {
+            if doc.is_empty() {
+                format!("- clear constructor arg doc: {}.{}", ctor_name, arg_name)
+            } else {
+                format!(
+                    "~ constructor arg doc: {}.{} ({} line(s))",
+                    ctor_name,
+                    arg_name,
+                    doc.len()
+                )
+            }
+        }
+        ModifyChange::SetConstructorReturnDoc { ctor_name, doc } => {
+            if doc.is_empty() {
+                format!("- clear constructor return doc: {}", ctor_name)
+            } else {
+                format!("~ constructor return doc: {} ({} line(s))", ctor_name, doc.len())
+            }
+        }
+        ModifyChange::SetFunctionDoc { fn_name, doc } => {
+            if doc.is_empty() {
+                format!("- clear fn doc: {}", fn_name)
+            } else {
+                format!("~ fn doc: {} ({} line(s))", fn_name, doc.len())
+            }
+        }
+        ModifyChange::SetFunctionArgDoc {
+            fn_name,
+            arg_name,
+            doc,
+        } => {
+            if doc.is_empty() {
+                format!("- clear fn arg doc: {}.{}", fn_name, arg_name)
+            } else {
+                format!(
+                    "~ fn arg doc: {}.{} ({} line(s))",
+                    fn_name,
+                    arg_name,
+                    doc.len()
+                )
+            }
+        }
+        ModifyChange::SetFunctionReturnDoc { fn_name, doc } => {
+            if doc.is_empty() {
+                format!("- clear fn return doc: {}", fn_name)
+            } else {
+                format!("~ fn return doc: {} ({} line(s))", fn_name, doc.len())
+            }
+        }
+        ModifyChange::SetCallbackArgDoc { arg_index, doc } => {
+            if doc.is_empty() {
+                format!("- clear callback arg[{}] doc", arg_index)
+            } else {
+                format!("~ callback arg[{}] doc ({} line(s))", arg_index, doc.len())
+            }
+        }
+        ModifyChange::SetCallbackReturnDoc { doc } => {
+            if doc.is_empty() {
+                "- clear callback return doc".to_string()
+            } else {
+                format!("~ callback return doc ({} line(s))", doc.len())
+            }
         }
     }
 }
@@ -957,6 +1098,14 @@ impl AutofixPatch {
                         class_patch,
                     );
                 }
+                PatchOperation::SetModuleDoc(m) => {
+                    let version_patch = api_patch
+                        .versions
+                        .entry(API_VERSION.to_string())
+                        .or_default();
+                    let mod_patch = version_patch.modules.entry(m.module.clone()).or_default();
+                    mod_patch.doc = Some(m.doc.clone());
+                }
             }
         }
 
@@ -1260,19 +1409,82 @@ impl AutofixPatch {
                     dependency_kind,
                     element_type,
                 } => {
-                    // Need to add a dependency type (OptionX or XVecSlice) to api.json
-                    // This generates an AddStruct patch to the appropriate module
-                    //
-                    // For now, we just log a warning. The actual type addition will be done
-                    // in a separate pass that generates AddStruct patches.
-                    // This is because ModifyChange operates on an existing type,
-                    // but AddDependencyType needs to create a new type.
                     eprintln!(
                         "  [INFO] Vec {} needs {} type '{}' for element '{}' - will be generated",
                         m.type_name, dependency_kind, dependency_type, element_type
                     );
-                    // Store the dependency for later processing
-                    // The actual type generation happens in generate_dependency_type_patches()
+                }
+                ModifyChange::SetDoc { doc } => {
+                    patch.doc = Some(doc.clone());
+                }
+                ModifyChange::SetFieldDoc { field, doc } => {
+                    patch
+                        .field_docs
+                        .get_or_insert_with(Default::default)
+                        .insert(field.clone(), doc.clone());
+                }
+                ModifyChange::SetVariantDoc { variant, doc } => {
+                    patch
+                        .variant_docs
+                        .get_or_insert_with(Default::default)
+                        .insert(variant.clone(), doc.clone());
+                }
+                ModifyChange::SetConstructorDoc { ctor_name, doc } => {
+                    patch
+                        .constructor_docs
+                        .get_or_insert_with(Default::default)
+                        .insert(ctor_name.clone(), doc.clone());
+                }
+                ModifyChange::SetConstructorArgDoc {
+                    ctor_name,
+                    arg_name,
+                    doc,
+                } => {
+                    patch
+                        .constructor_arg_docs
+                        .get_or_insert_with(Default::default)
+                        .entry(ctor_name.clone())
+                        .or_default()
+                        .insert(arg_name.clone(), doc.clone());
+                }
+                ModifyChange::SetConstructorReturnDoc { ctor_name, doc } => {
+                    patch
+                        .constructor_return_docs
+                        .get_or_insert_with(Default::default)
+                        .insert(ctor_name.clone(), doc.clone());
+                }
+                ModifyChange::SetFunctionDoc { fn_name, doc } => {
+                    patch
+                        .function_docs
+                        .get_or_insert_with(Default::default)
+                        .insert(fn_name.clone(), doc.clone());
+                }
+                ModifyChange::SetFunctionArgDoc {
+                    fn_name,
+                    arg_name,
+                    doc,
+                } => {
+                    patch
+                        .function_arg_docs
+                        .get_or_insert_with(Default::default)
+                        .entry(fn_name.clone())
+                        .or_default()
+                        .insert(arg_name.clone(), doc.clone());
+                }
+                ModifyChange::SetFunctionReturnDoc { fn_name, doc } => {
+                    patch
+                        .function_return_docs
+                        .get_or_insert_with(Default::default)
+                        .insert(fn_name.clone(), doc.clone());
+                }
+                ModifyChange::SetCallbackArgDoc { arg_index, doc } => {
+                    patch
+                        .callback_arg_docs
+                        .get_or_insert_with(Default::default)
+                        .insert(*arg_index, doc.clone());
+                }
+                ModifyChange::SetCallbackReturnDoc { doc } => {
+                    patch.callback_return_doc = Some(doc.clone());
                 }
             }
         }

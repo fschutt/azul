@@ -40,11 +40,9 @@ pub const CARDS_CLASS: &str = "__azul-native-records-shell-cards";
 /// The class of the column that stacks the cards over the table.
 pub const MAIN_CLASS: &str = "__azul-native-records-shell-main";
 
-/// S6: tabs, a cards strip, the record table, an optional record form.
+/// Preset shell combining a tab row, optional summary cards strip, record table, and optional detail form.
 ///
-/// The preset holds its panes and slots; the chrome (title row, status bar, the F6 / splitter hooks, the
-/// theme) is the [`OfficeShell`]'s:
-/// `RecordsShell::create(tabs, table).office_shell().with_status_bar(s)`.
+/// - Window chrome (title row, status bar, F6/splitter hooks, theme) is configured on the resulting `OfficeShell` (for example `RecordsShell::create(tabs, table).office_shell().with_status_bar(s)`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct RecordsShell {
@@ -61,7 +59,7 @@ pub struct RecordsShell {
 }
 
 impl RecordsShell {
-    /// A shell of the tab row and the table, nothing else.
+    /// Creates a `RecordsShell` with `tabs` and `table` and all optional slots (`cards`, `form`) unset.
     #[must_use]
     pub const fn create(tabs: Dom, table: Dom) -> Self {
         Self {
@@ -78,7 +76,7 @@ impl RecordsShell {
         self.cards = OptionDom::Some(cards);
     }
 
-    /// [`Self::set_cards`] for the builder chain.
+    /// Builder method for `set_cards`.
     #[must_use]
     pub fn with_cards(mut self, cards: Dom) -> Self {
         self.set_cards(cards);
@@ -90,7 +88,7 @@ impl RecordsShell {
         self.form = OptionDom::Some(form);
     }
 
-    /// [`Self::set_form`] for the builder chain.
+    /// Builder method for `set_form`.
     #[must_use]
     pub fn with_form(mut self, form: Dom) -> Self {
         self.set_form(form);
@@ -102,7 +100,7 @@ impl RecordsShell {
         self.table_ratio = ratio;
     }
 
-    /// [`Self::set_table_ratio`] for the builder chain.
+    /// Builder method for `set_table_ratio`.
     #[must_use]
     pub const fn with_table_ratio(mut self, ratio: f32) -> Self {
         self.set_table_ratio(ratio);
@@ -117,7 +115,7 @@ impl RecordsShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: the tab row as the ribbon row,
+    /// The `OfficeShell` this shell is: the tab row as the ribbon row,
     /// cards over the table as the main pane, the form beside it.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

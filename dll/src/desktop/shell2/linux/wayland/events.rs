@@ -74,31 +74,21 @@ pub struct TabletPenPending {
     pub tool_id: u64,
     /// Either barrel button (`BTN_STYLUS` / `BTN_STYLUS2`) held.
     pub barrel_button: bool,
-    /// Between `proximity_in` and `proximity_out`. The frame handler clears
-    /// the engine pen state (and releases the synthesized pointer buttons)
-    /// when this is false — proximity-out is the only "pen went away" signal
-    /// the protocol has.
+    /// Between `proximity_in` and `proximity_out`; when false, the frame handler clears pen state and releases synthesized pointer buttons.
     pub in_proximity: bool,
     /// Hover distance while in proximity, normalized 0.0-1.0 against the
     /// tool's own sensing range. 0.0 = touching or not reported.
     pub distance: f32,
     /// Airbrush wheel (`slider`), normalized. 0.0 = not reported.
     pub tangential: f32,
-    /// The TABLET this tool came into proximity over (9b-ii-b-i-b-i-b): its
-    /// USB vid/pid composite, resolved from `proximity_in`'s tablet argument.
-    /// `0` = not resolved; the frame then falls back to the last-announced
-    /// tablet's identity.
+    /// USB vid/pid composite of the tablet for this proximity session (`0` falls back to the last-announced tablet).
     pub device_id: u64,
 }
 
-/// Descriptive (one-shot, pre-first-proximity) data of one `zwp_tablet_tool_v2`.
+/// One-shot descriptive metadata for a `zwp_tablet_tool_v2` (pen vs. eraser, serial, Wacom hardware ID).
 ///
-/// `type`/`hardware_serial`/`hardware_id_wacom` arrive ONCE when the tool is
-/// announced, not per proximity — with a pen AND an eraser announced on the
-/// same seat, folding them straight into the shared [`TabletPenPending`] would
-/// leave whichever tool was announced LAST as the permanent identity. So they
-/// are kept per tool proxy here and applied to the accumulator at
-/// `proximity_in`, which is the moment "the tool in hand" becomes known.
+/// Stored per tool proxy because these events arrive once at tool announcement rather than per
+/// proximity; `proximity_in` copies them into the shared [`TabletPenPending`] accumulator.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TabletToolStatic {
     pub is_eraser: bool,
@@ -110,10 +100,7 @@ pub struct TabletToolStatic {
     pub capabilities: u32,
 }
 
-/// Descriptive data of the `zwp_tablet_v2` device itself (name + USB ids),
-/// the Wayland spelling of the "xinput information" an app needs to tell the
-/// user WHICH tablet is in use. Filled by the tablet listener's one-shot
-/// `name`/`id`/`path` events.
+/// Descriptive metadata for a `zwp_tablet_v2` device (name, USB IDs, device path) from one-shot init events.
 #[derive(Debug, Clone, Default)]
 pub struct TabletStatic {
     pub name: String,
@@ -138,8 +125,7 @@ pub struct TabletPadPending {
     pub express_keys: u32,
     pub touch_ring: f32,
     pub touch_ring_active: bool,
-    /// Touch-STRIP position, separate from the ring: an Intuos Pro body has
-    /// both, and sharing one field made them clobber each other.
+    /// Touch-strip position, tracked separately from the touch ring (e.g., Intuos Pro has both).
     pub strip: f32,
     pub strip_active: bool,
     /// Dial rotation accumulated since the last pad frame, in radians.
@@ -169,14 +155,10 @@ static XDG_WM_BASE_LISTENER: xdg_wm_base_listener = xdg_wm_base_listener {
     ping: xdg_wm_base_ping_handler,
 };
 
-/// `wl_shm.format`: records ABGR8888 support (#27 native backbuffer — that
-/// format's memory byte order matches the CPU renderer's RGBA output).
-/// Formats are a property of the compositor, not of a window, so a
-/// process-global flag is correct even with multiple windows.
+/// `wl_shm.format`: records compositor ABGR8888 support (matching CPU renderer RGBA byte order).
+/// Formats are compositor-wide, so a process-global flag suffices across multiple windows.
 extern "C" fn wl_shm_format_handler(_data: *mut c_void, _shm: *mut defines::wl_shm, format: u32) {
-    // Live-run 2026-08-12: the ABGR flag never flipped on KWin — log every
-    // received format so "listener never fires" and "fires but AB24 absent"
-    // are distinguishable in one run.
+    // Log every received format so listener silence is distinguishable from missing ABGR8888 support.
     crate::log_debug!(
         super::super::super::common::debug_server::LogCategory::Platform,
         "[native-bb] wl_shm.format advertised: {:#010x}",
@@ -286,20 +268,14 @@ extern "C" fn wl_output_mode_handler(
     if let Some(monitor) = window.known_outputs.iter_mut().find(|m| m.proxy == output) {
         monitor.width = width;
         monitor.height = height;
-        // The refresh rate was DISCARDED here, and it is the one number the
-        // frame pacer needs: without it every Wayland session paced to the
-        // 60 Hz default, which is a frame and a half late on a 144 Hz panel.
+        // Preserve compositor refresh rate so the frame pacer does not fall back to 60 Hz on high-refresh panels.
         monitor.refresh_mhz = refresh;
     }
 }
 
 extern "C" fn wl_output_done_handler(data: *mut c_void, _output: *mut wl_output) {
-    // `done` is the protocol's ATOMIC COMMIT for an output: geometry, mode and
-    // scale have all arrived and the set is now consistent. That makes it the
-    // one correct moment to hand the display layer what the compositor said,
-    // so `get_monitors()` can stop shelling out to swaymsg / hyprctl /
-    // kscreen-doctor / wlr-randr - none of which answers on KWin, which is why
-    // every monitor query on this session fell back to a hardcoded 1920x1080.
+    // `done` atomically commits output geometry, mode, and scale; publish monitor info here instead of
+    // shelling out to external compositor tools (which fail on KWin).
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let outputs = window
         .known_outputs
@@ -319,13 +295,8 @@ extern "C" fn wl_output_done_handler(data: *mut c_void, _output: *mut wl_output)
         .collect();
     let changed = crate::desktop::display::publish_wayland_outputs(outputs);
 
-    // Re-seed the window's memoised monitor list the FIRST time the compositor
-    // actually describes its outputs. Window creation seeds that list, and it
-    // runs ~300 ms BEFORE the first `wl_output.done` arrives (measured on this
-    // session: fallback at 2033 ms, outputs known at 2334 ms) - so without
-    // this the app keeps the 1920x1080 startup guess until a monitor is
-    // plugged or unplugged. Same refresh the removal path above performs, for
-    // the same reason: the topology we can describe just changed.
+    // Refresh the memoized monitor list on the first `wl_output.done` (which arrives after initial
+    // window creation) so the app sees actual outputs instead of the fallback placeholder.
     if changed {
         if let Some(ref mut lw) = window.common.layout_window {
             if let Ok(mut guard) = lw.monitors.lock() {
@@ -381,10 +352,7 @@ pub(super) extern "C" fn wl_surface_enter_handler(
     }
 }
 
-/// The compositor's preferred scale changed and `size.dpi` (its whole-DPI
-/// rounding) did not: no DPI event, but the shm buffers and the frame are
-/// sized with the scale itself (A10-10), so they are made anew and the frame
-/// is repainted in full at the new factor.
+/// Repaints and recreates shm buffers when compositor scale changes without changing rounded `size.dpi`.
 fn apply_frame_scale_change(window: &mut WaylandWindow) {
     #[cfg(feature = "cpurender")]
     {
@@ -399,13 +367,8 @@ fn apply_frame_scale_change(window: &mut WaylandWindow) {
     window.request_redraw();
 }
 
-/// Publish an OS-driven DPI change: snapshot the diff baseline, write
-/// `size.dpi`, recreate the shm buffers at the new physical size, schedule the
-/// frame and run the shared pass.
-///
-/// The pass is not optional. `WindowDpiChanged` is derived from the `size.dpi`
-/// delta between previous and current, so writing `current` alone left the next
-/// handler's snapshot to erase the change and the app never heard about it.
+/// Applies an OS-driven DPI change: snapshots baseline, updates `size.dpi`, recreates shm buffers,
+/// schedules a frame, and runs `process_window_events` so `WindowDpiChanged` is not dropped.
 fn apply_os_dpi_change(window: &mut WaylandWindow, new_dpi: u32) {
     window.snapshot_window_state_baseline("wayland.apply_os_dpi_change");
     // Source = Os: the compositor already applied the scale, so the write lands
@@ -417,9 +380,7 @@ fn apply_os_dpi_change(window: &mut WaylandWindow, new_dpi: u32) {
             ws.size.dpi = new_dpi;
         },
     );
-    // A CPU frame at another scale is repainted in full (A10-08): the list's
-    // diff is in logical px, and the frame kept (top-left, or cropped) from
-    // the old scale shares no pixel with the new one.
+    // Force a full repaint on scale change; logical display-list diffs do not match old physical buffers.
     #[cfg(feature = "cpurender")]
     {
         window.cpu_backend.force_full_repaint = true;
@@ -429,17 +390,13 @@ fn apply_os_dpi_change(window: &mut WaylandWindow, new_dpi: u32) {
     window
         .common
         .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
-    // Recreate the shm buffers at the new scale (physical = logical × scale) —
-    // the old buffers are sized for the previous scale and the copy clamp would
-    // truncate every frame.
+    // Recreate shm buffers at the new physical size (`logical * scale`) so copies are not clamped.
     let (w, h) = {
         let d = &window.common.current_window_state().size.dimensions;
         (d.width as i32, d.height as i32)
     };
     window.resize_surface(w, h);
-    // Schedule the frame NOW. Setting the flag alone renders nothing: Wayland
-    // gets no spurious expose/configure events, so an idle window dragged to
-    // another monitor kept its old-DPI frame until the next input event.
+    // Schedule a frame immediately because Wayland does not emit expose events after monitor switches.
     window.request_redraw();
 
     let result = window.process_window_events(0);
@@ -478,12 +435,10 @@ pub(super) extern "C" fn wl_surface_leave_handler(
     }
 }
 
-/// `wp_fractional_scale_v1.preferred_scale` — the compositor's preferred scale
-/// for our surface, delivered as scale×120 (120 = 1.0, 144 = 1.2, 180 = 1.5).
-/// Takes over DPI ownership from the integer wl_output path: updates size.dpi
-/// (= scale × 96), recreates the shm buffers at the new physical size,
-/// relayouts and schedules a full repaint. `WindowSize.dimensions` stays
-/// LOGICAL (that contract is scale-independent).
+/// Handles `wp_fractional_scale_v1.preferred_scale` (scale * 120: 120 = 1.0, 144 = 1.2, 180 = 1.5).
+///
+/// Takes DPI ownership (`size.dpi = scale * 96`), recreates shm buffers at the new physical size,
+/// relayouts, and schedules a full repaint while keeping `WindowSize.dimensions` logical.
 pub(super) extern "C" fn wp_fractional_scale_preferred_scale_handler(
     data: *mut c_void,
     _fractional_scale: *mut wp_fractional_scale_v1,
@@ -501,10 +456,7 @@ pub(super) extern "C" fn wp_fractional_scale_preferred_scale_handler(
     window.preferred_scale_120 = Some(scale_120);
 
     if new_dpi == old_dpi {
-        // e.g. the initial preferred_scale(120) on a 1.0 output: nothing to
-        // do. But two scales can round to the same whole DPI (132/120 and
-        // 133/120 are both DPI 106), and buffers and frame are sized with the
-        // scale itself (A10-10): then they are made anew without a DPI change.
+        // Skip no-op scale events; still recreate buffers if fractional scale changed without altering rounded integer DPI.
         if window.frame_factor() != factor_before {
             apply_frame_scale_change(window);
         }
@@ -537,11 +489,8 @@ pub(super) extern "C" fn registry_global_handler(
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let interface_str = unsafe { CStr::from_ptr(interface).to_str().unwrap_or_default() };
 
-    // NOTICED, never bound: `zwlr_data_control_manager_v1` /
-    // `ext_data_control_manager_v1` are what a clipboard MANAGER watches the
-    // selection through, and Wayland's answer to "must a copy outlive the
-    // app" is "run one". Binding it would make this toolkit a second manager;
-    // knowing it is there is what lets the app tell the truth at shutdown.
+    // Track presence of `zwlr_data_control_manager_v1` / `ext_data_control_manager_v1` without binding
+    // (a clipboard manager runs externally; we only query presence for shutdown diagnostics).
     super::clipboard::note_global(interface_str);
 
     match interface_str {
@@ -575,11 +524,7 @@ pub(super) extern "C" fn registry_global_handler(
                     1,
                 ) as *mut _
             };
-            // #27 native backbuffer: learn which pixel formats the compositor
-            // accepts. The format events arrive on the next dispatch, i.e.
-            // during window setup's later roundtrips — before the first shm
-            // pool is created. If they never arrive the flag simply stays
-            // false and pools stay ARGB8888 (legacy swizzle path).
+            // Probe supported `wl_shm` pixel formats during setup roundtrips (falls back to ARGB8888 if unreported).
             if !window.shm.is_null() {
                 unsafe {
                     let rc = (window.wayland.wl_proxy_add_listener)(
@@ -587,9 +532,7 @@ pub(super) extern "C" fn registry_global_handler(
                         &WL_SHM_LISTENER as *const _ as *const c_void,
                         std::ptr::null_mut(),
                     );
-                    // Live-run 2026-08-12: formats never arrived — a failed
-                    // attach (rc != 0: proxy already has a listener, or
-                    // events already dispatched) must announce itself.
+                    // Warn if listener registration fails so silent format-detection failure is visible.
                     if rc != 0 {
                         crate::log_warn!(
                             super::super::super::common::debug_server::LogCategory::Platform,
@@ -616,21 +559,11 @@ pub(super) extern "C" fn registry_global_handler(
                     data,
                 )
             };
-            // THE shipped-crash site: this listener is registered while `data`
-            // still points at the `WaylandWindow::new()` STACK local, and
-            // `xdg_wm_base` has no entry in the old hand-written rebind array, so
-            // the first compositor ping after the window was boxed dereferenced a
-            // dead stack frame. Registration now records the proxy itself.
+            // Track proxy for `rebind_listeners` once `WaylandWindow` is boxed (listener attaches before move).
             window.track_listener(window.xdg_wm_base);
         }
         "wl_seat" => {
-            // Bound at up to v9. The cap was 7, which put `axis_value120`
-            // (v8) and `axis_relative_direction` (v9) permanently out of
-            // reach — a compositor only sends an event if the client bound a
-            // version that has it, so the listener slots alone are not
-            // enough. v7 also predates the wl_seat side of nothing in
-            // particular; the cap was simply never raised after those events
-            // landed.
+            // Bind up to v9 so `axis_value120` (v8) and `axis_relative_direction` (v9) are delivered.
             let seat_version = version.min(9);
             let seat = unsafe {
                 (window.wayland.wl_registry_bind)(
@@ -642,13 +575,7 @@ pub(super) extern "C" fn registry_global_handler(
             };
             unsafe { (window.wayland.wl_seat_add_listener)(seat, &WL_SEAT_LISTENER, data) };
             window.track_listener(seat);
-            // THE FIRST SEAT IS THE PRIMARY (9b-ii-a). This used to assign
-            // `window.seat` for EVERY wl_seat global, so on a two-seat
-            // compositor the second seat silently REPLACED the first as "the"
-            // seat (text input, clipboard, tablet, xdg move all followed it)
-            // while both seats' pointers kept writing the one global mouse
-            // state - cursor A's buttons at cursor B's position. Every later
-            // seat is now a pointer seat of its own.
+            // First `wl_seat` becomes the primary seat; subsequent seats are registered as separate pointer/input seats.
             crate::log_debug!(
                 LogCategory::Platform,
                 "[Wayland] Bound wl_seat v{} (offered v{}) - {}",
@@ -674,14 +601,11 @@ pub(super) extern "C" fn registry_global_handler(
                     name,
                     seat_id
                 );
-                // Its tablet seat too, if the tablet manager is already here
-                // (9b-ii-b-i-b-i); otherwise the manager's arrival binds it.
+                // Bind this seat's tablet seat if `zwp_tablet_manager_v2` is already bound.
                 unsafe { try_init_seat_tablets(window, data) };
-                // And its own primary-selection device (9b-ii-b-i-b-i-a-i):
-                // the protocol hands out one per wl_seat, so a seat's
-                // select-to-copy never clobbers the primary's.
+                // Bind per-seat primary-selection device so secondary seats do not clobber primary selection.
                 unsafe { try_init_seat_primary_selections(window, data) };
-                // And its text input (9b-ii-a-i-d-ii-c), same rule.
+                // Bind per-seat text-input proxy.
                 unsafe { try_init_seat_text_inputs(window, data) };
             }
         }
@@ -770,8 +694,7 @@ pub(super) extern "C" fn registry_global_handler(
             unsafe { try_init_data_device(window, data) };
         }
         "zwp_primary_selection_device_manager_v1" => {
-            // The Wayland PRIMARY selection (select-to-copy / middle-click
-            // paste). Unstable-v1 has exactly one version.
+            // Wayland primary selection (select-to-copy / middle-click paste); unstable-v1 only has v1.
             window.primary_selection_manager = unsafe {
                 (window.wayland.wl_registry_bind)(
                     registry,
@@ -814,35 +737,20 @@ pub(super) extern "C" fn registry_global_handler(
                 refresh_mhz: 0,
             });
 
-            // A wl_output global appearing IS a monitor arriving — same
-            // precision as the removal path, no count diff needed.
-            //
-            // The globals advertised during the initial roundtrip come through
-            // here too, so the first frame reports every monitor as connected.
-            // That is the correct reading: an app subscribing to
-            // MonitorConnected wants to learn the displays it starts with, not
-            // only the ones plugged in later.
+            // Refresh monitor list when a `wl_output` global is advertised (including initial roundtrip outputs).
             if let Some(ref mut lw) = window.common.layout_window {
                 lw.device_event_manager.note_monitor(true);
             }
 
             unsafe { (window.wayland.wl_output_add_listener)(output, &WL_OUTPUT_LISTENER, data) };
-            // Same defect class as `xdg_wm_base` above: outputs bound during the
-            // initial roundtrip carry the stack pointer, and the old rebind array
-            // had no entry for them — a monitor scale/geometry change would have
-            // faulted in `wl_output_scale_handler` exactly like the ping did.
+            // Track output proxy for rebinding once `WaylandWindow` is boxed.
             window.track_listener(output);
         }
         "zwp_text_input_manager_v3" => {
             let manager_interface = defines::get_text_input_manager_v3_interface();
             let text_input_interface = defines::get_text_input_v3_interface();
 
-            // Bind via the normal registry path. The previous code transmuted
-            // wl_proxy_marshal_constructor and passed `name` as the OPCODE (the
-            // registry only has opcode 0 = bind) while omitting the bind-specific
-            // string/version arguments -> a malformed `wl_registry.bind`. Use
-            // `wl_registry_bind` which marshals the special "usun" bind signature
-            // correctly (same fix as the KDE blur-manager bind).
+            // Bind via `wl_registry_bind` ("usun" signature) rather than generic proxy marshaling.
             let manager = unsafe {
                 (window.wayland.wl_registry_bind)(registry, name, manager_interface, version.min(1))
                     as *mut zwp_text_input_manager_v3
@@ -854,13 +762,7 @@ pub(super) extern "C" fn registry_global_handler(
                 // Create text_input instance via get_text_input(seat)
                 // Opcode 1 = get_text_input, args: new_id + seat
                 if !window.seat.is_null() {
-                    // get_text_input(id: new_id<zwp_text_input_v3>, seat: object<wl_seat>),
-                    // signature "no". A new_id request needs the NULL new_id placeholder
-                    // BEFORE the object in the marshalled varargs (libwayland's own
-                    // wrapper passes `NULL, seat`); the previous code omitted it, so the
-                    // compositor rejected the request ("invalid arguments ... get_text_input"
-                    // -> fatal wl_display error). Marshal via wl_proxy_marshal_flags with
-                    // the interface + NULL new_id + seat (fallback to marshal_constructor).
+                    // `get_text_input(id: new_id, seat)` requires a NULL `new_id` slot before `seat` in varargs.
                     let text_input = unsafe {
                         let version =
                             (window.wayland.wl_proxy_get_version)(manager as *mut wl_proxy);
@@ -924,18 +826,13 @@ pub(super) extern "C" fn registry_global_handler(
                             "[Wayland] Bound zwp_text_input_v3 - native IME available"
                         );
                     }
-                    // The other seats' text inputs (9b-ii-a-i-d-ii-c).
+                    // Bind text inputs for any already-known secondary seats.
                     unsafe { try_init_seat_text_inputs(window, data) };
                 }
             }
         }
         "org_kde_kwin_blur_manager" => {
-            // KDE Plasma blur protocol - allows client-requested blur effects. Not in
-            // the core protocol, so libwayland doesn't export its wl_interface; bind it
-            // through the normal `wl_registry_bind` (marshal_flags) with a hand-built
-            // minimal interface. Binding with a NULL interface (the old code) made
-            // libwayland reject the request -- a new-id bind REQUIRES a valid interface
-            // to create the typed proxy ("null value passed for arg 3").
+            // KDE Plasma blur protocol requires a hand-built `wl_interface` (non-null interface required for new_id binds).
             let blur_manager = unsafe {
                 (window.wayland.wl_registry_bind)(
                     registry,
@@ -953,11 +850,7 @@ pub(super) extern "C" fn registry_global_handler(
             }
         }
         "wp_fractional_scale_manager_v1" => {
-            // fractional-scale-v1: the compositor tells us the preferred
-            // per-surface scale as scale×120 (144 = 1.2). Staging protocol, not
-            // exported by libwayland -> hand-built interface (same as the blur
-            // manager). The per-surface wp_fractional_scale_v1 object is
-            // created after the wl_surface exists (see WaylandWindow::new).
+            // Staging `wp_fractional_scale_v1` (reports scale * 120); uses a hand-built interface.
             let mgr = unsafe {
                 (window.wayland.wl_registry_bind)(
                     registry,
@@ -975,11 +868,7 @@ pub(super) extern "C" fn registry_global_handler(
             }
         }
         "wp_viewporter" => {
-            // viewporter (stable): maps a physical-sized buffer onto the
-            // logical surface size (wp_viewport.set_destination) — required to
-            // present fractional-scale buffers, since set_buffer_scale is
-            // integer-only. Per-surface viewports are created after the
-            // wl_surface exists (see WaylandWindow::new).
+            // Stable `wp_viewporter` (`set_destination` maps physical buffers to logical surface size for fractional scaling).
             let vpr = unsafe {
                 (window.wayland.wl_registry_bind)(
                     registry,
@@ -997,11 +886,7 @@ pub(super) extern "C" fn registry_global_handler(
             }
         }
         "xdg_activation_v1" => {
-            // xdg-activation-v1 (staging): lets the app raise its window with
-            // a token another party minted - the one a notification server
-            // sends with a click (`WaylandWindow::activate_with_token`). A
-            // click on a notification carries no input serial, so this is the
-            // ONLY legitimate way to take focus for it.
+            // Staging `xdg_activation_v1` for raising windows via externally minted tokens (e.g., notification clicks).
             let activation = unsafe {
                 (window.wayland.wl_registry_bind)(
                     registry,
@@ -1019,11 +904,7 @@ pub(super) extern "C" fn registry_global_handler(
             }
         }
         "zxdg_decoration_manager_v1" => {
-            // xdg-decoration-unstable-v1: lets the client request server-side
-            // decorations (compositor-drawn titlebar). Unstable protocol, not
-            // exported by libwayland -> bind with a hand-built interface (same as
-            // the blur manager). The per-toplevel decoration object is created after
-            // the xdg_toplevel exists (see WaylandWindow::new).
+            // Unstable `zxdg_decoration_manager_v1` for negotiating server-side vs. client-side window decorations.
             let mgr = unsafe {
                 (window.wayland.wl_registry_bind)(
                     registry,
@@ -1045,19 +926,13 @@ pub(super) extern "C" fn registry_global_handler(
     }
 }
 
-/// `zxdg_toplevel_decoration_v1.configure` — the compositor tells us which
-/// decoration mode it will use (1 = client_side, 2 = server_side). Informational;
-/// we requested server-side, so this confirms whether the compositor honored it.
+/// `zxdg_toplevel_decoration_v1.configure`: reports whether the compositor chose CSD (1) or SSD (2).
 pub(super) extern "C" fn toplevel_decoration_configure_handler(
     data: *mut c_void,
     _deco: *mut zxdg_toplevel_decoration_v1,
     mode: u32,
 ) {
-    // MWA-B6: the compositor reports the mode it WILL use (1 = client_side,
-    // 2 = server_side) — it may refuse our request. If it will NOT draw
-    // server decorations while the window still expects them, flip to CSD
-    // (frameless + azul titlebar) and regenerate. The old handler discarded
-    // this, leaving a bare uncloseable rectangle on refusing compositors.
+    // Switch to CSD and regenerate if the compositor declined SSD while the window expected server decorations.
     if data.is_null() {
         return;
     }
@@ -1081,17 +956,8 @@ pub(super) extern "C" fn toplevel_decoration_configure_handler(
     }
 }
 
-/// A global went away. In practice: a monitor was unplugged, powered off over
-/// DisplayPort (which the link treats as an unplug), or the compositor dropped
-/// a virtual output.
-///
-/// This used to be an empty stub, which leaked in three separate ways:
-///   * `known_outputs` grew monotonically across replug cycles, so every index after the removed
-///     one shifted — and `get_current_monitor()` correlates `known_outputs` against
-///     `display::get_displays()` BY INDEX.
-///   * the `wl_output` proxy was never destroyed.
-///   * the tracked-listener entry kept pointing at a dead proxy, so a later event on a recycled id
-///     could dispatch into freed state.
+/// Handles `wl_registry.global_remove` for unplugged/dropped `wl_output` globals, cleaning up
+/// `known_outputs` (kept index-aligned with `display::get_displays()`), tracked listeners, and proxies.
 pub(super) extern "C" fn registry_global_remove_handler(
     data: *mut c_void,
     _registry: *mut wl_registry,
@@ -1099,11 +965,7 @@ pub(super) extern "C" fn registry_global_remove_handler(
 ) {
     let window = unsafe { &mut *(data as *mut super::WaylandWindow) };
 
-    // A SECOND SEAT went away (9b-ii-a): its cursor leaves with it and the
-    // diff pass releases whatever it held. The primary seat's global is not
-    // handled here - `remove_by_name` refuses it - because every consumer of
-    // `window.seat` would dangle; a compositor revoking its only seat is not
-    // a case this shell survives either way.
+    // Remove secondary seats on unplug; the primary seat is ignored here to avoid dangling `window.seat` consumers.
     if let Some(gone) = window.seats.remove_by_name(name) {
         let seat_id = u64::from(gone.global_name);
         for proxy in [gone.pointer, Some(gone.seat)].into_iter().flatten() {
@@ -1152,12 +1014,7 @@ pub(super) extern "C" fn registry_global_remove_handler(
         window.known_outputs.len()
     );
 
-    // The topology changed, so the memoised display list is now wrong.
-    //
-    // Wayland is the one backend that says exactly what happened: this handler
-    // runs because a `wl_output` global went away, not because a mode changed.
-    // No count diff is needed and none would be as accurate — two simultaneous
-    // changes that happen to preserve the count would cancel out.
+    // Refresh the memoized monitor list because this `wl_output` global was explicitly removed.
     if let Some(ref mut lw) = window.common.layout_window {
         if let Ok(mut guard) = lw.monitors.lock() {
             *guard = crate::desktop::display::refresh_monitors();
@@ -1191,7 +1048,7 @@ pub(super) extern "C" fn touch_down_handler(
     y: i32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // Which seat's touchscreen (9b-ii-a-i-c): ids are per seat.
+    // Touch IDs are scoped per seat.
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
     window.handle_touch_point_for_seat(seat_id, id, x as f64 / 256.0, y as f64 / 256.0);
 }
@@ -1224,14 +1081,7 @@ pub(super) extern "C" fn touch_cancel_handler(data: *mut c_void, touch: *mut wl_
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
     window.handle_touch_cancel_for_seat(seat_id);
 }
-/// `wl_touch.shape` — the contact ellipse for one touch point.
-///
-/// The compositor has been sending this all along; the handler was registered
-/// with an empty body, so the geometry arrived and was discarded because
-/// `TouchPoint` had nowhere to put it.
-///
-/// Both axes are `wl_fixed` SURFACE-local lengths, so they scale with the
-/// surface exactly as positions do and go through the same conversion.
+/// `wl_touch.shape`: contact ellipse axes (`wl_fixed` surface-local lengths scaled like touch coordinates).
 extern "C" fn touch_shape_handler(
     data: *mut c_void,
     _touch: *mut wl_touch,
@@ -1247,11 +1097,7 @@ extern "C" fn touch_shape_handler(
     );
 }
 
-/// `wl_touch.orientation` — rotation of that ellipse.
-///
-/// `wl_fixed` DEGREES clockwise from the y-axis, which is not the convention
-/// `TouchPoint.orientation_rad` uses (radians from the x-axis), so it is
-/// converted rather than stored raw.
+/// `wl_touch.orientation`: contact ellipse angle (`wl_fixed` degrees clockwise from +Y), converted to radians from +X.
 extern "C" fn touch_orientation_handler(
     data: *mut c_void,
     _touch: *mut wl_touch,
@@ -1272,12 +1118,11 @@ static WL_TOUCH_LISTENER: wl_touch_listener = wl_touch_listener {
     orientation: touch_orientation_handler,
 };
 
-// ===== Tablet (zwp_tablet_v2): pen feed into gesture pen-state; pad parse-and-drop =====
+// Tablet (`zwp_tablet_v2`) pen and pad handlers
 /// Once both the tablet manager + the seat are bound, get the tablet seat and
 /// start listening. Idempotent; called from both registry arms (any order).
 pub(super) unsafe fn try_init_tablet(window: &mut WaylandWindow, data: *mut c_void) {
-    // Every OTHER seat's tablet seat too (9b-ii-b-i-b-i) - whichever of the
-    // manager and the seats arrived last, this runs after both.
+    // Bind tablet seats for secondary seats regardless of whether the manager or seat arrived first.
     try_init_seat_tablets(window, data);
     if window.tablet_initialized || window.tablet_manager.is_null() || window.seat.is_null() {
         return;
@@ -1290,10 +1135,7 @@ pub(super) unsafe fn try_init_tablet(window: &mut WaylandWindow, data: *mut c_vo
     window.tablet_initialized = true;
 }
 
-/// A `zwp_tablet_seat_v2` for every non-primary `wl_seat` that has none yet
-/// (9b-ii-b-i-b-i). The tablet seat listener is shared; `tool_added` records
-/// which seat announced each tool, and the tool events route by that.
-/// `zwp_text_input_manager_v3.get_text_input(seat)` for one `wl_seat`.
+/// Calls `zwp_text_input_manager_v3.get_text_input(seat)` for one `wl_seat`.
 unsafe fn get_text_input_for_seat(
     window: &WaylandWindow,
     manager: *mut zwp_text_input_manager_v3,
@@ -1340,9 +1182,7 @@ unsafe fn get_text_input_for_seat(
     }
 }
 
-/// A `zwp_text_input_v3` for every non-primary seat that has none yet
-/// (9b-ii-a-i-d-ii-c), on the shared listener; the handlers route by the
-/// object. Run from the seat bind and from the manager's arrival.
+/// Initializes `zwp_text_input_v3` on the shared listener for each non-primary seat that lacks one.
 pub(super) unsafe fn try_init_seat_text_inputs(window: &mut WaylandWindow, data: *mut c_void) {
     let Some(manager) = window.text_input_manager else {
         return;
@@ -1419,10 +1259,7 @@ extern "C" fn tablet_seat_tablet_added(
     id: *mut zwp_tablet_v2,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // A tablet appearing on the seat is a device arriving. Tools (pen, eraser)
-    // are announced separately by `tool_added` but are NOT counted again: they
-    // are ends of a stylus belonging to a tablet that already reported, and
-    // #450's `TabletDeviceInfo` is where an app reads the per-tool detail.
+    // Count the tablet itself as a device; stylus ends (`tool_added`) belong to the parent tablet.
     if let Some(ref mut lw) = window.common.layout_window {
         lw.device_event_manager.note_device(true);
     }
@@ -1435,8 +1272,7 @@ extern "C" fn tablet_seat_tool_added(
     id: *mut zwp_tablet_tool_v2,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // Remember which seat this tool belongs to (9b-ii-b-i-b-i): its events
-    // accumulate into that seat's pen and frame into that seat's pointer.
+    // Record owning seat so tool events route to that seat's pen and pointer state.
     let seat_id = seat_of_tablet_seat(window, seat);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
         window.tablet_tool_seats.insert(id as usize, seat_id);
@@ -1461,16 +1297,9 @@ extern "C" fn tablet_seat_pad_added(
     window.track_listener(id);
 }
 
-// ===== zwp_tablet_pad_v2 — ExpressKeys, ring and strip =====
+// `zwp_tablet_pad_v2` (ExpressKeys, ring, and strip).
 //
-// The pad is a separate device from the pen and moves no cursor, so none of
-// this goes through the pointer path. Button state accumulates into a bitset
-// and the ring/strip into a single normalised position; both are pushed to the
-// gesture manager as one `TabletPadState`.
-//
-// Note the two different unit conventions sitting next to each other: the ring
-// reports wl_fixed DEGREES (so /256.0 then /360.0) while the strip reports a
-// plain integer 0..=65535.
+// Unit differences: ring reports `wl_fixed` degrees (`/ 256.0 / 360.0`), while strip reports `0..=65535`.
 
 extern "C" fn pad_group(
     data: *mut c_void,
@@ -1606,22 +1435,13 @@ extern "C" fn pad_group_strip(
     };
     window.track_listener(id);
 }
-/// `zwp_tablet_pad_group_v2.modes` — how many modes this group has.
-///
-/// Announced once during pad setup, before `done`. An app needs it to render
-/// a mode indicator at all: knowing the pad is in mode 2 is useless without
-/// knowing whether there are 2 modes or 4.
+/// `zwp_tablet_pad_group_v2.modes`: announces the mode count for this pad group before `done`.
 extern "C" fn pad_group_modes(d: *mut c_void, _g: *mut zwp_tablet_pad_group_v2, modes: u32) {
     let window = unsafe { &mut *(d as *mut WaylandWindow) };
     window.tablet_pad.mode_count = modes;
 }
 extern "C" fn pad_group_done(_d: *mut c_void, _g: *mut zwp_tablet_pad_group_v2) {}
-/// `zwp_tablet_pad_group_v2.mode_switch` — the pad's button group changed mode.
-///
-/// Wacom pads multiplex their `ExpressKeys` across modes and light a ring LED
-/// to show which is active, so the SAME physical key means different things
-/// per mode. Without this, an app binding pad buttons would run the mode-1
-/// action no matter which mode the user had selected.
+/// `zwp_tablet_pad_group_v2.mode_switch`: updates the active mode for ExpressKeys/ring multiplexing.
 extern "C" fn pad_group_mode_switch(
     d: *mut c_void,
     _g: *mut zwp_tablet_pad_group_v2,
@@ -1633,7 +1453,7 @@ extern "C" fn pad_group_mode_switch(
     window.tablet_pad.mode = mode;
     window.handle_tablet_pad_frame();
 }
-/// `zwp_tablet_pad_group_v2.dial` — a dial was announced on this group.
+/// `zwp_tablet_pad_group_v2.dial`: announces a dial on this pad group.
 extern "C" fn pad_group_dial(
     data: *mut c_void,
     _g: *mut zwp_tablet_pad_group_v2,
@@ -1661,11 +1481,7 @@ static ZWP_TABLET_PAD_GROUP_LISTENER: zwp_tablet_pad_group_v2_listener =
         dial: pad_group_dial,
     };
 
-/// `zwp_tablet_pad_dial_v2.delta` — rotation since the last frame.
-///
-/// Sent in 1/120ths of a degree, the same unit as `axis_value120`: 120 is one
-/// detent and a high-resolution dial reports fractions of one. Converted to
-/// radians here so callers never have to know that.
+/// `zwp_tablet_pad_dial_v2.delta`: rotational delta in 1/120-degree steps, converted to radians.
 extern "C" fn pad_dial_delta(data: *mut c_void, _d: *mut zwp_tablet_pad_dial_v2, delta120: i32) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let degrees = delta120 as f32 / 120.0;
@@ -1720,12 +1536,7 @@ extern "C" fn pad_strip_position(
     position: u32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // Plain integer 0..=65535 here, NOT wl_fixed like the ring above.
-    //
-    // This wrote into `touch_ring` because there was no `strip` field to
-    // write into. An Intuos Pro body has BOTH a ring and a strip, so the two
-    // controls were overwriting each other's position and each other's
-    // active flag — moving a finger on the strip made the ring jump.
+    // Strip position is `0..=65535` integer (unlike ring's `wl_fixed` degrees), stored separately from `touch_ring`.
     window.tablet_pad.strip = (position as f32 / 65535.0).clamp(0.0, 1.0);
     window.tablet_pad.strip_active = true;
 }
@@ -1750,13 +1561,7 @@ static ZWP_TABLET_SEAT_LISTENER: zwp_tablet_seat_v2_listener = zwp_tablet_seat_v
     pad_added: tablet_seat_pad_added,
 };
 
-// zwp_tablet_v2 descriptive events — the device's identity (one-shot, before
-// `done`). The Wayland spelling of the "which tablet is this" information
-// `xinput list` shows on X11; kept on the window so the pad/pen state can
-// carry a real device identity and an app can name the hardware.
-// Each tablet's static record is keyed by its proxy (9b-ii-b-i-b-i-b);
-// `tablet_info` stays the LAST-announced one, the fallback for consumers that
-// have no tablet to ask (the pad, a tool never in proximity).
+// `zwp_tablet_v2` static device metadata (keyed per proxy; `tablet_info` keeps the last-announced fallback).
 extern "C" fn tablet_name(data: *mut c_void, t: *mut zwp_tablet_v2, name: *const c_char) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     if !name.is_null() {
@@ -1811,16 +1616,8 @@ static ZWP_TABLET_V2_LISTENER: zwp_tablet_v2_listener = zwp_tablet_v2_listener {
     bustype: tablet_noop_bustype,
 };
 
-// zwp_tablet_tool_v2 — the pen. Accumulate into window.tablet_pen; feed on `frame`.
-//
-// `type_` / `hardware_serial` / `hardware_id_wacom` are ONE-SHOT descriptive
-// events: they precede the tool's `done` and never repeat. With a pen AND an
-// eraser announced on the same seat, folding them straight into the shared
-// accumulator left whichever tool was announced LAST as the permanent
-// identity (every stroke of both tools reported `is_eraser` of the second
-// one). So they land in the per-tool `tablet_tools` map, and `proximity_in` —
-// the moment "the tool in hand" becomes known — copies them into the live
-// accumulator.
+// `zwp_tablet_tool_v2`: one-shot tool metadata (`type_`, serial, Wacom ID) is cached per tool proxy
+// and applied to the pen accumulator on `proximity_in` so multiple tools (pen/eraser) do not clobber each other.
 fn tool_static_mut<'a>(
     window: &'a mut WaylandWindow,
     t: *mut zwp_tablet_tool_v2,
@@ -1878,9 +1675,7 @@ extern "C" fn tool_proximity_in(
     // Proximity is user input: a copy made with only the pen in hand needs
     // this serial for wl_data_device.set_selection.
     window.last_input_serial = serial;
-    // WHICH tablet the tool is over (9b-ii-b-i-b-i-b): its identity travels
-    // with the pen from here on, so a second seat's pen reports its own
-    // tablet and not the last one announced.
+    // Resolve the tablet identity for this tool's proximity session.
     let device_id = window.tablet_composite_id(tablet);
     if !tablet.is_null() {
         window
@@ -1923,10 +1718,7 @@ extern "C" fn tool_pressure(data: *mut c_void, t: *mut zwp_tablet_tool_v2, press
     window.pen_pending_mut(t).pressure = pressure as f32 / 65535.0;
 }
 extern "C" fn tool_distance(d: *mut c_void, t: *mut zwp_tablet_tool_v2, distance: u32) {
-    // Hover distance, normalized. The protocol sends it as an unsigned 16-bit
-    // fraction of the tool's maximum sensing range, so the scale is the
-    // device's, not millimetres — an app compares it, it does not measure with
-    // it. Reported only between proximity_in and proximity_out.
+    // Normalized hover distance (u16 fraction of sensing range, device-relative, not millimeters).
     let window = unsafe { &mut *(d as *mut WaylandWindow) };
     window.pen_pending_mut(t).distance = f32::from(distance as u16) / f32::from(u16::MAX);
 }
@@ -1961,11 +1753,7 @@ extern "C" fn tool_button(
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     window.last_input_serial = serial;
-    // input-event-codes: BTN_STYLUS 0x14b, BTN_STYLUS2 0x14c. Either barrel
-    // button sets the one flag `PenState` carries; the frame handler also
-    // mirrors it as the pointer's RIGHT button (the W3C pen mapping), which
-    // is what lets a barrel press open context menus / cycle nibs in apps
-    // written against mouse events.
+    // `BTN_STYLUS` (0x14b) / `BTN_STYLUS2` (0x14c) mirror to right mouse button per W3C pen mapping.
     const BTN_STYLUS: u32 = 0x14b;
     const BTN_STYLUS2: u32 = 0x14c;
     if button == BTN_STYLUS || button == BTN_STYLUS2 {
@@ -1998,9 +1786,9 @@ static ZWP_TABLET_TOOL_LISTENER: zwp_tablet_tool_v2_listener = zwp_tablet_tool_v
     frame: tool_frame,
 };
 
-// ===== File drag-and-drop DESTINATION (wl_data_device) =====
+// File drag-and-drop destination (`wl_data_device`)
 
-/// DnD MIME type we accept as a file drop target.
+/// DnD MIME type accepted for file drops.
 const URI_LIST_MIME: &str = "text/uri-list";
 /// wl_data_device_manager.dnd_action: copy (bit 1).
 const WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY: u32 = 1;
@@ -2011,61 +1799,31 @@ pub struct WaylandDragState {
     /// The current incoming `wl_data_offer` (set by `data_offer`, consumed/
     /// destroyed on leave or drop).
     pub offer: *mut wl_data_offer,
-    /// Serial from the most recent `enter` — required to `accept` the offer.
+    /// Serial from the most recent `enter`, required for `accept`.
     pub enter_serial: u32,
-    /// Whether the current DRAG offer advertised `text/uri-list` (i.e. droppable
-    /// files). Only `data_device.enter` may set this, from
-    /// [`Self::pending_has_uri_list`].
+    /// Whether the active drag offer advertised `text/uri-list` (set only by `data_device.enter` from `pending_has_uri_list`).
     pub has_uri_list: bool,
     /// Last drag position (window-local pixels), updated on enter/motion.
     pub position: azul_core::geom::LogicalPosition,
-    /// The offer whose `wl_data_offer.offer` mime advertisements are currently
-    /// arriving. An offer's mime list is announced BEFORE the `enter` or
-    /// `selection` that reveals what the offer is FOR, so the advertisements
-    /// have to be accumulated against the offer itself.
+    /// Offer whose `wl_data_offer.offer` MIME events are arriving before `enter` or `selection` identifies its role.
     pub pending_offer: *mut wl_data_offer,
     /// Whether [`Self::pending_offer`] advertised `text/uri-list`.
     pub pending_has_uri_list: bool,
-    /// EVERY mime type [`Self::pending_offer`] advertised, in the order the
-    /// source listed them.
-    ///
-    /// A clipboard read has to know this: `wl_data_offer.receive` with a mime
-    /// the source never offered is answered by a pipe that only closes when
-    /// the source feels like it, so probing blind costs the full transfer
-    /// deadline per guess. With the list, a payload read asks for exactly the
-    /// flavors that are actually there.
+    /// Advertised MIME types for [`Self::pending_offer`] in source order (avoids blind `receive` probes).
     pub pending_mimes: Vec<String>,
-    /// The advertised mime list of the offer that turned out to be the
-    /// CLIPBOARD selection, promoted from [`Self::pending_mimes`].
-    ///
-    /// Separate from `pending_mimes` for the same reason `has_uri_list` is
-    /// separate from `pending_has_uri_list`: offers arrive for every clipboard
-    /// change in every other application, so the list has to be captured when
-    /// `selection` names the offer, not whenever the last advertisement
-    /// happened to land.
+    /// Advertised MIME types promoted when `selection` designates the clipboard offer.
     pub clipboard_mimes: Vec<String>,
 }
 
 impl WaylandDragState {
-    /// `wl_data_device.data_offer`: a new offer exists. It may turn out to be a
-    /// drag or a clipboard selection; nothing says which yet.
-    ///
-    /// This event fires for EVERY incoming offer, including every clipboard
-    /// change in every OTHER application. Resetting `has_uri_list` here is what
-    /// made a mid-drag clipboard change stop `data_device_motion` from
-    /// accepting, so the drop was refused.
+    /// Staged by `data_device.data_offer` before `enter`/`selection` (does not alter active drag state).
     pub(super) fn begin_offer(&mut self, id: *mut wl_data_offer) {
         self.pending_offer = id;
         self.pending_has_uri_list = false;
         self.pending_mimes.clear();
     }
 
-    /// `wl_data_device.selection`: THIS offer is the clipboard. Promote its
-    /// advertised mime list, the same way `begin_drag` promotes
-    /// `pending_has_uri_list`.
-    ///
-    /// A null offer means the selection was cleared — nothing is on offer, so
-    /// the list empties rather than going stale.
+    /// Promoted by `data_device.selection` (or cleared on null offer).
     pub(super) fn begin_selection(&mut self, id: *mut wl_data_offer) {
         self.clipboard_mimes = if !id.is_null() && id == self.pending_offer {
             self.pending_mimes.clone()
@@ -2079,9 +1837,7 @@ impl WaylandDragState {
         &self.clipboard_mimes
     }
 
-    /// `wl_data_offer.offer`: one advertised mime type of `offer`. An offer's
-    /// mime list arrives BEFORE the `enter`/`selection` that reveals what the
-    /// offer is for, so it is accumulated against the offer itself.
+    /// Records one advertised MIME type on `offer` before `enter`/`selection` classifies it.
     pub(super) fn note_offered_mime(&mut self, offer: *mut wl_data_offer, mime: &str) {
         if offer != self.pending_offer {
             return;
@@ -2100,17 +1856,13 @@ impl WaylandDragState {
         }
     }
 
-    /// `wl_data_device.enter`: THIS offer is a drag. The only writer of
-    /// `has_uri_list` — and it promotes the advertisement of this offer, never
-    /// of whatever clipboard offer happened to arrive last.
+    /// Promotes `pending_has_uri_list` to `has_uri_list` when `data_device.enter` classifies `offer` as a drag.
     pub(super) fn begin_drag(&mut self, id: *mut wl_data_offer) {
         self.has_uri_list = !id.is_null() && id == self.pending_offer && self.pending_has_uri_list;
     }
 }
 
-/// Create the wl_data_device once both the manager and the seat are bound
-/// (idempotent; called from both registry arms in any order — mirrors
-/// `try_init_tablet`).
+/// Creates `wl_data_device` once both manager and seat are bound (idempotent across registry arrival order).
 pub(super) unsafe fn try_init_data_device(window: &mut WaylandWindow, data: *mut c_void) {
     if window.data_device_initialized
         || window.data_device_manager.is_null()
@@ -2128,7 +1880,7 @@ pub(super) unsafe fn try_init_data_device(window: &mut WaylandWindow, data: *mut
     window.data_device_initialized = true;
 }
 
-// --- wl_data_offer events ---
+// `wl_data_offer` events
 extern "C" fn data_offer_offer(
     data: *mut c_void,
     offer: *mut wl_data_offer,
@@ -2139,8 +1891,7 @@ extern "C" fn data_offer_offer(
     }
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let mime = unsafe { CStr::from_ptr(mime_type).to_str().unwrap_or_default() };
-    // Record against the OFFER, not the drag. Whether this offer is a drag or a
-    // clipboard selection is not known until `enter` / `selection` arrives.
+    // Track MIME offer state per offer before `enter` or `selection` classifies it.
     window.drag.note_offered_mime(offer, mime);
 }
 extern "C" fn data_offer_source_actions(
@@ -2156,43 +1907,24 @@ static WL_DATA_OFFER_LISTENER: wl_data_offer_listener = wl_data_offer_listener {
     action: data_offer_action,
 };
 
-// --- wl_data_device events ---
-/// A new data offer is incoming — attach the offer listener so its advertised
-/// MIME types arrive (via `offer`) before the `enter`/`selection` that uses it.
+// `wl_data_device` events
+/// Attaches `WL_DATA_OFFER_LISTENER` to an incoming offer so its MIME list is collected before `enter`/`selection`.
 extern "C" fn data_device_data_offer(
     data: *mut c_void,
     _dev: *mut wl_data_device,
     id: *mut wl_data_offer,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // Start accumulating THIS offer's mime advertisements; they follow
-    // immediately. `drag.has_uri_list` is deliberately untouched: every clipboard
-    // change in any other app also delivers an offer here, and resetting the drag
-    // flag from it made a mid-drag clipboard change stop `data_device_motion`
-    // from accepting — the drop was then refused.
+    // Begin collecting MIME types for this offer without disturbing active drag `has_uri_list` state.
     window.drag.begin_offer(id);
     unsafe { (window.wayland.wl_data_offer_add_listener)(id, &WL_DATA_OFFER_LISTENER, data) };
 }
 
-/// Dispose of a `wl_data_offer`: send the destroy REQUEST, then free the
-/// local PROXY. Both halves, always, in that order.
+/// Disposes of a `wl_data_offer` by sending the destroy request then calling `wl_proxy_destroy`.
 ///
-/// This is what libwayland's own generated `wl_data_offer_destroy` does, and
-/// getting only half of it wrong disconnects the client:
-///
-/// * Skipping `wl_proxy_destroy` leaves the id in the CLIENT's object map. Offer ids are
-///   SERVER-allocated (they start at 0xFF000000), and the server reuses them; the next
-///   `wl_data_device.data_offer` carrying a recycled id makes libwayland's demarshaller find the id
-///   already occupied and raise `not a valid new object id (4278190080), message data_offer(n)`.
-///   That is a protocol error, so the compositor drops the connection: the window VANISHES while
-///   the process keeps running. Selecting text was enough to hit it, because every clipboard change
-///   delivers a fresh offer through `selection`.
-/// * Skipping the destroy request leaks the object SERVER-side instead.
-///
-/// The three call sites (`selection`, `leave`, `drop`) each used to open-code
-/// this and each got a different half of it right. Routing them through one
-/// function is the fix; `destroys_the_request_and_the_proxy_in_that_order`
-/// pins the pair.
+/// Both steps are required in this order: omitting the request leaks server state, and omitting
+/// `wl_proxy_destroy` leaves the server-allocated ID (`0xFF000000+`) in libwayland's object map,
+/// causing a fatal protocol error when the compositor recycles that ID on a subsequent offer.
 unsafe fn destroy_data_offer(window: &WaylandWindow, offer: *mut wl_data_offer) {
     destroy_data_offer_raw(
         std::mem::transmute(window.wayland.wl_proxy_marshal),
@@ -2224,7 +1956,7 @@ unsafe fn destroy_data_offer_raw(
     proxy_destroy(offer as *mut wl_proxy);
 }
 
-/// Marshal `wl_data_offer.accept(serial, mime_type)` — opcode 0, signature "u?s".
+/// Marshals `wl_data_offer.accept(serial, mime_type)` (opcode 0, signature `"u?s"`).
 unsafe fn data_offer_accept(window: &WaylandWindow, offer: *mut wl_data_offer, serial: u32) {
     let mime = std::ffi::CString::new(URI_LIST_MIME).unwrap();
     let f: unsafe extern "C" fn(*mut wl_proxy, u32, u32, *const c_char) =
@@ -2232,7 +1964,7 @@ unsafe fn data_offer_accept(window: &WaylandWindow, offer: *mut wl_data_offer, s
     f(offer as *mut wl_proxy, 0, serial, mime.as_ptr());
 }
 
-/// Marshal `wl_data_offer.set_actions(dnd_actions, preferred)` — opcode 4 (v3+).
+/// Marshals `wl_data_offer.set_actions(dnd_actions, preferred)` (opcode 4, v3+).
 unsafe fn data_offer_set_actions(window: &WaylandWindow, offer: *mut wl_data_offer) {
     if window.data_device_version < 3 {
         return;
@@ -2259,8 +1991,7 @@ extern "C" fn data_device_enter(
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     window.drag.offer = id;
     window.drag.enter_serial = serial;
-    // This is the event that says "that offer is a DRAG" — promote its
-    // accumulated mime advertisement now.
+    // Classify this offer as a drag and promote its pending `text/uri-list` flag.
     window.drag.begin_drag(id);
     // wl_fixed (24.8) -> logical pixels.
     let pos = azul_core::geom::LogicalPosition::new(x as f32 / 256.0, y as f32 / 256.0);
@@ -2275,16 +2006,11 @@ extern "C" fn data_device_enter(
             data_offer_accept(window, id, serial);
             data_offer_set_actions(window, id);
         }
-        // MWA-C-file_drop: file identity is unknown until drop on Wayland —
-        // reading the offer (wl_data_offer.receive) is a blocking pipe
-        // round-trip the source app may not answer before the user releases,
-        // so hover carries a "<file>" placeholder (same convention as X11
-        // before its speculative fetch returns) and the real paths arrive
-        // with the drop in data_device_drop.
+        // Wayland file paths cannot be read until drop without blocking; pass a `"<file>"` placeholder during hover.
         let r = window.handle_file_drag_entered(pos, vec!["<file>".to_string()]);
         window.handle_process_event_result(r);
     } else {
-        // Decline: accept(serial, NULL) clears the selection.
+        // Decline offer via `accept(serial, null)`.
         unsafe {
             let f: unsafe extern "C" fn(*mut wl_proxy, u32, u32, *const c_char) =
                 std::mem::transmute(window.wayland.wl_proxy_marshal);
@@ -2360,28 +2086,17 @@ unsafe fn receive_uri_list(window: &WaylandWindow, offer: *mut wl_data_offer) ->
     parse_uri_list(&text)
 }
 
-/// Deadline for a `wl_data_offer` pipe transfer, ON THE WORKER THREAD. The
-/// peer is another process and may never write or close.
+/// Worker-thread pipe transfer deadline for `wl_data_offer` reads from external peers.
 const OFFER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// How long the UI THREAD waits for a transfer before giving up on it.
-///
-/// The transfer itself is a pipe fed by a FOREIGN process, and when that
-/// process is wedged or gone it never writes and never closes. The three-second
-/// deadline above is the right budget for the transfer; it is a catastrophic
-/// one for the event loop, and until this existed an ordinary Ctrl+V spent it
-/// there — caret blink, tweens and rendering stalled with it. Long enough for
-/// any peer that is actually alive (a real transfer is a few milliseconds),
-/// short enough that a dead one costs a hitch instead of a freeze. Same budget,
-/// same reasoning, as `x11/clipboard.rs::PASTE_UI_DEADLINE`.
+/// Maximum UI-thread wait for a clipboard pipe transfer (matches `x11/clipboard.rs::PASTE_UI_DEADLINE`)
+/// so a stalled peer costs at most a brief hitch instead of freezing the event loop for 3 seconds.
 pub(super) const PASTE_UI_DEADLINE: std::time::Duration = std::time::Duration::from_millis(400);
 
-/// `wl_data_offer.receive` — opcode 1, signature "sh".
+/// `wl_data_offer.receive` (opcode 1, signature `"sh"`).
 const WL_DATA_OFFER_RECEIVE_OPCODE: u32 = 1;
 
-/// MWA-B3: receive an arbitrary mime payload from a `wl_data_offer` through a
-/// pipe — the generalization of the DnD uri-list receive, shared with the
-/// clipboard paste path (`read_wayland_selection`).
+/// Receives a MIME payload from a `wl_data_offer` pipe (shared by clipboard paste and DnD).
 pub(super) unsafe fn receive_offer_bytes(
     window: &WaylandWindow,
     offer: *mut wl_data_offer,
@@ -2395,14 +2110,11 @@ pub(super) unsafe fn receive_offer_bytes(
     )
 }
 
-/// [`receive_offer_bytes`] for ANY offer object. The primary-selection offer
-/// has the same `receive(mime, fd)` shape but a different opcode (0, not 1),
-/// which is the only thing that differs between the two protocols here.
+/// Shared pipe-based `receive(mime, fd)` helper for both `wl_data_offer` (opcode 1) and
+/// `zwp_primary_selection_offer_v1` (opcode 0).
 ///
-/// The libwayland half — allocate the pipe, marshal `receive`, flush — stays on
-/// the UI thread, because a proxy call from another thread would race the
-/// single-threaded event loop. Only the DRAIN, which is the part that can block
-/// for seconds, is handed off.
+/// Allocates the pipe, marshals the request, and flushes on the UI thread (single-threaded
+/// libwayland access), then hands off the blocking pipe drain to the transfer worker.
 pub(super) unsafe fn receive_from_offer(
     window: &WaylandWindow,
     offer: *mut wl_proxy,
@@ -2424,8 +2136,7 @@ pub(super) unsafe fn receive_from_offer(
         std::mem::transmute(window.wayland.wl_proxy_marshal);
     f(offer, receive_opcode, mime.as_ptr(), write_fd);
 
-    // Flush BEFORE closing the write fd, otherwise the request never reaches the
-    // server and the read end blocks forever (deadlock).
+    // Flush before closing `write_fd` so the request reaches the server and the read end does not deadlock.
     (window.wayland.wl_display_flush)(window.display);
     libc::close(write_fd);
 
@@ -2440,11 +2151,8 @@ struct TransferJob {
     reply: std::sync::mpsc::SyncSender<Vec<u8>>,
 }
 
-/// Handle to the (lazily spawned) transfer worker.
-///
-/// One long-lived thread rather than one per paste: a wedged peer must not be
-/// able to pile up threads, and serializing the transfers means an abandoned
-/// one is still draining while the next is queued rather than racing it.
+/// Handle to the lazily spawned transfer worker (one serialized thread prevents unbounded thread
+/// creation on stalled peers and isolates abandoned transfers).
 fn transfer_worker() -> Option<std::sync::MutexGuard<'static, std::sync::mpsc::Sender<TransferJob>>>
 {
     use std::sync::{mpsc, Mutex, OnceLock};
@@ -2467,11 +2175,8 @@ fn transfer_worker() -> Option<std::sync::MutexGuard<'static, std::sync::mpsc::S
     m.lock().ok()
 }
 
-/// Drain `read_fd` on the transfer worker and wait at most `ui_deadline` for
-/// the result.
-///
-/// Giving up costs a paste; not giving up costs the frame loop. The worker
-/// keeps draining (and closing) the abandoned fd on its own.
+/// Drains `read_fd` on the transfer worker, waiting at most `ui_deadline` on the UI thread
+/// (the worker continues draining and closing abandoned fds).
 ///
 /// # Safety
 /// `read_fd` must be an owned, open fd; ownership moves to the worker.
@@ -2522,27 +2227,10 @@ fn await_transfer(
     }
 }
 
-/// Read a `wl_data_offer` pipe to EOF, giving up after `timeout`. Closes
-/// `read_fd` on every exit path.
+/// Reads a `wl_data_offer` pipe to EOF with timeout and [`MAX_FLAVOR_BYTES`] cap, closing `read_fd` on all paths.
 ///
-/// The fd on the other end belongs to a FOREIGN process. A source that hangs,
-/// is stopped, or dies without closing its write end used to freeze the whole
-/// UI thread in `read()` forever — blocking calls on the UI thread are
-/// forbidden, and this one was reachable from an ordinary Ctrl+V. So: a
-/// non-blocking read end (the write end keeps its blocking semantics — it is
-/// the source's fd and `O_NONBLOCK` there would truncate large payloads) plus a
-/// poll deadline, matching the XWayland fallback's `CLIPBOARD_READ_TIMEOUT`. A
-/// timeout returns whatever arrived rather than never returning.
-///
-/// The deadline is not the only bound that is needed. **Wayland is the one
-/// platform where the payload size is unknowable in advance** — the protocol
-/// hands over a pipe and never states a length, so there is no `GlobalSize` to
-/// ask and no `INCR` lower bound to read. A peer that streams fast enough can
-/// therefore push hundreds of megabytes into this `Vec` inside the timeout,
-/// and counting the bytes as they arrive is the only defence there is. Past
-/// [`MAX_FLAVOR_BYTES`] the transfer is abandoned and what arrived is
-/// discarded: a truncated flavor is worse than no flavor, because the decode
-/// would succeed on the prefix and paste half a document.
+/// Uses a non-blocking read end (`O_NONBLOCK` is not set on the write end handed to the source) with
+/// `poll` timeout, and discards oversized payloads rather than returning truncated prefixes.
 ///
 /// # Safety
 /// `read_fd` must be an owned, open fd; this function closes it.
@@ -2569,8 +2257,7 @@ pub(super) unsafe fn drain_offer_pipe(
                 MAX_FLAVOR_BYTES
             );
             libc::close(read_fd);
-            // Discarded, not truncated: half a document that decodes cleanly
-            // is worse than nothing.
+            // Discard oversized payload rather than returning a truncated prefix.
             return Vec::new();
         }
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -2591,7 +2278,7 @@ pub(super) unsafe fn drain_offer_pipe(
             events: libc::POLLIN,
             revents: 0,
         };
-        // .max(1): a sub-millisecond remainder must still WAIT, not spin.
+        // `.max(1)`: ensure sub-millisecond remainder polls rather than spinning.
         let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
         let ready = libc::poll(&mut pfd, 1, timeout_ms);
         if ready < 0 {
@@ -2604,7 +2291,7 @@ pub(super) unsafe fn drain_offer_pipe(
             continue; // deadline check above turns this into the timeout branch
         }
 
-        // POLLHUP with no data pending still needs the read() to observe EOF.
+        // `POLLHUP` without pending data still requires `read()` to observe EOF.
         loop {
             let n = libc::read(read_fd, chunk.as_mut_ptr() as *mut c_void, chunk.len());
             if n > 0 {
@@ -2628,9 +2315,7 @@ pub(super) unsafe fn drain_offer_pipe(
     buf
 }
 
-/// Parse a `text/uri-list` payload (RFC 2483) into local filesystem paths:
-/// CRLF/`\n`-separated, `#` comments skipped, `file://[host]/path` stripped to
-/// path + percent-decoded. Mirrors the X11 XDND parser.
+/// Parses an RFC 2483 `text/uri-list` payload into decoded local paths (skipping `#` comments).
 fn parse_uri_list(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in text.split("\r\n").flat_map(|l| l.split('\n')) {
@@ -2679,41 +2364,24 @@ extern "C" fn data_device_selection(
     _dev: *mut wl_data_device,
     id: *mut wl_data_offer,
 ) {
-    // MWA-B3: the compositor announces the current clipboard selection
-    // owner's offer here. Stash it so read_wayland_selection() can
-    // receive() from it; destroy the previous offer (each selection event
-    // hands over a fresh one). id == NULL means the selection was cleared.
-    // This was an empty stub — pure-Wayland paste was impossible.
+    // Stash the current clipboard selection offer (destroying the prior one); null clears selection.
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let old = window.clipboard_offer;
     if !old.is_null() && old != id {
         unsafe { destroy_data_offer(window, old) };
     }
     window.clipboard_offer = id;
-    // Promote THIS offer's advertised mime list, so a payload read knows which
-    // flavors are actually on offer rather than probing blind (each blind
-    // guess costs the full transfer deadline).
+    // Promote this offer's MIME list so clipboard reads avoid probing unsupported flavors.
     window.drag.begin_selection(id);
 }
 
-// --- Primary selection (zwp_primary_selection_v1) ---
-//
-// The Wayland spelling of the X11 select-to-copy / middle-click-to-paste
-// idiom. X11 has had both halves for years (`x11/clipboard.rs::write_to_primary`
-// on every selection-ending release, `get_primary_content` on middle click);
-// Wayland had NEITHER, so middle-click paste under a Wayland session did
-// nothing at all and a selection was invisible to every other application.
+// Primary selection (`zwp_primary_selection_v1`: select-to-copy / middle-click paste)
 
-/// `zwp_primary_selection_offer_v1.destroy` — opcode **1**.
-///
-/// NOT the 2 of `wl_data_offer.destroy`: the primary-selection offer has no
-/// `accept`/`finish` requests in front of it. Sending the wrong opcode here is
-/// a protocol error that disconnects the client and makes the window vanish.
+/// `zwp_primary_selection_offer_v1.destroy` (opcode 1, distinct from `wl_data_offer.destroy`'s opcode 2).
 const PRIMARY_OFFER_DESTROY_OPCODE: u32 = 1;
-/// `zwp_primary_selection_offer_v1.receive` — opcode **0** (`wl_data_offer`'s
-/// is 1, for the same reason).
+/// `zwp_primary_selection_offer_v1.receive` (opcode 0, vs. `wl_data_offer.receive` opcode 1).
 pub(super) const PRIMARY_OFFER_RECEIVE_OPCODE: u32 = 0;
-/// `zwp_primary_selection_source_v1.destroy` — opcode 1.
+/// `zwp_primary_selection_source_v1.destroy` (opcode 1).
 const PRIMARY_SOURCE_DESTROY_OPCODE: u32 = 1;
 
 static PRIMARY_SELECTION_DEVICE_LISTENER: zwp_primary_selection_device_v1_listener =
@@ -2733,9 +2401,7 @@ pub(super) static PRIMARY_SELECTION_SOURCE_LISTENER: zwp_primary_selection_sourc
         cancelled: primary_selection_source_cancelled,
     };
 
-/// Create the primary-selection device once both the manager and the seat are
-/// bound (idempotent; called from both registry arms in either order — mirrors
-/// `try_init_data_device`).
+/// Creates `zwp_primary_selection_device_v1` once both manager and seat are bound (idempotent).
 pub(super) unsafe fn try_init_primary_selection(window: &mut WaylandWindow, data: *mut c_void) {
     if window.primary_selection_initialized
         || window.primary_selection_manager.is_null()
@@ -2776,14 +2442,7 @@ pub(super) unsafe fn try_init_primary_selection(window: &mut WaylandWindow, data
     );
 }
 
-/// A fresh offer was announced. Listen on it so the compositor's `offer`
-/// events have somewhere to go; `selection` below decides whether we keep it.
-/// A primary-selection device for every NON-primary seat that lacks one
-/// (9b-ii-b-i-b-i-a-i). Called when a seat appears and when the manager
-/// arrives, so the order of the two globals does not matter. The device's
-/// offers are not read (a seat's middle-click paste stays the primary's,
-/// 9b-ii-b-i-b-i-a-i-a); the listener only destroys what the compositor
-/// hands it, so nothing leaks.
+/// Creates primary-selection devices for non-primary seats on arrival (idempotent).
 pub(super) unsafe fn try_init_seat_primary_selections(
     window: &mut WaylandWindow,
     data: *mut c_void,
@@ -2849,8 +2508,7 @@ pub(super) static SEAT_PRIMARY_SELECTION_SOURCE_LISTENER: zwp_primary_selection_
         cancelled: seat_primary_selection_source_cancelled,
     };
 
-/// A seat device's offer (9b-ii-b-i-b-i-a-i-a): same no-op mime listener as
-/// the primary's; the read asks for UTF-8 plain text when the seat pastes.
+/// Attaches `PRIMARY_SELECTION_OFFER_LISTENER` to a secondary seat's offer (paste requests UTF-8 plain text).
 extern "C" fn seat_primary_selection_data_offer(
     data: *mut c_void,
     _dev: *mut zwp_primary_selection_device_v1,
@@ -2866,8 +2524,7 @@ extern "C" fn seat_primary_selection_data_offer(
     }
 }
 
-/// The seat's current primary selection changed: the device says which
-/// seat, the offer (or NULL) is what a middle click on that seat pastes.
+/// Updates the secondary seat's active primary-selection offer (or clears it when null).
 extern "C" fn seat_primary_selection_selection(
     data: *mut c_void,
     dev: *mut zwp_primary_selection_device_v1,
@@ -2895,8 +2552,7 @@ extern "C" fn seat_primary_selection_selection(
     }
 }
 
-/// The text a SEAT's source serves is keyed by the source proxy, since one
-/// window carries one source per seat (9b-ii-b-i-b-i-a-i).
+/// Maps a secondary seat's primary-selection source proxy to the text it serves.
 extern "C" fn seat_primary_selection_source_send(
     data: *mut c_void,
     source: *mut zwp_primary_selection_source_v1,
@@ -2944,9 +2600,7 @@ extern "C" fn primary_selection_data_offer(
     }
 }
 
-/// One `offer` event per advertised mime type. Nothing to record: we ask for
-/// the canonical UTF-8 plain-text spelling when reading, and a source that
-/// does not have it simply answers with an empty pipe.
+/// Receives advertised MIME types; ignored because primary-selection reads always request UTF-8 plain text.
 extern "C" fn primary_selection_offer_mime(
     _data: *mut c_void,
     _offer: *mut zwp_primary_selection_offer_v1,
@@ -2968,10 +2622,8 @@ extern "C" fn primary_selection_selection(
     window.primary_selection_offer = id;
 }
 
-/// Dispose of a primary-selection offer: the destroy REQUEST for the server
-/// AND `wl_proxy_destroy` for the client id. Both halves, for the reason
-/// spelled out on `destroy_data_offer_raw` — offer ids are server-allocated
-/// and RECYCLED, and a leaked one makes the next offer a protocol error.
+/// Disposes of a primary-selection offer by sending the destroy request then calling `wl_proxy_destroy`
+/// (so server-recycled IDs are freed cleanly).
 pub(super) unsafe fn destroy_primary_offer(
     window: &WaylandWindow,
     offer: *mut zwp_primary_selection_offer_v1,
@@ -3027,7 +2679,7 @@ extern "C" fn primary_selection_source_cancelled(
     }
 }
 
-// --- wl_data_source events (MWA-B3: outgoing clipboard) ---
+// `wl_data_source` events (outgoing clipboard)
 
 extern "C" fn data_source_target(
     _data: *mut c_void,
@@ -3043,23 +2695,14 @@ extern "C" fn data_source_send(
     mime: *const c_char,
     fd: i32,
 ) {
-    // Serve the representation the peer ASKED for. The offered mimes are no
-    // longer all spellings of one plain-text blob: a styled copy offers RTF,
-    // HTML and plain text at once, and answering all three with the same
-    // bytes would paste RTF source into a plain-text field.
-    //
-    // The fd must be closed on every path, including the ones that serve
-    // nothing — an fd left open leaves the pasting client blocked until its
-    // own deadline.
+    // Serve the MIME representation requested by the peer and close `fd` on all paths to unblock the reader.
     let requested = if mime.is_null() {
         String::new()
     } else {
         unsafe { CStr::from_ptr(mime).to_str().unwrap_or_default().to_owned() }
     };
     let bytes = super::clipboard::native_copy_bytes(&requested).unwrap_or_default();
-    // An empty serve is worth a trace: klipper's "prevent empty clipboard"
-    // answers one by RE-TAKING the selection with its previous entry, which
-    // presents as "my copy pasted the OLD clipboard text".
+    // Log empty serves because clipboard managers (e.g., klipper) may reclaim the selection.
     crate::plog_info!(
         "[wl-clipboard] send: peer asked for '{}', serving {} byte(s)",
         requested,
@@ -3068,9 +2711,7 @@ extern "C" fn data_source_send(
     write_all_then_close(fd, &bytes);
 }
 
-/// Serve a selection: write every byte to the compositor's fd, then close it.
-/// Closing is what tells the pasting client the transfer is over — an fd left
-/// open leaves it blocked until its own deadline.
+/// Writes clipboard data to the peer's pipe `fd` and closes it to signal EOF.
 fn write_all_then_close(fd: i32, bytes: &[u8]) {
     let mut off = 0usize;
     while off < bytes.len() {
@@ -3094,16 +2735,14 @@ fn write_all_then_close(fd: i32, bytes: &[u8]) {
     unsafe { libc::close(fd) };
 }
 
-/// Another client took the selection — we no longer own the clipboard.
+/// Clears local selection ownership when another client claims the clipboard.
 extern "C" fn data_source_cancelled(data: *mut c_void, source: *mut wl_data_source) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     super::clipboard::clear_native_copy();
     if window.clipboard_source == source {
         window.clipboard_source = std::ptr::null_mut();
     }
-    // wl_data_source.destroy: opcode 1, signature "". BOTH halves — the
-    // request for the server, wl_proxy_destroy for the client id (this site
-    // leaked one proxy per cancelled clipboard source).
+    // `wl_data_source.destroy` (opcode 1): send destroy request then `wl_proxy_destroy` to avoid leaking the client proxy.
     unsafe {
         let destroy: unsafe extern "C" fn(*mut wl_proxy, u32) =
             std::mem::transmute(window.wayland.wl_proxy_marshal);
@@ -3141,12 +2780,7 @@ pub(super) extern "C" fn seat_capabilities_handler(
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
 
-    // A NON-PRIMARY seat (9b-ii-a) contributes a POINTER and nothing else:
-    // the engine has one keyboard state and one touch state, so a second
-    // seat's keyboard or touchscreen would have to be merged into the
-    // primary's - which is the very confusion this table exists to end
-    // (9b-ii-a-i). Its pointer gets the same listener as the primary's; the
-    // handlers tell the seats apart by the proxy.
+    // Secondary seats bind per-seat pointer/keyboard/touch/tablet state routed by proxy.
     if !window.seats.is_primary(seat.cast()) {
         let Some(seat_id) = window.seats.seat_id_of(seat.cast()) else {
             return;
@@ -3173,8 +2807,7 @@ pub(super) extern "C" fn seat_capabilities_handler(
             }
             _ => {}
         }
-        // A second seat's KEYBOARD (9b-ii-a-i-b): its own `wl_keyboard`, its
-        // own xkb keymap / state, its keys on the seat's own keyboard state.
+        // Secondary seat `wl_keyboard` with per-seat XKB state.
         let has_keyboard = capabilities & WL_SEAT_CAPABILITY_KEYBOARD != 0;
         match (has_keyboard, window.seats.keyboard_of(seat.cast())) {
             (true, None) => {
@@ -3199,8 +2832,7 @@ pub(super) extern "C" fn seat_capabilities_handler(
             }
             _ => {}
         }
-        // This seat's TOUCHSCREEN (9b-ii-a-i-c): a `wl_touch` of its own on
-        // the shared listener; the handlers route by the object.
+        // Secondary seat `wl_touch` sharing the touch listener (routed by proxy).
         let has_touch = capabilities & WL_SEAT_CAPABILITY_TOUCH != 0;
         match (has_touch, window.seats.touch_of(seat.cast())) {
             (true, None) => {
@@ -3224,16 +2856,7 @@ pub(super) extern "C" fn seat_capabilities_handler(
         return;
     }
 
-    // Seat capabilities are a LEVEL, not an edge: the compositor re-sends the
-    // whole bitmask whenever anything about the seat changes. The already-bound
-    // proxies are the previous state, so comparing against them is what turns
-    // "the seat now has a pointer" into "a pointer arrived".
-    //
-    // This is per-capability, not per-device: Wayland deliberately does not
-    // tell a client how many mice are plugged in, only whether the seat has
-    // pointer capability at all. So two mice arriving is one event, and
-    // unplugging one of them is none — which is the honest reading of what the
-    // protocol says, not a limitation to work around.
+    // `wl_seat.capabilities` is level-triggered (full capability bitmask on each change); compare against bound proxies.
     for (bit, was_bound) in [
         (
             WL_SEAT_CAPABILITY_POINTER,
@@ -3291,8 +2914,7 @@ pub(super) extern "C" fn keyboard_keymap_handler(
     size: u32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // Which seat's keyboard this keymap is for (9b-ii-a-i-b): the keymap
-    // event is PER KEYBOARD, so a second seat gets its own xkb objects.
+    // Keymap events are per `wl_keyboard`; route to the owning seat's XKB state.
     let seat_id = window.seats.seat_id_for_keyboard(keyboard.cast());
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
         if let Some((context, keymap, state)) = parse_xkb_keymap(window, format, fd, size) {
@@ -3309,10 +2931,7 @@ pub(super) extern "C" fn keyboard_keymap_handler(
     window.keyboard_state.context = context;
     window.keyboard_state.keymap = keymap;
     window.keyboard_state.state = state;
-    // Compose sequences live on the LOCALE, not on the compositor's keymap, so
-    // the sequencer owns its own xkb_context and survives the layout switches
-    // that replace the one above. Built once: a second keymap event must not
-    // throw away a sequence in flight.
+    // Compose tables depend on locale rather than keymap; preserve across keymap switches so in-flight sequences survive.
     if window.keyboard_state.compose.is_none() {
         let library: std::rc::Rc<dyn std::any::Any> = window.xkb.clone();
         // The locale the session names, read once at the start of the app.
@@ -3330,9 +2949,7 @@ pub(super) extern "C" fn keyboard_keymap_handler(
     }
 }
 
-/// mmap the compositor's keymap, compile it, build a state; `None` (with
-/// the fd closed) on any failure. Shared by every seat's keyboard
-/// (9b-ii-a-i-b) - the keymap event is per keyboard.
+/// Maps the compositor's keymap fd and builds an `(xkb_keymap, xkb_state)` pair (shared across seats; closes fd).
 fn parse_xkb_keymap(
     window: &WaylandWindow,
     format: u32,
@@ -3344,11 +2961,7 @@ fn parse_xkb_keymap(
         return None;
     }
 
-    // The keymap is delivered as a (read-only, NUL-terminated) shared-memory fd of
-    // `size` bytes; the canonical way to read it is mmap, NOT read()/read_to_string
-    // (which is unreliable on a sealed shm fd and keeps the trailing/padding NULs).
-    // We mmap, take the bytes up to the first NUL, build a C string, and compile it.
-    // Every failure path degrades gracefully (no panic, no NULL xkb_state deref).
+    // Read the NUL-terminated sealed shm keymap via `mmap` rather than `read()` and degrade gracefully on errors.
     let map = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -3388,9 +3001,7 @@ fn parse_xkb_keymap(
         )
     };
     if keymap.is_null() {
-        // Keymap failed to compile (e.g. a layout xkbcommon can't parse). Keep any
-        // previous working keymap/state rather than installing a NULL one (a NULL
-        // xkb_state would segfault in the key/modifier handlers).
+        // Keep prior keymap/state if compilation fails to avoid null `xkb_state` dereferences.
         crate::log_warn!(
             LogCategory::Platform,
             "[Wayland] xkb_keymap_new_from_string failed to parse the keymap; keyboard input \
@@ -3414,17 +3025,15 @@ pub(super) extern "C" fn keyboard_key_handler(
     state: u32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // MWA-B3: key serials are valid input serials for set_selection — store
-    // BEFORE the keymap guard so Ctrl+C works even without prior clicks.
+    // Record key serial before keymap guard so `set_selection` works without prior pointer clicks.
     window.last_input_serial = serial;
     let seat_id = window.seats.seat_id_for_keyboard(keyboard.cast());
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
-        // A second seat's key (9b-ii-a-i-b).
+        // Route secondary seat key events to that seat's keyboard state.
         window.handle_seat_key(seat_id, key, state);
         return;
     }
-    // No usable keymap/state (compositor sent an unparseable keymap) -> skip rather
-    // than deref a NULL xkb_state in the translation path.
+    // Skip translation if the keymap failed to compile (`xkb_state` is null).
     if window.keyboard_state.state.is_null() {
         return;
     }
@@ -3443,7 +3052,7 @@ pub(super) extern "C" fn keyboard_modifiers_handler(
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seats.seat_id_for_keyboard(keyboard.cast());
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
-        // The seat's own xkb state and lock flags (9b-ii-a-i-b).
+        // Update the secondary seat's XKB state and lock flags.
         let xkb_state = window
             .seat_keyboards
             .get(&seat_id)
@@ -3490,15 +3099,7 @@ pub(super) extern "C" fn keyboard_modifiers_handler(
         )
     };
 
-    // LOCKS. `mods_locked` cannot be read directly: it is a mask of
-    // KEYMAP-SPECIFIC modifier INDICES, so its bit positions mean nothing
-    // without a name lookup — which is why this was left open rather than
-    // guessed at. `xkb_state_mod_name_is_active` is that lookup, and the state
-    // has just been updated above, so it answers for THIS event.
-    //
-    // A lock is not derivable from the pressed set on any backend: it is a
-    // toggle that stays engaged after its key is released, and no key event
-    // describes it.
+    // Query Caps Lock / Num Lock via `xkb_state_mod_name_is_active` since `mods_locked` uses keymap-specific bit indices.
     if let Some(is_active) = window.xkb.xkb_state_mod_name_is_active {
         // XKB_STATE_MODS_LOCKED. Named constants are not exported by the C
         // header in a form worth binding for one use.
@@ -3529,20 +3130,7 @@ pub(super) extern "C" fn xdg_surface_configure_handler(
     let first_configure = !window.configured;
     window.configured = true;
 
-    // A configure is only COMPLETE once a commit follows the ack — the ack
-    // alone is half the handshake. For a SIZE-changing batch that commit is
-    // the real present (new-size buffer; `resize_surface` set
-    // `os_present_requested`, the frame path attaches + commits). For a
-    // state-only or repeated configure there may be NOTHING to redraw: the
-    // frame path's damage machinery correctly computes "no damage" and
-    // commits nothing — leaving the configure PERMANENTLY un-completed.
-    // Measured consequence (2026-08-08, the first fast-path field test): KWin
-    // re-sent the same 1920x1008 configure at ~243/s (401 in 1.65 s), refused
-    // to start interactive edge-resizes, and the run ended in EPIPE. The old
-    // code was accidentally immune because it forced a FULL DOM regeneration
-    // per ack, whose present always committed. The empty commit below is the
-    // protocol-correct completion: no attach, no damage — it applies pending
-    // state and answers the configure, nothing else.
+    // Complete non-resize/repeated configures with an empty surface commit so the compositor does not stall or drop the connection.
     let size_changed_batch = std::mem::take(&mut window.configure_size_changed);
     if !first_configure && !size_changed_batch {
         unsafe { (window.wayland.wl_surface_commit)(window.surface) };
@@ -3551,18 +3139,7 @@ pub(super) extern "C" fn xdg_surface_configure_handler(
             "xdg_surface.ack_configure serial={serial}: state-only — completed with an              empty commit"
         );
     }
-    // ONLY the FIRST configure (the initial map) forces a full regeneration:
-    // at that point WebRender has no display list for the surface, and the
-    // lightweight image-only path would render an uncleared backbuffer
-    // (garbage). This mirrors the X11 ConfigureNotify path.
-    //
-    // It used to fire on EVERY configure — and a drag-resize acks one
-    // configure per pixel of movement, so this line alone forced a full DOM
-    // rebuild 75 times per second REGARDLESS of what the toplevel-configure
-    // handler decided, defeating the resize fast path from a second entry
-    // point. Post-map, size handling belongs to xdg_toplevel_configure_handler
-    // (which chooses fast/full), and non-size configures (activation, tiling
-    // states) change no layout input at all.
+    // Force full layout regeneration only on the initial map configure (post-map size updates go through `xdg_toplevel_configure_handler`).
     if first_configure {
         window
             .common
@@ -3616,18 +3193,7 @@ pub(super) extern "C" fn xdg_toplevel_configure_handler(
         })
     };
 
-    // A configure carries OS-driven window-state changes (size, maximize,
-    // fullscreen) and every one of them has to reach the app through the shared
-    // pass: snapshot the diff baseline BEFORE mutating, run the pass after.
-    // Writing `current` with no snapshot and no pass is what made native
-    // drag-resize / maximize fire no WindowResize at all — the NEXT handler's
-    // snapshot re-based `previous` onto the already-changed state and the delta
-    // was gone.
-    //
-    // Both conditions are decided before anything is written so the repeated
-    // no-op configures (a drag-resize delivers one PER PIXEL, and the compositor
-    // re-sends the current size on every state-only change) cost neither a full
-    // window-state clone nor an event pass.
+    // Snapshot baseline before mutating window state on OS-driven configure changes, skipping no-op repeats.
     let frame_changed =
         new_frame.is_some_and(|f| window.common.current_window_state().flags.frame != f);
     let size_changed = width > 0
@@ -3650,11 +3216,7 @@ pub(super) extern "C" fn xdg_toplevel_configure_handler(
         );
     }
 
-    // Configure census. A mouse drag-resize delivers one of these PER FRAME;
-    // the E2E path delivers three per run. Comparing `configures` against
-    // `pools created` is the measurement RSS map §29 asked for and never took:
-    // it separates "a Drop that is not running" from "a creation path nobody
-    // is tracking", without any new plumbing.
+    // Record configure count for resize/pool diagnostics.
     super::CONFIGURES_SEEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 
     // If width/height are non-zero, the compositor is requesting a specific size
@@ -3676,10 +3238,7 @@ pub(super) extern "C" fn xdg_toplevel_configure_handler(
 
         if width != current_width || height != current_height {
             super::CONFIGURES_RESIZED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            // This configure batch changes the size: the commit that completes
-            // it must carry the NEW-size buffer, so the ack handler below must
-            // NOT send its empty commit (an old-size buffer surviving an empty
-            // commit violates the size rules in maximized/tiled states).
+            // Size changed in this configure batch; defer commit to the frame path's new-size buffer instead of empty-committing.
             window.configure_size_changed = true;
             // Store old context for breakpoint detection
             let old_context = window.dynamic_selector_context.clone();
@@ -3693,13 +3252,7 @@ pub(super) extern "C" fn xdg_toplevel_configure_handler(
                     ws.size.dimensions.height = height as f32;
                 },
             );
-            // RESIZE POLICY (user ruling 2026-08-08): a drag delivers one
-            // configure PER PIXEL (373 measured in a 5 s drag), and each full
-            // regeneration costs 654-942 ms — so a resize NEVER re-invokes the
-            // app's layout() unless it could observably change its result
-            // (a recorded window-size query answer flips, a CSS breakpoint /
-            // orientation crossing, or there is no previous layout). The fast
-            // path latches ONE coalesced relayout-at-new-size per frame.
+            // Coalesce resize layout updates to one per frame and skip full `layout()` unless size queries, breakpoints, or initial layout require it.
             let full = window.common.request_regeneration_for_resize(
                 old_logical,
                 azul_core::geom::LogicalSize::new(width as f32, height as f32),
@@ -3762,12 +3315,7 @@ pub(super) extern "C" fn xdg_toplevel_close_handler(
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
 
-    // xdg_toplevel.close is a REQUEST, not an order. Clearing `is_open` here made
-    // the run loop drop the window without the app's close callback ever running,
-    // so Alt+F4 / the titlebar X discarded unsaved work silently and no callback
-    // could veto it. Same protocol as Win32 WM_CLOSE: flip `close_requested`
-    // false -> true and run a pass so EventType::WindowClose fires; a callback
-    // that clears the flag cancels the close.
+    // `xdg_toplevel.close` is a close request: set `close_requested` and emit `WindowClose` so callbacks can veto it.
     let outcome = window.request_window_close("wayland.xdg_toplevel_close_handler");
     window.handle_process_event_result(outcome.result);
 
@@ -3810,12 +3358,10 @@ pub(super) extern "C" fn pointer_enter_handler(
     surface_y: i32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // A second cursor (9b-ii-a) takes its own path; see `seat_id_for_pointer`.
+    // Secondary pointer seat path (see `seat_id_for_pointer`).
     let seat_id = window.seat_id_for_pointer(pointer);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
-        // Which SURFACE this seat entered (9b-ii-a-iii): the popup's or the
-        // window's - resolved here, where the raw `wl_surface` is in hand,
-        // exactly as it is for the primary below.
+        // Check whether the entered `wl_surface` belongs to an active popup or the main window.
         let seat_over_popup = window.is_popup_surface(surface);
         window.handle_seat_pointer_enter(
             seat_id,
@@ -3828,10 +3374,7 @@ pub(super) extern "C" fn pointer_enter_handler(
     }
     // wl_fixed_t (24.8 fixed-point) -> logical f64.
     let (x, y) = (surface_x as f64 / 256.0, surface_y as f64 / 256.0);
-    // Resolve whether the pointer entered an open menu popup's surface (vs. the
-    // parent) here — comparing the raw `wl_surface` — and pass a bool, so the
-    // public `handle_pointer_enter` signature stays free of FFI pointer types.
-    // (This child module can read the popup's private `surface` field.)
+    // Classify popup vs. window surface here so `handle_pointer_enter` avoids raw FFI surface pointers.
     let over_popup = window.is_popup_surface(surface);
     // Which popup of the chain (a menu and the submenus opened on it): the
     // motion and buttons that follow without a surface go to it.
@@ -3900,8 +3443,7 @@ pub(super) extern "C" fn pointer_axis_handler(
     value: i32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // A second seat's axis events go to ITS OWN frame (9b-ii-b), never the
-    // window's, which is the primary's.
+    // Route secondary seat axis events to that seat's own pointer frame.
     let seat_id = window.seat_id_for_pointer(pointer);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
         window.handle_seat_pointer_axis(seat_id, axis, value as f64 / 256.0);
@@ -3910,14 +3452,10 @@ pub(super) extern "C" fn pointer_axis_handler(
     window.handle_pointer_axis(axis, value as f64 / 256.0);
 }
 
-/// `wl_pointer.frame` closes an atomic group of pointer events. The axis events
-/// of a frame are accumulated, not dispatched, so this is where a scroll
-/// actually happens — one dispatch for a diagonal scroll instead of two — and
-/// where the frame-scoped `axis_source` is dropped.
+/// `wl_pointer.frame`: dispatches accumulated axis deltas as one scroll event and resets frame-scoped `axis_source`.
 extern "C" fn pointer_frame_handler(data: *mut c_void, pointer: *mut wl_pointer) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // A second seat's axis events go to ITS OWN frame (9b-ii-b), never the
-    // window's, which is the primary's.
+    // Route secondary seat axis events to that seat's own pointer frame.
     let seat_id = window.seat_id_for_pointer(pointer);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
         window.handle_seat_pointer_frame(seat_id);
@@ -3925,18 +3463,14 @@ extern "C" fn pointer_frame_handler(data: *mut c_void, pointer: *mut wl_pointer)
     }
     window.handle_pointer_frame();
 }
-// MWA-C-scroll: axis_source/axis_stop were empty stubs, so every Wayland
-// scroll was WheelDiscrete (touchpad deltas became velocity impulses) and
-// rubber-band spring-back never triggered. axis_source arrives before the
-// axis events of its frame — store it; axis_stop = fingers lifted.
+// `axis_source` precedes frame axis events; `axis_stop` marks finger lift for momentum/rubber-band.
 extern "C" fn pointer_axis_source_handler(
     data: *mut c_void,
     pointer: *mut wl_pointer,
     axis_source: u32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // A second seat's axis events go to ITS OWN frame (9b-ii-b), never the
-    // window's, which is the primary's.
+    // Route secondary seat axis events to that seat's own pointer frame.
     let seat_id = window.seat_id_for_pointer(pointer);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
         window.handle_seat_pointer_axis_source(seat_id, axis_source);
@@ -3951,20 +3485,16 @@ extern "C" fn pointer_axis_stop_handler(
     _axis: u32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // A second seat's axis events go to ITS OWN frame (9b-ii-b), never the
-    // window's, which is the primary's.
+    // Route secondary seat axis events to that seat's own pointer frame.
     let seat_id = window.seat_id_for_pointer(pointer);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
-        // A second seat's momentum phase is its own (9b-ii-b-i).
+        // Track momentum phase per seat.
         window.handle_seat_pointer_axis_stop(seat_id);
         return;
     }
     window.handle_pointer_axis_stop();
 }
-/// `wl_pointer.axis_discrete` — the detent count behind the frame's axis value.
-/// It is the only compositor-independent scroll quantity available here, so the
-/// frame flush uses it to hit the same per-notch distance as X11 / Win32.
-/// `wl_pointer.axis_value120` — v8+ high-resolution wheel.
+/// `wl_pointer.axis_value120` (v8+ high-resolution wheel, 120 units per detent).
 extern "C" fn pointer_axis_value120_handler(
     data: *mut c_void,
     pointer: *mut wl_pointer,
@@ -3972,8 +3502,7 @@ extern "C" fn pointer_axis_value120_handler(
     value120: i32,
 ) {
     let window = unsafe { &mut *(data as *mut super::WaylandWindow) };
-    // A second seat's axis events go to ITS OWN frame (9b-ii-b), never the
-    // window's, which is the primary's.
+    // Route secondary seat axis events to that seat's own pointer frame.
     let seat_id = window.seat_id_for_pointer(pointer);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
         window.handle_seat_pointer_axis_value120(seat_id, axis, value120);
@@ -3982,7 +3511,7 @@ extern "C" fn pointer_axis_value120_handler(
     window.handle_pointer_axis_value120(axis, value120);
 }
 
-/// `wl_pointer.axis_relative_direction` — v9+ natural-scroll flag.
+/// `wl_pointer.axis_relative_direction` (v9+ natural-scroll flag).
 extern "C" fn pointer_axis_relative_direction_handler(
     data: *mut c_void,
     pointer: *mut wl_pointer,
@@ -3990,11 +3519,10 @@ extern "C" fn pointer_axis_relative_direction_handler(
     direction: u32,
 ) {
     let window = unsafe { &mut *(data as *mut super::WaylandWindow) };
-    // A second seat's axis events go to ITS OWN frame (9b-ii-b), never the
-    // window's, which is the primary's.
+    // Route secondary seat axis events to that seat's own pointer frame.
     let seat_id = window.seat_id_for_pointer(pointer);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
-        // A second seat's natural-scroll flag is its own (9b-ii-b-i).
+        // Track natural-scroll flag per seat.
         window.handle_seat_pointer_axis_relative_direction(seat_id, axis, direction);
         return;
     }
@@ -4008,8 +3536,7 @@ extern "C" fn pointer_axis_discrete_handler(
     discrete: i32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // A second seat's axis events go to ITS OWN frame (9b-ii-b), never the
-    // window's, which is the primary's.
+    // Route secondary seat axis events to that seat's own pointer frame.
     let seat_id = window.seat_id_for_pointer(pointer);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
         window.handle_seat_pointer_axis_discrete(seat_id, axis, discrete);
@@ -4033,10 +3560,7 @@ extern "C" fn keyboard_enter_handler(
         window.handle_seat_keyboard_enter(seat_id, &held);
         return;
     }
-    // P1-9: the keyboard entering the POPUP's surface (its `xdg_popup` grab)
-    // is not the parent coming back: the parent stays inactive - its leave
-    // already ran - while the popup holds the keyboard, as on macOS / Win32.
-    // The keys still arrive here and `handle_key` forwards them to the popup.
+    // Keep parent window inactive while an `xdg_popup` grab holds keyboard focus; forward keys to the popup.
     {
         use crate::desktop::shell2::common::transient::{
             keyboard_focus_surface, KeyboardFocusSurface,
@@ -4051,14 +3575,7 @@ extern "C" fn keyboard_enter_handler(
     window.handle_keyboard_enter(&held);
 }
 
-/// Decode the `keys` argument of `wl_keyboard.enter` — the evdev keycodes held
-/// down AT THE MOMENT focus arrives.
-///
-/// The compositor never replays the presses of those keys, so discarding the
-/// array left a key held across the focus change (Ctrl during Alt-Tab)
-/// invisible until its release, which then removed something we never added.
-/// The listener types the argument `*mut c_void`; the protocol type is
-/// `wl_array`, whose `size` is in BYTES.
+/// Decodes the evdev keycodes held on focus entry from `wl_keyboard.enter`'s `wl_array` (`size` is in bytes).
 ///
 /// # Safety
 /// `keys` must be null or a live `wl_array` of `u32`.
@@ -4086,9 +3603,7 @@ extern "C" fn keyboard_leave_handler(
         window.handle_seat_keyboard_leave(seat_id);
         return;
     }
-    // P1-9: the keyboard leaving the POPUP's surface is the popup's focus
-    // loss (the user went to another app while it was open), not the
-    // parent's - the parent went inactive when the popup took the keyboard.
+    // Treat keyboard leave from an active popup surface as popup focus loss rather than parent focus loss.
     {
         use crate::desktop::shell2::common::transient::{
             keyboard_focus_surface, KeyboardFocusSurface,
@@ -4120,8 +3635,7 @@ extern "C" fn keyboard_repeat_info_handler(
     rate: i32,
     delay: i32,
 ) {
-    // rate = characters per second (0 = repeat disabled), delay = ms before
-    // the first repeat. Was an empty stub → no key repeat at all on Wayland.
+    // `rate` = repeats/sec (0 disables repeat); `delay` = ms before first repeat.
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let rate_ms = if rate > 0 {
         (1000 / rate.max(1)) as u32
@@ -4134,42 +3648,25 @@ extern "C" fn keyboard_repeat_info_handler(
         window.key_repeat_rate_ms = rate_ms;
         window.key_repeat_delay_ms = delay_ms;
     } else {
-        // Another seat's keyboard has its own rate and delay, and its own
-        // timer to apply them to (9b-ii-a-i-b-i).
+        // Store repeat rate and delay on the secondary seat's keyboard.
         let kb = window.seat_keyboard_mut(seat_id);
         kb.repeat_rate_ms = rate_ms;
         kb.repeat_delay_ms = delay_ms;
     }
 }
 
-/// Keycode translation from XKB keysym to Azul `VirtualKeyCode` — the ONLY
-/// keysym→keycode entry point on this backend.
+/// Translates an XKB keysym to an Azul `VirtualKeyCode` via the shared `x11::events::keysym_to_virtual_keycode` table.
 ///
-/// Keysyms are an X11/xkb concept that Wayland hands us verbatim, so there is one
-/// table for both backends: `x11::events::keysym_to_virtual_keycode`. It is the
-/// maintained one (punctuation, the full keypad, AltGr/`XK_ISO_Level3_Shift`,
-/// Num/Caps Lock, Menu, Print, and the shifted digit forms folded onto their
-/// unshifted codes so a press and its release resolve to the same code).
-///
-/// The result is deliberately an `Option`: a keysym this table does not know has
-/// NO virtual key. Callers must propagate that `None` — the hand-rolled Wayland
-/// table this replaced ended in `_ => VirtualKeyCode::Escape`, so every unknown
-/// key pressed and released Escape, dismissing menus and firing Escape default
-/// actions. Text still reaches the app for those keys: characters come from
-/// `xkb_state_key_get_utf8`, which never consults this table.
+/// Returns `None` for unmapped keysyms (character output still flows through `xkb_state_key_get_utf8`).
 pub(super) fn keysym_to_virtual_keycode(keysym: xkb_keysym_t) -> Option<VirtualKeyCode> {
     // Re-use the X11 keysym mapping as they are identical
     use super::super::x11::events::keysym_to_virtual_keycode as x11_map;
     x11_map(keysym as super::super::x11::defines::KeySym)
 }
 
-// ============================================================
-// zwp_text_input_v3 event handlers
-// ============================================================
+// `zwp_text_input_v3` event handlers
 
-/// Pending text-input state accumulated between preedit_string/commit_string and done events.
-/// The text-input v3 protocol batches: preedit_string and/or commit_string arrive first,
-/// then `done` signals that the batch is complete and should be applied.
+/// Pending text-input state buffered between `preedit_string`/`commit_string` and `done`.
 pub(super) struct TextInputPendingState {
     pub preedit_text: Option<String>,
     pub preedit_cursor_begin: i32,
@@ -4200,8 +3697,7 @@ pub(super) extern "C" fn text_input_enter_handler(
     _surface: *mut wl_surface,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // A seat's enter just makes its input eligible (9b-ii-a-i-d-ii-c); the
-    // enable follows the seat's caret in `sync_seat_text_inputs`.
+    // Mark seat input eligible on enter; enabling follows the seat's caret in `sync_seat_text_inputs`.
     if window.seat_of_text_input(text_input) != azul_core::window::PRIMARY_POINTER_SEAT {
         return;
     }
@@ -4333,7 +3829,7 @@ pub(super) extern "C" fn text_input_done_handler(
     serial: u32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // A seat's `done` lands at THAT seat's caret (9b-ii-a-i-d-ii-c).
+    // Apply `done` at the owning seat's caret.
     let seat_id = window.seat_of_text_input(text_input);
     if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
         let pending = window
@@ -4385,10 +3881,7 @@ pub(super) extern "C" fn text_input_done_handler(
     if let Some(text) = commit_text {
         if !text.is_empty() {
             if let Some(ref mut lw) = window.common.layout_window {
-                // Commit, not a bare clear: this carries the committed string
-                // so `CompositionEnd` can report it. W3C defines
-                // `compositionend.data` as what was committed, and the preedit
-                // is gone by the time anyone could read it.
+                // Pass committed string alongside commit clear so `CompositionEnd` carries `data` per W3C.
                 lw.text_edit_manager.commit_composition(text.clone());
                 let _ = lw.record_text_input(&text);
             }
@@ -4397,18 +3890,8 @@ pub(super) extern "C" fn text_input_done_handler(
     }
 
     if needs_process {
-        // Route through the SHARED result handler (same as the pointer / keyboard
-        // paths) so ShouldIncrementalRelayout and ShouldUpdateDisplayList aren't
-        // swallowed by a `_ => {}` arm, and a redraw is always requested after a DOM
-        // regen. The old inline match called regenerate_layout() directly, which on
-        // Wayland does NOT build/send the WebRender transaction — so committed IME
-        // text only became visible on the next event (e.g. a mouse click).
-        //
-        // The IME commit is `EventType::Input` from the TextInputManager provider,
-        // not a previous→current state diff, so a fresh baseline suppresses nothing
-        // this pass owes. What it DOES suppress is somebody else's: without it this
-        // was the one pass in the backend running on whatever baseline the last
-        // handler left, resurrecting that handler's delta and reporting it here.
+        // Dispatch via the shared result handler on a fresh baseline (committed text emits
+        // `EventType::Input` directly rather than via state diff) so relayout and WebRender commits run.
         window.snapshot_window_state_baseline("wayland.text_input_done_handler");
         let result = window.process_window_events(0);
         window.handle_process_event_result(result);
@@ -4422,9 +3905,7 @@ pub(super) extern "C" fn text_input_done_handler(
         } else {
             lw.text_edit_manager.clear_preedit();
         }
-        // MWA-C-text_input: splice/restore the composition glyphs in the
-        // text cache (macOS-only before) — Wayland CJK composition showed
-        // only an approximate-width underline with no visible text.
+        // Splice/restore composition glyphs in the text cache for visible CJK preedit rendering.
         if let Some((dom_id, node_id)) = lw
             .text_edit_manager
             .get_editing_dom_id()
@@ -4441,9 +3922,7 @@ pub(super) extern "C" fn text_input_done_handler(
 mod tests {
     use super::*;
 
-    // Recorded libwayland calls. A `wl_data_offer` must be disposed of with
-    // BOTH the destroy request and `wl_proxy_destroy`; the bug this pins
-    // sent only one of them, and which one differed per call site.
+    // Recorded libwayland calls verifying both destroy request and `wl_proxy_destroy` are emitted.
     static MARSHAL_CALLS: std::sync::Mutex<Vec<(usize, u32)>> = std::sync::Mutex::new(Vec::new());
     static DESTROY_CALLS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
     /// Interleaved order: ("marshal"|"destroy", proxy).
@@ -4458,18 +3937,10 @@ mod tests {
         ORDER.lock().unwrap().push("destroy");
     }
 
-    /// The recorders above are process-global and `cargo test` runs tests in
-    /// PARALLEL, so every test that drives the stubs has to hold this for its
-    /// whole body — otherwise one test's `reset()` erases another's recording
-    /// and the failure looks like a bug in the code under test.
+    /// Global recorder lock held by stub-based tests running in parallel.
     static RECORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Clear the recorders and take the lock that keeps them ours.
-    ///
-    /// Poison-tolerant throughout: an assertion in one of these tests unwinds
-    /// while holding a recorder's guard, which POISONS it, and a bare
-    /// `.unwrap()` here would turn one real failure into three — the next two
-    /// tests failing on the poison instead of on anything they tested.
+    /// Resets recorded libwayland calls and acquires the recorder lock (poison-tolerant across panics).
     #[must_use]
     fn reset() -> std::sync::MutexGuard<'static, ()> {
         let guard = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
@@ -4515,21 +3986,7 @@ mod tests {
         items
     }
 
-    /// EVERY event pass in this file must open on a fresh event-diff baseline.
-    ///
-    /// `process_window_events` derives its events from previous -> current. A
-    /// pass that runs on whatever baseline the LAST handler happened to leave
-    /// behind resurrects that handler's unconsumed delta and reports it as if
-    /// it had just happened here — a resize attributed to an IME commit, a
-    /// cursor move attributed to a configure. `text_input_done_handler` was
-    /// the one pass in the backend doing exactly that.
-    ///
-    /// The sanctioned openers are the named `PlatformWindow` helpers, which
-    /// carry a site string and route through `check_input_delta_consumed`.
-    ///
-    /// NEGATIVE CONTROL: delete the
-    /// `snapshot_window_state_baseline("wayland.text_input_done_handler")`
-    /// line and this reports that handler.
+    /// Verifies every `process_window_events` pass in this file opens on a fresh event-diff baseline.
     #[test]
     fn every_event_pass_in_this_file_opens_on_a_fresh_baseline() {
         const OPENERS: [&str; 3] = [
@@ -4558,7 +4015,7 @@ mod tests {
         );
     }
 
-    // --- primary selection (zwp_primary_selection_v1) ---
+    // Primary selection (`zwp_primary_selection_v1`)
 
     /// Decode a hand-rolled `wl_interface` back into what libwayland will read
     /// out of it.
@@ -4586,17 +4043,7 @@ mod tests {
         (name, i.version, methods, events)
     }
 
-    /// The hand-rolled primary-selection interfaces, against
-    /// `primary-selection-unstable-v1.xml`.
-    ///
-    /// libwayland indexes requests and events BY POSITION, so a reordering or
-    /// a wrong signature is not a subtle bug: it marshals the wrong opcode,
-    /// the compositor raises a protocol error, and the client is disconnected —
-    /// the window simply vanishes. There is no compositor in CI to catch that,
-    /// so the table is checked here instead.
-    ///
-    /// NEGATIVE CONTROL: swap `receive` and `destroy` in
-    /// `get_primary_selection_offer_v1_interface` — the offer assertion fails.
+    /// Verifies hand-rolled `primary-selection-unstable-v1` interface tables match protocol XML order and signatures.
     #[test]
     fn the_primary_selection_interfaces_match_the_protocol() {
         unsafe {
@@ -4667,19 +4114,13 @@ mod tests {
         }
     }
 
-    /// The `data_offer` event carries a `new_id`: libwayland allocates the
-    /// proxy itself and needs the interface pointer to do it. A NULL there is
-    /// a segfault inside libwayland the first time anything is copied.
-    ///
-    /// NEGATIVE CONTROL: change that message's `types` to `n` (the null table)
-    /// in `get_primary_selection_device_v1_interface`.
+    /// Verifies `data_offer`'s `new_id` argument specifies the `zwp_primary_selection_offer_v1` interface pointer.
     #[test]
     fn the_new_id_event_carries_its_interface() {
         unsafe {
             let device = get_primary_selection_device_v1_interface();
             let data_offer = &*device.methods.offset(0);
-            // Requests first: set_selection takes an OBJECT, not a new_id, so
-            // its type slot is legitimately null.
+            // `set_selection` takes an object argument (not `new_id`), so its type slot is null.
             assert_eq!(
                 CStr::from_ptr(data_offer.name).to_string_lossy(),
                 "set_selection"
@@ -4700,12 +4141,7 @@ mod tests {
         }
     }
 
-    /// A primary-selection offer is disposed of with the destroy REQUEST and
-    /// the local PROXY, in that order — and with opcode **1**, not the 2 of
-    /// `wl_data_offer.destroy`. Sending the wrong opcode is a protocol error.
-    ///
-    /// NEGATIVE CONTROL: change `PRIMARY_OFFER_DESTROY_OPCODE` to 2, or drop
-    /// either call from `destroy_primary_offer_raw`.
+    /// Verifies primary-selection offer disposal emits destroy opcode 1 followed by `wl_proxy_destroy`.
     #[test]
     fn a_primary_offer_is_destroyed_with_its_own_opcode_and_both_halves() {
         let _recorder = reset();
@@ -4720,12 +4156,7 @@ mod tests {
         assert_eq!(*ORDER.lock().unwrap(), vec!["marshal", "destroy"]);
     }
 
-    /// The opcodes the marshalling uses ARE the positions in the interface
-    /// table. Nothing enforces that at compile time — the constants are typed
-    /// `u32` and the table is a slice — so a table edit that moves a request
-    /// silently starts marshalling the wrong one.
-    ///
-    /// NEGATIVE CONTROL: set `PRIMARY_OFFER_RECEIVE_OPCODE` to 1.
+    /// Verifies marshaled primary-selection opcodes match method indices in the interface table.
     #[test]
     fn the_marshalled_opcodes_are_the_table_positions() {
         let (_, _, methods, _) = unsafe { describe(get_primary_selection_offer_v1_interface()) };
@@ -4746,7 +4177,7 @@ mod tests {
         );
     }
 
-    /// A null offer calls nothing.
+    /// Verifies null primary-selection offers are a no-op without calling libwayland.
     #[test]
     fn a_null_primary_offer_calls_nothing() {
         let _recorder = reset();
@@ -4757,17 +4188,9 @@ mod tests {
         assert!(DESTROY_CALLS.lock().unwrap().is_empty());
     }
 
-    // --- clipboard read off the UI thread (C1) ---
+    // Off-thread clipboard read
 
-    /// A selection source that never writes and never closes — routine the
-    /// moment the application that owns it is stopped or gone — must cost a
-    /// paste, not the frame loop. The transfer deadline is three seconds and
-    /// it used to be spent right here, on the UI thread, on an ordinary
-    /// Ctrl+V.
-    ///
-    /// NEGATIVE CONTROL: call `drain_offer_pipe(read_fd, timeout, mime)`
-    /// directly in place of the off-thread wait — the elapsed assertion below
-    /// fails after the full three seconds.
+    /// Verifies a stalled selection pipe only blocks the UI thread up to `ui_deadline`.
     #[test]
     fn a_silent_wayland_source_costs_only_the_ui_deadline() {
         let mut fds = [0i32; 2];
@@ -4794,7 +4217,7 @@ mod tests {
         unsafe { libc::close(write_fd) };
     }
 
-    /// A source that DOES answer is read to EOF through the worker, unchanged.
+    /// Verifies responsive selection pipes are read to EOF through the worker thread.
     #[test]
     fn a_wayland_source_that_answers_is_read_to_eof() {
         let mut fds = [0i32; 2];
@@ -4818,11 +4241,7 @@ mod tests {
         assert_eq!(bytes, payload.to_vec());
     }
 
-    /// The budget the UI thread is allowed to spend on a paste. Anything
-    /// approaching a second is a visible stall, not a hitch — and the transfer
-    /// deadline it replaces is three seconds.
-    ///
-    /// NEGATIVE CONTROL: set `PASTE_UI_DEADLINE` to `OFFER_READ_TIMEOUT`.
+    /// Verifies `PASTE_UI_DEADLINE` remains sub-second and shorter than `OFFER_READ_TIMEOUT`.
     #[test]
     fn the_wayland_paste_budget_stays_sub_second() {
         assert!(
@@ -4832,8 +4251,7 @@ mod tests {
         assert!(PASTE_UI_DEADLINE < OFFER_READ_TIMEOUT);
     }
 
-    /// Negative control for the audit above: it must actually be looking at
-    /// bodies that contain a pass, or an empty offender list means nothing.
+    /// Sanity-checks that the baseline audit finds the event passes in this file.
     #[test]
     fn the_baseline_audit_actually_finds_the_passes() {
         let passes = top_level_items(include_str!("events.rs"))
@@ -4849,18 +4267,7 @@ mod tests {
         );
     }
 
-    /// Disposing of an offer must send the destroy REQUEST and free the local
-    /// PROXY, in that order.
-    ///
-    /// Dropping `wl_proxy_destroy` leaves the id in the client's object map.
-    /// Offer ids are server-allocated and RECYCLED, so the next `data_offer`
-    /// carrying a reused id makes libwayland raise "not a valid new object
-    /// id" — a protocol error that disconnects the client and makes the
-    /// window vanish. Dropping the request instead leaks the object
-    /// server-side. Neither half is optional.
-    ///
-    /// NEGATIVE CONTROL: removing either call from `destroy_data_offer_raw`
-    /// fails this — run and seen for both.
+    /// Verifies `wl_data_offer` disposal sends the destroy request then calls `wl_proxy_destroy`.
     #[test]
     fn destroys_the_request_and_the_proxy_in_that_order() {
         let _recorder = reset();
@@ -4888,8 +4295,7 @@ mod tests {
         );
     }
 
-    /// A null offer is the normal "nothing to release" case (no drag in
-    /// progress, selection cleared) and must not reach libwayland.
+    /// Verifies null data offers are ignored without reaching libwayland.
     #[test]
     fn a_null_offer_calls_nothing() {
         let _recorder = reset();
@@ -4902,14 +4308,7 @@ mod tests {
         n as *mut wl_data_offer
     }
 
-    /// `wl_data_device.data_offer` fires for EVERY incoming offer, including
-    /// every clipboard change in every other running application. It must not
-    /// touch the in-progress drag: doing so cleared `has_uri_list`,
-    /// `data_device_motion` stopped accepting, and the drop was refused —
-    /// "dragging a file in stops working if anything copies text meanwhile".
-    ///
-    /// NEGATIVE CONTROL: add `self.has_uri_list = false;` to `begin_offer` (the
-    /// pre-fix line) — the assertion after the clipboard offer goes red.
+    /// Verifies incoming clipboard offers during a drag do not clear active drag `has_uri_list` state.
     #[test]
     fn a_clipboard_offer_mid_drag_does_not_cancel_the_drop() {
         let mut drag = WaylandDragState::default();
@@ -4929,13 +4328,7 @@ mod tests {
         );
     }
 
-    /// The mime advertisement belongs to the offer that advertised it. A
-    /// clipboard offer carrying `text/uri-list` (a file manager copying a file)
-    /// must not make the NEXT drag droppable when that drag offers nothing.
-    ///
-    /// NEGATIVE CONTROL: reduce `begin_drag` to
-    /// `self.has_uri_list = self.pending_has_uri_list;` — dropping the identity
-    /// check makes the second `begin_drag` inherit the first offer's flag.
+    /// Verifies `begin_drag` promotes MIME state only for the matching offer proxy.
     #[test]
     fn a_drag_only_inherits_its_own_mime_advertisement() {
         let mut drag = WaylandDragState::default();
@@ -4948,14 +4341,12 @@ mod tests {
         drag.begin_drag(without);
         assert!(!drag.has_uri_list);
 
-        // ... and a mime advertised against a DIFFERENT offer than the pending
-        // one is never recorded at all.
+        // Ignore MIME advertisements belonging to a different offer proxy.
         drag.note_offered_mime(with_files, URI_LIST_MIME);
         assert!(!drag.pending_has_uri_list);
     }
 
-    /// A drag with no offer at all (the compositor signalling "nothing here")
-    /// is not droppable.
+    /// Verifies a drag with no offer is not droppable.
     #[test]
     fn a_null_drag_offer_is_not_droppable() {
         let mut drag = WaylandDragState::default();
@@ -4965,13 +4356,7 @@ mod tests {
         assert!(!drag.has_uri_list);
     }
 
-    /// `wl_keyboard.enter` carries the keys already held when focus arrives;
-    /// the compositor never replays their presses. Discarding the array left
-    /// Ctrl-held-through-Alt-Tab invisible until a release that then removed a
-    /// code nothing had added.
-    ///
-    /// NEGATIVE CONTROL: `return Vec::new();` as the first line of
-    /// `held_keycodes_from_wl_array` — the held-key assertion goes red.
+    /// Verifies `wl_keyboard.enter` decodes evdev keycodes already held at focus entry.
     #[test]
     fn the_enter_array_yields_every_held_keycode() {
         let mut held: Vec<u32> = vec![29, 42, 16];
@@ -4986,11 +4371,7 @@ mod tests {
         assert_eq!(decoded, vec![29, 42, 16]);
     }
 
-    /// `wl_array.size` is in BYTES; reading it as an element count would run
-    /// four times past the end of the allocation.
-    ///
-    /// NEGATIVE CONTROL: `let count = array.size;` (dropping the
-    /// `/ size_of::<u32>()`) returns 4 entries for a 1-key array.
+    /// Verifies `wl_array.size` is interpreted in bytes (`size / 4` u32 keycodes).
     #[test]
     fn the_enter_array_size_is_bytes_not_elements() {
         let mut held: Vec<u32> = vec![58];
@@ -5004,8 +4385,7 @@ mod tests {
         assert_eq!(decoded, vec![58]);
     }
 
-    /// Focus arriving with nothing held, and the degenerate arrays a
-    /// compositor may send.
+    /// Verifies empty and degenerate `wl_array` inputs return no keycodes.
     #[test]
     fn an_empty_or_null_enter_array_holds_nothing() {
         assert!(unsafe { held_keycodes_from_wl_array(std::ptr::null_mut()) }.is_empty());
@@ -5021,16 +4401,7 @@ mod tests {
         );
     }
 
-    /// A `wl_data_offer` pipe whose FOREIGN source never writes and never
-    /// closes must not hold the UI thread. Before the deadline this was a
-    /// `read()` to EOF on the main thread, reachable from an ordinary Ctrl+V.
-    ///
-    /// The drain runs on a worker so a regression fails this test instead of
-    /// hanging the suite.
-    ///
-    /// NEGATIVE CONTROL: delete the `if remaining.is_zero() { … break; }`
-    /// guard, or drop the `timeout_ms` argument to `poll` in favour of `-1` —
-    /// the receiver times out and the test panics.
+    /// Verifies unresponsive `wl_data_offer` pipes stop at `timeout` without hanging.
     #[test]
     fn a_silent_pipe_source_cannot_hold_the_ui_thread() {
         let mut fds = [0i32; 2];
@@ -5057,12 +4428,7 @@ mod tests {
         unsafe { libc::close(write_fd) };
     }
 
-    /// The deadline must not truncate a source that does answer: everything
-    /// written before EOF has to arrive.
-    ///
-    /// NEGATIVE CONTROL: `break 'transfer;` in place of the
-    /// `EAGAIN`/`EWOULDBLOCK` `continue 'transfer` — a payload that arrives in
-    /// more than one chunk comes back short.
+    /// Verifies chunked `EAGAIN` pipe reads still receive all bytes before EOF.
     #[test]
     fn a_pipe_that_answers_is_read_to_eof() {
         let mut fds = [0i32; 2];
@@ -5097,7 +4463,7 @@ mod tests {
     }
 }
 
-// ===== pointer lock: relative-pointer + pointer-constraints =====
+// Pointer lock (`relative-pointer` + `pointer-constraints`)
 
 extern "C" fn relative_pointer_motion(
     data: *mut c_void,
@@ -5110,19 +4476,13 @@ extern "C" fn relative_pointer_motion(
     dy_unaccel: i32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // The UNACCELERATED pair, deliberately. Pointer acceleration is a
-    // desktop-cursor affordance: it makes the same physical movement travel
-    // further when done quickly, which is right for hitting a button and wrong
-    // for aiming a camera. The accelerated pair is what `wl_pointer.motion`
-    // already reflects anyway.
+    // Use unaccelerated deltas (`dx_unaccel`/`dy_unaccel`); `wl_pointer.motion` already carries accelerated motion.
     let dx = defines::wl_fixed_to_f64(dx_unaccel);
     let dy = defines::wl_fixed_to_f64(dy_unaccel);
     if dx == 0.0 && dy == 0.0 {
         return;
     }
-    // No gate on `is_cursor_locked` here, unlike X11 and Win32: this object
-    // only EXISTS while the lock is held, so the compositor has already made
-    // the guarantee those backends have to assert for themselves.
+    // No `is_cursor_locked` check needed here because `relative_pointer` only emits while locked.
     if let Some(ref mut lw) = window.common.layout_window {
         // Wayland gives no per-device id on this event - the relative pointer
         // is per-seat, not per-device.
@@ -5139,10 +4499,7 @@ extern "C" fn locked_pointer_locked(_data: *mut c_void, _p: *mut zwp_locked_poin
 
 extern "C" fn locked_pointer_unlocked(data: *mut c_void, _p: *mut zwp_locked_pointer_v1) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    // The COMPOSITOR can end the lock (focus loss, a session switch), and it
-    // is the only party that knows. Reporting a lock that no longer exists
-    // would leave `RawMouseMotion` looking armed while no deltas arrive, so
-    // the flag follows the compositor rather than the app's last request.
+    // Track lock state from compositor `locked`/`unlocked` events rather than app requests.
     window.common.update_window_state(
         crate::desktop::shell2::common::event::WindowStateSource::Os,
         |s| {
@@ -5179,10 +4536,7 @@ pub(super) unsafe fn set_pointer_lock(
     if !window.locked_pointer.is_null() {
         return true; // already held
     }
-    // Both halves are required. A compositor can advertise one and not the
-    // other, and either alone is useless: constraints without relative motion
-    // freezes the cursor and reports nothing, relative motion without
-    // constraints still stops at the screen edge.
+    // Pointer lock requires both `zwp_relative_pointer_manager_v1` and `zwp_pointer_constraints_v1`.
     if window.pointer_constraints.is_null()
         || window.relative_pointer_manager.is_null()
         || window.pointer_state.pointer.is_null()
@@ -5225,13 +4579,8 @@ pub(super) unsafe fn set_pointer_lock(
     true
 }
 
-// ===== zwp_pointer_gestures_v1 — touchpad pinch / swipe / hold =====
-//
-// These feed `inject_native_gesture`, the same seam macOS uses for
-// `magnifyWithEvent:` / `rotateWithEvent:` and iOS/Android use for their
-// native recognizers. The in-process detector cannot do this job on a
-// touchpad: it recognises from touch points, and a touchpad reports none —
-// the compositor keeps the finger geometry and sends a synthesized pointer.
+// Touchpad gestures (`zwp_pointer_gestures_v1`): pinch, swipe, and hold fed into `inject_native_gesture`
+// (compositors synthesize these from touchpad finger geometry without reporting raw touch points).
 
 /// Where the current pinch started, so `scale` can be turned into the
 /// `DetectedPinch` distances the engine's gesture payload carries.
@@ -5261,8 +4610,7 @@ extern "C" fn gesture_pinch_update(
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let scale_f = (scale as f64 / 256.0) as f32;
-    // `rotation` is the delta in DEGREES since the last update, not an
-    // absolute angle, so it has to be accumulated to mean anything.
+    // `rotation` is a per-event delta in degrees and must be accumulated.
     let rotation_deg = (rotation as f64 / 256.0) as f32;
     window.pinch_accumulated_rotation += rotation_deg;
 
@@ -5277,9 +4625,7 @@ extern "C" fn gesture_pinch_update(
         return;
     };
 
-    // A pinch and a rotation arrive on the SAME event — the protocol reports
-    // both because two fingers can do both at once — so both are injected and
-    // the app decides which it cares about.
+    // Pinch and rotation arrive in the same event; inject both.
     if (scale_f - 1.0).abs() > f32::EPSILON {
         // `scale` is the protocol's scale since the begin: cumulative, as
         // `DetectedPinch` is defined; the first update reported begins it.
@@ -5361,9 +4707,7 @@ extern "C" fn gesture_swipe_end(
     if cancelled != 0 {
         return;
     }
-    // The direction is only known at the END: the protocol streams deltas and
-    // never classifies, so a swipe that starts left and finishes right is one
-    // rightward swipe, not two.
+    // Swipe direction is resolved at `end` from accumulated net travel.
     const SWIPE_MIN_TRAVEL: f32 = 40.0;
     if dx.abs().max(dy.abs()) < SWIPE_MIN_TRAVEL {
         return;
@@ -5404,9 +4748,7 @@ extern "C" fn gesture_hold_end(
     _time: u32,
     cancelled: i32,
 ) {
-    // A hold that ends UNCANCELLED is a completed tap-and-hold, which is the
-    // touchpad spelling of a long press. A cancelled one means the fingers
-    // started moving and it became a swipe or pinch instead.
+    // Uncancelled hold end maps to a long press (cancelled means it transitioned to swipe/pinch).
     if cancelled != 0 {
         return;
     }

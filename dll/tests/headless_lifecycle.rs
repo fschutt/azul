@@ -103,17 +103,9 @@ extern "C" fn layout_cb(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     }
     .to_core();
 
-    // Frame 0: empty body (no children).
-    // Frame 1: body with two children — child A wired to AfterMount, child B
-    //          wired to BeforeUnmount. This frame mounts BOTH callbacks.
-    // Frame 2: child A is gone, child B remains, plus a new keyed child C
-    //          with a different text content vs. nothing-on-frame-1 (so child
-    //          C mounts). On the path from frame 1 → frame 2 we expect:
-    //              - child A unmount (no callback though — A had AfterMount only)
-    //              - child B unmount (B had BeforeUnmount → fires)
-    //              - child C mount   (C has AfterMount → fires)
-    // Frame 3: child C's text content changes; C's keyed identity stays. The
-    //          Updated callback on C should fire.
+    // Frame 0: empty body. Frame 1: mount A (AfterMount) and B (BeforeUnmount).
+    // Frame 2: remove A and B (fires B's BeforeUnmount), add keyed C (AfterMount + Updated).
+    // Frame 3: update keyed C's text (fires C's Updated).
     match frame {
         0 => Dom::create_body(),
         1 => {
@@ -134,9 +126,7 @@ extern "C" fn layout_cb(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
                 .with_child(Dom::create_from_data(b))
         }
         2 => {
-            // Keep B (so it'll see BeforeUnmount) — no, we *remove* both A and B
-            // to force two unmounts; then add C with AfterMount + Updated so the
-            // next frame can fire Updated on the same keyed node.
+            // Remove A and B (firing B's BeforeUnmount) and add keyed C.
             let mut c = NodeData::create_text_do_not_use_without_block_level_wrapper("v1")
                 .with_key(0xC0FFEEu64);
             c.add_callback(
@@ -200,18 +190,13 @@ fn make_window(counters: Counters) -> HeadlessWindow {
     make_window_with(counters, layout_cb)
 }
 
-/// Layout callback whose VERY FIRST DOM already contains the AfterMount-wired
-/// widget(s) — the real-app shape (no synthetic empty→full warm-up frame). The
-/// number of AfterMount children equals `counters.frame`'s initial design: we
-/// emit `widget_count` children, every one wired to AfterMount.
+/// Layout callback whose initial DOM already contains `widget_count` AfterMount widgets.
 extern "C" fn layout_cb_widgets_on_first_frame(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     let counters = match data.downcast_ref::<Counters>() {
         Some(c) => c.clone(),
         None => return Dom::create_body(),
     };
-    // `frame` doubles as the widget count here (set by the test before the
-    // first regenerate_layout); it is NOT incremented so every frame returns
-    // the same DOM (so a second regenerate must NOT re-fire AfterMount).
+    // `frame` doubles as the widget count and stays fixed so every call returns the same DOM.
     let widget_count = counters.frame.load(Ordering::SeqCst).max(1);
     let mount_cb = Callback {
         cb: on_mount,
@@ -220,8 +205,7 @@ extern "C" fn layout_cb_widgets_on_first_frame(mut data: RefAny, _info: LayoutCa
     .to_core();
     let mut body = Dom::create_body();
     for i in 0..widget_count {
-        // Distinct keys so the nodes are stable across relayout (Tier-1 match →
-        // no spurious unmount/remount on a second regenerate).
+        // Distinct keys keep nodes stable across relayout (Tier-1 match).
         let mut w = NodeData::create_text_do_not_use_without_block_level_wrapper("widget")
             .with_key(0xA000u64 + i as u64);
         w.add_callback(
@@ -239,16 +223,12 @@ fn lifecycle_callbacks_fire_through_headless_event_loop() {
     let counters = Counters::new();
     let mut window = make_window(counters.clone());
 
-    // Frame 0 → empty body. The initial render now diffs against an EMPTY old
-    // DOM (see regenerate_layout), so the body node itself is InitialMount —
-    // but the body carries no lifecycle callback, so NO user callback fires and
-    // both counters stay 0. (This call also populates `layout_results`.)
+    // Frame 0: empty body diffs against an empty prior DOM; body has no lifecycle callbacks.
     window
         .regenerate_layout()
         .expect("frame 0 regenerate_layout");
 
-    // Frame 1 → body with A (AfterMount) + B (BeforeUnmount). Two newly-
-    // appeared nodes; A has a Mount callback and should fire it.
+    // Frame 1: A (AfterMount) + B (BeforeUnmount) mount; only A has a Mount callback.
     window
         .regenerate_layout()
         .expect("frame 1 regenerate_layout");
@@ -267,10 +247,7 @@ fn lifecycle_callbacks_fire_through_headless_event_loop() {
         "frame 0→1: nothing was removed yet, BeforeUnmount must not fire"
     );
 
-    // Frame 2 → A and B both removed, C added with AfterMount + Updated.
-    //  - B has a BeforeUnmount callback → +1 unmount
-    //  - C is brand new with AfterMount   → +1 mount
-    //  - A had AfterMount only (no BeforeUnmount) → no unmount event fires
+    // Frame 2: remove A and B (+1 unmount from B) and add keyed C (+1 mount).
     window
         .regenerate_layout()
         .expect("frame 2 regenerate_layout");
@@ -289,8 +266,7 @@ fn lifecycle_callbacks_fire_through_headless_event_loop() {
         "frame 1→2: B's BeforeUnmount must fire exactly once"
     );
 
-    // Frame 3 → same keyed C, new text content. Tier 1 (rec-key) match →
-    // Updated fires.
+    // Frame 3: same keyed C with new text fires Updated via Tier-1 key match.
     window
         .regenerate_layout()
         .expect("frame 3 regenerate_layout");
@@ -308,21 +284,14 @@ fn lifecycle_callbacks_fire_through_headless_event_loop() {
     assert_eq!(counters.unmounts.load(Ordering::SeqCst), 1);
 }
 
-/// REGRESSION (initial-mount): a real app's FIRST DOM already contains the
-/// widget — there is no synthetic empty→full warm-up frame. `regenerate_layout`
-/// used to gate reconciliation on an existing previous layout result, so the
-/// initial render produced NO Mount events and first-frame `AfterMount` never
-/// fired. The MapWidget (and camera/microphone/video) therefore never started
-/// its background thread on mount on any backend. The fix diffs the initial DOM
-/// against an EMPTY old DOM so every node is an `InitialMount`.
+/// First-frame render diffs against an empty old DOM so `AfterMount` fires without a warm-up frame.
 #[test]
 fn after_mount_fires_on_initial_render_with_widget_in_first_dom() {
     let counters = Counters::new();
-    // widget_count = 1 (frame starts at 0, max(1) → 1).
+    // widget_count = 1 (frame starts at 0, max(1) -> 1).
     let mut window = make_window_with(counters.clone(), layout_cb_widgets_on_first_frame);
 
-    // A SINGLE regenerate_layout — the app's very first frame — must fire the
-    // widget's AfterMount. No prior frame exists to diff against.
+    // The initial `regenerate_layout` must fire `AfterMount` without a prior frame.
     window
         .regenerate_layout()
         .expect("initial regenerate_layout");
@@ -337,8 +306,7 @@ fn after_mount_fires_on_initial_render_with_widget_in_first_dom() {
     );
 }
 
-/// Initial render must Mount EVERY new node, not just one — a DOM with several
-/// AfterMount-wired widgets fires all of them on the first frame.
+/// Initial render mounts all `AfterMount`-wired nodes in the first DOM.
 #[test]
 fn initial_render_mounts_all_widgets_in_first_dom() {
     let counters = Counters::new();
@@ -358,9 +326,7 @@ fn initial_render_mounts_all_widgets_in_first_dom() {
     );
 }
 
-/// The initial-reconcile fix must NOT make AfterMount re-fire on every relayout:
-/// a node already mounted on frame 0 is matched (Tier-1 keyed) on an identical
-/// frame 1, so no second Mount event is produced.
+/// Keyed nodes mounted on frame 0 do not re-fire `AfterMount` on an identical frame 1.
 #[test]
 fn initial_mount_does_not_refire_on_identical_relayout() {
     let counters = Counters::new();
@@ -375,8 +341,7 @@ fn initial_mount_does_not_refire_on_identical_relayout() {
         "frame 0: AfterMount fires once"
     );
 
-    // Identical DOM again — the keyed widget matches its previous self, so this
-    // is an Update-or-nothing, NOT a remount.
+    // Identical DOM again: the keyed widget matches its prior node and does not remount.
     window
         .regenerate_layout()
         .expect("frame 1 regenerate_layout");
@@ -413,9 +378,7 @@ extern "C" fn layout_cb_counting(mut data: RefAny, _info: LayoutCallbackInfo) ->
     Dom::create_body().with_child(Dom::create_from_data(w))
 }
 
-/// An AfterMount callback that seeds derived state and asks for another pass —
-/// the pattern the whole test is about. Only the FIRST invocation asks, so a
-/// correct implementation converges instead of looping forever.
+/// `AfterMount` callback that returns `Update::RefreshDom` on its first invocation only.
 extern "C" fn on_mount_asking_for_refresh(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(c) = data.downcast_ref::<Counters>() {
         let n = c.mounts.fetch_add(1, Ordering::SeqCst);
@@ -426,18 +389,8 @@ extern "C" fn on_mount_asking_for_refresh(mut data: RefAny, _info: CallbackInfo)
     Update::DoNothing
 }
 
-/// A `Mount`/`AfterMount` callback that returns `Update::RefreshDom` must cause
-/// another layout pass.
-///
-/// `dispatch_pending_lifecycle_events` returns `true` for exactly this, and its
-/// own doc says "the caller should regenerate again" — but every one of the 7
-/// call sites discarded it (`let _ = ...`, or bare in the headless backend). So
-/// a callback that seeds derived state on mount and asks for a refresh had that
-/// request dropped ON EVERY PLATFORM, and the UI only caught up when some
-/// unrelated later event happened to trigger a pass.
-///
-/// The existing tests in this file cover that lifecycle events REACH callbacks,
-/// not that a returned `Refresh` causes a re-regen, which is why nothing noticed.
+/// `AfterMount` returning `Update::RefreshDom` must trigger another layout pass
+/// (`dispatch_pending_lifecycle_events` return value must not be discarded).
 #[test]
 fn a_mount_callback_asking_for_refresh_gets_another_layout_pass() {
     let counters = Counters::new();
@@ -463,21 +416,14 @@ fn a_mount_callback_asking_for_refresh_gets_another_layout_pass() {
     );
 }
 
-/// A system theme switch must reach the window and ask for a new frame.
-///
-/// This is the behavioural half of `backend_feature_parity`'s
-/// `every_backend_reacts_to_a_runtime_theme_change`, which can only scan for the
-/// tag. Before `HeadlessWindow::set_system_theme` existed there was no way to
-/// drive a theme change on ANY backend from a test — the system style is read
-/// once at construction and, outside Windows' `WM_SETTINGCHANGE |
-/// WM_THEMECHANGED` arm, never again. That absence is why "a runtime dark-mode
-/// toggle does nothing" could sit unnoticed on six of the seven backends.
+/// System theme changes must update window state and request regeneration
+/// (behavioral counterpart to `backend_feature_parity`).
 #[test]
 fn a_theme_switch_changes_the_theme_and_requests_a_frame() {
     use azul_core::window::DarkLightMode;
 
     if azul_css::dynamic_selector::mode_pinned_by_env().is_some() {
-        return; // AZ_MODE outranks the desktop: the window must NOT follow it
+        return; // AZ_MODE overrides desktop theme changes.
     }
     let counters = Counters::new();
     let mut window = make_window(counters);
@@ -508,11 +454,7 @@ fn a_theme_switch_changes_the_theme_and_requests_a_frame() {
     );
 }
 
-/// Switching to the theme already in effect must do nothing at all.
-///
-/// Without this, any code that re-asserts the current theme each frame — which
-/// is the natural shape for a polled backend like X11's XSETTINGS watcher —
-/// would request a full relayout every frame forever.
+/// Setting the already-active theme must be a no-op so polling backends do not relayout every frame.
 #[test]
 fn re_asserting_the_current_theme_costs_nothing() {
     let counters = Counters::new();
@@ -538,15 +480,13 @@ fn re_asserting_the_current_theme_costs_nothing() {
     );
 }
 
-/// `WindowCreateOptions::theme` had no reader anywhere: an app that asked for
-/// a dark window got the `LightMode` default. It now seeds the window's theme
-/// at creation, in the one constructor every backend goes through.
+/// `WindowCreateOptions::mode` seeds the initial window theme across backends.
 #[test]
 fn window_create_options_theme_seeds_the_initial_window_theme() {
     use azul_core::window::{OptionDarkLightMode, DarkLightMode};
 
     if azul_css::dynamic_selector::mode_pinned_by_env().is_some() {
-        return; // AZ_MODE outranks the request; nothing to compare
+        return; // AZ_MODE overrides the initial mode request.
     }
 
     let counters = Counters::new();
@@ -559,7 +499,7 @@ fn window_create_options_theme_seeds_the_initial_window_theme() {
         cb: layout_cb,
         ctx: azul_core::refany::OptionRefAny::None,
     };
-    // The window state still says LightMode (its default) — the REQUEST wins.
+    // Options mode overrides the default LightMode in window_state.
     options.mode = OptionDarkLightMode::Some(DarkLightMode::Dark);
 
     let window = HeadlessWindow::new(

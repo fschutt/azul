@@ -1,19 +1,9 @@
-//! The built-in recognizer on the REAL engine and the REAL model (Whistle in Cactus 4.1.4), listening
-//! to a recording instead of a microphone.
+//! Ignored integration test running the built-in speech engine (Whistle / Cactus 4.1.4) against
+//! `en.wav` and `de.wav` recordings (requires `scripts/fetch_whistle.sh target/speech-engine`).
 //!
-//! `cargo test -p azul-dll --test speech_builtin_engine -- --ignored`, after
-//! `scripts/fetch_whistle.sh target/speech-engine` has put `libcactus.*` and `whistle.cact` there and
-//! two recordings, `en.wav` and `de.wav` (mono, 16-bit, any rate: the recognizer resamples), next to
-//! them. Ignored by default: the files are 18 MB the default test run does not fetch. What it proves
-//! that the unit tests cannot: the library loads through `dlopen`, the ABI's calls take the arguments
-//! the header says, the model is accepted, the engine's JSON reads back, and a spoken sentence comes
-//! out as words with times.
-//!
-//! The same test runs on the engine LINKED into the program: `scripts/fetch_whistle.sh --static
-//! target/speech-engine` (the archive goes to `target/speech-engine/static`), then `cargo test -p azul-dll
-//! --features speech-engine-static --test speech_builtin_engine -- --ignored` (on Linux with the
-//! packages `libc++-dev` and `libc++abi-dev`, and `AZUL_CACTUS_CXX_DIR` when libc++ is not on the
-//! linker's path). Nothing is opened at run time then, only the model is read.
+//! Run dynamic (`dlopen`) test: `cargo test -p azul-dll --test speech_builtin_engine -- --ignored`
+//! Run static-linked test: fetch with `--static`, then run with `--features speech-engine-static`
+//! (on Linux, install `libc++-dev` and `libc++abi-dev`, and set `AZUL_CACTUS_CXX_DIR` if needed).
 
 use std::{collections::VecDeque, path::PathBuf};
 
@@ -163,9 +153,7 @@ fn stream(wav: &str, language: &str) -> Vec<(EventKind, String)> {
     events.into_inner()
 }
 
-/// One test for both sentences: the engine owns ONE process-global model and is not thread-safe
-/// (two recognizers calling it from two test threads at once crashed it with a SIGSEGV on the
-/// runner), so what uses it runs one after the other.
+/// Runs both languages sequentially in one test because the engine shares one non-thread-safe process-global model.
 #[test]
 #[ignore = "X-EDGE-C-2: a hand-run measurement; it needs scripts/fetch_whistle.sh target/speech-engine and two recordings, en.wav and de.wav, there"]
 fn the_real_engine_turns_a_recorded_english_and_german_sentence_into_timed_words() {

@@ -1,5 +1,4 @@
-//! The system's Bonjour lookup: what its discovery says it does, and (by hand, on a Mac) that it finds
-//! what the mDNS lookup announces. The parsing and assembling it relies on is `dns_wire_test.rs`.
+//! Tests for system Bonjour discovery and manual macOS mDNS interop (wire codec in `dns_wire_test.rs`).
 
 use azul_css::AzString;
 
@@ -22,10 +21,9 @@ fn an_iphone_looks_for_the_mac_and_announces_nothing() {
     assert!(status.starts_with("on, looking only"), "{status}");
 }
 
-/// BY HAND, on a Mac (the engine announces through mDNS there): the lookup the iPhone uses finds
-/// the endpoint by its id through the system's Bonjour, and the addresses are the ones the
-/// endpoint is bound to. This is what proves that what swarm-discovery announces is what Apple's
-/// browse and resolve calls read. The first run shows the Local Network prompt for the terminal.
+/// Manual macOS test: verifies Bonjour resolves an mDNS-announced endpoint ID to its bound addresses.
+///
+/// Requires a multicast network; the first run triggers the terminal's Local Network permission prompt.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "X-EDGE-C-2: needs a Mac on a network that carries multicast and the Local Network permission: run by hand with cargo test -p azul-dll --lib --features iroh -- --ignored --nocapture bonjour_finds_what_the_mdns_lookup_announces"]
@@ -65,9 +63,9 @@ fn bonjour_finds_what_the_mdns_lookup_announces() {
     );
 }
 
-/// BY HAND, on a Mac: the watch of an iPhone (the system's Bonjour, looking only) lists what an
-/// endpoint announces through mDNS, with the text it advertises, hears a rename, and hears the
-/// endpoint go. First run: the Local Network prompt for the terminal.
+/// Manual macOS test: verifies the read-only Bonjour watch lists mDNS-announced endpoints, TXT updates, and departures.
+///
+/// The first run triggers the terminal's Local Network permission prompt.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "X-EDGE-C-2: needs a Mac on a network that carries multicast and the Local Network permission: run by hand with cargo test -p azul-dll --lib --features iroh -- --ignored --nocapture bonjour_lists_what_the_mdns_lookup_announces_with_its_text"]

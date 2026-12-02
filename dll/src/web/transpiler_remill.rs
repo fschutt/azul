@@ -1,31 +1,12 @@
-//! `RemillTranspiler` — remill-backed implementation of `Transpiler`.
+//! `RemillTranspiler` -- remill-backed `Transpiler` (`web-transpiler` feature).
 //!
-//! Only compiled when the `web-transpiler` Cargo feature is enabled. The
-//! feature unlocks the three-stage pipeline:
+//! Pipeline: raw `.text` -> `remill-lift-17` (LLVM IR over `%struct.State`) ->
+//! `llc -mtriple=wasm32 -filetype=obj` -> `wasm-ld --no-entry --export=<sym>`.
 //!
-//! ```text
-//!   raw .text bytes
-//!     ── remill-lift-17 ──►  LLVM IR (semantics-driven, `%struct.State` form)
-//!     ── llc -mtriple=wasm32 -filetype=obj ──►  WASM object
-//!     ── wasm-ld --no-entry --export=<sym> ──►  final WASM module
-//! ```
-//!
-//! Isolation requirement: this module sees only `(fn_name, fn_addr, fn_size)`
-//! and returns `WasmModule` bytes. It must not depend on any GUI,
-//! event-loop, or window types — the caller decides when in the web.md
-//! flow lifting happens.
-//!
-//! Toolchain discovery (in order; see the `discover_*` fns below):
-//!   - `$REMILL_LIFT_BIN`, `$LLC`, `$LLVM_OPT`, `$LLVM_LINK`, `$WASM_LD`, `$WASM_OPT` env vars,
-//!     then
-//!   - workspace-relative `third_party/remill-install/...` +
-//!     `third_party/remill/dependencies/install/bin/...` (Windows), then
-//!   - system defaults (homebrew `/opt/homebrew/opt/{llvm@21,lld@21}/bin/...`, `/usr/local`,
-//!     `/usr/bin`).
-//!
-//! Build/install the toolchain per `third_party/WEB_LIFTER_INSTALL.md`
-//! (one-time). When the binaries are missing, `is_available()` returns
-//! `false` and lift methods short-circuit to a structured error so callers
+//! Isolated from GUI, event-loop, and window types: consumes `(fn_name, fn_addr, fn_size)`
+//! and returns `WasmModule` bytes. Discovers tools from env vars (`$REMILL_LIFT_BIN`,
+//! `$LLC`, `$LLVM_OPT`, `$LLVM_LINK`, `$WASM_LD`, `$WASM_OPT`), workspace `third_party/`,
+//! then system paths; missing binaries make `is_available()` return `false` so callers
 //! fall back to server-side dispatch.
 
 use std::{
@@ -40,55 +21,19 @@ use super::{
     transpiler::{TranspileError, Transpiler, WasmModule},
 };
 
-// ============================================================================
-// Callback signature architecture (per user direction)
-// ============================================================================
-//
-// Goal: per-typedef wrapper synthesis. Every callback type defined in
-// api.json (Callback, LayoutCallback, ButtonOnClickCallback,
-// CheckBoxOnToggleCallback, NumberInputOnValueChangeCallback,
-// ThreadCallback, ...) has a known source-level signature. The M6
-// wrapper needs to map that signature to:
-//
-//   1. A wasm-friendly *exposed* arg list (the JS-side signature).
-//   2. The aarch64 PCS placement of each arg in the State struct (which register slots to seed
-//      before the lifted body runs).
-//   3. The aarch64 PCS placement of the return value (which register to read back, or a hidden-ptr
-//      return for large structs).
-//
-// This file describes the data type + a per-kind lookup. Today only
-// `Callback` is fully wired (covers all widget OnClick/Hover/etc.
-// callbacks since they share `fn(AzRefAny, AzCallbackInfo) -> AzUpdate`).
-// Other kinds default to the Callback shape with a fall-through
-// warning — those callbacks will technically dispatch but only the
-// first two args (the RefAny halves) will land in the right registers.
-// Extending the table per kind is mechanical follow-up work.
-//
-// The "which kind is this discovered callback?" half lives on the
-// discovery side and is currently hardcoded to `Callback`. M7
-// extends `DiscoveredCallback` with a typedef tag so per-attachment
-// sites (set_on_toggle, layout_callback, etc.) carry their own
-// kind through to the lift.
+// Callback signature architecture: maps each api.json callback typedef to a
+// JS-friendly wasm arg list plus host PCS placements in `%struct.State` (input
+// register/stack slots and return register or sret pointer).
+// Unrecognized callback kinds fall back to the `Callback` shape
+// (`fn(AzRefAny, AzCallbackInfo) -> AzUpdate`) with a warning.
 
-/// Guest-ABI register geometry: byte offsets of the State-struct
-/// slots the wrapper synthesis + helper bodies seed/read.
+/// Guest-ABI register geometry: byte offsets in `%struct.State`.
 ///
-/// aarch64 (AAPCS64): args X0..X7, ret X0(+X1), sret X8, SP at 1040,
-/// `%struct.State` ≈ 1088 B. Verified by the macOS lift (M6–M12).
-///
-/// x86_64 (Windows x64): args RCX,RDX,R8,R9 — only FOUR in registers;
-/// arg i≥4 lives on the guest stack at `[RSP_entry + 40 + 8·(i−4)]`
-/// (8 = pushed return address, 32 = caller-reserved shadow space).
-/// Scalar ret RAX (+RDX for Rust-internal ScalarPair). sret = hidden
-/// FIRST arg in RCX (shifts real args right — encoded explicitly in
-/// the per-kind tables). Offsets derive from remill's
-/// `include/remill/Arch/X86/Runtime/State.h`: ArchState 16 + vec 2048
-/// + aflag 16 + rflag 8 + seg 24 + addr 96 = GPR block at 2208; each
-/// reg is 8B pad + 8B value, so RAX=2216, RCX=2248, RDX=2264,
-/// RSI=2280, RDI=2296, RSP=2312, RBP=2328, R8=2344, R9=2360,
-/// RIP=2472; sizeof(X86State)=3504 (→3520 16-aligned alloca).
-/// (Empirically confirmed against the remill-lift-17 amd64 smoke
-/// lift — see task #5 / scripts notes.)
+/// - aarch64 (AAPCS64): args `X0..X7`, ret `X0(+X1)`, sret `X8`, `SP=1040`, `sizeof(State) ~ 1088`.
+/// - x86_64 (Win64): register args `RCX, RDX, R8, R9`; arg `i >= 4` on stack at
+///   `[RSP_entry + 40 + 8*(i - 4)]` (8B ret addr + 32B shadow space). Scalar ret `RAX(+RDX)`;
+///   sret takes `RCX` (shifting real args right). `RAX=2216, RCX=2248, RDX=2264, RSI=2280,
+///   RDI=2296, RSP=2312, RBP=2328, R8=2344, R9=2360, RIP=2472`, `sizeof(X86State)=3504` (3520 aligned).
 pub(crate) mod pcs {
     #[cfg(target_arch = "aarch64")]
     pub const ARG: [u64; 8] = [544, 560, 576, 592, 608, 624, 640, 656]; // X0..X7
@@ -102,14 +47,12 @@ pub(crate) mod pcs {
     pub const SP: u64 = 1040;
     #[cfg(target_arch = "aarch64")]
     pub const STATE_SIZE: u64 = 1088;
-    /// Bytes ABOVE the initial SP reserved inside %stack_buf. aarch64
-    /// args/locals all live BELOW SP — no headroom needed.
+    /// Bytes above initial SP reserved inside `%stack_buf` (aarch64 locals sit below SP).
     #[cfg(target_arch = "aarch64")]
     pub const SP_HEADROOM: u64 = 0;
     #[cfg(target_arch = "aarch64")]
     pub const N_REG_ARGS: usize = 8;
-    /// snprintf-family fmt/vararg arg slots. aarch64 matches the
-    /// __snprintf_chk(buf,maxlen,flag,slen,fmt,…) shape: fmt=X4, va0=X5.
+    /// `snprintf`-family fmt/vararg slots (`__snprintf_chk(buf, maxlen, flag, slen, fmt, ...)`): `fmt=X4`, `va0=X5`.
     #[cfg(target_arch = "aarch64")]
     pub const SNPRINTF_FMT: u64 = 608; // X4
     #[cfg(target_arch = "aarch64")]
@@ -123,41 +66,31 @@ pub(crate) mod pcs {
     pub const RET_HI: u64 = 2264; // RDX (Rust-internal ScalarPair second word)
     #[cfg(target_arch = "x86_64")]
     pub const SRET: u64 = 2248; // RCX — hidden first arg carries the dest ptr
-    /// Win64 float arg/return registers XMM0..XMM3. Offsets computed from the
-    /// real `%struct.X86State` by constant-folding a getelementptr through it
-    /// (`[32 x VectorReg]` is field 1, 64 bytes apart), not by guessing — the
-    /// same derivation yields RAX = 2216, which matches [`RET`] above.
+    /// Win64 float arg/return registers `XMM0..XMM3` (`[32 x VectorReg]` is field 1 in `%struct.X86State`, 64B stride).
     #[cfg(target_arch = "x86_64")]
     pub const XMM: [u64; 4] = [16, 80, 144, 208];
     #[cfg(target_arch = "x86_64")]
     pub const SP: u64 = 2312; // RSP
     #[cfg(target_arch = "x86_64")]
     pub const STATE_SIZE: u64 = 3520; // sizeof(X86State)=3504, 16-aligned
-    /// Bytes ABOVE the initial SP: 8 (fake return address, zeroed) +
-    /// 32 (shadow space the callee may spill its reg args into) +
-    /// up to 7 stack args (56) + by-value aggregate copies at 96+.
+    /// Bytes above initial SP: 8B zeroed return address + 32B shadow space +
+    /// up to 7 stack args (56B) + by-value aggregate copies at 96+.
     #[cfg(target_arch = "x86_64")]
     pub const SP_HEADROOM: u64 = 256;
     #[cfg(target_arch = "x86_64")]
     pub const N_REG_ARGS: usize = 4;
-    /// Direct snprintf(buf,len,fmt,…) shape on Win x64: fmt=R8, va0=R9.
-    /// (MSVC's inline-snprintf → __stdio_common_vsprintf path has a
-    /// different signature and classifies Leaf until wired; grep the
-    /// first Windows relift log per compendium A2.)
+    /// Direct `snprintf(buf, len, fmt, ...)` slots on Win64 (`fmt=R8`, `va0=R9`).
+    /// MSVC inline `__stdio_common_vsprintf` uses a different signature and classifies as `Leaf`.
     #[cfg(target_arch = "x86_64")]
     pub const SNPRINTF_FMT: u64 = 2344; // R8
     #[cfg(target_arch = "x86_64")]
     pub const SNPRINTF_VA0: u64 = 2360; // R9
 
-    /// Wrapper guest-stack scratch buffer size. See the history note
-    /// in `emit_helper_ir` (4 KiB underflowed; 512 KiB overflowed the
-    /// 128 KiB shadow-stack slot; 128 KiB is the verified value).
-    /// Shared by the prologue emitter (StackArg/ByValCopyPtr offsets
-    /// are relative to `STACK_BUF_SIZE − SP_HEADROOM`).
+    /// Guest-stack scratch buffer size (128 KiB avoids underflow and fits the shadow-stack slot).
+    /// `StackArg` / `ByValCopyPtr` offsets are relative to `STACK_BUF_SIZE - SP_HEADROOM`.
     pub const STACK_BUF_SIZE: u64 = 128 * 1024;
 
-    /// Guest-stack displacement (from SP at callee entry) of integer
-    /// arg i ≥ N_REG_ARGS under Windows x64.
+    /// Guest-stack displacement (from entry SP) of integer arg `i >= N_REG_ARGS` on Win64.
     pub fn stack_arg_disp(i: usize) -> u64 {
         8 + 32 + 8 * ((i as u64).saturating_sub(N_REG_ARGS as u64))
     }
@@ -200,9 +133,7 @@ pub enum Pcs {
     /// `state_byte_offset` is the byte offset of the X<n> slot
     /// inside `%struct.State` per the lift's GEPs.
     GprI64 { state_byte_offset: u64 },
-    /// Two consecutive 64-bit register slots — used for aggregates
-    /// >8B and ≤16B (e.g. AzRefAny). The wrapper takes two `i64`
-    /// args and stores them into two adjacent X<n> slots.
+    /// Two consecutive 64-bit register slots for aggregates >8B and <=16B (e.g. `AzRefAny`).
     GprI64Pair { lo_offset: u64, hi_offset: u64 },
     /// 32-bit wasm pointer, zero-extended into a single X<n> slot.
     /// Used for `*const T` args where T is a struct passed by ptr
@@ -211,50 +142,24 @@ pub enum Pcs {
     /// 32-bit primitive (e.g. bool, u32, i32) stored in the low
     /// 32 bits of a register slot (W<n>).
     Wreg { state_byte_offset: u64 },
-    /// Caller-allocated destination buffer for large struct returns
-    /// (>16 bytes via AAPCS64 hidden X8; ANY aggregate >8 bytes via
-    /// the hidden RCX first arg on Windows x64). Only valid as the
-    /// `ret` slot of a [`CallbackSignature`] — the wrapper appends one
-    /// extra `i32` arg (the wasm-side pointer of the destination
-    /// slot), zero-extends it to i64, stores into the sret State slot,
-    /// and then returns `i32 0` after the lifted body completes. The
-    /// body's stores through that register write directly into the
-    /// caller's slot. `x8_offset` is the byte offset of the sret slot
-    /// inside `%struct.State` (X8=672 on aarch64, RCX=2248 on x86-64).
+    /// Caller-allocated destination buffer for large struct returns (>16B in `X8` on AAPCS64;
+    /// >8B in hidden first arg `RCX` on Win64). Valid only as [`CallbackSignature::ret`]:
+    /// appends a trailing `i32` destination ptr arg, stores it to `x8_offset` (`X8=672` on aarch64,
+    /// `RCX=2248` on x86-64), and returns `i32 0`.
     HiddenPtrReturn { x8_offset: u64 },
-    /// Windows x64: integer arg i ≥ 4 lives on the GUEST STACK at
-    /// `[SP_entry + sp_disp]`. The wrapper stores the wasm-side param
-    /// into `%stack_buf` at `(stack_size − SP_HEADROOM) + sp_disp`
-    /// (which IS SP_entry-relative — the SP seed points there).
-    /// `wide` selects an i64 wrapper param (vs i32 zext'd).
-    /// Never constructed on aarch64 (all current shapes fit X0–X7).
+    /// Win64 integer arg `i >= 4` on the guest stack at `[SP_entry + sp_disp]`, stored into
+    /// `%stack_buf` at `(stack_size - SP_HEADROOM) + sp_disp`. `wide` selects `i64` vs zext `i32`.
     StackArg { sp_disp: u64, wide: bool },
-    /// Windows x64: an aggregate >8 B passed BY VALUE in the C
-    /// signature is ABI-lowered to a HIDDEN POINTER to a caller-made
-    /// copy (compendium C3 — "fat pointers become a pointer to
-    /// {ptr,len}"). The wrapper keeps the SAME wasm-side params as the
-    /// aarch64 pair shape (`i64 lo, i64 hi` — loader compatibility),
-    /// spills them into the stack-headroom slot at `SP_entry +
-    /// headroom_disp`, and passes that guest address in the register
-    /// at `state_byte_offset`. Never constructed on aarch64.
+    /// Win64 aggregate >8B passed by value via a hidden pointer to a caller-allocated copy.
+    /// Keeps the `(i64 lo, i64 hi)` wasm params for loader compatibility, spills them at
+    /// `SP_entry + headroom_disp`, and passes that guest address in `state_byte_offset`.
     ByValCopyPtr {
         state_byte_offset: u64,
         headroom_disp: u64,
     },
-    /// Windows x64: the dispatcher already passes an ALREADY-INDIRECT
-    /// aggregate — `AzStartup_dispatchEvent` calls the cb with the
-    /// hydrated `refany_ptr` (a pointer to a 24-byte `AzRefAny`) split
-    /// into the JS pair `(lo = refany_ptr, hi = 0)`. The Windows x64
-    /// ABI for a >16 B by-value arg ALSO wants a pointer to the struct
-    /// in the arg register — so the correct lowering is to pass `lo`
-    /// (the pointer) DIRECTLY into the register, NOT to spill `{lo,hi}`
-    /// and pass a pointer to the spill (that's `ByValCopyPtr`, which
-    /// would add a bogus extra indirection — the cb would read
-    /// `refany_ptr` as `sharing_info.ptr` and the type_id compare would
-    /// fail). Consumes the SAME two `i64` JS params as `GprI64Pair`
-    /// (loader compatibility); stores `lo` into `state_byte_offset` and
-    /// discards `hi`. Never constructed on aarch64 (there the pair
-    /// genuinely rides X0:X1).
+    /// Win64 already-indirect aggregate (`AzStartup_dispatchEvent` passes hydrated `refany_ptr`
+    /// as `(lo = refany_ptr, hi = 0)`). Stores `lo` directly into `state_byte_offset` and
+    /// discards `hi` rather than spilling and adding a second indirection (which `ByValCopyPtr` would).
     PtrFromPairLo { state_byte_offset: u64 },
 }
 
@@ -267,38 +172,17 @@ pub struct CallbackSignature {
     /// PCS placements for each wrapper arg, in source order. The
     /// wrapper's wasm-side parameter list is derived from these.
     pub args: Vec<Pcs>,
-    /// PCS placement of the return value. `None` for void returns
-    /// (e.g. `ThreadCallback` which returns `()`). For aggregates
-    /// >16B this would be `Some(Pcs::HiddenPtr { ... })` once we
-    /// add that variant; today only word-sized returns are handled.
+    /// PCS placement of the return value (`None` for void, `HiddenPtrReturn` for large aggregates).
     pub ret: Option<Pcs>,
 }
 
-/// Look up the wrapper signature for an eventloop function
-/// (`AzStartup_<name>`) by its full symbol name. Returns `None` for
-/// any non-eventloop symbol so the caller can fall back to the
-/// callback-kind table.
+/// Look up the wrapper signature for an `AzStartup_<name>` eventloop symbol, or `None`
+/// to fall back to the callback-kind table (`dll/src/web/eventloop.rs` C ABI).
 ///
-/// Eventloop signatures follow the C-ABI declared in
-/// `dll/src/web/eventloop.rs`:
-///
-///   AzStartup_alloc(u32 size) -> u32
-///   AzStartup_free(u32 ptr, u32 size) -> ()
-///   AzStartup_init(u32 json_ptr, u32 json_len) -> u32
-///   AzStartup_dispatchEvent(u32 kind, u32 ptr, u32 len) -> u32
-///   AzStartup_getPatches(u32 out_ptr, u32 out_cap) -> u32
-///   AzStartup_registerStateDeserializer(usize fn_ptr) -> ()
-///
-/// All u32 args land in W<n> (low 32 bits of X<n>) per AArch64 PCS.
-/// `usize` on AArch64 is 64-bit; we use `Pcs::GprI64` for the
-/// `registerStateDeserializer` arg so the full address survives —
-/// the lifted body stores it via i64 ops, and the wrapper exposes a
-/// 64-bit JS-side parameter.
+/// `u32` args use `W<n>` (`Pcs::Wreg`); `AzStartup_registerStateDeserializer(usize)` uses
+/// `Pcs::GprI64` so the full 64-bit pointer survives through the JS wrapper.
 pub fn signature_for_eventloop_fn(name: &str) -> Option<CallbackSignature> {
-    // Arch-neutral arg placement: `wreg_arg(i)`/`garg64(i)` pick the
-    // i-th integer-arg slot for the host guest-ABI (X<i> on aarch64;
-    // RCX/RDX/R8/R9 then guest-stack on Windows x64 — see `pcs`).
-    // Scalar returns read `pcs::RET` (X0 / RAX).
+    // `wreg_arg(i)` / `garg64(i)` map arg `i` to X<i> (aarch64) or RCX/RDX/R8/R9 + stack (Win64).
     use pcs::{garg64, wreg_arg};
     let ret_w = || {
         Some(Pcs::Wreg {
@@ -344,7 +228,7 @@ pub fn signature_for_eventloop_fn(name: &str) -> Option<CallbackSignature> {
         "AzStartup_dispatchEvent" => Some(CallbackSignature {
             kind: "AzStartup_dispatchEvent".to_string(),
             // (state, kind, evt_ptr, evt_len, out_len_ptr) -> patches_ptr
-            // NOTE: 5 args — on Windows x64 the 5th is a guest-stack arg.
+            // Note: 5 args -- on Windows x64 the 5th is a guest-stack arg.
             args: vec![
                 wreg_arg(0),
                 wreg_arg(1),
@@ -423,7 +307,7 @@ pub fn signature_for_eventloop_fn(name: &str) -> Option<CallbackSignature> {
             args: vec![wreg_arg(0), wreg_arg(1)],
             ret: None,
         }),
-        // M11 Sprint 1 — hydrate + getters (cascade + diff cross-check).
+        // Hydrate + getters (cascade + diff cross-check).
         "AzStartup_hydrateStyledDom"
         | "AzStartup_isStyledDomHydrated"
         | "AzStartup_getDomNodeCount"
@@ -443,7 +327,7 @@ pub fn signature_for_eventloop_fn(name: &str) -> Option<CallbackSignature> {
             args: vec![wreg_arg(0), wreg_arg(1), wreg_arg(2)],
             ret: ret_w(),
         }),
-        // M11 Sprint 3 — relayout (state-only) + buildPatch (6 args).
+        // Relayout (state-only) + buildPatch (6 args).
         "AzStartup_relayout"
         | "AzStartup_getAutoVirtualizeThreshold"
         | "AzStartup_getCascadeProbe" => Some(CallbackSignature {
@@ -451,7 +335,7 @@ pub fn signature_for_eventloop_fn(name: &str) -> Option<CallbackSignature> {
             args: vec![wreg_arg(0)],
             ret: ret_w(),
         }),
-        // M11 Sprint 5 — VirtualView setters (state, u32) -> ().
+        // VirtualView setters (state, u32) -> ().
         "AzStartup_setAutoVirtualizeThreshold"
         | "AzStartup_setVirtualViewProvider"
         | "AzStartup_pokeLastLayout" => Some(CallbackSignature {
@@ -461,9 +345,8 @@ pub fn signature_for_eventloop_fn(name: &str) -> Option<CallbackSignature> {
         }),
         "AzStartup_buildPatch" => Some(CallbackSignature {
             kind: name.to_string(),
-            // (out_buf, out_buf_cap, kind, node_idx, payload_ptr,
-            //  payload_len) -> total_bytes
-            // NOTE: 6 args — on Windows x64 args 4+5 are guest-stack args.
+            // (out_buf, out_buf_cap, kind, node_idx, payload_ptr, payload_len) -> total_bytes
+            // Note: 6 args -- on Windows x64 args 4+5 are guest-stack args.
             args: vec![
                 wreg_arg(0),
                 wreg_arg(1),
@@ -478,30 +361,14 @@ pub fn signature_for_eventloop_fn(name: &str) -> Option<CallbackSignature> {
     }
 }
 
-/// Look up the wrapper signature for a callback typedef by its
-/// short name (without the trailing `Type` — i.e. `Callback`, not
-/// `CallbackType`). Returns the canonical `Callback` shape for
-/// any unrecognized name, so the lift pipeline keeps working when
-/// new typedefs are added to api.json before this table catches
-/// up — at the cost of mis-placed args for kinds with extra
-/// params (CheckBoxOnToggle's bool, NumberInput's i32, etc.).
+/// Look up the wrapper signature for a callback typedef short name (without trailing `Type`).
+/// Unrecognized names fall back to the `Callback` shape so new typedefs still lift, though
+/// extra params (e.g. `CheckBoxOnToggle` bool, `NumberInput` i32) will not be mapped.
 pub fn signature_for_callback_kind(kind: &str) -> CallbackSignature {
-    // The callback typedefs cross the extern "C" boundary, so the
-    // shapes are STRUCTURALLY arch-dependent (compendium C1/C3):
-    //
-    // aarch64 (AAPCS64): AzRefAny (16B) rides in the X0:X1 pair;
-    //   info structs >16B pass as a pointer in the next X reg; AzDom
-    //   (large) returns through the hidden X8 destination pointer.
-    //
-    // Windows x64: ANY aggregate >8B passes as a hidden POINTER to a
-    //   caller-made copy — so AzRefAny becomes ByValCopyPtr (the
-    //   wrapper keeps the same JS-side `(i64 lo, i64 hi)` params,
-    //   spills them to stack headroom, passes the slot's guest addr
-    //   in the arg register). The sret destination consumes RCX and
-    //   SHIFTS every real arg one register right.
-    //
-    // The JS/loader-side wrapper signatures are IDENTICAL across
-    // arches — only the State seeding differs.
+    // Extern "C" callback ABIs differ by target while JS-side wrapper signatures stay uniform:
+    // - aarch64 (AAPCS64): 16B `AzRefAny` in X0:X1, >16B info structs by ptr, large `AzDom` sret in X8.
+    // - Win64: aggregates >8B pass as hidden ptrs (`ByValCopyPtr` spills `(lo, hi)` to stack headroom),
+    //   and sret takes RCX, shifting all real args one slot right.
     let canonical_callback = || CallbackSignature {
         kind: "Callback".to_string(),
         // `extern "C" fn(AzRefAny, AzCallbackInfo) -> AzUpdate`
@@ -573,18 +440,9 @@ pub fn signature_for_callback_kind(kind: &str) -> CallbackSignature {
         },
         "LayoutCallback" => CallbackSignature {
             kind: "LayoutCallback".to_string(),
-            // `extern "C" fn(AzRefAny, AzLayoutCallbackInfo) -> AzDom`
-            // AzDom: large aggregate return → hidden destination
-            // pointer (caller-allocated).
-            //
-            // The wrapper appends a trailing `i32 out_ptr` arg, seeds
-            // the sret slot from it, and returns `i32 0` after the
-            // body populates the caller's buffer. JS-side signature is
-            // `(refany_lo: i64, refany_hi: i64, info_ptr: i32,
-            //   out_ptr: i32) -> i32`.
-            //
-            // Windows x64: sret takes RCX, so refany shifts to RDX
-            // and info to R8.
+            // `extern "C" fn(AzRefAny, AzLayoutCallbackInfo) -> AzDom`:
+            // Wrapper appends `i32 out_ptr`, seeds sret (X8 on aarch64; RCX on Win64, shifting
+            // refany to RDX and info to R8), and returns `i32 0`.
             #[cfg(target_arch = "aarch64")]
             args: vec![
                 Pcs::GprI64Pair {
@@ -622,15 +480,10 @@ pub fn signature_for_callback_kind(kind: &str) -> CallbackSignature {
     }
 }
 
-/// Build the wrapper-arg list (wasm-side parameter declarations,
-/// LLVM IR syntax) and the prologue (stores into the State alloca)
-/// from a CallbackSignature.
+/// Build LLVM IR parameter declarations and State-alloca prologue stores for `sig`.
 ///
-/// When `sig.ret` is [`Pcs::HiddenPtrReturn`], one extra trailing
-/// `i32 %out_ptr` parameter is appended and the prologue zero-extends
-/// it into the X8 (Indirect Result Location) slot of the State
-/// struct. The lifted body's `str xN, [x8, #M]` instructions then
-/// write through that pointer into the caller's destination buffer.
+/// For [`Pcs::HiddenPtrReturn`], appends `i32 %out_ptr` and zero-extends it into the
+/// indirect-result slot (`X8` / `RCX`) so lifted sret writes target the caller's buffer.
 fn emit_wrapper_args_and_prologue(sig: &CallbackSignature) -> (String, String) {
     let mut params: Vec<String> = Vec::new();
     let mut prologue = String::new();
@@ -707,10 +560,7 @@ fn emit_wrapper_args_and_prologue(sig: &CallbackSignature) -> (String, String) {
                     ));
                 }
             }
-            // Windows x64: already-indirect aggregate. The JS pair
-            // (lo = refany_ptr, hi = 0) — store `lo` straight into the
-            // arg register as the struct pointer, discard `hi`. Same
-            // two i64 params as GprI64Pair (loader compat).
+            // Win64 already-indirect aggregate: store `lo` (struct ptr) directly and discard `hi`.
             Pcs::PtrFromPairLo { state_byte_offset } => {
                 params.push(format!("i64 %arg{}_lo", i));
                 params.push(format!("i64 %arg{}_hi", i));
@@ -722,11 +572,8 @@ fn emit_wrapper_args_and_prologue(sig: &CallbackSignature) -> (String, String) {
                     off = state_byte_offset
                 ));
             }
-            // Windows x64: by-value aggregate → hidden pointer to a
-            // copy. Keep the aarch64 JS-side `(i64 lo, i64 hi)` params,
-            // spill into the stack headroom, pass the slot's GUEST
-            // address (SP_entry + headroom_disp) in the arg register.
-            // %sp_int is defined before the prologue in the template.
+            // Win64 by-value aggregate: spill `(lo, hi)` into stack headroom and pass
+            // its guest address (`%sp_int + headroom_disp`) in the arg register.
             Pcs::ByValCopyPtr {
                 state_byte_offset,
                 headroom_disp,
@@ -773,14 +620,9 @@ fn emit_wrapper_args_and_prologue(sig: &CallbackSignature) -> (String, String) {
     (params.join(", "), prologue)
 }
 
-/// Build the return-type fragment and post-call return-read code from
-/// the signature's return PCS.
-///
-/// [`Pcs::HiddenPtrReturn`] is wired here as `i32` returning a status
-/// code (`0 = ok`). The actual struct return was written by the
-/// lifted body through the X8-seeded destination pointer (see the
-/// `out_ptr` arg appended in [`emit_wrapper_args_and_prologue`]),
-/// so there's nothing to load back from State here.
+/// Build the LLVM IR return type and post-call return-read sequence for `sig.ret`.
+/// [`Pcs::HiddenPtrReturn`] returns `i32 0` because the lifted body writes the struct
+/// directly through the `out_ptr` destination slot.
 fn emit_wrapper_return(sig: &CallbackSignature) -> (String, String) {
     match sig.ret.as_ref() {
         None => ("void".to_string(), String::from("  ret void\n")),
@@ -806,8 +648,7 @@ fn emit_wrapper_return(sig: &CallbackSignature) -> (String, String) {
              buffer. Return status=0 (ok).\n  ret i32 0\n"
                 .to_string(),
         ),
-        // Pair returns left for the M7 generalization pass; canonical
-        // Callback shape never hits this.
+        // Pair returns are not yet mapped; canonical `Callback` never reaches this arm.
         Some(other) => {
             eprintln!(
                 "[azul-web] callback return PCS {:?} not yet wired — defaulting to i32 scalar-ret \
@@ -834,25 +675,18 @@ pub struct RemillTranspiler {
     remill_lift: Option<PathBuf>,
     /// Resolved path to LLVM `llc` (must understand `wasm32` target).
     llc: Option<PathBuf>,
-    /// Resolved path to LLVM `opt` (M6 IR cleanup pass).
+    /// Resolved path to LLVM `opt` (IR cleanup and optimization pass).
     opt: Option<PathBuf>,
-    /// Resolved path to LLVM `llvm-link` (M6 helper merge).
+    /// Resolved path to LLVM `llvm-link` (merges lifted IR and helper IR).
     llvm_link: Option<PathBuf>,
     /// Resolved path to `wasm-ld` (ships with `lld`, not `llvm`).
     wasm_ld: Option<PathBuf>,
     /// Output scratch directory; defaults to
     /// `$TMPDIR/azul-web-transpiler-<pid>`. Created on first lift call.
     scratch_dir: PathBuf,
-    /// Per-`(canonical_addr, export_as)` cache of produced .o files.
-    /// Without this, the recursive transitive lift redoes work for
-    /// every callback that shares deps — layout cb and on_click both
-    /// drag in AzRefCount_clone, AzRefAny_isType, …; each per-cb
-    /// transitive walk re-spawned remill+opt+llc+llvm-link for the
-    /// same fn. The cache makes the layout-cb lift's 40+ deps lift
-    /// once globally instead of once per callback that needs them.
-    /// Keyed by (canonical_addr, export_as) because the same fn can
-    /// be exported under different names (root → `callback`, dep →
-    /// `__az_dep_<addr>`) and the produced .o's export differs.
+    /// Per-`(canonical_addr, export_as)` cache of produced `.o` files so shared transitive
+    /// dependencies lift once; keyed with `export_as` because roots export `callback` while
+    /// dependencies export `__az_dep_<addr>`.
     object_cache: std::sync::Mutex<std::collections::HashMap<(usize, String), PathBuf>>,
     /// The environment of the lift, read once by `run_web` ([`WebLiftSettings`]): the tool
     /// overrides, the caches, the IR passes and the tracers below are all fields of it, so no
@@ -865,12 +699,9 @@ pub struct RemillTranspiler {
 }
 
 impl RemillTranspiler {
-    /// A transpiler that lifts with `settings`.
-    ///
-    /// `settings.keep_scratch` (`AZ_REMILL_KEEP_SCRATCH=1`) retains the per-fn .lifted.ll /
-    /// .patched.ll / .helper.ll / .o / .wasm files after the transpiler drops, for post-mortem
-    /// debugging. Default behavior wipes them — the build cycle of the M8.9 audit left ~95 MB of
-    /// stale scratch dirs around.
+    /// Construct a transpiler configured by `settings`.
+    /// When `settings.keep_scratch` (`AZ_REMILL_KEEP_SCRATCH=1`) is false, per-function
+    /// intermediate files are deleted on drop.
     pub fn new(settings: WebLiftSettings) -> Self {
         let scratch_dir = settings
             .temp_dir
@@ -888,28 +719,12 @@ impl RemillTranspiler {
         }
     }
 
-    /// Whether the in-process remill+LLVM+LLD pipeline should be used
-    /// in place of the subprocess `remill-lift-17` + `opt` + `llc` +
-    /// `wasm-ld` chain.
+    /// Select the in-process remill+LLVM+LLD pipeline (`AZ_NATIVE_REMILL=1`, requires
+    /// `web-transpiler-static`) instead of the subprocess tool chain.
     ///
-    /// Opt-in via `AZ_NATIVE_REMILL=1` (requires the build-time
-    /// `web-transpiler-static` feature, which statically links
-    /// remill+LLVM+LLD into libazul.dylib).
-    ///
-    /// **NOT default**, despite sharing one `LoadArchSemantics`: the
-    /// in-process `compile_to_wasm32_obj` merges *every* lifted fn into
-    /// ONE module and runs `opt -O2` on it. For the ~1607-fn layout
-    /// graph that single giant-module optimization is both slow
-    /// (≈7 min, 1.35 GB peak) AND miscompiles — verified on the layout
-    /// lift it regresses the cascade to `getStyledDomNodeCount == 0`
-    /// (recvec/u128 scrambled, plus LLVM "Linking two modules of
-    /// different target triples/datalayouts" warnings: one input keeps
-    /// the host aarch64 datalayout instead of wasm32). The subprocess
-    /// chain lifts the same graph correctly in ≈2.4 min with bounded
-    /// per-fn memory. The right native path is the **sharded** design
-    /// (1 fn → 1 wasm with linker imports, opt per small module) — once
-    /// that lands + the triple/datalayout normalization is fixed, this
-    /// can flip back to default. Until then subprocess is the default.
+    /// Off by default: `compile_to_wasm32_obj` merges the full ~1607-fn graph into one module
+    /// for `opt -O2` (~7 min, 1.35 GB peak vs ~2.4 min subprocess) and miscompiles cascade
+    /// structs due to host/wasm32 datalayout mismatches until per-function sharding lands.
     fn use_native_remill(&self) -> bool {
         cfg!(feature = "web-transpiler-static") && self.settings.native_remill
     }
@@ -938,18 +753,10 @@ impl RemillTranspiler {
         })
     }
 
-    /// Run the M5-M7 pipeline through `llc` and return the produced
-    /// wasm32 object path. The caller decides whether to wasm-ld it
-    /// into a self-contained `.wasm` (per-callback case, via
-    /// [`pipeline_single`]) or batch several objects through one
-    /// wasm-ld invocation (eventloop case, via
-    /// [`lift_and_link_eventloop`]).
+    /// Lift and compile a single function to a wasm32 `.o` file via `llc`.
     ///
-    /// `lift_addr` MUST be unique across calls that will be linked
-    /// together — remill names the lifted top-level function
-    /// `@sub_<lift_addr_hex>`, and the wrapper IR `@call`s it under
-    /// that name. If two .o files share a lift_addr, wasm-ld will
-    /// see colliding `sub_<hex>` symbols.
+    /// `lift_addr` must be unique across objects linked together because remill emits
+    /// `@sub_<lift_addr_hex>` and duplicate symbols fail `wasm-ld`.
     fn produce_object_for(
         &self,
         fn_name: &str,
@@ -970,21 +777,9 @@ impl RemillTranspiler {
         )
     }
 
-    /// Synthesize a Leaf-stub `.o` for a function whose real lift could
-    /// not be produced (e.g. `remill-lift` hard-crashed on a decoder/
-    /// lifter bug — observed on x86 with `cvtsi2ss` reached through a
-    /// jump-table arm, a remill InstructionLifter type-confusion). The
-    /// stub emits a `sub_<lift_addr>` body that zeroes the return
-    /// register and returns memory unchanged — byte-identical to what
-    /// `classify_for_name` → `FnClass::Leaf` would emit — so callers'
-    /// `call sub_<canonical>` link cleanly. No externs are emitted, so
-    /// the transitive walk pulls in no further deps from this node.
-    ///
-    /// This is the eventloop-lift analogue of the per-cb path already
-    /// tolerating unliftable deps: one function that defeats remill
-    /// degrades to a no-op instead of nuking the WHOLE mini wasm (which
-    /// would lose every `AzStartup_*` export). The caller logs loudly
-    /// so a genuinely hot stubbed function is visible, not silent.
+    /// Synthesize a no-op `Leaf` `.o` stub when remill fails to lift a function, so one
+    /// unliftable function does not drop an entire bundle (e.g., all `AzStartup_*` exports).
+    /// Emits `sub_<lift_addr>` returning 0 with no externs; callers log the fallback.
     fn produce_leaf_stub_object(
         &self,
         fn_name: &str,
@@ -993,12 +788,8 @@ impl RemillTranspiler {
         export_as: &str,
         lift_addr: u64,
     ) -> Result<PathBuf, TranspileError> {
-        // `rewrite_sub_names_to_canonical` (inside produce_object_from_lifted_ir)
-        // converts this `sub_<lift_addr_hex>` define to the canonical
-        // synth name exactly as it would a real lift — so the stub
-        // body lands under the same symbol every caller references.
-        // The two target lines are placeholders retarget_to_wasm32
-        // overwrites with the wasm32 datalayout/triple.
+        // `rewrite_sub_names_to_canonical` renames `sub_<lift_addr_hex>` to the canonical
+        // symbol expected by callers; `retarget_to_wasm32` replaces the placeholder target lines.
         let stub_ir = format!(
             "; azul-web TRAP stub for {fn_name} (real lift unavailable — remill/llc \
              crashed)\ntarget datalayout = \"e-m:w-i64:64-f80:128-n8:16:32:64-S128\"\ntarget \
@@ -1014,11 +805,8 @@ impl RemillTranspiler {
         self.produce_object_from_lifted_ir(fn_name, fn_addr, lift_addr, sig, export_as, &stub_ir)
     }
 
-    /// Lift a single function to its raw remill IR (one `define ptr
-    /// @sub_<lift_addr_hex>(...)` plus extern declarations for bl
-    /// targets). Used by `produce_object_for` for the per-fn path;
-    /// batched-lift call sites bypass this and use
-    /// `native_remill::lift_batch` directly to share LoadArchSemantics.
+    /// Lift a single function to raw remill IR (`@sub_<lift_addr_hex>` plus branch externs).
+    /// Batched callers use `native_remill::lift_batch` directly to share `LoadArchSemantics`.
     fn lift_fn(
         &self,
         fn_name: &str,
@@ -1037,10 +825,8 @@ impl RemillTranspiler {
         let mut bytes: Vec<u8> =
             unsafe { std::slice::from_raw_parts(fn_addr as *const u8, fn_size).to_vec() };
         rewrite_guest_pre_lift(&mut bytes);
-        // x86/Windows: resolve IAT indirect calls to direct calls BEFORE
-        // lifting so cross-image callees (cb → azul.dll) get enqueued +
-        // lifted (the PE analog of the macOS PLT chase). Needs the live
-        // fn_addr (to read the bound IAT slots) + the synth lift_addr.
+        // Win64: rewrite IAT indirect calls to direct calls before lifting so cross-image
+        // callees get enqueued; requires live `fn_addr` to read bound IAT slots.
         #[cfg(target_arch = "x86_64")]
         x86_scan::rewrite_iat_calls(&mut bytes, fn_addr, lift_addr);
         let arch_tag = host_arch_tag().ok_or_else(|| TranspileError {
@@ -1049,16 +835,9 @@ impl RemillTranspiler {
         })?;
         let stem = sanitize_filename(fn_name);
         let lifted_ir_path = self.scratch_dir.join(format!("{}.lifted.ll", stem));
-        // On-disk lift cache (subprocess path only). OPT-IN via AZ_LIFT_CACHE=1,
-        // default OFF: a hit skips the remill-lift-17 subprocess (the slowest
-        // per-fn step), but the cache key (lift_cache_path) hashes only the
-        // machine bytes + lift_addr + a manual LIFT_CACHE_VERSION — it does NOT
-        // capture the remill fork rev, the LLVM version, or the azul source. So
-        // while the web backend is pre-stable (remill bugs unfixed, toolchain in
-        // flux) a stale/buggy lift could be served on a false hit. Keep it off by
-        // default until web ships and the key is version-pinned; opt in (e.g. the
-        // pre-lifted Docker base image, once its cache key is made deterministic)
-        // when you accept that contract. `bytes` here is already post-rewrite.
+        // Opt-in exact-bytes IR cache (`AZ_LIFT_CACHE=1`, subprocess path only).
+        // Off by default because the key hashes post-rewrite machine bytes, `lift_addr`, and
+        // `LIFT_CACHE_VERSION` without capturing LLVM/azul source revisions.
         let cache_path = if !use_native && self.settings.lift_cache {
             Some(lift_cache_path(
                 &self.settings,
@@ -1069,10 +848,8 @@ impl RemillTranspiler {
         } else {
             None
         };
-        // Relocation-canonical cache (survives rebuilds / rebases / other
-        // binaries of the same source): canonical-key lookup + manifest-
-        // driven address translation. Checked BEFORE the exact-bytes key;
-        // any translation failure falls through as a plain miss.
+        // Relocation-canonical cache (checked before exact-bytes): survives rebuilds/rebases
+        // via manifest-driven address translation; falls through on any translation failure.
         #[cfg(target_arch = "x86_64")]
         let reloc_canon = if cache_path.is_some() {
             reloc_canonicalize(&bytes, lift_addr, fn_addr, symbol_table::get())
@@ -1087,14 +864,8 @@ impl RemillTranspiler {
                 if let Some(translated) =
                     reloc_translate(&ir, &man, lift_addr, &bytes, fn_addr, symbol_table::get())
                 {
-                    // AZ_RELOC_VERIFY=1: self-check mode. ALSO lift fresh and
-                    // byte-compare — a perfect translation must be IDENTICAL
-                    // to the fresh lift of the same bytes at the same address.
-                    // Any divergence is logged with the first differing lines
-                    // (the exact mistranslated constants, no guessing) and the
-                    // FRESH result is used. This is the instrument that turns
-                    // "which constants are addresses?" from hypothesis into
-                    // measurement; expensive (full remill per fn), debug-only.
+                    // `AZ_RELOC_VERIFY=1`: debug self-check that lifts fresh and byte-compares
+                    // against the translated IR, logging any divergence and returning the fresh IR.
                     if self.settings.reloc_verify {
                         // fall through to the fresh lift below, then compare
                         let fresh = self.lift_fn_fresh(
@@ -1175,13 +946,8 @@ impl RemillTranspiler {
             }
             let _ = std::fs::write(cp, &ir);
         }
-        // …and under the relocation-canonical key with its v6 TEMPLATE, so
-        // the NEXT layout (rebuild/rebase/other binary) can substitute
-        // instead of re-lifting. The template comes from a second lift of
-        // the same bytes at a probe address: tokens that vary between the
-        // two lifts are address-derived by construction — no heuristics.
-        // The probe lift doubles cold-store cost; translated hits repay it
-        // on every later layout.
+        // Also populate the relocation-canonical cache using a second probe lift at another
+        // address so address-derived tokens are identified by diffing without heuristics.
         #[cfg(target_arch = "x86_64")]
         if let Some(ref rc) = reloc_canon {
             let probe_addr = lift_addr.wrapping_add(0x4000_0000);
@@ -1213,10 +979,7 @@ impl RemillTranspiler {
         Ok(ir)
     }
 
-    /// The bare remill-lift subprocess for one fn: bytes + extra_data at
-    /// `lift_addr` -> raw IR written to `lifted_ir_path`. No caching, no
-    /// preflight - callers own those. Split out so AZ_RELOC_VERIFY can
-    /// obtain a fresh lift to byte-compare against a cache translation.
+    /// Invoke `remill-lift-17` directly without caching or preflight (used by `AZ_RELOC_VERIFY`).
     fn lift_fn_fresh(
         &self,
         fn_name: &str,
@@ -1236,9 +999,8 @@ impl RemillTranspiler {
             .to_str()
             .expect("scratch path is utf-8")
             .to_string();
-        // M12.7: provide this fn's adrp-referenced .rodata (its jump tables) to the lifter
-        // at SYNTH addresses, so ForEachDevirtualizedTarget reads the EXACT jump-table
-        // targets (only the real arm blocks) instead of over-sweeping a window.
+        // Supply adrp-referenced `.rodata` jump tables at synth addresses so devirtualization
+        // recovers exact switch arms instead of falling back to a window sweep.
         let extra_data = build_extra_data(bytes, fn_addr, lift_addr);
         let mut args: Vec<&str> = vec![
             "--arch",
@@ -1279,11 +1041,8 @@ impl RemillTranspiler {
         }
     }
 
-    /// Post-lift pipeline: takes a `raw_lifted_ir` (from `lift_fn` for
-    /// single lifts or from `native_remill::lift_batch` for batched
-    /// lifts), applies SymbolTable name rewriting, emits the per-fn
-    /// helper IR with the wrapper + branch-extern bodies, then
-    /// compiles to a wasm32 .o object. Returns the path to the .o.
+    /// Rewrite lifted IR symbols, emit the helper wrapper/stubs module, and compile both
+    /// to a wasm32 `.o` file.
     fn produce_object_from_lifted_ir(
         &self,
         fn_name: &str,
@@ -1303,15 +1062,9 @@ impl RemillTranspiler {
             fn_name: fn_name.to_string(),
             reason: format!("scratch dir: {e}"),
         })?;
-        // Stem on `export_as` (not fn_name) because two different
-        // canonical-addr targets can resolve to the SAME fn_name in
-        // the SymbolTable (e.g. aliased / multiply-monomorphized Rust
-        // generics like `CssProperty::clone`). export_as is unique
-        // per (canonical_addr, role) — deps use `__az_dep_<addr_hex>`,
-        // roots use the caller-chosen name. Without this, both .o
-        // files would land at the same path; the second overwrites
-        // the first and both paths get pushed into object_paths,
-        // producing a wasm-ld "duplicate symbol" error.
+        // Stem scratch paths on `export_as` rather than `fn_name` because distinct canonical
+        // addresses (e.g. monomorphized generics) can share one symbol name and otherwise overwrite
+        // each other's `.o` files.
         let stem = sanitize_filename(export_as);
         // Stash the raw lifted IR for debugging (key on fn_name + addr
         // so the dump is identifiable in scratch listings).
@@ -1324,39 +1077,14 @@ impl RemillTranspiler {
             raw_lifted_ir,
         );
 
-        // M6 — IR cleanup phase.
-        //
-        // 1. Patch the lifted IR to mark `sub_<entry>` as `alwaysinline`. remill emits it as a
-        //    top-level export by default; without `alwaysinline` opt's inliner won't pull it into
-        //    the wrapper and SROA can't evaporate the State alloca.
-        //
-        // 2. Generate a helper module with bodies for `__remill_*` intrinsics (memory ops → real
-        //    load/store, control intrinsics → noop) AND a `callback` wrapper that allocates the
-        //    State struct on the stack, seeds the arg registers, calls the lifted function, reads
-        //    the return register.
-        //
-        // 3. `llvm-link` lifted + helper → merged module.
-        //
-        // 4. `opt -O2` — inlines `sub_<entry>` into `callback`, SROA splits the State alloca into
-        //    individual register slots, mem2reg promotes to SSA, dead-code elimination drops the PC
-        //    bookkeeping and `__remill_*` noop calls. Typical wasm size reduction: 50-80%.
-        //
-        // 5. `llc -mtriple=wasm32` on the cleaned IR.
+        // Post-lift pipeline:
+        // 1. Mark `sub_<entry>` `alwaysinline` so `opt -O2` can inline it and SROA can dissolve `%struct.State`.
+        // 2. Emit helper IR (`__remill_*` intrinsics + wrapper prologue/epilogue).
+        // 3. Link (`llvm-link`), optimize (`opt -O2`, typically 50-80% wasm size drop), and emit `.o` (`llc`).
 
-        // M8.8 Stage 1: rewrite every `@sub_<hex>[.N]` token to use
-        // the symbol's canonical post-PLT-chase address as its hex.
-        // Eliminates the `.N` suffix (every call site to the same
-        // callee dedupes to one canonical name), the PLT-stub thunk
-        // mismatch (caller sees the same name the dep lift defined
-        // under), and bare-`b` shim mismatches (table chain
-        // pre-redirects the shim → target). See module docs.
-        //
-        // Follow-up dedup pass: when the rewriter collapses two
-        // originally-distinct externs (`sub_<addr>` and
-        // `sub_<addr>.2`) to the same canonical name, the IR ends up
-        // with two identical `declare ptr @sub_<canonical>(...)`
-        // lines. llvm-link rejects that as a redefinition. The dedup
-        // pass collapses repeated declares to one.
+        // Rewrite `@sub_<hex>[.N]` tokens to canonical post-PLT/tail-shim addresses so
+        // call sites match callee definitions, then deduplicate any repeated `declare` lines
+        // before `llvm-link`.
         let lifted_ir = match symbol_table::get() {
             Some(table) => {
                 let rewritten =
@@ -1365,41 +1093,20 @@ impl RemillTranspiler {
             }
             None => raw_lifted_ir.to_string(),
         };
-        // M10-B1.a: tag every load/store in the lifted IR with the
-        // host alias-scope so LLVM's ScopedAA can prove the lifted
-        // body's State / local-alloca accesses don't alias the
-        // helper IR's guest inttoptr accesses. SROA on the State
-        // alloca becomes viable post-link → layout cb size drops.
+        // Tag State/alloca accesses with host alias-scope metadata so ScopedAA proves
+        // non-aliasing against guest `inttoptr` accesses and allows State-alloca SROA.
         let lifted_ir = tag_state_accesses(&lifted_ir, &self.settings);
 
-        // M12.5d: retarget the AArch64 IR header to wasm32 BEFORE
-        // opt/llc. Without this, LLVM uses AArch64 datalayout (i64
-        // pointers) for SROA/InstCombine, then llc retargets at
-        // emission. The mismatch causes SROA to split the State
-        // struct using i64-pointer arithmetic, and the resulting
-        // wasm function signatures have i64 state args (e.g.
-        // create_from_compact_dom shows `(i64, i64, i32) -> i32`
-        // when it should be `(i32, i64, i32) -> i32`). Pointer math
-        // happens in i64 with i32.wrap_i64 at memory ops — this
-        // breaks cross-function state-ptr propagation and is the
-        // root cause of cascade-output sret writes going to wrong
-        // wasm addresses.
+        // Retarget the IR header to wasm32 before `opt`/`llc`: running SROA/InstCombine under
+        // the host AArch64 datalayout produces 64-bit pointer arithmetic and `(i64, ...)` State
+        // parameters, breaking cross-function State propagation and sret writes.
         let lifted_ir = retarget_to_wasm32(&lifted_ir);
-        // M12.5d-fix: strip `noalias` from sub_* fn args (see fn
-        // docs above). Without this, LLVM's cross-fn AA corrupts
-        // const-pool reads in unrelated lifted bodies whenever
-        // ANY lifted fn has a `(&mut T) -> _` signature.
+        // Strip `noalias` from `sub_*` args so cross-function AA does not miscompile
+        // const-pool reads when any lifted function takes `&mut T`.
         let lifted_ir = strip_noalias_from_sub_args(&lifted_ir);
 
-        // M9-review: after `rewrite_sub_names_to_canonical`, every
-        // `sub_<hex>` reference in the IR uses the CANONICAL SYNTH
-        // address as its hex. To find the entry's `define` line for
-        // `inject_alwaysinline`, look up fn_addr's synthetic_addr +
-        // chase the synth chain to its canonical synth target.
-        // Same PDB-gap fallback as the lift-address derivations: a
-        // synthesized entry has no by_addr record, and the raw-native
-        // fallback made the WRAPPER call @sub_<native> while the body
-        // defines @sub_<synth> — an unresolved import in every bundle.
+        // Look up the entry's canonical synthetic address for `inject_alwaysinline`, falling back
+        // to image rebases for synthesized entries not in `by_addr` so wrapper and body match.
         let canonical_entry_addr = symbol_table::get()
             .and_then(|t| {
                 t.lookup(fn_addr)
@@ -1411,38 +1118,12 @@ impl RemillTranspiler {
             })
             .unwrap_or(fn_addr) as u64;
 
-        // For AzStartup_* eventloop functions we deliberately do NOT
-        // inject alwaysinline on the lifted body. Reason: with
-        // alwaysinline, opt -O2 inlines the lifted body into the
-        // wrapper and then aggressively simplifies away the
-        // resolve+call chain (the wrapper's State alloca doesn't
-        // escape so opt treats every State-flowing operation as
-        // potentially dead — even volatile stores to global anti-DCE
-        // sinks get eliminated through some inliner-internal
-        // simplification pass). Without alwaysinline the wrapper
-        // ends up calling sub_<lift_addr> via a normal call →
-        // call chain stays observable.
-        //
-        // The downside is size: the per-fn wrapper's State alloca
-        // stays as a real 1088-byte stack buffer instead of being
-        // SROA'd into individual register slots. Acceptable for the
-        // ~7 eventloop functions; the M5-M7 per-callback path keeps
-        // alwaysinline since hello-world's on_click has no
-        // observable side effects past its return.
-        //
-        // M10-D: boundary-lift roots use the same `AzStartup_` /
-        // `AzBoundary_` skip-alwaysinline path. Boundary shards
-        // EXPORT the raw `sub_<canonical_hex>` body so other wasms
-        // can import it. With alwaysinline on the entry, opt -O2
-        // inlines the body into the (unused) wrapper, then
-        // --gc-sections strips the wrapper → the exported body
-        // disappears too. Skipping alwaysinline keeps the body as
-        // a standalone, exportable function.
-        //
-        // `contains("AzBoundary_")` matches both `AzBoundary_<hex>`
-        // (when the wrapper is exported) and `__az_dep_AzBoundary_<hex>`
-        // (when the wrapper is internal — boundary lift's preferred
-        // shape; the wrapper gets gc-stripped after link).
+        // Skip `alwaysinline` on `AzStartup_*` and `AzBoundary_*` roots:
+        // - Eventloop (`AzStartup_*`): inlining lets `opt -O2` see a non-escaping State alloca
+        //   and eliminate resolve+call chains despite volatile anti-DCE sinks.
+        // - Boundary (`AzBoundary_*`): shards export raw `sub_<canonical_hex>`; inlining into the
+        //   wrapper lets `--gc-sections` strip the wrapper and drop the exported body.
+        // `contains("AzBoundary_")` covers both `AzBoundary_<hex>` and `__az_dep_AzBoundary_<hex>`.
         let patched_ir = if export_as.starts_with("AzStartup_") || export_as.contains("AzBoundary_")
         {
             lifted_ir.clone()
@@ -1455,29 +1136,9 @@ impl RemillTranspiler {
             reason: format!("write patched IR: {e}"),
         })?;
 
-        // Wrapper signature + export name are caller-chosen. For
-        // per-callback widget lifts (`lift_function`) the canonical
-        // `Callback` shape exported as `callback`. For eventloop
-        // lifts (M8.2 — `lift_eventloop_objects`) the caller picks
-        // per AzStartup_<name>. The discovery side doesn't carry a
-        // typedef tag through yet for widget callbacks; M7+ extends
-        // `DiscoveredCallback` with one set at the attachment site
-        // (set_on_toggle / set_on_value_change / layout_callback)
-        // and the caller would route per kind via
-        // `signature_for_callback_kind`.
-        //
-        // M8.8 Stage 1: parse `declare ptr @sub_<hex>` lines from the
-        // post-rewrite IR. Each `<hex>` is now the symbol's canonical
-        // address (PLT-chased, stub-shim-chased). The helper IR
-        // generator looks up each address in the SymbolTable and
-        // emits the body shape that matches the classification —
-        // BumpAlloc bumps, CallIndirect bridges, ResolveCallback
-        // bridges to JS, Leaf noops, Recursable gets no body (the
-        // recursive walker provides it from a sibling .o).
-        // M9-review: post-rewrite IR uses SYNTHETIC addresses in
-        // `sub_<hex>` tokens. Look up classifications by synth
-        // (slow O(n) linear scan; acceptable since this runs once
-        // per lifted function and the branch list is small).
+        // Emit helper IR for each external `declare ptr @sub_<hex>` (now in canonical synthetic
+        // address space, looked up via linear scan over synth entries) according to its
+        // `SymbolTable` classification.
         let branch_sym_names = parse_extern_sub_declares(&lifted_ir);
         let mut resolved_branches: Vec<ResolvedBranchExtern> =
             Vec::with_capacity(branch_sym_names.len());
@@ -1495,16 +1156,11 @@ impl RemillTranspiler {
                 classification,
             });
         }
-        // Helper IR's entry-call references must use the canonical
-        // entry address, NOT lift_addr — the lifted IR's defn after
-        // rewrite is `define ptr @sub_<canonical_entry_addr_hex>`,
-        // and the per-cb path uses a synthetic lift_addr of
-        // 0x100000000 that wouldn't match.
+        // Use the canonical entry address (not `lift_addr`, which may be synthetic `0x100000000`)
+        // so helper calls match the rewritten `define ptr @sub_<canonical_entry_addr_hex>`.
         let helper_ir = emit_helper_ir(canonical_entry_addr, sig, &resolved_branches, export_as);
-        // M10-B1.a: tag the wrapper IR's prologue/return loads/stores
-        // and the BumpAlloc/Realloc/Dealloc stub bodies' host accesses
-        // with host metadata too. The memory intrinsics already carry
-        // guest metadata from emission and are skipped by the tagger.
+        // Tag wrapper and allocator stub host accesses with host alias-scope metadata;
+        // guest memory intrinsics already carry guest metadata from emission.
         let helper_ir = tag_state_accesses(&helper_ir, &self.settings);
         let helper_ir_path = self.scratch_dir.join(format!("{}.helper.ll", stem));
         std::fs::write(&helper_ir_path, &helper_ir).map_err(|e| TranspileError {
@@ -1512,22 +1168,10 @@ impl RemillTranspiler {
             reason: format!("write helper IR: {e}"),
         })?;
 
-        // Compile to wasm32 object.
-        //
-        // Native path (M8.9 Phase 2a, gated on AZ_NATIVE_REMILL=1):
-        // concatenate patched_ir + helper_ir text-side (stripping
-        // helper's `target datalayout` / `target triple` headers so
-        // LLVM's parseIR doesn't see duplicates), then call
-        // `az_remill_compile_to_wasm32_obj` which runs opt -O2 + llc
-        // -mtriple=wasm32 in-process.
-        //
-        // Subprocess path: `llvm-link` merges patched_ir + helper_ir,
-        // `opt -O2` cleans + inlines, `llc -mtriple=wasm32` emits the
-        // .o. Three process spawns + intermediate file I/O.
+        // Compile patched IR + helper IR to a wasm32 `.o` via in-process LLVM (`AZ_NATIVE_REMILL=1`)
+        // or subprocess `llvm-link` -> `opt -O2` -> `llc`.
         let obj_path = self.scratch_dir.join(format!("{}.o", stem));
-        // S0 cache-v2a: byte-identical (patched IR, helper IR) across bundle
-        // walks → serve the previously produced object and skip the
-        // link/opt/llc chain entirely.
+        // Reuse cached `.o` when `(patched_ir, helper_ir)` is byte-identical across walks.
         let obj_cache_file = obj_cache_path(
             &self.settings,
             self.engine_fingerprint,
@@ -1545,12 +1189,8 @@ impl RemillTranspiler {
         if use_native {
             #[cfg(feature = "web-transpiler-static")]
             {
-                // Pass patched_ir + helper_ir as separate modules —
-                // the C++ side runs llvm::Linker::linkInModule to
-                // merge them, then opt -O2 + llc -mtriple=wasm32.
-                // This matches `llvm-link` semantics; text concat
-                // can't handle cross-module declare/define attribute
-                // mismatches on `__remill_*`.
+                // Link modules via `llvm::Linker::linkInModule` rather than text concatenation
+                // so cross-module `__remill_*` attribute differences merge cleanly.
                 let obj_bytes = super::native_remill::compile_to_wasm32_obj(&[
                     patched_ir.as_str(),
                     helper_ir.as_str(),
@@ -1586,23 +1226,10 @@ impl RemillTranspiler {
                 &self.settings.temp_dir,
             )?;
 
-            // [WEB-LIFT FIX, DEFAULT; AZ_KEEP_ALIAS_SCOPE=1 to disable]
-            // Strip remill's `!alias.scope`/`!noalias` from the linked IR before
-            // opt. remill tags State-register accesses and guest-memory accesses
-            // into mutually-noalias scopes (registers don't alias memory) — sound
-            // on real hardware where the State struct and the guest address space
-            // are disjoint. On wasm they are the SAME linear address space (guest
-            // pointers are truncated to 32 bits and can land on the State struct),
-            // so the scopes are UNSOUND: EarlyCSE (pipeline pass #560, pinned by
-            // opt-bisect) trusts them to forward a non-volatile register load
-            // ACROSS volatile guest stores, collapsing two stores that must hold
-            // different register values (e.g. a &str fat-pointer's ptr@sp+472 and
-            // a later field@sp+488) into one — producing garbage Vec/String
-            // lengths (the class-B multi-word-drop family: getHitNode 16B,
-            // build_compact 176B sret, text3 create_logical_items here). Removing
-            // the metadata makes opt conservatively assume reg/mem may alias;
-            // correctness over the lost forwarding. (strip_noalias_from_sub_args
-            // only handled `noalias` on sub_ ARGS, not these per-access scopes.)
+            // Strip remill's `!alias.scope`/`!noalias` before `opt` (`AZ_KEEP_ALIAS_SCOPE=1` disables):
+            // on wasm, State and guest memory share one 32-bit linear address space, so disjoint
+            // register/memory scopes are unsound and let EarlyCSE forward non-volatile register loads
+            // across volatile guest stores (clobbering fat pointers and sret structs).
             if !self.settings.keep_alias_scope {
                 if let Ok(ir) = std::fs::read_to_string(&linked_ir_path) {
                     let (stripped, n) = strip_alias_scope_metadata(&ir);
@@ -1641,13 +1268,8 @@ impl RemillTranspiler {
                 run_tool(opt, &arg_refs, fn_name, &self.settings.temp_dir)?;
             }
 
-            // M12.6 FIX (now DEFAULT; set AZ_NO_FIX_SP=1 to disable): enforce
-            // SP + callee-saved (X19-X29) preservation across every lifted
-            // `call sub_<hex>`. Repairs callees (e.g. CssProperty::clone, and
-            // any `-> !`/early-exit path) whose lift drops the epilogue
-            // `add sp,#N` and leaks the guest SP into the caller's frame —
-            // which cumulatively drifts create_from's SP-relative cache base
-            // toward NULL (the M12 node_count-corruption / 768 MiB OOB).
+            // Enforce SP and callee-saved register preservation around lifted `call sub_<hex>`
+            // sites (`AZ_NO_FIX_SP=1` disables) for callees whose lifted epilogue drops `add sp, #N`.
             if !self.settings.no_fix_sp {
                 if let Ok(opt_ir) = std::fs::read_to_string(&opt_ir_path) {
                     let (fixed, n) = enforce_sp_preservation(&opt_ir, &self.settings);
@@ -1657,11 +1279,8 @@ impl RemillTranspiler {
                 }
             }
 
-            // [AZ_WRITE_TRACE=<stem>|ALL] Guest-write tracer on OPT.ll (matches the inlined
-            // `store volatile i64` guest writes; direct ring stores work here like AZ_SP_TRACE — no
-            // memory-model break / LinkError, unlike instrumenting patched.ll's pre-opt __remill
-            // calls). Logs (ptr,val) to the 0xD0000 ring (counter 0xCFFF0) → catches
-            // the hashbrown ctrl write-back.
+            // `AZ_WRITE_TRACE=<stem>|ALL`: log post-opt `store volatile i64` guest writes
+            // `(ptr, val)` to ring `0xD0000` (counter `0xCFFF0`).
             if let Some(target) = self.settings.write_trace.as_deref() {
                 let matched = target == "ALL"
                     || target
@@ -1681,11 +1300,8 @@ impl RemillTranspiler {
                     }
                 }
             }
-            // [AZ_READ_TRACE=<stem>|ALL] Guest-read tracer: logs the ADDRESS of each `load volatile
-            // double` guest read (the hashbrown ctrl-group probe load) to the 0xE0000
-            // ring (counter 0xDFFF0). The find spins on it → ring tail = the addr the
-            // find reads ctrl from. Compare vs the AZ_WRITE_TRACE ctrl write-back
-            // addr/value to prove the find reads a STALE/wrong self.table.ctrl (the deep bug).
+            // `AZ_READ_TRACE=<stem>|ALL`: log post-opt `load volatile double` guest-read
+            // addresses to ring `0xE0000` (counter `0xDFFF0`).
             if let Some(target) = self.settings.read_trace.as_deref() {
                 let matched = target == "ALL"
                     || target
@@ -1705,13 +1321,8 @@ impl RemillTranspiler {
                     }
                 }
             }
-            // [AZ_REG_TRACE=<fn-stem>] Execution-differ register tracer. Logs every `store i64 %v,
-            // ptr %X<n>` (and %SP) for the watched fn to ring 0xF0000 (counter 0xEFFF0,
-            // 8B slots: reg_id@0, val_lo32@4). Captures the runtime VALUES the lift
-            // assigns to the guest GPRs in program order → compare the resize's &self.
-            // table base (X19) vs the find's (X26) + their input chain (X23, X20-X28) against a
-            // native lldb dump at the same PCs → the first divergent reg brackets the mis-lifted
-            // instruction.
+            // `AZ_REG_TRACE=<fn-stem>`: log watched guest GPR stores (`ptr %X<n>` / `%SP`)
+            // to ring `0xF0000` (counter `0xEFFF0`, 8B slots: `reg_id@0`, `val_lo32@4`).
             if let Some(target) = self.settings.reg_trace.as_deref() {
                 let matched = target == "ALL"
                     || target
@@ -1731,18 +1342,9 @@ impl RemillTranspiler {
                 }
             }
 
-            // M12.7 (DEFAULT; AZ_NO_TRAP_SELFLOOP=1 to disable): rewrite empty
-            // infinite self-loops (`LABEL:` then only `br label %LABEL`) into
-            // `unreachable`. remill lifts `b .` / abort-spin instructions (and
-            // opt can fold a loop's exit away) into a block that branches only
-            // to itself, which HANGS the wasm (a 120 s gate timeout) instead of
-            // trapping. In the lifted layout/cascade these are abort /
-            // should-not-reach paths, so a trap is both correct and far faster
-            // to debug than a hang. See `rewrite_empty_self_loops`.
-            // M12.7 (AZ_LOG_SELFLOOP_VAL=<stem>|ALL diagnostic): before the
-            // empty self-loops become traps, log the value `v` that routes INTO
-            // each (the `icmp eq i64 %v, 0` operand) to 0x40078, so a post-trap
-            // peek reveals WHAT non-zero value opt folded the loop-exit on.
+            // Convert empty infinite self-loops (`LABEL:` -> `br label %LABEL`) to `unreachable`
+            // (`AZ_NO_TRAP_SELFLOOP=1` disables) so abort/folded-unreachable paths trap instead of hanging.
+            // `AZ_LOG_SELFLOOP_VAL=<stem>|ALL` logs each branch condition value to `0x40078` beforehand.
             if let Some(target) = self.settings.log_selfloop_val.as_deref() {
                 let matched = target == "ALL"
                     || target
@@ -1770,10 +1372,7 @@ impl RemillTranspiler {
                 }
             }
 
-            // M12.5y store-address tracer: when AZ_LOG_STORES contains a
-            // comma-separated substring matching this dep's stem, instrument
-            // the post-opt IR in place (then llc compiles the instrumented
-            // version). See `inject_store_logging`.
+            // `AZ_LOG_STORES`: instrument post-opt stores for matching stems (see `inject_store_logging`).
             if let Some(target) = self.settings.log_stores.as_deref() {
                 let is_wrapper =
                     export_as.starts_with("AzStartup_") || export_as.contains("AzBoundary_");
@@ -1809,13 +1408,8 @@ impl RemillTranspiler {
                 }
             }
 
-            // M12.7 unreachable tagger: when AZ_TAG_UNREACHABLE matches this
-            // fn's stem, tag each `unreachable` in the post-opt IR with a
-            // unique id (a `store volatile 0x554e0000|id` to 0x40050) right
-            // before it, so a post-trap peek of 0x40050 reveals WHICH
-            // unreachable fired (the live opt-folded trap). Map id → the Nth
-            // `unreachable` in the saved `.untag.ll`. See
-            // `inject_unreachable_tagging`.
+            // `AZ_TAG_UNREACHABLE`: tag each post-opt `unreachable` with `store volatile 0x554e0000|id`
+            // at `0x40050` so traps identify which `unreachable` fired in `.untag.ll`.
             if let Some(target) = self.settings.tag_unreachable.as_deref() {
                 let matched = target == "ALL"
                     || target
@@ -1834,11 +1428,8 @@ impl RemillTranspiler {
                 }
             }
 
-            // M12.7 loop-fuel hang-finder: when AZ_FUEL matches this fn's
-            // stem (or "ALL"), instrument every terminator with a fuel tick
-            // that traps after AZ_FUEL_LIMIT block-executions. Run with
-            // AZ_WASM_DEBUG=1 so the trap's named stack pinpoints the
-            // looping fn. See `inject_fuel`.
+            // `AZ_FUEL`: instrument terminators with a tick counter trapping at `AZ_FUEL_LIMIT`
+            // (see `inject_fuel`; use `AZ_WASM_DEBUG=1` to get named stack traces).
             if let Some(target) = self.settings.fuel.as_deref() {
                 let is_wrapper =
                     export_as.starts_with("AzStartup_") || export_as.contains("AzBoundary_");
@@ -1888,9 +1479,7 @@ impl RemillTranspiler {
         Ok(obj_path)
     }
 
-    /// Default per-callback pipeline: lift a single function, then
-    /// wasm-ld its `.o` into a self-contained `.wasm` module.
-    /// Equivalent to the M5-M7 path.
+    /// Default per-callback pipeline: lift a single function and link its `.o` into `.wasm`.
     fn pipeline_single(
         &self,
         fn_name: &str,
@@ -1899,9 +1488,7 @@ impl RemillTranspiler {
         sig: &CallbackSignature,
         export_as: &str,
     ) -> Result<WasmModule, TranspileError> {
-        // Per-callback lifts use the historical fixed lift_addr
-        // (matches the blueprint experiment; harmless because only
-        // one object is linked).
+        // Single-callback lifts use a fixed synthetic `lift_addr` (only one object is linked).
         let lift_addr: u64 = 0x100000000;
         let obj_path =
             self.produce_object_for(fn_name, fn_addr, fn_size, sig, export_as, lift_addr)?;
@@ -1930,25 +1517,16 @@ impl RemillTranspiler {
             content_hash: super::fnv1a64_hex(&wasm_bytes),
             bytes: wasm_bytes,
             exports: vec![export_as.to_string()],
-            // TODO(M7/WB1.3): scan the lifted IR for external `call`s
-            // and surface them as imports from azul-mini.wasm. For
-            // now, leave empty so the caller treats the module as
-            // self-contained.
+            // External `call` imports are currently left empty (treated as self-contained).
             imports_from_mini: Vec::new(),
             used_boundaries: Vec::new(),
         })
     }
 
-    /// Run wasm-ld over a batch of `.o` files into one `.wasm` with
-    /// the named exports. Used by [`lift_and_link_eventloop`] to
-    /// build `azul-mini.wasm` from the per-AzStartup_* objects.
+    /// Link `.o` files into one `.wasm` module exporting `exports` (used for `azul-mini.wasm`).
     ///
-    /// Adds `--import-table` so the funcref table is imported from
-    /// `env.__indirect_function_table` (JS-owned, sized + populated
-    /// at instantiate-time with the per-callback WASMs' `callback`
-    /// exports). Without this wasm-ld would emit an internal
-    /// 1-element table that JS can't populate, defeating
-    /// `__az_call_indirect`.
+    /// Passes `--import-table` so the funcref table comes from `env.__indirect_function_table`
+    /// (populated by JS with per-callback `callback` exports for `__az_call_indirect`).
     fn link_objects_to_wasm(
         &self,
         objects: &[PathBuf],
@@ -1958,43 +1536,16 @@ impl RemillTranspiler {
         accessed_pages: &std::collections::HashSet<usize>,
         accessed_ranges: &std::collections::HashSet<(usize, usize)>,
     ) -> Result<Vec<u8>, TranspileError> {
-        // M8.9 Phase 2b: native lld::wasm path when AZ_NATIVE_REMILL=1.
-        // The C++ wrapper writes each obj to a per-call temp dir
-        // internally (lld's API takes file paths, not memory buffers),
-        // then reads the output wasm back into a heap buffer. From
-        // here it's the same input/output shape as the subprocess
-        // path — bytes in, bytes out.
-        //
-        // Initial memory: 128 MiB. Sized to absorb the
-        // synthetic-address bands assigned by
-        // `SymbolTable::assign_synthetic_addresses`:
-        //
-        //     [0          .. 64 KiB)   wasm stack zone (per-wasm
-        //                              slot via `relocate_stack_*`)
-        //     [64 KiB     .. ~1 MiB)   user-binary image band
-        //     [~1 MiB     .. ~81 MiB)  libazul.dylib image band
-        //                              (its __TEXT + __DATA span)
-        //     [96 MiB     .. 128 MiB)  bump-heap zone (~32 MiB)
-        //
-        // libazul spans ~80 MiB at the synth level (text + cstring
-        // + const + DATA combined). 128 MiB fits everything with
-        // a 32 MiB heap headroom. JS can grow further at runtime
-        // via `memory.grow` if a cb's bump-alloc demand exceeds
-        // that.
-        //
-        // Earlier 1 GiB / 3 GiB experiments were workarounds for
-        // the pre-synth lift baking 200+ MiB runtime addresses as
-        // constants — see `M9_REVIEW_AND_OPTION_A.md`. The synth
-        // scheme makes those addresses predictably small so
-        // memory can shrink back to the order-of-magnitude that
-        // actually reflects the image sizes involved.
+        // Native `lld::wasm` path (`AZ_NATIVE_REMILL=1`); C++ wrapper uses temp files for lld.
+        // Initial memory 128 MiB matches `SymbolTable::assign_synthetic_addresses` bands:
+        //   [0 .. 64 KiB)       wasm stack zone
+        //   [64 KiB .. ~1 MiB)  user binary band
+        //   [~1 MiB .. ~81 MiB) libazul image band (__TEXT + __DATA)
+        //   [96 MiB .. 128 MiB) bump heap (~32 MiB; grows via `memory.grow` if needed)
         let initial_memory_bytes: u32 = 512 * 1024 * 1024;
         let import_memory = matches!(memory_mode, MemoryMode::ImportMemory);
-        // import_table mirrors the subprocess `--import-table` flag —
-        // funcref table is JS-owned (sized + populated with per-cb
-        // wasm `callback` exports at instantiate-time). Both per-cb /
-        // per-layout (ImportMemory) and azul-mini.wasm (OwnMemory)
-        // need this for __az_call_indirect to work.
+        // Share JS-owned `env.__indirect_function_table` across both `OwnMemory` and `ImportMemory`
+        // modules so `__az_call_indirect` resolves per-callback exports.
         let import_table = true;
         let debug_link = self.settings.wasm_debug;
         if self.use_native_remill() {
@@ -2050,23 +1601,13 @@ impl RemillTranspiler {
         let mut args: Vec<String> = vec![
             "--no-entry".to_string(),
             "--allow-undefined".to_string(),
-            // --gc-sections strips unreachable functions (e.g. dead
-            // lifted bodies the wrapper doesn't transitively call).
-            // --strip-all removes debug/name/producer custom sections.
-            // --lto-O2 enables cross-object LTO so dead code that
-            // crosses .o boundaries also gets DCE'd.
+            // Strip unreachable sections/metadata and run cross-object LTO (`--lto-O2`).
             "--gc-sections".to_string(),
         ];
         if !debug_link {
             args.push("--strip-all".to_string());
-            // M10-F2: --lto-O3 enables LTO with size-aware codegen.
-            // wasm-ld passes the LTO opt level to LLVM; -O3 (not -Oz)
-            // gives the best size in our measurements because LTO
-            // can DCE cross-object dead globals + constants that
-            // per-object opt -Oz already missed. Per-fn opt -Oz still
-            // runs in C++ side via PassBuilder before this link step.
-            // [g129 diag] AZ_LTO_LEVEL overrides the LTO opt level (default 3)
-            // to isolate LTO-stage opt miscompiles without AZ_WASM_DEBUG (which crashes).
+            // `--lto-O3` minimizes final wasm size via cross-object DCE of globals/constants
+            // after per-object `opt -Oz`. `AZ_LTO_LEVEL` overrides the level (default 3).
             let lto_lvl = self
                 .settings
                 .lto_level
@@ -2079,8 +1620,7 @@ impl RemillTranspiler {
             args.push("--lto-O0".to_string());
             args.push("--keep-section=name".to_string());
         }
-        // [g129 diag] AZ_WASM_LD_MLLVM=<comma-sep flags> forwards `-mllvm <flag>` to the LTO
-        // backend (e.g. "--enable-dse-partial-store-merging=false") to isolate LTO opt miscompiles.
+        // `AZ_WASM_LD_MLLVM=<comma-sep flags>`: forward `-mllvm <flag>` to the LTO backend.
         if let Some(mllvm) = self.settings.wasm_ld_mllvm.as_deref() {
             for f in mllvm.split(',').filter(|s| !s.is_empty()) {
                 args.push("-mllvm".to_string());
@@ -2093,13 +1633,7 @@ impl RemillTranspiler {
         args.push("-o".to_string());
         args.push(wasm_path.to_string_lossy().into_owned());
         if import_memory {
-            // Per-cb / per-layout wasms import `env.memory` so they
-            // share linear address space with the mini wasm (which
-            // exports `memory`). JS wires
-            // `env.memory = mini.exports.memory` at instantiate time.
-            // Without this each wasm has its own unconnected memory
-            // and any pointer the caller passes in references the
-            // wrong heap.
+            // Per-cb/layout modules import `env.memory` so JS can alias them to mini's linear memory.
             args.push("--import-memory".to_string());
         }
         args.push(format!("--initial-memory={}", initial_memory_bytes));
@@ -2111,12 +1645,7 @@ impl RemillTranspiler {
         }
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         run_tool(tools.wasm_ld, &arg_refs, output_stem, &self.settings.temp_dir)?;
-        // Post-process with binaryen wasm-opt -Oz when available.
-        // wasm-ld already runs --gc-sections + --strip-all + --lto-O2,
-        // but wasm-opt's `-Oz` passes (local-cse, vacuum, simplify-
-        // locals, merge-blocks, ...) shave another 10-20% on lifted
-        // wasm. Best-effort: if wasm-opt isn't installed or fails,
-        // serve the un-opt'd wasm.
+        // Best-effort `wasm-opt -Oz` post-pass (~10-20% further size reduction); falls back on error.
         let opt_bytes = if debug_link {
             None
         } else {
@@ -2140,31 +1669,13 @@ impl RemillTranspiler {
         Ok(final_wasm)
     }
 
-    /// Recursively lift a set of root functions + every dependency
-    /// they transitively reach. Stops at known-leaf classifications
-    /// + at already-visited native addresses.
+    /// Recursively lift `roots` and all reachable dependencies, stopping at known leaves
+    /// and already-visited native addresses.
     ///
-    /// **Symbol-naming**: each function is lifted at
-    /// `lift_addr = native_addr`. Caller's `bl <native_target>`
-    /// lifts to `call sub_<low_32_of_native_target>`, which
-    /// matches the callee's defn `define sub_<low_32_of_native_addr>`
-    /// — no rewriting needed.
-    ///
-    /// **Roots vs deps**: each root gets a wrapper exported under
-    /// `export_as` (per its CallbackSignature). Deps recursively
-    /// reached get a wrapper too (cheap to leave; wasm-ld's
-    /// `--gc-sections` strips the unused ones), but their callable
-    /// surface is the lifted body `sub_<addr_hex>` which other
-    /// lifted code calls by name.
-    ///
-    /// **Depth limit**: hard-capped at `opts.max_recursive_depth`
-    /// (default `LiftOpts::default()` = 256). If hit, returns an
-    /// error so a runaway chain doesn't lock up the server forever.
-    ///
-    /// **Skipped externs**: dladdr fallbacks (`cb_<hex>` names),
-    /// known-leaf classifications (RustAlloc, AzCallIndirect, etc.)
-    /// don't recurse — they get bodies from helper IR. Unresolved
-    /// externs become noop stubs.
+    /// - Roots export wrappers named `export_as`; dependencies export `sub_<addr_hex>` bodies
+    ///   and unused `__az_dep_*` wrappers are stripped by `--gc-sections`.
+    /// - Depth is capped at `opts.max_recursive_depth` (default `DEFAULT_CB_MAX_DEPTH`).
+    /// - Unresolved externs become no-op stubs; known leaves use helper IR bodies.
     pub fn lift_with_transitive_deps(
         &self,
         roots: Vec<TransitiveLiftRoot>,
@@ -2178,23 +1689,15 @@ impl RemillTranspiler {
         )
     }
 
-    /// Like [`Self::lift_with_transitive_deps`] but exposes per-call
-    /// link options (extra prelinked objects, memory mode, output
-    /// stem, recursion cap). M11 Sprint 1 added this so the
-    /// eventloop pipeline can route through the transitive lifter
-    /// while still bundling `bump_helpers.o` + owning its own wasm
-    /// memory.
+    /// Variant of [`Self::lift_with_transitive_deps`] with per-call link options
+    /// (`extra_objects`, `memory_mode`, `output_stem`, and `max_recursive_depth`).
     pub fn lift_with_transitive_deps_ex(
         &self,
         roots: Vec<TransitiveLiftRoot>,
         opts: LiftOpts,
     ) -> Result<WasmModule, TranspileError> {
-        // M8.9 Phase 3b: in the native pipeline, pre-walk the dep
-        // graph via ARM64 bytes-scan to discover the full set
-        // upfront, then batch-lift everything in one call. Saves
-        // (N-1)×LoadArchSemantics cost (~30 ms each) — for the
-        // hello-world transitive on_click (~12 fns) that's ~330 ms
-        // off the first request.
+        // Pre-walk the dependency graph on native pipeline to batch-lift in one call,
+        // amortizing `LoadArchSemantics` (~30 ms per function).
         if self.use_native_remill() {
             #[cfg(feature = "web-transpiler-static")]
             return self.lift_with_transitive_deps_batched(roots, &opts);
@@ -2207,11 +1710,7 @@ impl RemillTranspiler {
         roots: Vec<TransitiveLiftRoot>,
         opts: &LiftOpts,
     ) -> Result<WasmModule, TranspileError> {
-        // The object pool overlaps the walk: workers consume opt+llc jobs
-        // WHILE remill/discovery produces them, so total wall-clock is
-        // max(walk, llc/N) instead of walk + drain. The scope wraps the
-        // whole body; `?`/`return` inside propagate through the closure
-        // unchanged.
+        // Overlap `opt`+`llc` workers with discovery/lifting; `?`/`return` propagate out of the scope.
         struct ObjJob {
             obj_idx: usize,
             name: String,
@@ -2246,27 +1745,13 @@ impl RemillTranspiler {
                 .unwrap_or(4)
         });
         std::thread::scope(|__pool_sc| -> Result<WasmModule, TranspileError> {
-            // Hard cap on the number of functions a single root's
-            // transitive closure can pull in. Bumped from 64 → 256 in
-            // M8.8 once exact-size lifts surface the full layout-cb
-            // dependency graph (40+ azul-css / azul-core / azul-layout
-            // helpers around CssVec/DomVec/Dom clones+drops). With the
-            // per-canonical-addr `object_cache` below, repeat lifts of
-            // the same dep across multiple callbacks are O(1), so the
-            // cap is about call-graph fan-out, not throughput.
-            //
-            // M11 Sprint 1: caller-tunable via `LiftOpts::max_recursive_depth`
-            // — eventloop bumps this to absorb cascade + layout deps.
+            // Cap per-root transitive closure size (`LiftOpts::max_recursive_depth`); shared
+            // dependencies hit `object_cache` in O(1), so this primarily bounds fan-out.
             let max_recursive_depth = opts.max_recursive_depth;
 
             let mut pool_handles = Vec::new();
             for _ in 0..n_workers {
-                // Explicit big stack: scoped threads default to ~2 MiB while the
-                // main thread gets 8, and object production runs LLVM-sized IR
-                // through the rewriters. A worker blowing its stack takes the
-                // whole process down with no panic message — which is exactly
-                // what two runs of an identical binary did, dying at different
-                // functions each time.
+                // Use an 8 MiB worker stack (default 2 MiB risks stack overflow on large LLVM IR).
                 let spawned = std::thread::Builder::new()
                     .stack_size(32 * 1024 * 1024)
                     .spawn_scoped(__pool_sc, || loop {
@@ -2325,58 +1810,35 @@ impl RemillTranspiler {
             // resilience branch below). Summarized after the loop so the
             // stub count is visible in one line, not buried per-fn.
             let mut stubbed_fns: Vec<String> = Vec::new();
-            // M9-after-review: collect ARM64 `adrp` page targets across
-            // every lifted function so the data mirror only ships the
-            // pages this wasm actually reads — not the entire 19 MiB
-            // libazul `__const` blob.
+            // Collect referenced `adrp` page targets so the data mirror ships only accessed pages.
             let mut accessed_pages: HashSet<usize> = HashSet::new();
-            // M10-E1: precise (native_addr, len) byte ranges harvested
-            // from adrp+ldr pairs — used to ship only the exact bytes
-            // each lifted load reads, not the whole page.
+            // Collect exact `(native_addr, len)` data ranges from `adrp+ldr` pairs.
             let mut accessed_ranges: HashSet<(usize, usize)> = HashSet::new();
-            // M10-D: boundary canonical addrs surfaced during the BFS.
-            // Returned via `WasmModule.used_boundaries`; orchestrator
-            // unions across every lift + runs the boundary-lift pass.
+            // Boundary canonical addresses surfaced during BFS (returned via `WasmModule.used_boundaries`).
             let mut used_boundaries: HashSet<usize> = HashSet::new();
-            // M10-D: extra exports per root, flattened — appended to
-            // wasm-ld's `--export` list so the boundary lift can expose
-            // its raw `sub_<canonical_hex>` body alongside the wrapper.
+            // Flattened per-root extra exports appended to `--export` (e.g. boundary `sub_<canonical_hex>`).
             let mut extra_exports: Vec<String> = Vec::new();
             for r in &roots {
                 extra_exports.extend(r.extra_exports.iter().cloned());
             }
 
-            // WEB-LIFT FIX : only the mini runtime (AzStartup_* roots) runs the cascade +
-            // allsorts shaping that hits the indirect-br outlined-epilogue MISSING_BLOCK.
+            // Only the mini runtime (`AzStartup_*`) executes cascade/shaping indirect-`br` epilogues.
             let is_mini_runtime = roots.iter().any(|r| r.fn_name.starts_with("AzStartup_"));
 
             for root in roots {
                 queue.push_back(TransitiveLiftTarget::Root(root));
             }
 
-            // WEB-LIFT FIX : force-enqueue ONLY the SP-RESTORING machine-outliner epilogues.
-            // These shared `add sp,#N; ret` / `ldp ...,[sp],#N; ret` tails are reached via INDIRECT
-            // `br Xn` tail-jumps (register target) that the static scan can't resolve → never
-            // lifted → dispatcher MISSING_BLOCK → the `br` SKIPS the epilogue → SP not
-            // restored → `unreachable`. There are ~8048 outlined fns total but only
-            // ~634 RESTORE SP (the fatal ones); the rest, if missing, are recoverable
-            // (dispatcher unk just returns). Lifting only the 634 stays under the
-            // 4096 runaway limit (1939 mini deps + 634 = 2573). Mini-only (the layout cb's
-            // epilogues are already discovered + its limit is 256). Scan each outlined
-            // fn's bytes for an SP-restore.
+            // Force-enqueue outlined epilogue helpers containing SP restores (~634 of ~8048
+            // outlined functions): reached via indirect `br` tail-jumps invisible to static scan,
+            // so omitting them skips epilogue SP restores while lifting all 8048 exceeds the 4096 cap.
             if is_mini_runtime {
                 if let Some(table) = symbol_table::get() {
                     let mut enq = 0usize;
                     let mut bump = 0usize;
                     for (_a, e) in table.iter() {
-                        // FACET 2 : BumpAlloc-class fns (e.g. __rust_dealloc, a noop on the
-                        // bump heap) are reached via INDIRECT calls/tail-jumps (Drop glue /
-                        // outlined chains) but excluded from the dispatcher
-                        // csynths → __remill_MISSING_BLOCK at their synth
-                        // PC → the fatal `unreachable` (trap PC = __rust_dealloc). Force-
-                        // enqueue them so they're lifted (intercepted noop body) into `visited` →
-                        // get a dispatcher `switch` case → the indirect
-                        // call routes to the noop instead of unk.
+                        // Force-enqueue `BumpAlloc`-class functions (e.g. `__rust_dealloc`) so
+                        // indirect calls/tail-jumps find a dispatcher case instead of hitting `__remill_MISSING_BLOCK`.
                         if e.classification.is_bump_alloc() {
                             queue.push_back(TransitiveLiftTarget::Dep {
                                 name: e.canonical_name.clone(),
@@ -2390,23 +1852,14 @@ impl RemillTranspiler {
                             bump += 1;
                             continue;
                         }
-                        // FACET 3 : real fns reached ONLY via a JUMP TABLE (indirect blr,
-                        // the table fn-ptrs ARE synth-rebased so the dispatcher gets their SYNTH
-                        // PC) but never via a direct `bl` → the direct-call
-                        // discovery misses them → no csynth → MISSING_BLOCK
-                        // → the fn returns garbage → downstream `unreachable`. These (from
-                        // the allsorts-shaping missing_block ring) are the FATAL ones.
-                        // Force-enqueue by name so they're lifted (real
-                        // @sub_<synth> body) → dispatcher case → blr resolves.
+                        // Force-enqueue jump-table-only targets reached via indirect `blr` so they
+                        // receive dispatcher cases rather than returning garbage from `__remill_MISSING_BLOCK`.
                         const JT_SEEDS: &[&str] = &[
                             "get_ua_property",
                             "determine_formatting_context_for_display",
                             "4Once4call",
-                            // (fn-ptr targets): azul_core::task time callbacks are
-                            // reached ONLY through fn POINTERS stored in callback structs
-                            // (GetSystemTimeCallback etc.) — invisible to the BL/B scan, so the
-                            // dispatcher unk-dropped every call (the persistent Instant::now /
-                            // std_instant_clone drops in the indirect ring).
+                            // Enqueue `azul_core::task` time helpers reached only via callback
+                            // struct function pointers (`GetSystemTimeCallback`).
                             "4task7Instant3now",
                             "4task11std_instant",
                         ];
@@ -2426,10 +1879,8 @@ impl RemillTranspiler {
                             bump += 1;
                             continue;
                         }
-                        // OUTLINED fn with an SP-restore anywhere = a tail-jumped epilogue.
-                        // (Name-gated: a pure-epilogue/name-independent
-                        // variant shifted the lift → broke the JT_SEEDS;
-                        // see symbol_table.rs note. This is the 21→7 state.)
+                        // Outlined function with an SP restore anywhere is a tail-jumped epilogue
+                        // (name-gated to avoid altering jump-table seed discovery).
                         if !e.canonical_name.contains("OUTLINED_FUNCTION")
                             || !e.classification.is_recursable()
                         {
@@ -2516,42 +1967,21 @@ impl RemillTranspiler {
                 for page in scan_guest_page_targets(fn_bytes_slice, addr) {
                     accessed_pages.insert(page);
                 }
-                // M10-E1: also harvest exact (addr, len) byte ranges
-                // from adrp+ldr pairs so the mirror can ship only the
-                // bytes the lifted code actually reads.
+                // Collect exact `(addr, len)` data ranges read by guest instructions.
                 for r in scan_guest_data_accesses(fn_bytes_slice, addr) {
                     accessed_ranges.insert(r);
                 }
 
-                // WEB-LIFT FIX : enqueue CROSS-FUNCTION TAIL-CALL targets.
-                // A `b <addr>` (arm64) / `jmp <rel>` (x86-64) into a DISTINCT function's entry
-                // is a TAIL CALL (e.g. `<String as Display>::fmt` = 15 bytes of argument
-                // shuffling then `jmp core::fmt::Formatter::pad`, or a shared outlined
-                // epilogue/thunk). remill lowers it to `__remill_missing_block(target)` —
-                // NOT a `sub_<hex>` call extern — so parse_extern_sub_declares (below) never
-                // sees it and the target fn is never lifted. `__remill_missing_block` RETURNS
-                // rather than traps, so the caller silently receives GARBAGE in RAX (the
-                // systemic "small-fn missing_blocks" root). Lift these targets.
-                //
-                // this scan used to hard-code the AArch64 `b` encoding
-                // (bits[31:26]==0b000101, fixed 4-byte stride), so on the Windows x86-64 port
-                // it matched nothing and NO tail-call target was ever enqueued. That is why
-                // `core::fmt::Formatter::pad` was absent from the entire lift: it is reached
-                // ONLY by tail-jmp from the Display thunks, so `<String as Display>::fmt`
-                // returned garbage, `core::fmt::write` read it as `Err`, and
-                // `format_inner`'s `.expect` hit `unreachable` — i.e. every `format!` of a
-                // string was broken. Now arch-dispatched via scan_guest_tail_call_targets.
+                // Enqueue cross-function tail-call targets (`b <addr>` on arm64, `jmp <rel>` on x86-64).
+                // Remill lowers these to `__remill_missing_block` instead of `sub_<hex>` externs,
+                // so without `scan_guest_tail_call_targets` the targets stay unlifted and return garbage.
                 {
                     let mut tail_deps: Vec<(String, usize, usize)> = Vec::new();
                     if let Some(table) = symbol_table::get() {
                         for target in scan_guest_tail_call_targets(fn_bytes_slice, addr) {
-                            // A jump is a cross-fn TAIL CALL iff its target is a DISTINCT
-                            // function's START. `table.lookup` is EXACT (by_addr.get) → it
-                            // returns Some ONLY for a symbol start, so an intra-fn branch to a
-                            // mid-fn label yields None and is skipped. We DON'T range-test
-                            // [addr,addr+size) because symbol `size`s are often over-estimated
-                            // (spanning adjacent tiny outlined fns) — that made real tail-calls
-                            // look intra-fn and get dropped (the leftover OUTLINED epilogue trap).
+                            // A branch is a cross-function tail call iff its target matches a
+                            // distinct function entry via exact `table.lookup` (not range checks, as
+                            // over-estimated symbol sizes can swallow adjacent tiny outlined functions).
                             if let Some(e) = table.lookup(target) {
                                 if e.canonical_addr != addr
                                     && e.classification.is_recursable()
@@ -2583,17 +2013,8 @@ impl RemillTranspiler {
                     }
                 }
 
-                // M9-review: pass the per-image synthetic address as
-                // `--address=` so the lifted IR's `adrp+ldr` page targets
-                // land in wasm-friendly low offsets. Symbol resolution
-                // continues to work because per-image distances are
-                // preserved in synthetic space.
-                // Synthesized PDB-gap entries are never inserted into by_addr,
-                // so lookup() misses and the raw-native fallback made the lift
-                // define @sub_<native> while every caller referenced
-                // @sub_<synth> — an unresolved import WITH its definition
-                // sitting unused in the same link (AzWriter's boot trap).
-                // native_to_synth works straight off the image rebases.
+                // Lift at the per-image synthetic address (`--address=`) for low wasm offsets;
+                // use `native_to_synth` instead of `lookup` so synthesized PDB-gap entries still resolve.
                 let lift_addr = symbol_table::get()
                     .and_then(|t| {
                         t.lookup(addr)
@@ -2603,12 +2024,7 @@ impl RemillTranspiler {
                     .map(|s| s as u64)
                     .unwrap_or(addr as u64);
 
-                // M8.8 perf: check the per-(addr, export_as) cache before
-                // running the (expensive) remill+opt+llc+llvm-link
-                // subprocess chain. Cross-callback dep sharing falls out
-                // for free — layout cb and on_click both pulling in
-                // AzRefCount_clone now reuse one .o instead of producing
-                // two identical ones.
+                // Reuse cached `.o` per `(addr, export_as)` before running the lift+compile chain.
                 let cache_key = (addr, export_as.clone());
                 let cached = self.object_cache.lock().unwrap().get(&cache_key).cloned();
                 let obj = match cached {
@@ -2628,19 +2044,9 @@ impl RemillTranspiler {
                              export_as={}",
                             lifted_count, name, addr, size, export_as
                         );
-                        // Resilience: a single function that hard-crashes
-                        // remill (decoder/lifter bug) must not nuke the
-                        // whole transitive closure — for the eventloop that
-                        // would lose every AzStartup_* export and stub the
-                        // entire mini wasm. On failure, substitute a Leaf
-                        // stub `.o` and continue; a genuinely hot stubbed fn
-                        // surfaces downstream, not silently.
-                        // Two-phase pipeline: only the REMILL lift runs inside
-                        // the walk (its IR feeds dep discovery); the heavy
-                        // opt+llc object production is deferred into a parallel
-                        // worker pool that drains before the link. On
-                        // translated-cache runs the in-loop half is nearly free,
-                        // so the walk collapses to discovery speed.
+                        // Substitute a `Leaf` stub `.o` if remill fails on one function so the rest
+                        // of the closure still links. Only remill lifting runs inside the walk;
+                        // `opt`+`llc` object compilation runs in the deferred worker pool.
                         match self.lift_fn(&name, addr, size, lift_addr) {
                             Ok(raw_ir) => {
                                 walk_ir = Some(raw_ir.clone());
@@ -2664,12 +2070,8 @@ impl RemillTranspiler {
                                     sig: sig.clone(),
                                     export_as: export_as.clone(),
                                     cache_key: cache_key.clone(),
-                                    // Carried in-memory: the walk's fn_name-stemmed
-                                    // .lifted.ll gets OVERWRITTEN by a later lift of a
-                                    // same-named monomorphization copy (write_fmt<String>
-                                    // exists at two addresses), so a deferred file
-                                    // re-read hands the second fn's IR to both jobs and
-                                    // wasm-ld dies on duplicate sub_<hex> defines.
+                                    // Keep lifted IR in memory so same-named monomorphizations do not
+                                    // overwrite `<fn_name>.lifted.ll` before worker threads read it.
                                     raw_ir,
                                 }));
                             }
@@ -2704,21 +2106,8 @@ impl RemillTranspiler {
                     exports.push(export_as);
                 }
 
-                // Data-resident FUNCTION POINTERS. rustc puts constant
-                // `fmt::Arguments` (and vtables, jump tables, callback tables)
-                // in .rdata, so the formatter fn-ptrs they carry are reachable
-                // ONLY by loading them at runtime — no call site names them, so
-                // the byte-scan below never sees them and they get no dispatcher
-                // case. The indirect call then finds no case, returns garbage,
-                // and the caller reads it as a bogus Err (AzWriter's
-                // `Json::to_string` failing) or walks off memory.
-                //
-                // The regions a function actually references are already known
-                // (they are what `build_extra_data` hands to remill), so scan
-                // exactly those for 8-aligned values that resolve to a function
-                // entry and enqueue them like any other dep. Bounded by the
-                // referenced regions, and it converges: each newly lifted
-                // function contributes its own.
+                // Scan `build_extra_data` referenced `.rdata` regions for 8-byte-aligned function
+                // pointers (vtables, jump tables, `fmt::Arguments`) so indirect dispatch has cases.
                 if let Some(table) = symbol_table::get() {
                     let fn_bytes = unsafe { core::slice::from_raw_parts(addr as *const u8, size) };
                     let mut data_fnptrs = 0usize;
@@ -2765,13 +2154,8 @@ impl RemillTranspiler {
                     }
                 }
 
-                // Parse this lift's branch externs + enqueue deps.
-                // The IR comes from the lift we JUST ran, in memory. Reading it
-                // back from `<fn_name>.lifted.ll` made dep discovery depend on
-                // file state that the object-production pool races with (and
-                // that same-named monomorphizations overwrite), so the walk
-                // found a different dep set on every run — observed as export
-                // counts drifting between identical builds.
+                // Parse deps from the in-memory lifted IR rather than `<fn_name>.lifted.ll` to avoid
+                // worker pool races and same-named monomorphization overwrites.
                 let stem = sanitize_filename(&name);
                 let lifted_ir_path = self.scratch_dir.join(format!("{}.lifted.ll", stem));
                 let lifted_ir = match walk_ir
@@ -2786,12 +2170,7 @@ impl RemillTranspiler {
                         continue;
                     }
                 };
-                // M8.8 Stage 1: walk dep call sites via the post-rewrite
-                // IR. Each `sub_<hex>` is the dep's canonical address
-                // (PLT-chased, shim-chased) — no per-call lift-space
-                // arithmetic. SymbolTable classification drives the
-                // "recurse-or-skip" decision; only Recursable symbols
-                // get queued.
+                // Enqueue `Recursable` dependencies from canonicalized `@sub_<hex>` externs.
                 let rewritten_for_walk = match symbol_table::get() {
                     Some(table) => {
                         rewrite_sub_names_to_canonical(&lifted_ir, table, addr, lift_addr)
@@ -2803,18 +2182,14 @@ impl RemillTranspiler {
                         eprintln!("[azul-web]     dep: {} (canonical hex parse failed)", sym);
                         continue;
                     };
-                    // M9-review: post-rewrite IR uses synth addrs. Look up
-                    // by synth, then queue the dep's NATIVE canonical_addr
-                    // for the lift loop (the lift itself rebases).
+                    // Map post-rewrite synth address back to its native `canonical_addr` for lifting.
                     let entry = match symbol_table::get()
                         .and_then(|t| t.lookup_by_synth(canonical_synth))
                     {
                         Some(e) => e.clone(),
                         None => {
-                            // A1-x86: an unsymboled in-image call target (PDB coverage
-                            // gap). Synthesize a Recursable entry and LIFT it rather
-                            // than stubbing — the stub returns garbage that crashes
-                            // text layout (the aarch64 A1 keystone bug, x86 edition).
+                            // Unsymboled in-image call target (PDB gap): synthesize a `Recursable`
+                            // entry and lift it rather than stubbing.
                             match symbol_table::get()
                                 .and_then(|t| t.synthesize_text_entry(canonical_synth))
                             {
@@ -2851,19 +2226,14 @@ impl RemillTranspiler {
                     if already_visited {
                         continue;
                     }
-                    // M10-D: record boundaries before the recursable
-                    // check so they're tracked even though they don't
-                    // recurse. Boundaries become env-imports in the
-                    // cb wasm and ship as separate per-fn shards.
+                    // Record `BoundaryImport` addresses before the recursable check; they become
+                    // env imports in this wasm and ship as separate per-function shards.
                     if entry.classification.is_boundary_import() {
                         used_boundaries.insert(entry.canonical_addr);
                         continue;
                     }
                     if !entry.classification.is_recursable() {
-                        // Leaf / BumpAlloc / CallIndirect /
-                        // ResolveCallback / NeverLift: the helper IR
-                        // emits the right body. Don't recurse into the
-                        // dep's own call graph.
+                        // Known leaf/helper classifications get bodies from helper IR; do not recurse.
                         continue;
                     }
                     queue.push_back(TransitiveLiftTarget::Dep {
@@ -2876,17 +2246,8 @@ impl RemillTranspiler {
                         },
                     });
                 }
-                // [FIX] The IR-walk above only sees `sub_<hex>` externs =
-                // STATIC call targets. INDIRECT-dispatch targets (vtable / trait-object /
-                // core::fmt::Arguments fn-pointers) are RUNTIME values, so they never
-                // appear as externs and stay unlifted → the `__az_indirect_dispatch`
-                // switch has no case → hits its `default` no-op → e.g. core::fmt::write's
-                // arg-formatter dispatch silently fails → fmt::write returns Err →
-                // format_inner `.expect` → core::result::unwrap_failed (the solveLayoutReal
-                // trap). Discover them by scanning THIS fn's bytes: code-lea'd fn-ptrs
-                // (rt::Argument formatters, materialized inline for runtime args) + fn-ptrs
-                // inside referenced const data (Formatter-write / trait-object vtables).
-                // Enqueue the recursable ones exactly like the IR-walk deps above.
+                // Scan guest bytes for code pointers (`lea`/const-data vtable entries) missed
+                // by the static IR extern walk so indirect dispatch has cases for them.
                 {
                     let fn_bytes = unsafe { std::slice::from_raw_parts(addr as *const u8, size) };
                     let mut ptr_targets = scan_guest_code_addr_targets(fn_bytes, addr);
@@ -2920,24 +2281,19 @@ impl RemillTranspiler {
                 }
             }
 
-            // M10-D: append per-root extra exports (boundary-lift's
-            // `sub_<canonical_hex>` body export). Dedup so we don't pass
-            // `--export` twice for a name already in the wrapper-export
-            // list.
+            // Append deduplicated per-root extra exports (e.g. boundary `sub_<canonical_hex>` bodies).
             for extra in &extra_exports {
                 if !exports.iter().any(|e| e == extra) {
                     exports.push(extra.clone());
                 }
             }
-            // M11 Sprint 1: append caller-supplied passthrough exports
-            // (e.g. eventloop's bump_helper exports defined in extra_objects).
+            // Append caller-supplied passthrough exports (e.g. bump helpers in `extra_objects`).
             for extra in &opts.extra_exports_passthrough {
                 if !exports.iter().any(|e| e == extra) {
                     exports.push(extra.clone());
                 }
             }
-            // M11 Sprint 1: append caller-supplied prelinked objects
-            // (e.g. eventloop's bump_helpers.o).
+            // Append caller-supplied prelinked objects (e.g. `bump_helpers.o`).
             for obj in &opts.extra_objects {
                 object_paths.push(obj.clone());
             }
@@ -3010,18 +2366,8 @@ impl RemillTranspiler {
                 );
             }
 
-            // M12.7: indirect-call dispatcher. Routes register-indirect calls
-            // (remill `__remill_function_call`) + br tail-calls
-            // (`__remill_missing_block`) to the matching lifted dep's
-            // `@sub_<csynth>` body, overriding emit_helper_ir's weak no-op
-            // default. Without it, a register-indirect call (vtable / fn-ptr /
-            // Drop glue) returns garbage; on x86 the lifted layout cb threads
-            // that garbage as a State pointer down the call chain and the next
-            // State access derefs OOB. (Comment always said "subprocess path —
-            // the e2e default", but the block was mis-gated to
-            // web-transpiler-static; the dispatcher .o is plain wasm-linkable
-            // and `visited` is populated on the sequential path, so it belongs
-            // here too.) AZ_NO_INDIRECT_DISPATCH=1 disables.
+            // Build indirect-call dispatcher (`__az_indirect_dispatch`) routing register-indirect
+            // calls and `br` tail-calls to lifted `@sub_<csynth>` bodies (`AZ_NO_INDIRECT_DISPATCH=1` disables).
             if !self.settings.no_indirect_dispatch {
                 let cs = self.dispatcher_csynths(visited.iter().copied());
                 if let Some(o) = self.emit_indirect_dispatcher_obj(&cs) {
@@ -3060,16 +2406,10 @@ impl RemillTranspiler {
         })
     }
 
-    /// M12.7: build + compile the indirect-call dispatcher object. `csynths` is
-    /// the canonical-synth address of every lifted dep in this module (the
-    /// `@sub_<hex>` symbols the dispatcher's `switch i64 %pc` routes indirect
-    /// calls (blr → __remill_function_call) and tail-jumps (br →
-    /// __remill_missing_block) to, instead of silently no-op'ing them). Emits a
-    /// STRONG `@__az_indirect_dispatch` that overrides emit_helper_ir's weak
-    /// no-op default. Returns the wasm32 .o path, or None if no deps / the
-    /// compile fails (caller then keeps the no-op fallback). Self-contained:
-    /// `compile_to_wasm32_obj` self-inits LLVM via call_once, so it's safe from
-    /// either the native (batched) or subprocess (sequential) lift path.
+    /// Build and compile the indirect-call dispatcher `.o` for `cases`.
+    ///
+    /// Emits a strong `@__az_indirect_dispatch` overriding helper IR's weak no-op so
+    /// indirect calls (`blr`) and tail-jumps (`br`) dispatch to lifted `@sub_<hex>` bodies.
     fn emit_indirect_dispatcher_obj(&self, cases: &[(u64, u64)]) -> Option<PathBuf> {
         if cases.is_empty() {
             return None;
@@ -3083,44 +2423,19 @@ impl RemillTranspiler {
         ir.push_str("declare ptr @__remill_write_memory_32(ptr, i64, i32)\n");
         ir.push_str("declare i32 @__remill_read_memory_32(ptr, i64)\n");
         ir.push_str("declare i64 @__remill_read_memory_64(ptr, i64)\n");
-        // [WEB-LIFT FIX] wasm-side TLS base for the TLV case
-        // below: the SYNTH address of __thread_data (descriptor offsets
-        // are relative to it; mirror + lifted adrp both live in synth
-        // space). None ⇒ the image has no thread-locals and no TLV case
-        // is emitted.
+        // Synth base of `__thread_data` for the TLV case (`None` when image has no thread-locals).
         let tlv_tls_base: Option<u32> = symbol_table::get().and_then(|t| t.tlv_tls_base_synth());
-        // WEB-LIFT FIX (DEFINITIVE): the dispatcher must call the remill-ABI BODY
-        // `@sub_<csynth>(ptr state, i64 pc, ptr memory)` — NOT the `@__az_dep_<addr>` export, which
-        // is the EXTERNAL callback-ABI wrapper with a DIFFERENT signature `(i64 lo, i64 hi, i32)`
-        // (split-128-bit args for JS/loader). Declaring `@__az_dep_<addr>(ptr,i64,ptr)` triggered a
-        // wasm-ld "function signature mismatch" → the call NEVER bound to the real body → every
-        // dispatcher case routed to a synthesized `unreachable` stub (the dispatcher NEVER worked,
-        // orphaning copy_from_bytes etc. → garbage AzString). `@sub_<csynth>` IS a defined global
-        // (T) with the matching (ptr,i64,ptr) ABI — verified by minimal-link: it binds to the real
-        // 3668-byte body. `cases` = (case_label_synth, body_csynth); declare each body once.
+        // Call the internal remill-ABI `@sub_<csynth>(ptr state, i64 pc, ptr memory)` body,
+        // not the JS-ABI `@__az_dep_<addr>` wrapper (whose signature differs and fails to link).
         let mut declared: HashSet<u64> = HashSet::new();
         for (_label, c) in cases {
             if declared.insert(*c) {
                 ir.push_str(&format!("declare ptr @sub_{:x}(ptr, i64, ptr)\n", c));
             }
         }
-        // IAT imports. The import address table is mirrored into guest memory
-        // with its LOAD-TIME resolved addresses, which point into KERNEL32 /
-        // ntdll / VCRUNTIME140 — modules the symbol table does not track, so
-        // `native_to_synth` returns None and the pointer is left raw. Lifted
-        // code that loads a slot into a register and calls through it therefore
-        // arrives here with a `0x7ffd…` value, matches nothing, and the default
-        // arm returns as if the call had succeeded. (`rewrite_iat_calls` covers
-        // the direct `call [rip+iat]` form; this is the other one.)
-        //
-        // Dropped silently, that is a wrong answer rather than a crash: a
-        // no-op `memcmp` makes serde's field-name matching answer wrongly,
-        // which is what turned AzWriter's state deserializer into an
-        // `unwrap_failed`. See doc/web-iat-import-dispatch.md.
-        //
-        // These resolve in OUR OWN process, so the addresses match the mirrored
-        // IAT exactly, and the dispatcher object is rebuilt every run (it is not
-        // object-cached), so ASLR cannot make them stale.
+        // Intercept loaded IAT imports (KERNEL32 / ntdll / VCRUNTIME140) whose addresses are
+        // outside the symbol table and stay raw in mirrored memory. Resolved in the host
+        // process so addresses match the mirrored IAT (the dispatcher `.o` is uncached per run).
         let import_cases = intercepted_import_labels(cases);
         for (label, kind, name) in &import_cases {
             eprintln!(
@@ -3131,11 +2446,8 @@ impl RemillTranspiler {
             );
         }
         if !import_cases.is_empty() {
-            // `memcmp` walks bytes one at a time through the guest memory
-            // intrinsic rather than importing a host `memcmp`: adding a new env
-            // import would make every probe script that zero-stubs unknown
-            // imports fail in a way that looks exactly like a mis-lift (the
-            // __multi3 / __udivti3 artifact, which cost a full false diagnosis).
+            // Walk bytes via guest memory intrinsics rather than importing host `memcmp`
+            // so probe harnesses do not zero-stub an extra env import.
             ir.push_str("declare i8 @__remill_read_memory_8(ptr, i64)\n");
             ir.push_str("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n");
             ir.push_str("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n");
@@ -3145,14 +2457,8 @@ impl RemillTranspiler {
                 ir.push_str(&format!("declare float @llvm.{intrin}.f32(float)\n"));
             }
         }
-        // WEB-LIFT FIX : mask %pc to low 32 bits before the switch. Tail-jump
-        // (`br`) PCs arrive TAGGED in the high bits (e.g. 0x8_00f70ebc / 0x9_00f6dfc4 — a
-        // missing-block/region marker the lift OR's in), but the csynth case labels are the
-        // CLEAN synth (0xf70ebc, < 0x10000000 since libazul is ~250 MiB). Without masking the
-        // tagged PC misses every case → %unk → the tail-called fn (e.g. an outlined epilogue
-        // `add sp,#0x30; ret`) is SKIPPED → SP not restored → downstream trap. Masking lets
-        // tagged tail-jump PCs match their lifted target. (blr fn-ptrs are clean synths, so
-        // masking is a no-op for them.) Pass the masked PC as the dep's entry PC too.
+        // Mask `%pc` to 32 bits before switching: tail-jump (`br`) PCs carry high-bit region tags
+        // while case labels are clean synth addresses (`< 0x10000000`).
         ir.push_str(
             "define ptr @__az_indirect_dispatch(ptr %state, i64 %pc, ptr %memory) {\nentry:\n  \
              %pcm = and i64 %pc, 4294967295\n  switch i64 %pcm, label %unk [\n",
@@ -3170,12 +2476,8 @@ impl RemillTranspiler {
         for (label, kind, _name) in &import_cases {
             ir.push_str(&kind.emit_case_block(*label));
         }
-        // TLV getter (macOS thread-locals, see AZ_TLV_MAGIC_PC): the
-        // caller did `adrp x0,<descriptor>; ldr x8,[x0]; blr x8` with
-        // the mirrored thunk rewritten to the magic PC. Emulate
-        // `tlv_get_addr`: X0 = tls_base + descriptor.offset (offset is
-        // the third 8-byte field of the 24-byte descriptor X0 points
-        // at). X0 lives at State offset 544.
+        // Emulate macOS TLV getter (`AZ_TLV_MAGIC_PC`): `X0` (State+544) =
+        // `tls_base + descriptor.offset` (offset is the third 8-byte field of the 24B descriptor).
         if let Some(base) = tlv_tls_base {
             ir.push_str(&format!(
                 "tlv:\n  %x0p = getelementptr inbounds i8, ptr %state, i64 {arg0}\n  %desc = load \
@@ -3194,21 +2496,9 @@ impl RemillTranspiler {
                 c = c
             ));
         }
-        // `unk` = no switch case matched. It already counts hits at 0x40158 (262488);
-        // ALSO record the unmatched target PC at 0x40900 (264448) — that value names the
-        // broken layer outright: 0 ⇒ the fn-ptr slot was never mirrored (guest read zero);
-        // a NATIVE addr (0x7ff8…) ⇒ mirrored but not native→synth translated; a plausible
-        // SYNTH addr ⇒ translated but the target was never lifted (no case emitted).
-        //
-        // The LAST PC alone is a trap for the reader: once one dispatch misses, the
-        // caller continues on a garbage return value and the PCs that follow are
-        // downstream noise, so 0x40900 names a symptom while the causal miss is long
-        // overwritten. (Chasing it cost a debugging cycle: the last PC pointed at a
-        // RawVec drop that has no fn-pointer anywhere in the image, while the FIRST
-        // miss was an ordinary lifted serializer.) So also record the FIRST unmatched
-        // PC at 0x409B0 (264624), which is written once and never clobbered, and an
-        // ordered ring of 16 at 0x409C0 (264640) — same shape as the missing-block
-        // ring at 0x40160, which is what made this diagnosable at all.
+        // Record unmatched dispatch PCs alongside the hit counter at `0x40158` (262488):
+        // last PC at `0x40900`, first PC at `0x409B0`, and a 16-entry ring at `0x409C0`
+        // (`0` = unmirrored slot, native addr = untranslated ptr, synth addr = unlifted target).
         ir.push_str(concat!(
             "unk:\n",
             "  %uc = call i32 @__remill_read_memory_32(ptr %memory, i64 262488)\n",
@@ -3231,23 +2521,9 @@ impl RemillTranspiler {
             "unkdone:\n",
             "  %umr = phi ptr [ %um3, %unk ], [ %um4, %unkfirst ]\n",
         ));
-        // Recording says WHAT was dispatched but never WHO dispatched it, and the
-        // dispatching site is the thing worth knowing: the target is often a
-        // computed value that appears nowhere in the image, so it cannot be traced
-        // back statically (a `lea`-materialised address is a displacement, not a
-        // literal, and remill emits these rip-relative computations symbolically —
-        // grepping the IR for the constant finds nothing).
-        //
-        // Trapping here instead makes V8 unwind the guest stack, and the frame
-        // BELOW the dispatcher is the lifted function that jumped — one
-        // lookup away from a name.
-        //
-        // Off by default: an unmatched dispatch is always a defect, but turning
-        // every one into a hard stop would take out a bundle that currently boots
-        // through benign ones, and the hello-world gate is the regression baseline
-        // this whole hunt is measured against. Flip it on for the run you are
-        // debugging. Once the known misses are routed this should become the
-        // default, since returning as if a call succeeded is never right.
+        // Trap on unmatched dispatch when enabled so V8 unwinds to the dispatching caller frame
+        // (computed targets like `lea` displacements cannot be grepped from IR). Off by default
+        // while benign unmatched dispatches remain.
         let unk_traps = self.settings.unk_trap;
         if unk_traps {
             ir.push_str(
@@ -3341,31 +2617,15 @@ impl RemillTranspiler {
         let Some(tbl) = symbol_table::get() else {
             return Vec::new();
         };
-        // Returns (case_label_synth, body_csynth): the switch matches the incoming masked PC
-        // against `case_label_synth` and calls `@sub_<body_csynth>` (the remill-ABI body).
-        // A tail-call `b <fn>` arrives with the RAW synth of the target; an fn-ptr/blr with
-        // the CANONICAL — so emit a case for BOTH (raw + resolve_synth'd), both calling the
-        // SAME body `@sub_<canonical>`. (resolve_synth collapses chaining aliases to the
-        // canonical, which is the real body's sub_<X> name — so `@sub_<canonical>` is
-        // always the correct, signature-matching target.)
+        // Emit switch cases `(case_label_synth, body_csynth)` targeting `@sub_<body_csynth>`
+        // for both raw tail-call targets and canonical `resolve_synth` addresses.
         let addr_set: HashSet<usize> = addrs.collect();
         let mut cs: Vec<(u64, u64)> = Vec::new();
         let mut seen: HashSet<u64> = HashSet::new();
         let mut synthesized_cases = 0usize;
         for &a in &addr_set {
-            // PDB coverage gaps: `synthesize_text_entry` hands the walk an entry
-            // for a call target the PDB has no symbol for, but it takes `&self`
-            // and therefore never inserts into `by_addr` — so `lookup` misses
-            // here even though the function WAS lifted and its body is in the
-            // bundle. Skipping it emitted no case, and every indirect call or
-            // tail-jump to that body then fell into the dispatcher's default arm,
-            // which returns as if the call had succeeded. Silent, and invisible
-            // to the audit: unlike the four sibling sites of this bug (lift_addr,
-            // synth_of, canonical_entry_addr x2) it produces no unresolved extern
-            // to refuse on, only a wrong answer at runtime.
-            //
-            // Derive the synth from the image rebases instead, which is what the
-            // other four sites already fall back to.
+            // `synthesize_text_entry` does not insert into `by_addr`; fall back to image
+            // rebases so lifted unsymboled functions still get dispatcher switch cases.
             let (raw, c) = match tbl.lookup(a) {
                 Some(e) => (
                     e.synthetic_addr as u64,
@@ -3388,14 +2648,8 @@ impl RemillTranspiler {
                     cs.push((label, c));
                 }
             }
-            // ALSO match the NATIVE address truncated to 32 bits. Function
-            // pointers stored in MIRRORED DATA (vtables, fn-ptr struct fields baked into
-            // __DATA_CONST) carry the callee's NATIVE address; the wasm-side blr then
-            // dispatches with that value, which the synth-keyed switch missed (silent
-            // unk-drop). Adding `native & 0xFFFFFFFF` as an alias label routes them.
-            // Collision guard: skip when the truncated native is itself a valid synth
-            // (ASLR can land the user binary's truncated natives inside the synth band —
-            // mis-routing would be far worse than a dropped call).
+            // Also add truncated 32-bit native addresses as alias labels for function pointers
+            // stored in mirrored `.DATA_CONST`/vtables, skipping any that collide with synth space.
             let trunc = (a as u64) & 0xFFFF_FFFF;
             if trunc != 0 && !tbl.is_synth_in_image_span(trunc as usize) && seen.insert(trunc) {
                 cs.push((trunc, c));
@@ -3411,20 +2665,15 @@ impl RemillTranspiler {
         cs
     }
 
-    /// Native-only batched transitive lift. Pre-walks the dep graph
-    /// via ARM64 bytes-scan to discover the full set upfront, then
-    /// calls `native_remill::lift_batch` once to lift everything in
-    /// one LoadArchSemantics-amortized pass. Each per-fn IR feeds
-    /// `produce_object_from_lifted_ir`; the resulting .o set links
-    /// to the per-cb wasm via the existing `link_objects_to_wasm`.
+    /// Native-only batched transitive lift: pre-walks dependencies via byte scans, batch-lifts
+    /// with one `native_remill::lift_batch` call, and compiles/links `.o` files into the wasm.
     #[cfg(feature = "web-transpiler-static")]
     fn lift_with_transitive_deps_batched(
         &self,
         roots: Vec<TransitiveLiftRoot>,
         opts: &LiftOpts,
     ) -> Result<WasmModule, TranspileError> {
-        // M11 Sprint 1: caller-tunable via `LiftOpts::max_recursive_depth`
-        // — eventloop bumps this to absorb cascade + layout deps.
+        // Caller-tunable closure depth limit (`LiftOpts::max_recursive_depth`).
         let max_recursive_depth = opts.max_recursive_depth;
         // Per-target metadata for the lift + post-process pipeline.
         struct Target {
@@ -3442,17 +2691,11 @@ impl RemillTranspiler {
         // of (name, addr, size, sig, export_as) without any lift.
         let mut visited: HashSet<usize> = HashSet::new();
         let mut targets: Vec<Target> = Vec::new();
-        // M10-D: track every BoundaryImport canonical addr reached
-        // during the BFS — the orchestrator will lift each into its
-        // own per-fn wasm shard. Empty in legacy bundled mode.
+        // Collect `BoundaryImport` canonical addresses reached during BFS for per-fn sharding.
         let mut used_boundaries: HashSet<usize> = HashSet::new();
-        // M10-E1: precise (native_addr, len) byte ranges from
-        // adrp+ldr pair scanning across every target's bytes.
+        // Exact `(native_addr, len)` data ranges scanned across target functions.
         let mut accessed_ranges: HashSet<(usize, usize)> = HashSet::new();
-        // M10-D: extra exports per root, flattened into one Vec.
-        // Appended verbatim to the final wasm-ld --export list so
-        // the boundary lift can expose its raw `sub_<canonical_hex>`
-        // body alongside the wrapper.
+        // Flatten per-root extra exports into the `--export` list (e.g. boundary `sub_<canonical_hex>`).
         let mut extra_exports: Vec<String> = Vec::new();
         for r in &roots {
             extra_exports.extend(r.extra_exports.iter().cloned());
@@ -3460,14 +2703,8 @@ impl RemillTranspiler {
         let mut queue: VecDeque<(String, usize, usize, CallbackSignature, String)> =
             VecDeque::new();
         for r in roots {
-            // Canonicalize the root's fn_addr too — if the user-supplied
-            // addr is a PLT stub or bare-`b` tail-shim, resolve() chases
-            // through to the real callee. Without this, a dep elsewhere
-            // in the graph that lands on the canonical addr produces a
-            // .o whose `define ptr @sub_<canonical_hex>` collides with
-            // the root's .o (the rewrite step renames every lifted
-            // `sub_<X>` to `sub_<canonical_X>`). wasm-ld then errors on
-            // duplicate symbol.
+            // Canonicalize root addresses through `resolve()` so PLT/tail-shim roots do not
+            // collide with dependencies on `sub_<canonical_hex>` at `wasm-ld` time.
             let (canonical_addr, canonical_size) = match table.and_then(|t| t.resolve(r.fn_addr)) {
                 Some(entry) => (
                     entry.canonical_addr,
@@ -3487,15 +2724,8 @@ impl RemillTranspiler {
                 r.export_as,
             ));
         }
-        // (see the sequential path — force-enqueuing ALL ~8048 _OUTLINED_FUNCTION_*
-        // blows the runaway limit; reverted. Fix needs a narrowed set / raised limits / dispatcher
-        // epilogue emulation.)
-        // (fn-ptr roots): seed targets that are reached ONLY through function
-        // POINTERS whose values live in mirrored DATA (callback-struct fields like
-        // azul_core::task::GetSystemTimeCallback) — invisible to both the BL/B scan and the
-        // adrp+add scan, so they were never lifted and the indirect dispatcher unk-dropped
-        // every call (the persistent Instant::now / std_instant_clone drops). The dispatcher's
-        // native-truncated alias labels already route the values once the bodies exist.
+        // Seed callback-struct function-pointer roots (e.g. `GetSystemTimeCallback`) that are
+        // invisible to direct branch and `adrp+add` scans.
         if let Some(t) = table {
             for pats in [
                 &["azul_core", "task", "Instant"][..],
@@ -3536,13 +2766,8 @@ impl RemillTranspiler {
             // Scan this fn's bytes for BL/B targets.
             let bytes_slice = unsafe { std::slice::from_raw_parts(addr as *const u8, size) };
             let mut bl_targets = scan_guest_branch_targets(bytes_slice, addr);
-            // ALSO scan `adrp+add` code-address materializations (function
-            // POINTERS taken for vtables / callback structs, e.g. azul_core::task::
-            // Instant::now stored in GetSystemTimeCallback). Those targets are reached
-            // only via blr at runtime — the BL/B scan never sees them, they stay
-            // unlifted, and the indirect dispatcher silently unk-drops the call. The
-            // resolve() filter below keeps only addresses that are REAL function
-            // entries, so stray data adrp+adds are discarded.
+            // Scan `adrp+add` materializations for function pointers reached only via `blr`,
+            // filtering through `resolve()` to keep real function entries.
             bl_targets.extend(scan_guest_code_addr_targets(bytes_slice, addr));
             targets.push(Target {
                 name: name.clone(),
@@ -3551,10 +2776,7 @@ impl RemillTranspiler {
                 sig,
                 export_as,
             });
-            // Enqueue recursable deps. Use `resolve()` (not `lookup()`)
-            // so PLT-stub / bare-`b` tail-shim addresses chase through
-            // to the real callee — matches the IR-walk path which
-            // operates on canonical-rewritten names.
+            // Use `resolve()` so PLT/tail-shim addresses chase through to canonical callees.
             let Some(table) = table else {
                 continue;
             };
@@ -3562,12 +2784,8 @@ impl RemillTranspiler {
                 let Some(entry) = table.resolve(dep_addr) else {
                     continue;
                 };
-                // M10-D: record every BoundaryImport reached during the
-                // BFS so the orchestrator can lift it into a per-fn
-                // shard. Don't enqueue — boundaries don't bundle their
-                // body into this wasm; the cb's wasm-ld run will leave
-                // `sub_<canonical_hex>` undefined, and `--allow-undefined`
-                // converts it into an env-import wired by loader.js.
+                // Track `BoundaryImport` addresses for separate sharding; keep them undefined here
+                // so `--allow-undefined` turns them into env imports wired by `loader.js`.
                 if entry.classification.is_boundary_import() {
                     used_boundaries.insert(entry.canonical_addr);
                     continue;
@@ -3614,16 +2832,14 @@ impl RemillTranspiler {
             }
         }
 
-        // M9-after-review: collect ARM64 `adrp` page targets across
-        // every target's bytes — even for cached objects we still
-        // need their accessed pages in the mirror set.
+        // Collect referenced page targets across all targets (including cached objects) for data mirroring.
         let mut accessed_pages: HashSet<usize> = HashSet::new();
         for t in &targets {
             let bytes_slice = unsafe { std::slice::from_raw_parts(t.addr as *const u8, t.size) };
             for page in scan_guest_page_targets(bytes_slice, t.addr) {
                 accessed_pages.insert(page);
             }
-            // M10-E1: precise byte-range scan for adrp+ldr pairs.
+            // Collect exact `(addr, len)` data ranges read by target bytes.
             for r in scan_guest_data_accesses(bytes_slice, t.addr) {
                 accessed_ranges.insert(r);
             }
@@ -3675,10 +2891,8 @@ impl RemillTranspiler {
                     v
                 })
                 .collect();
-            // M9-review: lift with synthetic addresses so the IR's
-            // `adrp+ldr` page targets land in wasm-friendly low
-            // offsets. Native `t.addr` is now used only as the
-            // identity key for caching + symbol resolution.
+            // Lift at synthetic addresses so `adrp+ldr` targets stay in low wasm offsets;
+            // native `t.addr` remains the key for caching and symbol resolution.
             let synth_of = |native_addr: usize| -> u64 {
                 // Same PDB-gap fallback as the sequential path: a
                 // synthesized entry has no by_addr record, but the image
@@ -3697,23 +2911,14 @@ impl RemillTranspiler {
                 .zip(bytes_vec.iter())
                 .map(|(&i, b)| (synth_of(targets[i].addr), b.as_slice()))
                 .collect();
-            // Build the combined jump-table .rodata (each LARGE fn's adrp-referenced
-            // offset tables, at SYNTH addrs) so the in-process devirt
-            // (azul_remill.cpp ForEachDevirtualizedTarget) can EXACT-decode large
-            // enum-match jump tables — CssProperty::{clone,get_type,eq,hash,cmp} are
-            // ~73 KB / 179 arms — instead of skipping them (the old static path had a
-            // 12 KB cap + window sweep → br→__remill_jump → mis-dispatch → the web
-            // cascade OOB'd cloning a button's gradient/font-family). Small fns (<=12 KB)
-            // keep the window-sweep fallback (arms within the 2 KB window), so we only
-            // ship tables for the big match fns → the payload stays small.
+            // Provide `.rodata` jump tables at synth addresses for functions >12 KiB (such as ~73 KiB
+            // `CssProperty` matches) so in-process devirtualization decodes all arms exactly;
+            // smaller functions stay within the 2 KiB window sweep.
             let extra_data: String = to_lift_idx
                 .iter()
                 .zip(bytes_vec.iter())
                 .filter_map(|(&i, b)| {
-                    // Gated to big fns (>12 KB): the big CssProperty match fns need the exact
-                    // jump-table decode. (ungating for small fns had ZERO effect on
-                    // the missing_block ring — the small-fn missing_blocks are NOT devirt
-                    // failures; see memory web_flexbox_lift_2026_06_01.)
+                    // Gate exact jump-table `.rodata` to functions >12 KiB to bound `extra_data` size.
                     if b.len() <= 12288 {
                         return None;
                     }
@@ -3740,28 +2945,10 @@ impl RemillTranspiler {
                 t0.elapsed(),
             );
 
-            // M10-B1.b: opt-in merged compile. Set
-            // AZ_REMILL_MERGED_COMPILE=1 to run all per-fn IRs through
-            // a single linkInModule + opt -O2 pass with alwaysinline
-            // on every sub_<hex> define. Lets opt inline the entire
-            // dep call graph into the entry wrapper → State alloca
-            // SROA fires → layout.wasm shrinks dramatically.
-            //
-            // Default path (per-fn .o + wasm-ld) is unchanged so this
-            // ships dormant and the cache stays usable for previous
-            // session runs.
-            // M10-E2 auto-merge: enable merged compile for SMALL
-            // dep sets (cb wasms with ≤ MERGED_AUTO_THRESHOLD fns).
-            // Small bodies inline cleanly into the wrapper, SROA
-            // promotes the State alloca, ~70% wasm size reduction.
-            // Large bodies (e.g. the full layout cb's 141 deps)
-            // regress under merged mode — opt -O2's natural inliner
-            // bloats the merged module faster than DCE recovers, so
-            // we keep them on the per-fn .o path.
-            //
-            // Explicit env knobs still win:
-            //   AZ_REMILL_MERGED_COMPILE=1 forces ON regardless of size.
-            //   AZ_REMILL_DISABLE_AUTO_MERGE=1 forces OFF (regression-test path).
+            // Auto-merge small dependency closures (<= MERGED_AUTO_THRESHOLD fns) into one module
+            // before `opt -O2` so SROA promotes `%struct.State` (~70% smaller wasm); larger closures
+            // stay on the per-fn `.o` path to avoid inliner bloat.
+            // Overrides: `AZ_REMILL_MERGED_COMPILE=1` (force on), `AZ_REMILL_DISABLE_AUTO_MERGE=1` (off).
             const MERGED_AUTO_THRESHOLD: usize = 30;
             let env_force_on = self.settings.merged_compile;
             let env_force_off = self.settings.disable_auto_merge;
@@ -3771,12 +2958,9 @@ impl RemillTranspiler {
             if merged_mode {
                 let merge_t0 = std::time::Instant::now();
                 let mut ir_pairs: Vec<(String, String)> = Vec::with_capacity(to_lift_idx.len());
-                // tag_with_alwaysinline_all=true crashes on dep graphs
-                // with recursion cycles (alwaysinline + cycle is a hard
-                // LLVM assert). For small dep sets the call graph is
-                // typically a DAG and the win is dramatic; we auto-
-                // enable for cbs with ≤ MERGED_AUTO_THRESHOLD fns.
-                // Set AZ_REMILL_MERGED_ALWAYSINLINE=1 to force.
+                // `tag_with_alwaysinline_all` asserts in LLVM if the call graph has cycles;
+                // auto-enabled only for small DAGs (<= MERGED_AUTO_THRESHOLD) or via
+                // `AZ_REMILL_MERGED_ALWAYSINLINE=1`.
                 let alwaysinline_all =
                     auto_on || self.settings.merged_alwaysinline;
                 eprintln!(
@@ -3805,17 +2989,10 @@ impl RemillTranspiler {
                     merge_t0.elapsed(),
                 );
                 object_paths.push(merged_obj);
-                // Only export the root entry (first target). Dep
-                // wrappers exist in the merged .o but stay internal —
-                // wasm-ld's `--gc-sections` strips them if not exported.
-                // The roots come from `roots` which was canonicalized
-                // into `targets[0..roots.len()]` order above.
+                // Export only root entries (`targets[0..roots.len()]`); `--gc-sections` strips unused dep wrappers.
                 for &i in &to_lift_idx {
                     let t = &targets[i];
-                    // Only export functions whose export_as does NOT
-                    // start with `__az_dep_` (those are transitive
-                    // deps the lift discovered, not user-callable
-                    // entries).
+                    // Skip `__az_dep_*` internal transitive dependency wrappers from exports.
                     if !t.export_as.starts_with("__az_dep_") {
                         exports.push(t.export_as.clone());
                     }
@@ -3837,12 +3014,7 @@ impl RemillTranspiler {
                         .unwrap()
                         .insert((t.addr, t.export_as.clone()), obj.clone());
                     object_paths.push(obj);
-                    // M10-D-prep: only export the actual entry points
-                    // (cb / layout). Dep wrappers (`__az_dep_<addr>`)
-                    // are never called from JS — they're an artifact
-                    // of emit_helper_ir always generating a wrapper
-                    // per per-fn .o. Without exporting them,
-                    // wasm-ld's --gc-sections strips them.
+                    // Export only user-facing roots; internal `__az_dep_<addr>` wrappers are stripped by `--gc-sections`.
                     if !t.export_as.starts_with("__az_dep_") {
                         exports.push(t.export_as.clone());
                     }
@@ -3850,24 +3022,19 @@ impl RemillTranspiler {
             }
         }
 
-        // M10-D: append per-root extra exports (boundary-lift's
-        // `sub_<canonical_hex>` body export). Dedup so we don't pass
-        // `--export` twice for a name already in the wrapper-export
-        // list.
+        // Append deduplicated per-root extra exports (e.g. boundary `sub_<canonical_hex>`).
         for extra in &extra_exports {
             if !exports.iter().any(|e| e == extra) {
                 exports.push(extra.clone());
             }
         }
-        // M11 Sprint 1: append caller-supplied passthrough exports
-        // (e.g. eventloop's bump_helper exports defined in extra_objects).
+        // Append caller-supplied passthrough exports (e.g. bump helpers in `extra_objects`).
         for extra in &opts.extra_exports_passthrough {
             if !exports.iter().any(|e| e == extra) {
                 exports.push(extra.clone());
             }
         }
-        // M11 Sprint 1: append caller-supplied prelinked objects
-        // (e.g. eventloop's bump_helpers.o).
+        // Append caller-supplied prelinked objects (e.g. `bump_helpers.o`).
         for obj in &opts.extra_objects {
             object_paths.push(obj.clone());
         }
@@ -3897,10 +3064,8 @@ impl RemillTranspiler {
             );
         }
 
-        // M12.7: indirect-call dispatcher (batched/native path). Per-fn path only
-        // — merged mode inlines @sub_<hex> internally so the dispatcher .o can't
-        // call them. Skipped via AZ_NO_INDIRECT_DISPATCH=1. See
-        // [`Self::emit_indirect_dispatcher_obj`].
+        // Emit indirect-call dispatcher for the per-fn path (`AZ_NO_INDIRECT_DISPATCH=1` skips;
+        // unused in merged mode where `@sub_<hex>` are inlined).
         {
             let env_force_on_d = self.settings.merged_compile;
             let env_force_off_d = self.settings.disable_auto_merge;
@@ -3946,10 +3111,7 @@ impl RemillTranspiler {
 
 impl Drop for RemillTranspiler {
     fn drop(&mut self) {
-        // Wipe the scratch dir on drop. Each lift cycle writes 4-6
-        // .ll files + 1 .o per fn (146 fns for a layout-cb workload
-        // ≈ 800 files ≈ 18 MiB). Without this, server restarts
-        // accumulate ~18 MiB/process forever in $TMPDIR.
+        // Delete scratch files (~18 MiB per 146-fn layout lift) on drop unless `keep_scratch` is set.
         if self.settings.keep_scratch {
             eprintln!(
                 "[azul-web] RemillTranspiler drop: keeping scratch dir {} \
@@ -3970,60 +3132,24 @@ impl Drop for RemillTranspiler {
     }
 }
 
-/// Counter handing out unique stack-base offsets to each non-mini wasm.
-/// Each call to [`relocate_stack_if_non_mini`] bumps it; the new SP =
-/// `STACK_BASE_OFFSET + slot * STACK_BASE_STRIDE`.
+/// Counter handing out unique stack-base offsets (`STACK_BASE_FIRST + slot * STACK_BASE_STRIDE`)
+/// to each non-mini wasm module.
 ///
-/// **Why this exists (M9-3)**: wasm-ld places each module's stack at
-/// the very bottom of linear memory by default (stack-pointer global
-/// initialised just above `__data_end`, typically ~64 KiB). All
-/// per-cb / per-layout wasms share the *same* linear memory as mini,
-/// so their stacks collide — when mini's lifted code calls into the
-/// layout cb via `__az_call_indirect_layout4`, the layout cb's
-/// wrapper writes a fresh 1088-byte `%state_buf` over what mini left
-/// on the stack. Mini reads the (now zeroed) state on return and
-/// traps on a deref.
-///
-/// Each non-mini wasm gets a unique stack region above mini's stack
-/// but below the bump heap (which starts at 1 MiB). 128 KiB per slot
-/// covers the 64 KiB stack + slack.
+/// Because per-callback wasms share linear memory with mini, unique 128 KiB slots above
+/// `STACK_BASE_FIRST` prevent stack frames from overwriting mini's active state across indirect calls.
 static NEXT_NON_MINI_STACK_SLOT: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
 
 const STACK_BASE_FIRST: u32 = 192 * 1024; // 192 KiB
 const STACK_BASE_STRIDE: u32 = 128 * 1024; // 128 KiB / wasm
-                                           // NOTE : tried 2MiB/2MiB to fix the direct-prop
-                                           // layout-cb OOB —
-                                           // it did NOT help (the cb still OOBs with 2 MiB stacks),
-                                           // so the cb crash is
-                                           // NOT a stack overflow; it's a struct-by-value-arg
-                                           // mis-lift (the m12_7 HFA class:
-                                           // padding/border struct literals + AzColorU passed by
-                                           // value to AzCssProperty_*).
-                                           // Reverted to the verified-good 192K/128K.
-                                           // (web-direct-body's plain-constructor
-                                           // width/height props lift fine; the struct-literal args
-                                           // are the gap.)
+// Note: layout callback OOBs on struct literals (`AzColorU`, padding/border by value) are
+// HFA/by-value lowering issues rather than stack overflow; 192 KiB / 128 KiB is sufficient.
 
-/// Patch the stack-pointer global (global[0]) of every wasm (both
-/// mini and per-cb / per-layout) so each gets a distinct
-/// non-overlapping stack region. Mini owns slot 0, every subsequent
-/// link bumps the counter.
+/// Patch `global[0]` (stack pointer) in every wasm module so mini and each callback module get
+/// non-overlapping stack regions above 192 KiB, keeping `[0..64 KiB]` free for low-32 data mirrors.
 ///
-/// **Why mini moves too (M9-3)**: the M9-side fix for user-binary
-/// const-string loads (a follow-up; see TaskList) mirrors the user
-/// binary's __cstring / __DATA into wasm memory at the *truncated
-/// low-32 native addresses* — typically `[0..64 KiB]`. wasm-ld's
-/// default stack placement collides with that region (stack ends
-/// at ~64 KiB). Moving every stack above 192 KiB clears the path
-/// for the data mirror without breaking anything that needs the
-/// stack to be in a specific place (nothing does — wasm stack
-/// placement is determined entirely by global[0]'s init).
-///
-/// Returns silently on any wasm-format mismatch — best-effort. If
-/// patching fails the wasm still loads + works for self-contained
-/// scenarios; cross-module calls into the affected module will hit
-/// the stack-overlap trap.
+/// Best-effort: returns silently on wasm format mismatch (self-contained modules still run,
+/// though cross-module calls could overlap stacks).
 fn relocate_stack_if_non_mini(wasm: &mut Vec<u8>, memory_mode: MemoryMode, output_stem: &str) {
     let _ = memory_mode;
     let slot = NEXT_NON_MINI_STACK_SLOT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -4045,15 +3171,8 @@ fn relocate_stack_if_non_mini(wasm: &mut Vec<u8>, memory_mode: MemoryMode, outpu
     }
 }
 
-/// M9-3b: inject user-binary data sections as new wasm Data segments
-/// in mini.wasm. Called once per mini-wasm link. The segments mirror
-/// the user binary's __cstring / __const / __data into wasm memory
-/// at the low-32-bit-truncated offsets — what lifted user-binary code
-/// expects to find via `adrp + ldr/add`.
-///
-/// Best-effort: any wasm-format mismatch logs and returns silently;
-/// the wasm still loads but lifted user code reading const strings
-/// will see zero bytes (the wasm linear memory's default).
+/// Inject user-binary `__cstring` / `__const` / `__data` sections into `mini.wasm` at
+/// low-32-truncated offsets for lifted `adrp + ldr/add` loads (best-effort on format mismatch).
 #[cfg(feature = "web-transpiler")]
 fn inject_user_binary_data_segments(
     wasm: &mut Vec<u8>,
@@ -4062,28 +3181,14 @@ fn inject_user_binary_data_segments(
     output_stem: &str,
     settings: &WebLiftSettings,
 ) {
-    // M9-review + per-page (post-review): the synth-addr lift means
-    // every native page has a predictable wasm offset. Combined with
-    // the set of pages we KNOW the lifted code reads (computed by
-    // scanning each function's bytes for `adrp`), we only need to
-    // mirror those specific 4 KiB pages — not entire `__const`
-    // sections.
-    //
-    // Without the per-page filter we'd ship ~27 MiB of libazul data
-    // per wasm (mostly LLVM/LLD/remill string tables that the user's
-    // cb never touches). With it: a few hundred KiB for typical
-    // callbacks.
+    // Mirror only the 4 KiB pages referenced by lifted `adrp` instructions (typically a few hundred
+    // KiB per callback rather than ~27 MiB of untouched libazul constant/string tables).
     let table = match super::symbol_table::get() {
         Some(t) => t,
         None => return,
     };
-    // WEB-LIFT FIX : force-mirror the FULL embedded fallback font. It is read by
-    // DYNAMIC index, so the adrp scanner only captures its header (~28 bytes) — every table
-    // read past the header (e.g. head@file 0x16f9c) lands in a page never in accessed_pages and
-    // reads 0 → allsorts font parse fails → text measures height 0. Add every page the font
-    // const spans so collect_synth_data_pages mirrors the whole TTF at its synth offset.
-    // (head/hhea metric fields are small non-pointer values, so the per-chunk pointer
-    // translation in collect_synth_data_pages leaves them intact.)
+    // Force-mirror all pages of the embedded fallback font: dynamic table indexing bypasses
+    // `adrp` static range scans and would otherwise read zeroed pages during font shaping.
     let mut accessed_pages_owned = accessed_pages.clone();
     {
         let (font_ptr, font_len) = super::eventloop::az_web_fallback_font_native();
@@ -4097,9 +3202,7 @@ fn inject_user_binary_data_segments(
                 }
                 p += 4096;
             }
-            // DIAG: does native_to_synth map the font's pages? If None → the font const is
-            // outside the tracked image span (so adding its runtime pages does nothing —
-            // collect_synth_data_pages skips them). first=header page, p22=head-table page.
+            // Log `native_to_synth` for the font's header and head-table pages (`None` means out of tracked span).
             let base = font_ptr & !0xFFF;
             let syn_first = table.native_to_synth(base);
             let syn_p22 = table.native_to_synth(base + 22 * 4096);
@@ -4110,11 +3213,8 @@ fn inject_user_binary_data_segments(
             );
         }
     }
-    // [g93] speculative force-mirror of hashbrown EMPTY_GROUP candidate const pages: the lifted
-    // empty-map ctrl-scan reads the static EMPTY_GROUP ([0xFF;16]) as 0x00 (its page isn't
-    // adrp-reached → un-mirrored) → "looks all-full" → RawIterRange loops → shaping HANGS.
-    // AZ_FORCE_MIRROR_VMADDRS=<comma vmaddrs> mirrors each (dylib native_base + vmaddr) page so the
-    // ctrl-scan reads 0xFF and terminates. (vmaddrs from the const-scan [0xFF;16] cluster.)
+    // `AZ_FORCE_MIRROR_VMADDRS=<comma vmaddrs>`: force-mirror candidate `EMPTY_GROUP` pages
+    // so empty hashbrown control scans read `0xFF` instead of looping on `0x00`.
     if let Some(forced) = settings.force_mirror_vmaddrs.as_deref() {
         let mut dylib_nb: Option<usize> = None;
         for r in table.image_rebases() {
@@ -4147,10 +3247,7 @@ fn inject_user_binary_data_segments(
             eprintln!("[azul-web] AZ_FORCE_MIRROR: no libazul image rebase found");
         }
     }
-    // [WEB-LIFT FIX] Seed TLV ranges at THE mirror chokepoint
-    // (every module's data mirror flows through here, and `table` is in
-    // hand — the earlier per-lift seeding could silently no-op when the
-    // global symbol table wasn't initialized yet).
+    // Seed TLV mirror ranges here where every module's mirror passes and `table` is initialized.
     let mut accessed_ranges_owned = accessed_ranges.clone();
     seed_tlv_mirror_ranges(table, &mut accessed_pages_owned, &mut accessed_ranges_owned);
     let mut segments = collect_synth_data_pages(
@@ -4159,22 +3256,14 @@ fn inject_user_binary_data_segments(
         &accessed_ranges_owned,
         settings,
     );
-    // [WEB-LIFT FIX] Permanently mirror hashbrown's EMPTY_GROUP
-    // static(s) as PRECISE all-0xFF segments appended LAST (active data segments
-    // are applied in order; last write wins, so this is idempotent over any
-    // whole-page mirror that already covers these bytes and never flips a page
-    // to precise-only). Un-mirrored, EMPTY_GROUP reads as 0x00 → an empty
-    // hashmap's control group looks ALL-FULL → RawIterRange loops forever → text
-    // shaping hangs. Mirroring only the all-0xFF bytes (not the whole 4 KiB page)
-    // avoids the false-positive pointer-translation OOB whole-page const mirrors
-    // trigger. See `symbol_table::find_hashbrown_empty_group_ranges`.
+    // Mirror hashbrown `EMPTY_GROUP` statics as precise all-0xFF segments appended last
+    // (last-write-wins) so unmirrored control bytes do not read as `0x00` and loop `RawIterRange`,
+    // without triggering whole-page false-positive pointer translation.
     {
         let eg = super::symbol_table::find_hashbrown_empty_group_ranges();
         let mut appended = 0usize;
         let mut bytes = 0usize;
-        // [g212 DIAG] When set, log native/synth/trunc for every EMPTY_GROUP run so we can
-        // compare against the AZ_READ_TRACE ctrl-read address and learn WHICH offset the
-        // lifted probe actually reads (synth-packed vs low-32 truncation).
+        // Log native/synth/truncated addresses for each `EMPTY_GROUP` run to cross-check `AZ_READ_TRACE`.
         let eg_trace = settings.empty_group_trace;
         for &(target, len) in eg {
             if let Some(synth) = table.native_to_synth(target) {
@@ -4209,23 +3298,9 @@ fn inject_user_binary_data_segments(
         );
         return;
     }
-    // [FIX] Rewrite embedded CODE POINTERS in mirrored const data from
-    // NATIVE → SYNTH. Vtables / trait objects / `fmt::Arguments` store ABSOLUTE NATIVE
-    // function addresses. The lifted code loads one and calls
-    // `__remill_function_call(target_pc = <that value>)`, but `__az_indirect_dispatch`
-    // switches on SYNTH addresses (see `dispatcher_csynths`) — so a native value matches
-    // NO case and falls into the `default` no-op. That is why `core::fmt::write`'s
-    // arg-formatter dispatch silently did nothing → returned `Err` → `format_inner`'s
-    // `.expect` → `core::result::unwrap_failed` = the solveLayoutReal trap. Lifting the
-    // formatters (the fn-ptr discovery fix) is necessary but NOT sufficient: the pointer
-    // the guest actually dispatches on must be in the same address space as the switch.
-    // [FIX] TRANSITIVE DATA MIRROR (one level). A `mov rax,[rip+X]` records
-    // only the 8 bytes at X, but the VALUE there points at ANOTHER const table whose
-    // slots the guest then indexes — e.g. `fmt::Arguments` holds a pointer to a slice of
-    // `rt::Argument{value_ptr, formatter_fn}`. That pointed-to table was never mirrored,
-    // so its `formatter_fn` slots read 0 → indirect dispatch no-op. Follow data pointers
-    // found in the already-mirrored bytes and mirror a window at each target, so the
-    // rewrite pass below can translate the fn-ptrs they contain.
+    // Follow one level of data pointers in mirrored const tables (e.g. `fmt::Arguments` slices)
+    // so pointed-to tables are mirrored, then rewrite embedded native function pointers to synth
+    // addresses matching `__az_indirect_dispatch` switch labels.
     {
         let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
@@ -4277,9 +3352,7 @@ fn inject_user_binary_data_segments(
         let mut rewritten = 0usize;
         let mut rewritten_data = 0usize;
         for (off, bytes) in segments.iter_mut() {
-            // Align to the SEGMENT'S address, not to its start: a segment can begin at
-            // any synth offset, so scanning from index 0 in 8-byte steps would probe
-            // misaligned words and miss every real pointer.
+            // Align probes to the segment's absolute synth address rather than buffer index 0.
             let mut i = ((8 - (*off as usize % 8)) % 8) as usize;
             while i + 8 <= bytes.len() {
                 let v = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()) as usize;
@@ -4293,15 +3366,9 @@ fn inject_user_binary_data_segments(
                             }
                         }
                     } else if let Some(s) = table.native_to_synth(v) {
-                        // ALSO translate DATA pointers (values inside a
-                        // tracked image that resolve to no symbol) — .rdata is full of
-                        // const structs pointing at neighbouring .rdata: &str slices,
-                        // nested const records, and hashbrown's RawTable template whose
-                        // `ctrl` holds &EMPTY_GROUP. Function-only left those native;
-                        // the guest truncates a native to 0x2B..0x2D_xxxxxx and traps
-                        // OOB past the 512 MB memory. (Values already translated by
-                        // collect_synth_data_pages are small synth offsets, far outside
-                        // any image's native range, so re-translation cannot fire.)
+                        // Also translate `.rdata` data pointers (e.g. `&str` slices and hashbrown
+                        // `RawTable` `ctrl -> &EMPTY_GROUP`) to synth offsets; already-translated
+                        // small synth offsets lie outside every native image range.
                         bytes[i..i + 8].copy_from_slice(&(s as u64).to_le_bytes());
                         rewritten_data += 1;
                     }
@@ -4342,62 +3409,31 @@ fn inject_user_binary_data_segments(
     }
 }
 
-/// M9-after-review: collect mirrored data for ONLY the specific
-/// 4 KiB pages the lifted code reads. `accessed_pages` is the set
-/// of NATIVE page addresses harvested by [`scan_arm64_adrp_pages`]
-/// across every function whose lift contributed to the wasm being
-/// linked. For each page in the set that falls inside a tracked
-/// image's text+data range, mirror the page's 4 KiB at the
-/// corresponding SYNTH offset.
-///
-/// Replaces the previous "mirror entire sections" approach that
-/// caused mini.wasm to balloon to 27 MiB even for hello-world.
-/// Per-page is bounded by what the cb actually touches — typically
-/// a few dozen pages = a few hundred KiB.
-/// [WEB-LIFT FIX] The synthetic PC every mirrored macOS TLV
-/// descriptor's `thunk` field is rewritten to. The lifted thread-local
-/// access (`adrp x0,<desc>; ldr x8,[x0]; blr x8`) then reaches the
-/// indirect dispatcher with this PC; its dedicated case computes
-/// `X0 = tls_base_low32 + descriptor.offset` (single-threaded wasm ⇒
-/// TLS is just statics; `__thread_bss` zero-init = wasm zero default).
-/// Chosen far above both the synth band (image-sized, < ~0x10000000)
-/// and any truncated in-image native (guarded by
-/// `is_synth_in_image_span` in `dispatcher_csynths`), and below 2^32 so
-/// the dispatcher's `and pc, 0xFFFFFFFF` keeps it intact. Before this
-/// fix the thunk (out-of-image `__tlv_bootstrap`) fell into the
-/// dispatcher's unknown-target drop: X0 stayed = the DESCRIPTOR address,
-/// std read descriptor bytes as the `LocalKey` state byte → garbage →
-/// `std::thread::local::panic_access_error` trap (first hit:
-/// `RandomState`'s KEYS in `HashSet::new()` post-rebase).
+/// Synthetic PC written into mirrored macOS TLV descriptor `thunk` fields so indirect
+/// dispatch (`and pc, 0xFFFFFFFF`) emulates `X0 = tls_base_low32 + descriptor.offset`
+/// in single-threaded wasm memory. Chosen above the image synth band (`< ~0x10000000`)
+/// and guarded by `is_synth_in_image_span` in `dispatcher_csynths`.
 #[cfg(feature = "web-transpiler")]
 const AZ_TLV_MAGIC_PC: u64 = 0xA271_C0DE;
 
-/// Opaque non-zero value handed back for `GetProcessHeap`. Nothing in the
-/// lifted world dereferences a heap handle — the only consumers are the
-/// Heap{Alloc,Free,ReAlloc} intercepts below, which ignore it — so any
-/// non-zero token works. A distinctive one makes it obvious in a memory dump
-/// that this came from here rather than being a real pointer.
+/// Opaque non-zero token returned for `GetProcessHeap`; ignored by the `Heap*` intercepts
+/// below and chosen distinctly for memory-dump visibility.
 #[cfg(feature = "web-transpiler")]
 const AZ_FAKE_HEAP_HANDLE: u64 = 0x00A2_0000;
 
-/// How an intercepted Win32 import is emulated inside the dispatcher.
-///
-/// The shapes are Win64 ABI, NOT the Rust wrapper shapes: `HeapAlloc(hHeap,
-/// dwFlags, dwBytes)` puts the size in ARG[2], not ARG[0]. Getting that wrong
-/// is silent — it reads a heap handle as a length — which is exactly how the
-/// earlier `process_heap_alloc` misclassification produced zero-byte
-/// allocations. Each arm below states which argument it reads.
+/// Win32 import emulation modes for the dispatcher.
+/// Argument indices follow Win64 ABI (e.g., `HeapAlloc` size is `ARG[2]`, not `ARG[0]`).
 #[cfg(feature = "web-transpiler")]
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum ImportIntercept {
-    /// `GetProcessHeap()` → a fixed non-zero token.
+    /// `GetProcessHeap()` -> fixed non-zero token.
     ProcessHeap,
-    /// `HeapAlloc(hHeap, dwFlags, dwBytes)` / `RtlAllocateHeap` — size ARG[2].
+    /// `HeapAlloc(hHeap, dwFlags, dwBytes)` / `RtlAllocateHeap` -- size in `ARG[2]`.
     HeapAlloc,
-    /// `HeapFree(hHeap, dwFlags, lpMem)` / `RtlFreeHeap` — bump never frees.
+    /// `HeapFree(hHeap, dwFlags, lpMem)` / `RtlFreeHeap` -- no-op under bump allocation.
     HeapFree,
-    /// `HeapReAlloc(hHeap, dwFlags, lpMem, dwBytes)` / `RtlReAllocateHeap`
-    /// — old pointer ARG[2], new size ARG[3].
+    /// `HeapReAlloc(hHeap, dwFlags, lpMem, dwBytes)` / `RtlReAllocateHeap` --
+    /// old pointer in `ARG[2]`, new size in `ARG[3]`.
     HeapReAlloc,
     /// `memcmp(a, b, n)`.
     Memcmp,
@@ -4405,16 +3441,8 @@ enum ImportIntercept {
     Memmove,
     /// `memset(dst, c, n)`.
     Memset,
-    /// A one-argument `double -> double` CRT math call whose LLVM intrinsic
-    /// lowers to a single wasm instruction, so it needs no env import: the
-    /// argument arrives in XMM0 and the result goes back to XMM0.
-    ///
-    /// These come from ucrtbase, which the first pass of import routing did not
-    /// cover at all — `Display for Json`'s Number arm reaches `ucrtbase!trunc`
-    /// through `f64_as_i64` and silently gets a no-op.
-    /// `(llvm intrinsic stem, is_f32)` — the f32 forms are separate ucrtbase
-    /// exports and the guest calls them directly (an audit of a real bundle
-    /// turned up floorf/ceilf alongside floor).
+    /// Single-argument `ucrtbase` CRT float math call (`XMM0 -> XMM0`) lowering to a single
+    /// wasm instruction (`(llvm_intrinsic_stem, is_f32)` for `f64` and `f32` exports).
     F64Unary(&'static str, bool),
 }
 
@@ -4476,12 +3504,8 @@ impl ImportIntercept {
                 ret = ret,
             ),
             ImportIntercept::HeapReAlloc => format!(
-                // Copy `new_size` bytes from the old block. The old size is not
-                // an argument and cannot be recovered, but realloc leaves bytes
-                // past the old length indeterminate, so copying the new length
-                // is conforming: the prefix that mattered is exact, and the
-                // tail reads bump memory the guest may not treat as defined
-                // anyway. A null old pointer means "behave like alloc".
+                // Copy `new_size` bytes from the old block (old size is unavailable; trailing reads
+                // touch bump memory, and a null old pointer behaves like alloc).
                 "imp{l}:\n\x20 %opp{l} = getelementptr inbounds i8, ptr %state, i64 {a2}\n\x20 \
                  %op{l} = load i64, ptr %opp{l}, align 8\n\x20 %szp{l} = getelementptr inbounds \
                  i8, ptr %state, i64 {a3}\n\x20 %sz{l} = load i64, ptr %szp{l}, align 8\n\x20 \
@@ -4539,11 +3563,7 @@ impl ImportIntercept {
                 )
             }
             ImportIntercept::F64Unary(intrin, is_f32) => format!(
-                // Argument and result both live in XMM0 (the f32 forms use its
-                // low half). llvm.trunc/floor/ceil/fabs/sqrt each lower to a
-                // single wasm instruction in both widths, so this stays
-                // self-contained — no new env symbol that a probe harness could
-                // zero-stub and make look like a mis-lift.
+                // Lower `XMM0 -> XMM0` via `llvm.{trunc,floor,ceil,fabs,sqrt}` without adding env imports.
                 "imp{l}:\n\x20 %xp{l} = getelementptr inbounds i8, ptr %state, i64 {x0}\n\x20 \
                  %xv{l} = load {ty}, ptr %xp{l}, align {al}\n\x20 %xr{l} = call {ty} \
                  @llvm.{intrin}.{sfx}({ty} %xv{l})\n\x20 store {ty} %xr{l}, ptr %xp{l}, align \
@@ -4556,10 +3576,7 @@ impl ImportIntercept {
                 al = if is_f32 { 4 } else { 8 },
             ),
             ImportIntercept::Memcmp => format!(
-                // Byte loop through the guest memory intrinsic. Importing a
-                // host memcmp would add an env symbol every probe harness has
-                // to know about; a missing one zero-stubs and then looks
-                // exactly like a mis-lift.
+                // Byte loop over guest memory intrinsics to avoid adding a host `memcmp` env import.
                 "imp{l}:\n\x20 %ap{l} = getelementptr inbounds i8, ptr %state, i64 {a0}\n\x20 \
                  %a{l} = load i64, ptr %ap{l}, align 8\n\x20 %bp{l} = getelementptr inbounds i8, \
                  ptr %state, i64 {a1}\n\x20 %b{l} = load i64, ptr %bp{l}, align 8\n\x20 %np{l} = \
@@ -4589,14 +3606,8 @@ impl ImportIntercept {
     }
 }
 
-/// Resolve the Win32 imports worth intercepting to their live addresses,
-/// masked to 32 bits the way the dispatcher masks an incoming PC.
-///
-/// Resolution happens in OUR OWN process, which is also the process whose IAT
-/// was mirrored into guest memory, so the values match by construction. Labels
-/// that collide with an existing case, or that land inside the synth band, are
-/// dropped — mis-routing a real lifted function would be far worse than
-/// leaving one import undispatched.
+/// Resolve intercepted Win32 imports in the host process (matching the mirrored IAT) masked
+/// to 32 bits; drops labels that collide with existing cases or synth space.
 #[cfg(all(feature = "web-transpiler", target_os = "windows"))]
 fn intercepted_import_labels(cases: &[(u64, u64)]) -> Vec<(u64, ImportIntercept, String)> {
     extern "system" {
@@ -4634,15 +3645,9 @@ fn intercepted_import_labels(cases: &[(u64, u64)]) -> Vec<(u64, ImportIntercept,
         ("VCRUNTIME140.dll\0", "memcpy\0", ImportIntercept::Memmove),
         ("VCRUNTIME140.dll\0", "memmove\0", ImportIntercept::Memmove),
         ("VCRUNTIME140.dll\0", "memset\0", ImportIntercept::Memset),
-        // ucrtbase: the C runtime. Rust's float formatting calls straight into
-        // it, and the first pass of import routing did not cover this module at
-        // all — `Display for Json`'s Number arm reaches `trunc` via `f64_as_i64`
-        // and silently gets a no-op.
-        //
-        // Only shapes whose intrinsic is a single wasm instruction are routed.
-        // Anything needing a real libm (pow/exp/log/fmod) is left out rather
-        // than approximated, and `round` too: its half-away-from-zero rule is
-        // NOT wasm's f64.nearest, which rounds half to even.
+        // `ucrtbase` math intrinsics: only route ops with exact single-instruction wasm semantics
+        // (`pow`/`exp`/`log`/`fmod` and `round` -- whose half-away-from-zero differs from
+        // `f64.nearest` -- are left out).
         (
             "ucrtbase.dll\0",
             "trunc\0",
@@ -4741,11 +3746,8 @@ fn intercepted_import_labels(_cases: &[(u64, u64)]) -> Vec<(u64, ImportIntercept
     Vec::new()
 }
 
-/// Seed the data mirror with every image's full `__thread_vars`
-/// (descriptors — the translation pass rewrites their thunk slots to
-/// [`AZ_TLV_MAGIC_PC`]) and `__thread_data` (TLS initial image) ranges.
-/// Without this only the adrp'd descriptor bytes would mirror and the
-/// `offset` field at descriptor+16 would read back zero.
+/// Seed `__thread_vars` descriptors and `__thread_data` ranges so TLV `offset` fields
+/// at `descriptor + 16` mirror alongside rewritten [`AZ_TLV_MAGIC_PC`] thunk slots.
 #[cfg(feature = "web-transpiler")]
 fn seed_tlv_mirror_ranges(
     table: &super::symbol_table::SymbolTable,
@@ -4788,11 +3790,8 @@ fn collect_synth_data_pages(
     let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut translated_total = 0usize;
     let mut skipped: usize = 0;
-    // M10-E1: for each native page, collect every precise range that
-    // falls inside it. When non-empty, that page mirrors ONLY those
-    // ranges (saves 90%+ of the 4 KiB whole-page bytes). When empty,
-    // fall back to whole-page mirror (covers patterns the precise
-    // scanner doesn't recognize).
+    // Mirror only precise accessed byte ranges per page when available (>90% size reduction),
+    // falling back to whole-page mirroring otherwise.
     let mut ranges_by_page: std::collections::HashMap<usize, Vec<(usize, usize)>> =
         std::collections::HashMap::new();
     for (addr, len) in accessed_ranges {
@@ -4811,19 +3810,10 @@ fn collect_synth_data_pages(
     let mut precise_pages = 0usize;
     let mut precise_bytes_kept = 0usize;
     let mut fallback_pages = 0usize;
-    // M12.5d diagnostic: when set, ignore precise ranges and mirror
-    // every accessed page in full (4 KiB, zero-trimmed). Tests the
-    // hypothesis that the cascade reads const-pool data via patterns
-    // `scan_arm64_adrp_accesses` doesn't recognize — those addresses
-    // read back zero under precise-only mirroring (0 whole-page
-    // fallbacks observed in the cascade build).
+    // Diagnostic flag: ignore precise ranges and mirror every accessed 4 KiB page in full.
     let force_whole_page = settings.force_whole_page;
-    // M12.7: pages reached only INDIRECTLY via a mirrored pointer (never a
-    // direct `adrp`) — e.g. hashbrown's static EMPTY_GROUP, pointed at by the
-    // empty-table singleton's rebased `ctrl`. Such a page is not in
-    // accessed_pages, so unmirrored it reads ZERO; an all-zero control group
-    // looks ALL-FULL (EMPTY=0xFF) → RawIterRange loops forever. Collect every
-    // rebased pointer's target page below and mirror them to fixpoint.
+    // Also mirror pages reached indirectly through mirrored pointers (e.g. `EMPTY_GROUP`
+    // pointed to by an empty hashbrown table's `ctrl`), iterating to fixpoint.
     let mut visited: std::collections::HashSet<usize> = accessed_pages.iter().copied().collect();
     let mut pending_targets: Vec<usize> = Vec::new();
     for native_page in accessed_pages {
@@ -4839,9 +3829,7 @@ fn collect_synth_data_pages(
             }
             continue;
         };
-        // M10-E1: if we have precise ranges for this page, mirror
-        // just those byte windows instead of the whole 4 KiB. The
-        // ranges' bytes get pointer-translated below.
+        // Mirror only exact accessed byte windows when available (pointer-translated below).
         if let Some(ranges) = ranges_by_page
             .get(&native_page)
             .filter(|_| !force_whole_page)
@@ -4897,18 +3885,9 @@ fn collect_synth_data_pages(
                 let mut run = raw_page[start..end].to_vec();
                 let mut translated_in_run = 0usize;
                 let run_off_in_page = start;
-                // Translate at 8-byte-aligned PAGE offsets. this used to
-                // step `chunk_start` by 8 from 0 and then skip when
-                // `(run_off_in_page + chunk_start) % 8 != 0` — for a run starting at an
-                // unaligned page offset those two conditions can NEVER both hold
-                // (chunk_start ≡ 0 mod 8, so the sum stays ≡ run_off mod 8), i.e. the
-                // WHOLE run silently skipped translation. Every native pointer inside
-                // such a run reached the guest untranslated, truncating to
-                // 0x2B..0x2D_xxxxxx (past the 512 MB memory) on first deref — observed
-                // as hashbrown's `ctrl` (the RawTable const template's &EMPTY_GROUP)
-                // trapping rustc_entry's group load. 468 such pointers in one mini.
-                // Start at the first aligned offset instead (pages are 4 KiB-aligned in
-                // synth space, so page-relative alignment == absolute alignment).
+                // Align pointer scans to 8-byte page-relative boundaries (pages are 4 KiB-aligned
+                // in synth space, so starting at the first aligned offset within the run ensures
+                // every aligned pointer such as `EMPTY_GROUP` refs is translated).
                 let align_skip = (8 - (run_off_in_page % 8)) % 8;
                 for chunk_start in (align_skip..run.len()).step_by(8) {
                     if chunk_start + 8 > run.len() {
@@ -4940,10 +3919,8 @@ fn collect_synth_data_pages(
                         && value >= 0x1_0000_0000
                         && value < 0x2_0000_0000_0000
                     {
-                        // A pointer-like value NOT in any tracked image = a runtime
-                        // heap/stack ptr baked into a mirrored static at lift time; a
-                        // cb that derefs it goes OOB. Log synth+native so the symbol
-                        // can be identified and re-initialized in wasm.
+                        // Log pointer-like values outside tracked images (baked-in heap/stack
+                        // pointers that would deref OOB at runtime).
                         eprintln!(
                             "[azul-web] STALE-PTR(precise): synth=0x{:x} native=0x{:x} \
                              value=0x{:x}",
@@ -4962,8 +3939,7 @@ fn collect_synth_data_pages(
             precise_bytes_kept += total_in_page;
             continue;
         }
-        // No precise ranges for this page — fall back to whole-page
-        // mirror (the legacy M9-after-review path).
+        // No precise ranges for this page -- fall back to whole-page mirroring.
         fallback_pages += 1;
         if settings.wasm_mirror_trace {
             eprintln!(
@@ -4978,14 +3954,8 @@ fn collect_synth_data_pages(
         // by the loader.
         let mut bytes =
             unsafe { core::slice::from_raw_parts(native_page as *const u8, PAGE_SIZE).to_vec() };
-        // M9-after-review v3: pointer translation in mirrored data.
-        // Sections like `__DATA_CONST.__got` contain native runtime
-        // addresses (function pointers to libsystem stubs, type-id
-        // pointer values, etc.). When lifted code loads one of these
-        // and derefs it, the address truncates to a wasm offset past
-        // the 128 MiB initial memory → OOB trap. Translate every
-        // 8-byte aligned value that falls in a tracked image's
-        // runtime range to the corresponding synth address.
+        // Translate 8-byte-aligned native image pointers in mirrored pages (e.g. `__DATA_CONST.__got`)
+        // into synth addresses so dereferences stay within wasm linear memory.
         let mut translated_in_page = 0usize;
         for chunk_start in (0..PAGE_SIZE).step_by(8) {
             if chunk_start + 8 > PAGE_SIZE {
@@ -5027,10 +3997,7 @@ fn collect_synth_data_pages(
         translated_total += translated_in_page;
         out.push((synth_page as u32, bytes));
     }
-    // M12.7: transitively mirror the pages that mirrored pointers point INTO
-    // (see note above). Whole-page mirror each, rebasing its own pointers, and
-    // queue THEIR targets — to fixpoint, bounded so a pathological pointer
-    // graph can't explode the data section.
+    // Transitively mirror pages targeted by rebased pointers up to a bounded fixpoint.
     let mut transitive_pages = 0usize;
     let mut budget = 20_000usize;
     while let Some(tp) = pending_targets.pop() {
@@ -5082,19 +4049,8 @@ fn collect_synth_data_pages(
             precise_pages, precise_bytes_kept, fallback_pages,
         );
     }
-    // M10-E1: zero-trim every page into one-or-more non-zero runs.
-    // wasm linear memory defaults to zero, so any all-zero range can
-    // be elided from the data section. Each non-zero run becomes its
-    // own data segment at `synth_page + run_start_offset` with
-    // length `run_len`. Saves 30–80% of data-section bytes for
-    // sparse pages (typical for __DATA_CONST holding a few pointers
-    // surrounded by alignment padding).
-    //
-    // Run merger: gaps shorter than `MIN_GAP` collapse into the
-    // surrounding run. Each split adds ~5 bytes of segment header
-    // overhead (LEB128 offset + size + memidx); a 16-byte gap that
-    // would otherwise become two segments is cheaper to ship as
-    // one segment with the gap included.
+    // Zero-trim mirrored pages into non-zero runs (30-80% smaller), merging zero gaps shorter
+    // than `MIN_GAP` to avoid ~5-byte per-segment LEB128 header overhead.
     const MIN_GAP: usize = 16;
     let pre_trim_bytes: usize = out.iter().map(|(_, b)| b.len()).sum();
     let trimmed: Vec<(u32, Vec<u8>)> = out
@@ -5122,17 +4078,9 @@ fn collect_synth_data_pages(
     out
 }
 
-/// M10-E1 — split a mirrored page into one-or-more non-zero runs,
-/// each emitted as a separate data segment at `base + run_offset`.
-///
-/// A "run" is a maximal sequence of bytes that does NOT contain a
-/// zero-gap longer than `min_gap`. Runs shorter than `min_gap` of
-/// zeros stay merged into the surrounding run to avoid paying
-/// per-segment header overhead (~5 bytes per data segment for the
-/// LEB128-encoded offset + size + memidx).
-///
-/// Leading and trailing zeros are always trimmed (no overhead since
-/// they're entirely outside any run).
+/// Split a mirrored page into non-zero runs emitted as data segments at `base + run_offset`.
+/// Zero gaps shorter than `min_gap` stay merged to avoid ~5B segment-header overhead;
+/// leading and trailing zeros are trimmed.
 fn split_nonzero_runs(base: u32, bytes: Vec<u8>, min_gap: usize) -> Vec<(u32, Vec<u8>)> {
     let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
     let n = bytes.len();
@@ -5172,18 +4120,11 @@ fn split_nonzero_runs(base: u32, bytes: Vec<u8>, min_gap: usize) -> Vec<(u32, Ve
         runs.push((base + run_offset, run_bytes));
         i = run_end;
     }
-    // If a page collapsed to nothing (entirely zero), preserve a
-    // 1-byte zero segment so downstream debugging can still see the
-    // page was accessed — but only when explicitly requested. By
-    // default, empty pages emit no segments.
+    // Emit a 1-byte zero segment for all-zero pages only when explicitly requested.
     runs
 }
 
-/// M9-review (UNUSED now — kept temporarily for git history;
-/// remove after the per-page mirror lands stable). Walked per-image
-/// rebases + mirrored entire data sections, producing mini.wasm
-/// payloads of ~27 MiB for hello-world due to libazul's LLVM/LLD/
-/// remill string tables.
+/// Legacy whole-section data mirror (unused; replaced by per-page mirroring).
 #[allow(dead_code)]
 #[cfg(feature = "web-transpiler")]
 fn collect_synth_data_segments_legacy(
@@ -5193,10 +4134,7 @@ fn collect_synth_data_segments_legacy(
     // Per-section size cap (skip pathologically large sections;
     // mini.wasm bloat scales linearly with mirrored bytes).
     const PER_SECTION_LIMIT: usize = 32 * 1024 * 1024;
-    // Synth-offset upper bound: just below the bump-heap base the
-    // loader passes to AzStartup_resetBumpHeap (160 MiB as of
-    // — keep in lockstep with loader_js.rs). Sections
-    // landing past this would overlap with the heap.
+    // Upper bound below the bump-heap base (160 MiB; keep in sync with `loader_js.rs`).
     const SYNTH_OFFSET_LIMIT: u64 = 160 * 1024 * 1024;
     for rebase in table.image_rebases() {
         // Re-derive each image's data sections by re-parsing its
@@ -5211,9 +4149,7 @@ fn collect_synth_data_segments_legacy(
             Ok(p) => p,
             Err(_) => continue,
         };
-        // Section enumeration delegated to the helper that already
-        // knows the per-format quirks; just IGNORE its truncated-
-        // offset filter (we use our own synth-aware filter below).
+        // Reuse helper section enumeration while applying the synth-offset bounds check below.
         let sections: Vec<(u64, u64)> = match parsed {
             goblin::Object::Mach(goblin::mach::Mach::Binary(macho)) => {
                 super::symbol_table::collect_macho_low32_sections(
@@ -5239,44 +4175,15 @@ fn collect_synth_data_segments_legacy(
             }
             _ => Vec::new(),
         };
-        // Map file_vmaddr → synth offset.
-        // image_native_text_base = rebase.native_base (the lowest non-PAGEZERO
-        // segment's vmaddr+slide). For Mach-O executables that's typically
-        // 0x100000000+slide; for dylibs typically slide.
-        // The image's file_vmaddr is `section_addr` (as collect_* returns).
-        // file_offset_within_image = section_addr - (native_base - slide)
-        // synth_offset = rebase.synth_base + file_offset_within_image
-        //
-        // We don't have the slide here, but rebase.native_base = file_native_min + slide.
-        // file_native_min was computed in `assign_synthetic_addresses` from the
-        // image's non-PAGEZERO segments.
+        // Map `section_addr` (`file_vmaddr`) to synth offset:
+        // `synth_offset = rebase.synth_base + (file_vmaddr - file_native_min)`
+        // where `rebase.native_base = file_native_min + slide`.
         for (section_file_vmaddr, section_size) in sections {
             if section_size == 0 || section_size as usize > PER_SECTION_LIMIT {
                 continue;
             }
-            // section's live address = file_vmaddr + slide
-            //                       = file_vmaddr + (native_base - file_native_min)
-            // But we don't store file_native_min. Workaround: assume the
-            // rebase's native_base IS the runtime address corresponding to
-            // file_vmaddr 0 (for dylibs) or the first non-PAGEZERO segment
-            // (for execs). For Mach-O execs the first non-PAGEZERO segment
-            // starts at file_vmaddr 0x100000000; for dylibs it's 0.
-            // Determine by checking if any rebase has a section starting
-            // close to 0 (dylib) vs 0x100000000 (exec).
-            //
-            // Pragmatic fix: just use file_vmaddr directly modulo the image's
-            // address-of-text. Since `assign_synthetic_addresses` set
-            // rebase.synth_base such that `synth_addr = synth_base + (canonical_addr -
-            // native_base)`, and `canonical_addr = file_vmaddr + slide`, we have
-            // `synth_offset = synth_base + (file_vmaddr + slide - native_base)`.
-            // `slide - native_base = -file_native_min`, so
-            // `synth_offset = synth_base + (file_vmaddr - file_native_min)`.
-            //
-            // We don't directly track file_native_min on the rebase, but
-            // it's `image_native_base - slide`. Without the slide, fall
-            // back to using `section_file_vmaddr` modulo a heuristic
-            // image-base detection: for Mach-O execs, mask away the
-            // 0x100000000 PAGEZERO offset.
+            // `file_native_min` is not stored directly on the rebase; infer Mach-O exec
+            // (`0x100000000` PAGEZERO base) vs dylib (`0`) heuristically to derive the offset.
             let file_offset_within_image = if section_file_vmaddr >= 0x1_0000_0000 {
                 // Mach-O exec: __TEXT starts at 0x100000000
                 section_file_vmaddr - 0x1_0000_0000
@@ -5363,10 +4270,7 @@ fn patch_wasm_add_data_segments(
         if section_id == 12 {
             data_count_section_size_offset = Some(size_offset);
         }
-        // Custom sections (id 0) and the Data section can be at the end;
-        // anywhere after Function-Section (id 10) is fine to insert a
-        // new Data section. We pick after section 10 (Code) if Data
-        // doesn't exist yet.
+        // Insert a new Data section after section 10 (Code) if none exists yet.
         if section_id == 10 {
             insert_pos = payload_end;
         }
@@ -5402,8 +4306,7 @@ fn patch_wasm_add_data_segments(
             new_payload_end_pos..new_payload_end_pos,
             new_segments_concat,
         );
-        // 2. Update section size uleb128 at size_offset (which is BEFORE
-        // any changes we just made, so it's still valid).
+        // 2. Update section size ULEB128 at `size_offset` (prior to the appended bytes).
         let old_size_len = leb_count_at(wasm, size_offset);
         wasm.splice(size_offset..size_offset + old_size_len, new_size_bytes);
     } else {
@@ -5630,43 +4533,30 @@ fn encode_sleb128(mut value: i64) -> Vec<u8> {
     }
 }
 
-/// Memory-import vs own-memory selection for
-/// [`RemillTranspiler::link_objects_to_wasm`]. Per-cb / per-layout
-/// wasms import `env.memory` so they share linear address space
-/// with the mini wasm; the mini wasm itself ships an exported
-/// `memory` that the JS bootstrap routes to all other wasms.
+/// Memory-import vs own-memory mode for [`RemillTranspiler::link_objects_to_wasm`].
+/// Mini exports linear `memory`; callback/layout modules import `env.memory` to share it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryMode {
-    /// `--initial-memory=N` — wasm-ld declares + exports its own
-    /// `memory`. Used by the mini wasm (the source of truth for
-    /// shared memory).
+    /// `--initial-memory=N` -- export an owned `memory` (used by the mini wasm).
     OwnMemory,
-    /// `--import-memory` — wasm-ld emits an import for `env.memory`
-    /// instead of declaring its own. JS supplies mini's exported
-    /// memory at instantiate time.
+    /// `--import-memory` -- import `env.memory` supplied by JS from mini at instantiation.
     ImportMemory,
 }
 
-/// M10-D — output of [`RemillTranspiler::lift_boundary_to_wasm`]. One
-/// per `api.json::Framework` symbol referenced by any cb / layout /
-/// mini-shard lift in the running server. The shard exports the raw
-/// `sub_<canonical_hex>` body so other wasms can import and call it
-/// directly via `env.sub_<canonical_hex>`.
+/// Output of [`RemillTranspiler::lift_boundary_to_wasm`] for one `api.json::Framework` symbol.
+/// Exports `sub_<canonical_hex>` so dependent modules can call it via `env.sub_<canonical_hex>`.
 #[derive(Debug, Clone)]
 pub struct BoundaryShard {
     /// Canonical (post-PLT-chase) address of the boundary symbol
     /// in the loaded image. Used as the dedup key when the
     /// orchestrator unions used-boundary sets across many lifts.
     pub canonical_addr: usize,
-    /// Canonical C-API name (`AzRefAny_clone`, `AzDom_addChild`, …).
+    /// Canonical C-API name (`AzRefAny_clone`, `AzDom_addChild`, ...).
     pub canonical_name: String,
-    /// The symbol name the shard's wasm EXPORTS — always
-    /// `sub_<canonical_synth_hex>`. JS wiring sets
-    /// `env.sub_<canonical_synth_hex> = boundaryShard.exports[body_export]`
-    /// when instantiating dependent wasms.
+    /// Exported wasm symbol (`sub_<canonical_synth_hex>`), wired to `env.sub_<canonical_synth_hex>`
+    /// on dependent modules.
     pub body_export: String,
-    /// Internal wrapper export name (`AzBoundary_<synth_hex>`) — kept
-    /// for diagnostics; never called from JS or other wasms.
+    /// Internal wrapper export name (`AzBoundary_<synth_hex>`) for diagnostics; not called directly.
     pub wrapper_export: String,
     /// FNV-1a 64-bit content hash of the wasm bytes. Used in the
     /// served URL `/az/fn/<canonical_name>.<content_hash>.wasm` for
@@ -5674,43 +4564,16 @@ pub struct BoundaryShard {
     pub content_hash: String,
     /// The shard's wasm bytes (the contents of the served wasm file).
     pub wasm_bytes: Vec<u8>,
-    /// Canonical addresses of every OTHER boundary the shard's BFS
-    /// surfaced as a transitive dep. The orchestrator follows the
-    /// chain to ensure every downstream shard gets lifted too.
+    /// Canonical addresses of other boundary symbols reached by BFS so downstream shards lift too.
     pub transitive_boundaries: Vec<usize>,
 }
 
-/// Neutralize **recursive** `bl` instructions inside the input
-/// buffer before passing it to remill's TraceLifter.
+/// Neutralize recursive `bl` instructions inside `bytes` before remill's `TraceLifter` runs.
 ///
-/// remill's TraceLifter eagerly follows every `bl` target. When
-/// the target lies inside the buffer (a tail-recursive Rust fn,
-/// e.g. `Dom::fixup_children_estimated`), it adds the same
-/// trace_addr to the work list, then re-enters the outer loop —
-/// but the per-trace state isn't reset between iterations. The
-/// observable result is unbounded module growth (15+ GiB peak,
-/// SIGKILL'd by macOS memorystatus on 32 GiB hosts).
-///
-/// Our pipeline lifts ONE function per remill invocation, so the
-/// "follow bl into a separate trace" behavior is undesirable
-/// anyway. We rewrite a recursive `bl <target-inside-buffer>` to
-/// a `bl <huge-positive-offset>` — same Cond=DirectFunctionCall
-/// category, but the target lies outside the readable buffer, so
-/// remill emits `__remill_function_call(missing_block)` and
-/// continues. At wasm-link time the boundary stub resolves the
-/// recursion via the imported function name.
-///
-/// Encoding:
-///   bl: `100101 imm26`  -> top 6 bits 0x94/0x97 depending on sign
-///   imm26 is sign-extended <<2 to get the byte offset.
-///   For a 116-byte fn, all valid recursive targets fit in
-///   [-29, +28] words ≈ ±116 bytes. Anything else escapes.
-///
-/// Rewrite strategy: any `bl <imm26>` where the resulting target
-/// (current_pc + imm26<<2) is within [0, buffer.len()) gets
-/// rewritten so the offset is biased by 0x1000000 words (16 MiB).
-/// That puts the target far outside the buffer, triggering the
-/// "missing bytes" path in remill cleanly.
+/// Without this, `TraceLifter` re-enters internal `bl` targets without resetting per-trace state,
+/// causing unbounded module growth (15+ GiB). Rewriting any `bl <imm26>` whose target lies within
+/// `[0, bytes.len())` by `+0x1000000` words (16 MiB) sends it outside the buffer so remill emits
+/// `__remill_function_call(missing_block)`, which the boundary/forwarder stub resolves at link time.
 #[cfg(all(feature = "web-transpiler", target_arch = "aarch64"))]
 #[cfg(target_arch = "aarch64")]
 fn rewrite_recursive_bl(bytes: &mut [u8]) {
@@ -5751,27 +4614,12 @@ fn rewrite_recursive_bl(bytes: &mut [u8]) {
     }
 }
 
-/// Rewrite ARMv8.3 LDAPR/LDAPRB/LDAPRH instructions to the
-/// pre-ARMv8.3 LDAR/LDARB/LDARH equivalents so remill's decoder
-/// (which doesn't know LDAPR) lifts them cleanly. For wasm
-/// single-threaded execution the RCpc-vs-acquire relaxation
-/// difference doesn't matter — both compile to a plain
-/// `__remill_read_memory_*` plus a `__remill_barrier_load_store`.
+/// Rewrite ARMv8.3 `LDAPR`/`LDAPRB`/`LDAPRH` to pre-ARMv8.3 `LDAR`/`LDARB`/`LDARH` so
+/// remill's decoder lifts them (equivalent under single-threaded wasm execution).
 ///
-/// LDAPR  (32-bit): `1011 1000 1011 1111 1100 00|Rn|Rt`  0xB8BFC000
-/// LDAR   (32-bit): `1000 1000 1101 1111 1111 11|Rn|Rt`  0x88DFFC00
-/// LDAPRB (8-bit):  `0011 1000 1011 1111 1100 00|Rn|Rt`  0x38BFC000
-/// LDARB  (8-bit):  `0000 1000 1101 1111 1111 11|Rn|Rt`  0x08DFFC00
-/// LDAPRH (16-bit): `0111 1000 1011 1111 1100 00|Rn|Rt`  0x78BFC000
-/// LDARH  (16-bit): `0100 1000 1101 1111 1111 11|Rn|Rt`  0x48DFFC00
-/// LDAPR  (64-bit): `1111 1000 1011 1111 1100 00|Rn|Rt`  0xF8BFC000
-/// LDAR   (64-bit): `1100 1000 1101 1111 1111 11|Rn|Rt`  0xC8DFFC00
-///
-/// Mask 0xFFFFFC00 isolates the upper bits (size, opc, R, A,
-/// fixed-1s) and zeros the Rn/Rt fields. So a candidate LDAPR
-/// has `bytes & 0xFFFFFC00 == 0xB8BFC000 | (size << 30)` and the
-/// rewrite is `bytes |= 0x10001C00 ^ 0x10001C00 = ...`. Simpler
-/// to do per width:
+/// Masked with `0xFFFFFC00` (keeping `Rn`/`Rt`):
+/// - `LDAPR*`: `0x38BFC000` (8b), `0x78BFC000` (16b), `0xB8BFC000` (32b), `0xF8BFC000` (64b)
+/// - `LDAR*`:  `0x08DFFC00` (8b), `0x48DFFC00` (16b), `0x88DFFC00` (32b), `0xC8DFFC00` (64b)
 #[cfg(all(feature = "web-transpiler", target_arch = "aarch64"))]
 #[cfg(target_arch = "aarch64")]
 fn rewrite_ldapr_to_ldar(bytes: &mut [u8]) {
@@ -5806,15 +4654,10 @@ fn rewrite_ldapr_to_ldar(bytes: &mut [u8]) {
     }
 }
 
-// ── x86-64 byte scanners (Windows port) ─────────────────────────────
+// x86-64 byte scanners (Windows port)
 //
-// Every aarch64 scanner above strides 4 bytes and masks fixed-width
-// opcodes. x86 is variable-length (1–15 bytes), so ALL x86 scanning
-// decodes with iced-x86 first (WEB_LIFT_BUG_COMPENDIUM.md B8 calls
-// this "the single biggest structural difference for the x86 port").
-// Lift-space convention matches the arm64 scanners: the decoder's IP
-// is seeded with `fn_addr` (the SYNTHETIC lift address), so returned
-// targets are lift-space too.
+// Variable-length x86 instructions (1-15 bytes) are decoded via `iced-x86` seeded with
+// synthetic `fn_addr`, keeping returned targets in lift space like the arm64 scanners.
 #[cfg(all(feature = "web-transpiler", target_arch = "x86_64"))]
 mod x86_scan {
     use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind};
@@ -5830,9 +4673,7 @@ mod x86_scan {
         out
     }
 
-    /// 4-KiB page targets of RIP-relative operands — the x86 sibling
-    /// of `scan_arm64_adrp_pages` (B6: one instruction instead of an
-    /// adrp+ldr pair).
+    /// 4-KiB page targets of RIP-relative operands (x86 sibling of `scan_arm64_adrp_pages`).
     pub fn riprel_pages(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
         let mut pages: Vec<usize> = decode_all(fn_bytes, fn_addr)
             .iter()
@@ -5844,10 +4685,8 @@ mod x86_scan {
         pages
     }
 
-    /// Exact `(addr, len)` data accesses through RIP-relative
-    /// operands — sibling of `scan_arm64_adrp_accesses`. `lea`
-    /// (address-of; access size 0) records a conservative 8 so the
-    /// mirror covers at least the first quadword of the target.
+    /// Exact `(addr, len)` data accesses through RIP-relative operands (x86 sibling of
+    /// `scan_arm64_adrp_accesses`). `lea` (size 0) records 8 bytes to cover the first quadword.
     pub fn riprel_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usize)> {
         decode_all(fn_bytes, fn_addr)
             .iter()
@@ -5855,15 +4694,8 @@ mod x86_scan {
             .map(|i| {
                 let sz = i.memory_size().size();
                 if i.mnemonic() == Mnemonic::Lea {
-                    // [FIX] `lea` doesn't access memory, so memory_size()==0
-                    // and this used to mirror just 8 bytes at the target. But a `lea`
-                    // materializes the BASE of a struct / vtable / fn-ptr table that
-                    // LATER instructions index into — e.g. `core::fmt::write` does
-                    // `lea rax,[rip+vtable]` then `callq *0x18(%rax)`, reading at +0x18,
-                    // which fell OUTSIDE the 8 mirrored bytes → the guest read 0 → the
-                    // indirect dispatch got target_pc=0 → `default` no-op → fmt::write
-                    // returned Err → format_inner `.expect` → unwrap_failed. Mirror a
-                    // window instead so indexed reads off the base are covered.
+                    // `lea` has `memory_size() == 0` but materializes base addresses of vtables,
+                    // structs, and jump tables indexed by later instructions; mirror `LEA_MIRROR_WINDOW`.
                     return (i.ip_rel_memory_address() as usize, LEA_MIRROR_WINDOW);
                 }
                 (
@@ -5874,31 +4706,13 @@ mod x86_scan {
             .collect()
     }
 
-    /// Bytes mirrored at a `lea`-materialized data base (vtables / fn-ptr tables /
-    /// const structs indexed by later instructions, and — critically — SWITCH
-    /// JUMP TABLES). These ranges are deduped and only cover addresses the lifted
-    /// code actually references.
-    ///
-    /// was 128 B, which covers a Rust vtable but only **32 entries**
-    /// of an i32 jump table. Rust `match` lowers to tables far larger than that
-    /// (`build_compact_cache_with_inheritance` has one guarded by `cmp $0x74` =
-    /// 117 entries = 468 B), so the tail of every big table was truncated. That
-    /// broke BOTH consumers:
-    ///   - devirt (`build_extra_data` feeds these same ranges to remill): the entry read fails past
-    ///     the window, so only the first 32 arms become `switch` cases — 16 of that fn's 23 tables
-    ///     produced no switch at all and fell through to `__remill_missing_block`, which RETURNS,
-    ///     silently skipping the whole `match` body and leaving struct fields unwritten;
-    ///   - the runtime data mirror: the guest's `movslq (%Rb,%Ri,4)` for any index >= 32 read
-    ///     UNMIRRORED (zero) memory, so the computed target was `table_base + 0` — a jump into the
-    ///     table data itself.
-    /// Measured on that function: 128 B => 7 devirt switches, 1024 B => 20.
-    /// 1024 B = 256 table entries, which covers real-world `match` arms.
+    /// Window (1024 B = 256 i32 jump-table entries) mirrored at `lea`-materialized bases for
+    /// vtables, fn-ptr tables, const structs, and switch jump tables (both devirtualization and
+    /// runtime data mirroring consume these ranges).
     const LEA_MIRROR_WINDOW: usize = 1024;
 
-    /// Direct near `call rel32` / tail-`jmp rel32` targets — sibling
-    /// of `scan_arm64_bl_b_targets` (B7). Calls always count; jmps
-    /// only when the target leaves the function (tail shims) —
-    /// intra-fn jumps are plain control flow.
+    /// Direct near `call rel32` / tail-`jmp rel32` targets (x86 sibling of `scan_arm64_bl_b_targets`).
+    /// Calls always count; `jmp` only when targeting outside the function.
     pub fn call_jmp_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
         let lo = fn_addr;
         let hi = fn_addr + fn_bytes.len();
@@ -5927,19 +4741,10 @@ mod x86_scan {
         out
     }
 
-    /// Cross-function TAIL-CALL targets: `jmp <rel>` into another
-    /// function's entry — the x86-64 sibling of arm64's `b <addr>`.
-    /// remill lowers such a `jmp` to `__remill_missing_block(target)`
-    /// rather than a `sub_<hex>` call extern, so the IR walk never sees
-    /// it and the callee is never lifted.
+    /// Cross-function tail-call targets (`jmp <rel>` into another function's entry).
     ///
-    /// Returns EVERY unconditional near-branch target; the caller
-    /// filters through the SymbolTable, whose `lookup` is exact
-    /// (by-address), so an intra-fn `jmp` to a mid-fn label yields None
-    /// and drops out. Deliberately NOT range-filtered against
-    /// [fn_addr, fn_addr+len): symbol sizes are frequently
-    /// over-estimated (spanning adjacent tiny thunks), which would make
-    /// real tail calls look intra-fn and hide them again.
+    /// Returns all unconditional near-branch targets so the caller can filter via exact
+    /// `SymbolTable::lookup` (avoiding range checks that swallow adjacent tiny thunks).
     pub fn tail_jmp_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
         let mut out: Vec<usize> = decode_all(fn_bytes, fn_addr)
             .iter()
@@ -5957,11 +4762,8 @@ mod x86_scan {
         out
     }
 
-    /// Code addresses materialized by `lea reg, [rip+disp]` — the x86
-    /// sibling of `scan_arm64_adrp_add_code_targets` (fn-ptr / vtable
-    /// materialization later consumed by an indirect call). Returns
-    /// every RIP-relative lea target; the caller filters through the
-    /// SymbolTable exactly like the arm64 path.
+    /// Code addresses materialized by `lea reg, [rip+disp]` (x86 sibling of
+    /// `scan_arm64_adrp_add_code_targets`), filtered through `SymbolTable` by the caller.
     pub fn lea_code_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
         let mut out: Vec<usize> = decode_all(fn_bytes, fn_addr)
             .iter()
@@ -5973,18 +4775,9 @@ mod x86_scan {
         out
     }
 
-    /// Code pointers stored INSIDE const data that a function references via
-    /// `lea reg,[rip+disp]` — the fn-ptrs in vtables / trait objects /
-    /// `core::fmt::Arguments` that `lea_code_targets` (a CODE scan) cannot see
-    /// because they live in DATA, not materialized by a code-lea. They are
-    /// dispatched at runtime via `call [reg+disp]`; without lifting them the
-    /// `__az_indirect_dispatch` switch hits its `default` no-op (e.g.
-    /// `core::fmt::write`'s arg-formatter dispatch silently fails → fmt::write
-    /// returns `Err` → `format_inner`'s `.expect` → `core::result::unwrap_failed`
-    /// = the solveLayoutReal trap). For each `lea` whose target is const DATA
-    /// (not itself a code fn), scan a bounded window of that data — clamped to
-    /// the owning loaded image so the read never walks off the mapping — for
-    /// 8-byte-aligned values that resolve to recursable `.text` functions.
+    /// Code pointers inside const data referenced via `lea reg, [rip+disp]` (e.g. vtables,
+    /// `fmt::Arguments`). Scans a bounded window clamped to the owning loaded image for
+    /// 8-byte-aligned values resolving to recursable `.text` functions.
     pub fn data_referenced_code_ptrs(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
         use crate::web::symbol_table::SymKind;
         let Some(table) = crate::web::symbol_table::get() else {
@@ -6005,8 +4798,7 @@ mod x86_scan {
             {
                 continue;
             }
-            // Only read DATA that lives inside a loaded image (mapped for the
-            // process lifetime); clamp the window to the image end.
+            // Only read data inside a loaded image (mapped for process lifetime), clamping to image end.
             let Some(img) = images
                 .iter()
                 .find(|r| d >= r.native_base && d < r.native_end)
@@ -6024,19 +4816,9 @@ mod x86_scan {
             // SAFETY: [d, end) ⊂ [native_base, native_end) of a loaded image,
             // which the loader keeps mapped for the process lifetime.
             let data = unsafe { core::slice::from_raw_parts(d as *const u8, end - d) };
-            // Walk 8-byte slots collecting function pointers, stopping once we hit a
-            // long enough run of NON-pointer slots — that's where the table ends and
-            // unrelated data begins. This bounds the scan (a flat 512B sweep at every
-            // .rdata lea over-approximates the dep set badly and blows the transitive-
-            // depth cap) WITHOUT missing interleaved tables.
-            //
-            // Tolerance matters: real Rust metadata is NOT a dense fn-ptr array. A
-            // vtable is [drop_in_place, size, align, method…] (2 non-fn slots right
-            // after the first hit), and enum/variant tables interleave name strings +
-            // size/align between fn-ptrs (observed in azul.dll: 4 non-fn slots between
-            // consecutive formatters). Breaking at the FIRST gap would capture only
-            // `drop_in_place` and silently drop every method — the exact class of miss
-            // this fix exists to prevent. So allow a short desert, then stop.
+            // Scan 8-byte slots up to a consecutive non-pointer run threshold: Rust vtables and
+            // enum tables interleave 2-4 non-fn slots (size, align, names) between fn pointers,
+            // so stopping on the first non-pointer would drop methods.
             const MAX_SLOTS: usize = 64;
             const MAX_CONSECUTIVE_MISSES: usize = 6;
             let mut i = 0usize;
@@ -6065,29 +4847,12 @@ mod x86_scan {
         out
     }
 
-    /// Resolve Windows IAT indirect calls/jumps to DIRECT calls so the
-    /// dep walk lifts the cross-image callee — the PE analog of the
-    /// macOS PLT-stub chase (compendium A2). MSVC lowers every call to
-    /// another image (the cb → `AzRefAny_isType` in azul.dll, etc.) to
-    /// `FF 15 disp32` = `call qword ptr [rip+disp]` through the import
-    /// address table; remill lifts that as an INDIRECT call
-    /// (`__remill_function_call`), which is a no-op in the subprocess
-    /// path — so the callee never runs and never gets enqueued (the
-    /// lifted IR carries no `sub_<target>` extern). Result: the cb's
-    /// downcast/borrow checks silently return 0 → DoNothing.
+    /// Rewrite Windows IAT indirect calls/jumps (`FF 15 disp32` / `FF 25 disp32`) to direct
+    /// `E8/E9 rel32` + `NOP` (`rel32 = synth(import) - synth(call) - 5`) so cross-image
+    /// callees appear as `sub_<synth>` externs and get lifted.
     ///
-    /// Rewrite each 6-byte `FF 15 disp32` (call) / `FF 25 disp32` (jmp)
-    /// IAT slot reference to `E8/E9 rel32` + `NOP` (same 6 bytes), where
-    /// `rel32 = synth(import) − synth(call) − 5`. Both ends are synth
-    /// addresses (≤ a few hundred MiB apart), so rel32 always fits.
-    /// remill then lifts a DIRECT call → emits `sub_<synth(import)>` →
-    /// the IR-extern dep walk enqueues + lifts it. Imports outside any
-    /// tracked image (ucrt/kernel32 — memcpy/memset/…) have no synth
-    /// address: left as indirect here and caught by the name-matched
-    /// libc classes once their own thunk path is wired.
-    ///
-    /// `fn_addr` is the LIVE (post-ASLR) address the IAT slots are read
-    /// from; `lift_addr` is the synth `--address` remill lifts at.
+    /// Untracked external imports (ucrt/kernel32) remain indirect for name/address interception.
+    /// Reads bound IAT slots from live `fn_addr` and lifts at synthetic `lift_addr`.
     pub fn rewrite_iat_calls(bytes: &mut [u8], fn_addr: usize, lift_addr: u64) {
         let table = match crate::web::symbol_table::get() {
             Some(t) => t,
@@ -6128,14 +4893,9 @@ mod x86_scan {
         }
     }
 
-    /// Neutralize in-buffer near-call targets — the x86 sibling of
-    /// `rewrite_recursive_bl` (same remill TraceLifter re-entry
-    /// hazard). Detection is buffer-relative (IP seeded 0), so the
-    /// caller doesn't need to thread the lift address through.
-    /// `call rel32` (E8, 5 bytes) targeting [0, len) gets its rel32
-    /// biased to +0x1000_0000 — far outside the readable buffer, so
-    /// remill takes the missing-block path and the wasm link resolves
-    /// the recursion by symbol name.
+    /// Neutralize in-buffer `call rel32` (`E8`) targets (x86 sibling of `rewrite_recursive_bl`)
+    /// by biasing targets within `[0, bytes.len())` by `+0x1000_0000` so remill uses the
+    /// missing-block path and wasm linking resolves recursion by symbol name.
     pub fn rewrite_recursive_call(bytes: &mut [u8]) {
         let insns = decode_all(bytes, 0);
         let len = bytes.len() as u64;
@@ -6163,9 +4923,8 @@ mod x86_scan {
 // ── Arch-neutral scanner dispatch ───────────────────────────────────
 // Call sites use these; the per-ISA implementations live above.
 
-/// Pre-lift byte rewrites: aarch64 = LDAPR→LDAR + recursive-bl
-/// escape; x86-64 = recursive `call rel32` escape (LDAPR has no x86
-/// analog — TSO ordering is implicit, compendium B4).
+/// Pre-lift byte rewrites: aarch64 converts `LDAPR`->`LDAR` and escapes recursive `bl`;
+/// x86-64 escapes recursive `call rel32` (TSO ordering needs no load rewrite).
 #[cfg(feature = "web-transpiler")]
 fn rewrite_guest_pre_lift(bytes: &mut [u8]) {
     #[cfg(target_arch = "aarch64")]
@@ -6207,12 +4966,9 @@ fn scan_guest_data_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
     }
 }
 
-/// CROSS-FUNCTION TAIL-CALL targets only (arm64 `b` ↔ x86-64 `jmp`).
-///
-/// Kept separate from `scan_guest_branch_targets` because direct CALLs
-/// (`bl` / `call rel32`) already surface as `sub_<hex>` externs in the
-/// lifted IR and are enqueued by `parse_extern_sub_declares`; only the
-/// tail-jump form is invisible there.
+/// Cross-function tail-call targets only (arm64 `b` / x86-64 `jmp`).
+/// Kept separate from `scan_guest_branch_targets` because direct calls already surface
+/// as `sub_<hex>` externs in lifted IR while tail jumps lower to `__remill_missing_block`.
 #[cfg(feature = "web-transpiler")]
 fn scan_guest_tail_call_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     #[cfg(target_arch = "aarch64")]
@@ -6246,7 +5002,7 @@ fn scan_guest_tail_call_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     }
 }
 
-/// Direct call + tail-jump targets (bl/b ↔ call/jmp rel32).
+/// Direct call and tail-jump targets (`bl`/`b` on arm64, `call`/`jmp rel32` on x86-64).
 #[cfg(feature = "web-transpiler")]
 fn scan_guest_branch_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     #[cfg(target_arch = "aarch64")]
@@ -6260,7 +5016,7 @@ fn scan_guest_branch_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     }
 }
 
-/// PC-relative CODE-address materializations (adrp+add ↔ riprel lea).
+/// PC-relative code-address materializations (`adrp+add` on arm64, RIP-relative `lea` on x86-64).
 #[cfg(feature = "web-transpiler")]
 fn scan_guest_code_addr_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     #[cfg(target_arch = "aarch64")]
@@ -6274,9 +5030,8 @@ fn scan_guest_code_addr_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     }
 }
 
-/// Code pointers living INSIDE const data a fn references (vtable / trait-object /
-/// fmt::Arguments fn-ptrs) — the DATA sibling of `scan_guest_code_addr_targets`
-/// (which only sees code-lea'd pointers). x86-only for now (Windows web-lift).
+/// Code pointers inside const data referenced by a function (vtables, trait objects,
+/// `fmt::Arguments`); currently implemented on x86-64 only.
 fn scan_guest_data_code_ptrs(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     #[cfg(target_arch = "x86_64")]
     return x86_scan::data_referenced_code_ptrs(fn_bytes, fn_addr);
@@ -6288,11 +5043,6 @@ fn scan_guest_data_code_ptrs(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
 }
 
 /// Per-call options for [`RemillTranspiler::lift_with_transitive_deps_ex`].
-///
-/// M11 Sprint 1 added this so the eventloop pipeline can route
-/// through the transitive lifter while still bundling hand-written
-/// `bump_helpers.o`, owning its own wasm memory, and raising the
-/// recursion cap above the per-cb default.
 #[derive(Debug, Clone)]
 pub struct LiftOpts {
     /// Pre-linked object files to add to the wasm-ld input set
@@ -6306,9 +5056,8 @@ pub struct LiftOpts {
     /// Whether the produced wasm owns its memory (mini.wasm) or
     /// imports `env.memory` from another wasm (per-cb / per-layout).
     pub memory_mode: MemoryMode,
-    /// Hard cap on the number of fns the BFS can pull into the
-    /// lift set. Per-cb lifts default to 256; the eventloop bumps
-    /// this to absorb cascade + layout transitive deps.
+    /// Maximum functions pulled into the transitive closure (`DEFAULT_CB_MAX_DEPTH` by default;
+    /// raised for eventloop cascade and layout lifts).
     pub max_recursive_depth: usize,
     /// Output stem for wasm-ld + diagnostic logs (`<stem>.wasm`).
     pub output_stem: String,
@@ -6320,14 +5069,8 @@ impl Default for LiftOpts {
             extra_objects: Vec::new(),
             extra_exports_passthrough: Vec::new(),
             memory_mode: MemoryMode::ImportMemory,
-            // [FIX] Was 256 — too low once fn-pointer discovery (vtable /
-            // trait-object / fmt::Arguments targets, see `data_referenced_code_ptrs`)
-            // legitimately widens the closure: the per-cb lifts (`on_click`, `layout`)
-            // blew the cap and fell back to NO-OP STUBS, so calling the layout cb trapped
-            // with "null function or function signature mismatch" at initLayoutCache.
-            // Hitting the cap is fatal-by-fallback, not a graceful truncation, so it must
-            // sit above the real closure size. `AZ_CB_MAX_DEPTH` overrides
-            // (`WebLiftSettings::cb_max_depth`).
+            // Must exceed real callback closure sizes because hitting the cap replaces
+            // remaining deps with no-op stubs (`AZ_CB_MAX_DEPTH` overrides).
             max_recursive_depth: super::lift_settings::DEFAULT_CB_MAX_DEPTH,
             output_stem: "transitive-lift".to_string(),
         }
@@ -6342,19 +5085,12 @@ pub struct TransitiveLiftRoot {
     pub fn_size: usize,
     pub sig: CallbackSignature,
     pub export_as: String,
-    /// M10-D: additional symbol names to add to wasm-ld's `--export`
-    /// list when this root's lift links. The boundary-lift pass uses
-    /// this to export `sub_<canonical_hex>` (the raw lifted body)
-    /// alongside the wrapper, so cb / layout / mini wasms can import
-    /// the boundary's body directly from `env` at instantiate-time.
-    /// Default empty for cb / layout / eventloop lifts.
+    /// Additional `--export` symbols for boundary-lift shards (e.g. `sub_<canonical_hex>`).
     pub extra_exports: Vec<String>,
 }
 
-/// Internal queue item — either a root with a user-chosen wrapper
-/// signature/export, or a transitively-reached dependency that gets
-/// a no-op default wrapper (its callable surface is the
-/// `sub_<addr_hex>` body other lifted code calls by name).
+/// Internal work-queue item -- either a root with a caller-chosen export/signature or a
+/// transitively reached dependency (`sub_<addr_hex>`).
 #[derive(Debug)]
 enum TransitiveLiftTarget {
     Root(TransitiveLiftRoot),
@@ -6366,7 +5102,7 @@ enum TransitiveLiftTarget {
 }
 
 impl Default for RemillTranspiler {
-    /// A transpiler with the settings of an EMPTY environment.
+    /// Construct a transpiler with default [`WebLiftSettings`].
     fn default() -> Self {
         Self::new(WebLiftSettings::default())
     }
@@ -6380,20 +5116,9 @@ impl Transpiler for RemillTranspiler {
         fn_size: usize,
         kind: &str,
     ) -> Result<WasmModule, TranspileError> {
-        // M8.7c-2: per-callback lift is now a RECURSIVE TRANSITIVE
-        // lift, not just one function. Brings in everything the cb
-        // reaches (e.g. on_click's MyDataModel_downcastMut →
-        // AzRefAny_getDataPtr → AzRefCount_increaseRefmut → ...
-        // until known leaves or already-lifted deps). User-facing
-        // export is still `callback` (loader.js dispatches by that
-        // name); transitive deps get `__az_dep_<addr>` placeholder
-        // exports that wasm-ld --gc-sections strips out.
-        //
-        // M9-1: `kind` selects the wrapper signature. Widget cbs
-        // pass `"Callback"`; layout cbs pass `"LayoutCallback"` so
-        // the wrapper appends an `out_ptr` arg and seeds the X8
-        // hidden-return register for the lifted body to write the
-        // returned AzDom through.
+        // Transitive lift: pulls all reachable dependencies into the module, exporting the root
+        // under `export_as` (e.g. `callback`) and leaving `__az_dep_<addr>` stripped by `--gc-sections`.
+        // `kind` selects the wrapper signature (e.g. `"LayoutCallback"` adds `out_ptr` in `X8`/`RCX`).
         let sig = signature_for_callback_kind(kind);
         let root = TransitiveLiftRoot {
             fn_name: fn_name.to_string(),
@@ -6410,11 +5135,7 @@ impl Transpiler for RemillTranspiler {
         &self,
         functions: &[(String, usize, usize)],
     ) -> Result<WasmModule, TranspileError> {
-        // WB1.2/1.4 minimum-viable: lift each function independently and
-        // link the resulting objects into one module. A future revision
-        // will batch all IR into a single `llc` invocation to enable
-        // cross-function inlining; for now we trade compile-time for a
-        // simpler `lift_function` reuse path.
+        // Lift each function independently and link the resulting objects into one wasm module.
         if functions.is_empty() {
             return Err(TranspileError {
                 fn_name: "azul-mini".into(),
@@ -6518,28 +5239,12 @@ impl Transpiler for RemillTranspiler {
                 reason: "no eventloop symbols provided".into(),
             });
         }
-        // Verify all symbols have a known signature before doing any
-        // expensive lift work. This fails fast on a typo in
-        // EVENTLOOP_SYMBOLS that doesn't have a matching entry in
-        // signature_for_eventloop_fn.
-        //
-        // M11 Sprint 1: each eventloop fn becomes a TransitiveLiftRoot
-        // so its transitive Rust deps (e.g. cascade machinery called
-        // from `AzStartup_hydrateStyledDom`) get lifted too. The old
-        // per-fn-only path stubbed every non-eventloop call to noop
-        // via the JS Proxy, which made the marker-field hydrate a
-        // dead-end. The transitive lifter walks the dep graph via
-        // ARM64 bytes-scan and pulls every Recursable callee into
-        // the same wasm.
+        // Validate all eventloop signatures upfront, then lift each `AzStartup_*` symbol
+        // as a `TransitiveLiftRoot` so cascade/layout dependencies are bundled into the mini wasm.
         let mut roots: Vec<TransitiveLiftRoot> = Vec::with_capacity(symbols.len());
         for (name, addr, size) in symbols {
-            // Eventloop exports are called BY NAME from JS, so each needs its
-            // hand-written wrapper signature. Extra roots (fn-pointer-only
-            // targets seeded by the caller — today the app's state
-            // deserializer) are only ever reached through the indirect-call
-            // dispatcher, so they take the generic dep treatment: a
-            // `__az_dep_<addr>` export with the canonical callback shape,
-            // exactly as if the walk had discovered them itself.
+            // Eventloop exports use explicit wrapper signatures; extra roots (e.g. state
+            // deserializers reached via indirect dispatch) use generic `__az_dep_<addr>` wrappers.
             let (sig, export_as) = match signature_for_eventloop_fn(name) {
                 Some(sig) => (sig, name.clone()),
                 None => (
@@ -6557,33 +5262,15 @@ impl Transpiler for RemillTranspiler {
             });
         }
 
-        // M10-C1: hand-written bump-helpers exposing
-        // AzStartup_snapshotBumpHeap + AzStartup_resetBumpHeap so JS
-        // can clamp the wasm bump heap between cycles. These bypass
-        // the lift pipeline (no native code to lift — they're
-        // structurally a single load/store on @__az_bump_ptr). The
-        // transitive lifter takes them as `extra_objects` and adds
-        // their exports to the wasm-ld `--export` list via
-        // `extra_exports_passthrough`.
-        //
-        // M11 Sprint 1: scratch dir creation moved here because the
-        // old per-fn lift path created it inside `produce_object_for`
-        // before `emit_bump_helpers_object` ran. The new transitive
-        // path runs the lifter AFTER bump_helpers, so we ensure the
-        // dir exists upfront.
+        // Ensure scratch dir exists before `emit_bump_helpers_object`, then bundle the
+        // snapshot/reset helpers (`@0x40020`) via `extra_objects` and `extra_exports_passthrough`.
         std::fs::create_dir_all(&self.scratch_dir).map_err(|e| TranspileError {
             fn_name: "azul-mini".into(),
             reason: format!("scratch dir: {e}"),
         })?;
         let bump_obj_path = self.emit_bump_helpers_object()?;
 
-        // M11 Sprint 1: 4096-fn recursion cap. The per-cb default of
-        // 256 is enough for the layout cb's ~141-fn dep set, but
-        // cascade (`StyledDom::create` →
-        // `restyle/apply_ua_css/compute_inherited_values/...`) plus
-        // layout solver are estimated at 500-2000 fns each. 4096
-        // gives plenty of headroom; runaway recursion still trips
-        // the cap.
+        // Cap mini-wasm transitive closure at 4096 functions to accommodate cascade and layout deps.
         let opts = LiftOpts {
             extra_objects: vec![bump_obj_path],
             extra_exports_passthrough: vec![
@@ -6591,20 +5278,13 @@ impl Transpiler for RemillTranspiler {
                 "AzStartup_resetBumpHeap".to_string(),
             ],
             memory_mode: MemoryMode::OwnMemory,
-            // M12.9: AZ_MINI_MAX_DEPTH=<N> caps cascade transitive
-            // lift at N functions. Used to bisect which deep helper
-            // introduces the hydrate trap; default 4096 absorbs the
-            // full cascade tree.
+            // `AZ_MINI_MAX_DEPTH=<N>` caps mini-wasm transitive depth for bisection (default 4096).
             max_recursive_depth: self.settings.mini_max_depth,
             output_stem: "azul-mini".to_string(),
         };
 
         let mut module = self.lift_with_transitive_deps_ex(roots, opts)?;
-        // The transitive lifter populates `used_boundaries`
-        // correctly; eventloop deps that hit a BoundaryImport
-        // classification now properly route through the boundary
-        // shard wiring. Pre-refactor this was always `vec![]`
-        // because the per-fn lift didn't walk deps.
+        // Preserve `used_boundaries` from the transitive lift so eventloop dependencies wire to shards.
         if !module.used_boundaries.is_empty() {
             eprintln!(
                 "[azul-web]   eventloop: discovered {} boundary imports via transitive lift",
@@ -6630,29 +5310,13 @@ impl Transpiler for RemillTranspiler {
     }
 }
 
-// M10 inherent impl. Carries the hand-written bump-helper IR + the
-// merged-compile transitive-lift path. Kept separate from the
-// `impl Transpiler` block because these aren't part of the public
-// Transpiler trait surface.
+// Internal helpers outside the public `Transpiler` trait surface (bump helpers and merged compile).
 impl RemillTranspiler {
-    /// M10-D — lift one boundary symbol into its own per-fn wasm
-    /// shard. The shard exports `sub_<canonical_hex>` (the raw lifted
-    /// body using the standard remill signature
-    /// `ptr (ptr state, i64 pc, ptr memory)`) so other wasms can
-    /// import it via `env.sub_<canonical_hex>` and call it directly
-    /// from their own lifted bodies.
+    /// Lift one boundary symbol into a standalone wasm shard exporting `sub_<canonical_hex>`
+    /// (`ptr (ptr state, i64 pc, ptr memory)`), keeping downstream boundaries as env imports.
     ///
-    /// Internally reuses [`Self::lift_with_transitive_deps_batched`]:
-    /// the BFS walks the boundary's own dep graph and pulls every
-    /// Recursable dep into the same shard. Other [`FnClass::BoundaryImport`]
-    /// deps stay as env-imports — they ship as their own shards and
-    /// JS wires them at instantiate-time.
-    ///
-    /// The root's `export_as` uses the `AzBoundary_<hex>` prefix so
-    /// [`produce_object_from_lifted_ir`]'s alwaysinline path is
-    /// skipped (otherwise opt -O2 would inline the body into the
-    /// unused wrapper and --gc-sections would then strip both, taking
-    /// the exported `sub_<canonical_hex>` body with them).
+    /// Uses an `AzBoundary_<hex>` wrapper prefix so `produce_object_from_lifted_ir` skips
+    /// `alwaysinline` and `--gc-sections` does not strip the exported raw body.
     pub fn lift_boundary_to_wasm(
         &self,
         boundary_addr: usize,
@@ -6678,13 +5342,8 @@ impl RemillTranspiler {
         };
         let canonical_addr = entry.canonical_addr;
 
-        // Wrapper name uses the `AzBoundary_` prefix so the
-        // alwaysinline-skip path triggers in
-        // produce_object_from_lifted_ir. The `__az_dep_` infix tells
-        // the per-target loop to NOT add the wrapper to the export
-        // list — `--gc-sections` then strips the wrapper at link
-        // time (its body is never called; `sub_<X>` is the actual
-        // callable, anchored via `extra_exports`).
+        // `AzBoundary_` skips `alwaysinline`; `__az_dep_` keeps the wrapper unexported so
+        // `--gc-sections` strips it while `extra_exports` anchors `sub_<canonical_hex>`.
         let wrapper_export = format!("__az_dep_AzBoundary_{}", synth_hex);
         let root = TransitiveLiftRoot {
             fn_name: canonical_name.clone(),
@@ -6708,17 +5367,9 @@ impl RemillTranspiler {
         })
     }
 
-    /// M10-B1.b — prepare (patched_ir, helper_ir) strings for one
-    /// lifted function WITHOUT compiling or writing .o files. Used by
-    /// the merged-compile path
-    /// ([`compile_merged_transitive_object`]) which feeds multiple
-    /// per-fn IRs to a single `compile_to_wasm32_obj` so opt -O2 can
-    /// inline + SROA across the whole dep graph.
-    ///
-    /// `tag_with_alwaysinline_all`: when true, inject `alwaysinline`
-    /// on EVERY `define ptr @sub_<hex>(...) {` in the patched IR
-    /// (not just the entry). For merged compile this is the lever
-    /// that unblocks State-alloca SROA.
+    /// Prepare `(patched_ir, helper_ir)` strings for [`Self::compile_merged_transitive_object`]
+    /// without emitting `.o` files. When `tag_with_alwaysinline_all` is true, marks every
+    /// `define ptr @sub_<hex>` as `alwaysinline` so `opt -O2` can SROA the State alloca.
     fn prepare_per_fn_irs(
         &self,
         fn_name: &str,
@@ -6752,16 +5403,12 @@ impl RemillTranspiler {
             None => raw_lifted_ir.to_string(),
         };
         let lifted_ir = tag_state_accesses(&lifted_ir, &self.settings);
-        // M12.5d: see notes at the other call site — retarget the
-        // AArch64 IR header to wasm32 before opt/llc runs.
+        // Retarget IR header to wasm32 before `opt`/`llc` (see `retarget_to_wasm32`).
         let lifted_ir = retarget_to_wasm32(&lifted_ir);
-        // M12.5d-fix: strip noalias from sub_* args (see fn docs).
+        // Strip `noalias` from `sub_*` args (see `strip_noalias_from_sub_args`).
         let lifted_ir = strip_noalias_from_sub_args(&lifted_ir);
 
-        // Same PDB-gap fallback as the lift-address derivations: a
-        // synthesized entry has no by_addr record, and the raw-native
-        // fallback made the WRAPPER call @sub_<native> while the body
-        // defines @sub_<synth> — an unresolved import in every bundle.
+        // Fall back to image rebases for synthesized entries absent from `by_addr` so wrapper and body match.
         let canonical_entry_addr = symbol_table::get()
             .and_then(|t| {
                 t.lookup(fn_addr)
@@ -6775,11 +5422,7 @@ impl RemillTranspiler {
 
         let patched_ir = if export_as.starts_with("AzStartup_") || export_as.contains("AzBoundary_")
         {
-            // Same rationale as produce_object_from_lifted_ir:
-            // AzStartup_* and AzBoundary_* roots can't tolerate
-            // alwaysinline (call-observer gets DCE'd in the AzStartup
-            // case; boundary's exported `sub_<X>` body gets stripped
-            // in the AzBoundary case).
+            // Skip `alwaysinline` for `AzStartup_*` and `AzBoundary_*` roots (see `produce_object_from_lifted_ir`).
             lifted_ir.clone()
         } else if tag_with_alwaysinline_all {
             inject_alwaysinline_all_subs(&lifted_ir)
@@ -6816,17 +5459,9 @@ impl RemillTranspiler {
         Ok((patched_ir, helper_ir))
     }
 
-    /// M10-B1.b — compile a batch of (patched_ir, helper_ir) pairs
-    /// into ONE wasm32 object via merged linkInModule + opt -O2.
-    /// All per-fn IRs become a single module before opt runs, so
-    /// alwaysinline-marked functions get inlined into their callers
-    /// across what used to be `.o` boundaries.
-    ///
-    /// Returns the path of the resulting `.o` file.
-    ///
-    /// Only available with the native compile path. Returns an error
-    /// otherwise (the subprocess path would need a multi-input
-    /// llvm-link invocation which doesn't help latency anyway).
+    /// Compile `(patched_ir, helper_ir)` pairs into a single wasm32 `.o` via in-process
+    /// `linkInModule` + `opt -O2` so `alwaysinline` functions inline across object boundaries.
+    /// Requires the native compile path.
     fn compile_merged_transitive_object(
         &self,
         ir_pairs: &[(String, String)],
@@ -6870,27 +5505,11 @@ impl RemillTranspiler {
         }
     }
 
-    /// M10-C1 — hand-written IR for the bump-heap snapshot/reset
-    /// helpers. Two functions sit alongside the lifted AzStartup_* in
-    /// azul-mini.wasm and expose direct load/store on the
-    /// `@__az_bump_ptr` global to JS:
+    /// Emit hand-written IR for `AzStartup_snapshotBumpHeap() -> u32` and
+    /// `AzStartup_resetBumpHeap(u32 snapshot) -> ()`.
     ///
-    ///   `AzStartup_snapshotBumpHeap() -> u32`
-    ///   `AzStartup_resetBumpHeap(u32 snapshot) -> ()`
-    ///
-    /// The bump pointer is a `linkonce_odr` global initialized to
-    /// 96 MiB in the per-fn helper IR (see [`emit_helper_ir`]'s
-    /// `bump_global`). wasm-ld dedupes the linkonce_odr definitions
-    /// across every object file in the link set so the `external`
-    /// declaration here resolves to that single instance.
-    ///
-    /// JS usage:
-    /// ```js
-    /// // After init + hydrate + (any persistent setup):
-    /// const snap = mini.AzStartup_snapshotBumpHeap();
-    /// // Per cycle (after reading the cycle's return values):
-    /// mini.AzStartup_resetBumpHeap(snap);
-    /// ```
+    /// Reads/writes the shared bump pointer at fixed linear address `0x40020` (262176) so
+    /// JS can snapshot and reset the bump heap across dispatch cycles.
     fn emit_bump_helpers_object(&self) -> Result<PathBuf, TranspileError> {
         let ir = r#"; M10-C1 — bump-heap snapshot / reset helpers.
 target datalayout = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20"
@@ -6985,11 +5604,7 @@ struct Tools<'a> {
     wasm_ld: &'a Path,
 }
 
-/// Workspace root baked in at compile time via `CARGO_MANIFEST_DIR`.
-/// The dll's manifest is at `<workspace>/dll/Cargo.toml`, so its
-/// parent is the workspace root. Used by the discover_* helpers to
-/// find the bundled `third_party/remill-install/...` regardless of
-/// the running binary's cwd.
+/// Workspace root derived from `CARGO_MANIFEST_DIR` for probing bundled `third_party/` tools.
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
 }
@@ -7001,10 +5616,7 @@ fn discover_remill_lift(settings: &WebLiftSettings) -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    // Windows: probe the documented third_party install locations
-    // (see third_party/WEB_LIFTER_INSTALL.md). Set REMILL_LIFT_BIN to
-    // override. No machine-local absolute paths — those break CI / other
-    // checkouts; use a workspace-relative install or the env var.
+    // Probe documented `third_party/` paths on Windows (override via `$REMILL_LIFT_BIN`).
     #[cfg(target_os = "windows")]
     {
         for c in [
@@ -7183,14 +5795,8 @@ fn discover_wasm_opt(settings: &WebLiftSettings) -> Option<PathBuf> {
     None
 }
 
-/// Run `wasm-opt -Oz --strip-debug --strip-producers --vacuum` on
-/// the wasm at `input_path`. Returns the optimized bytes on
-/// success, `None` if wasm-opt isn't installed or anything fails
-/// (the caller falls back to the un-opt'd wasm).
-///
-/// `AZ_REMILL_SKIP_WASM_OPT=1` short-circuits — useful when
-/// debugging codegen and you don't want wasm-opt's rewrites in
-/// the way.
+/// Run `wasm-opt -Oz --strip-debug --strip-producers --vacuum`, returning `None` on failure
+/// or when disabled via `AZ_REMILL_SKIP_WASM_OPT=1`.
 fn postprocess_wasm_opt(
     input_path: &Path,
     fn_name: &str,
@@ -7205,16 +5811,8 @@ fn postprocess_wasm_opt(
     let in_path_str = input_path.to_str()?;
     let in_len = std::fs::metadata(input_path).map(|m| m.len()).unwrap_or(0);
     let args: &[&str] = &[
-        // LLVM 21 / wasm-ld emit a module using several post-MVP wasm
-        // features by default. If wasm-opt's feature set doesn't include
-        // ALL of them it rejects the module ("<feature> is not enabled")
-        // and we silently fall back to the un-opt'd wasm — which is how the
-        // 25-27 MB mini.wasm numbers were recorded (WEB_WASM_DIET_PLAN §2.1).
-        // Enable the full set LLVM emits; every one has been baseline in all
-        // major browsers since ~2021, so enabling them does not restrict the
-        // client. (We list them explicitly rather than `--all-features` to
-        // keep the OUTPUT within this browser-verified feature set and never
-        // let wasm-opt introduce SIMD/threads/EH.)
+        // Explicitly enable the post-MVP wasm features emitted by LLVM 21 / `wasm-ld`
+        // (without `--all-features`) so `wasm-opt` accepts the module without introducing SIMD/threads/EH.
         "--enable-bulk-memory", // memory.copy/fill (LibcMemcpy memmove, memset)
         "--enable-sign-ext",    // i32.extend8_s etc. (LLVM default)
         "--enable-nontrapping-float-to-int", // i32.trunc_sat_f* (LLVM default)
@@ -7232,10 +5830,7 @@ fn postprocess_wasm_opt(
     match run_tool(&wasm_opt, args, fn_name, &settings.temp_dir) {
         Ok(()) => {
             let bytes = std::fs::read(&out_path).ok()?;
-            // Log the win so "did wasm-opt actually run" is observable per
-            // module (the whole point of §2.1 — a silent fallback made every
-            // size number meaningless). Only for the big linked modules; the
-            // thousands of tiny per-cb shards would spam.
+            // Log size reduction for large linked modules (skipped for per-cb shards to avoid log spam).
             if in_len >= 256 * 1024 {
                 let pct = if in_len > 0 {
                     100u64.saturating_sub(bytes.len() as u64 * 100 / in_len)
@@ -7291,11 +5886,7 @@ fn host_os_tag() -> &'static str {
     }
 }
 
-// `rewrite_tailcall_wrapper` deleted in M8.8 Stage 1. Bare-`b imm26`
-// shims are detected at SymbolTable build time
-// (`symbol_table::detect_arm64_tail_shims`) and chained to their
-// target; `resolve_fn_ptr` chases the chain so the lifter sees the
-// target's bytes, not the shim's, and remill emits a real body.
+// Bare-`b imm26` tail shims are chained at `SymbolTable` build time and chased by `resolve_fn_ptr`.
 
 fn bytes_to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -7305,26 +5896,17 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// remill-lift emits a top-level function named `sub_<entry_addr>`.
-/// Mirroring the blueprint experiment, this is what we ask wasm-ld
-/// to export.
+/// Return the top-level symbol name emitted by `remill-lift` (`sub_<entry_addr>`).
 fn remill_export_symbol(entry_addr: u64) -> String {
     format!("sub_{:x}", entry_addr)
 }
 
-/// Bump when a TRANSPILER-SOURCE change alters lifted-IR output for the SAME
-/// input bytes (the byte rewrites in `lift_fn`, the synth-address scheme). The
-/// remill ENGINE rev is captured automatically by [`engine_fingerprint`], so
-/// you only bump this for changes inside this crate's lift logic.
+/// Cache schema version; bump when transpiler IR generation or byte-rewrite logic changes
+/// (remill binary changes are tracked separately by [`engine_fingerprint`]).
 const LIFT_CACHE_VERSION: u32 = 9;
 
-/// Fingerprint of the lifting ENGINE — the `remill-lift-17` binary — folded
-/// into the cache key so an engine change auto-invalidates every entry without
-/// a manual version bump. (The user's requirement: "we hash based on the asm
-/// content … only recompile the functions that actually changed, even if the
-/// engine changes.") Cheap proxy = the binary's (len, mtime); computed once.
-/// `0` when the binary can't be stat'd (env unset / missing) → falls back to
-/// the version-only key, same as before.
+/// Fingerprint `(len, mtime)` of the `remill-lift-17` binary folded into cache keys
+/// (`0` if the binary cannot be stat'd, falling back to version-only keying).
 fn engine_fingerprint(settings: &WebLiftSettings) -> u64 {
     let path = settings
         .remill_lift_bin
@@ -7354,25 +5936,13 @@ fn engine_fingerprint(settings: &WebLiftSettings) -> u64 {
     h
 }
 
-/// Best-effort resolution of the default `remill-lift-17` path when
-/// `REMILL_LIFT_BIN` is unset — only used for the cache fingerprint, so a miss
-/// (→ 0 fingerprint) is harmless. Delegates to `discover_remill_lift` so it
-/// shares the same env-var + workspace-relative `third_party/` probe (no
-/// machine-local absolute paths).
+/// Resolve the default `remill-lift-17` binary path for cache fingerprinting (`None` -> `0`).
 fn which_remill_lift(settings: &WebLiftSettings) -> Option<PathBuf> {
     discover_remill_lift(settings)
 }
 
-// =====================================================================
-// Phase 0.2 — preflight "clean-lift" gate.
-//
-// After every function is lifted, scan its IR for `call … @__remill_error`
-// (an UNDECODED instruction — a real silent-corruption red flag) and
-// `@__remill_missing_block` (unrecovered control flow — often benign, the
-// indirect dispatcher handles tail-jumps, but worth surfacing). Accumulate per
-// function and print a sorted report at server startup so an incomplete lift is
-// visible BEFORE it mis-behaves at runtime. Opt-in via `AZ_PREFLIGHT=1`.
-// =====================================================================
+// Preflight clean-lift audit: scan lifted IR for `@__remill_error` and `@__remill_missing_block`
+// calls and summarize unexplained sites at startup (`AZ_PREFLIGHT=1` for full reporting).
 
 /// `fn_name -> (unexplained_error_calls, missing_block_calls)` for the
 /// current server process. Populated by [`preflight_scan`].
@@ -7380,32 +5950,15 @@ static PREFLIGHT: std::sync::OnceLock<
     std::sync::Mutex<std::collections::BTreeMap<String, (u32, u32)>>,
 > = std::sync::OnceLock::new();
 
-/// Corpus-wide counts of the two KNOWN-BENIGN `__remill_error` classes,
-/// reported (never fatal) by the startup lift-audit:
-/// sNaN-guard sites and ud2 sites.
+/// Corpus-wide counts of known-benign `__remill_error` sites (sNaN guards and `ud2`).
 pub static PREFLIGHT_SNAN_SITES: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
 pub static PREFLIGHT_UD2_SITES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Count `call … @__remill_error(` and `call … @__remill_missing_block(`
-/// sites in `ir`, CLASSIFY the error sites, and record the unexplained
-/// remainder under `fn_name`.
-///
-/// ALWAYS on — the startup lift-audit gates server startup on these counts:
-/// warn early, be aggressive, debug each firing. Corpus survey (3966 sites
-/// across a full hello-world lift) found exactly two benign classes covering
-/// every site, both recognized here so the audit fires only on the residue:
-///
-/// 1. **sNaN guards** — float-op semantics plant a CONDITIONAL error behind a signaling-NaN
-///    mantissa test; the branch condition traces to `and i32 %x, 4194303` (f32) / `and i64 %x,
-///    2251799813685247` (f64) within the guard chain. Unreachable for non-signaling values.
-/// 2. **ud2** — rustc's intentional trap instruction lifts to an unconditional error block whose
-///    NEXT_PC advances by exactly 2; this is the FAITHFUL lift (native would #UD too). Corroborated
-///    against the machine bytes: at most as many sites are attributed as `0f 0b` pairs actually
-///    present (`ud2_in_bytes`), so a genuinely-undecoded 2-byte opcode cannot hide behind the shape
-///    alone.
-///
-/// Everything else stays an F5-fatal "unexplained" site.
+/// Count `@__remill_error` and `@__remill_missing_block` sites in `ir` and record unexplained
+/// error sites under `fn_name`, filtering out known-benign traps:
+/// - **sNaN guards**: conditional error gated by mantissa masks `4194303` (f32) / `2251799813685247` (f64).
+/// - **ud2**: unconditional error advancing `NEXT_PC` by 2, capped by `0f 0b` (`ud2_in_bytes`) count.
 fn preflight_scan(fn_name: &str, ir: &str, ud2_in_bytes: u32) {
     let mut snan = 0u32;
     let mut plus2 = 0u32;
@@ -7432,12 +5985,8 @@ fn preflight_scan(fn_name: &str, ir: &str, ud2_in_bytes: u32) {
             snan += 1;
             continue;
         }
-        // Class 3: integer DIV/IDIV fault guards (divide-by-zero and the
-        // IDIV overflow arm). Remill's division semantics guard the #DE
-        // paths with an error call; the inlined semantic's mangled name
-        // survives as the exit-label suffix right after the call
-        // (`…DIVrdxrax….exit`, `…IDIV….exit`). Faithful lift of a fault
-        // the native code would also take.
+        // Class 3: integer DIV/IDIV fault guards (divide-by-zero / overflow), identified by
+        // the inlined semantic exit label (`...DIVrdxrax....exit`, `...IDIV....exit`).
         let hi = (i + 4).min(lines.len());
         let is_div_guard = lines[i..hi]
             .iter()
@@ -7446,14 +5995,8 @@ fn preflight_scan(fn_name: &str, ir: &str, ud2_in_bytes: u32) {
             snan += 1; // reported jointly as "guarded fault semantics"
             continue;
         }
-        // Class 4: software-interrupt aborts (`int 29h` = Windows fail-fast,
-        // rustc's abort lowering). Remill stores the vector number into the
-        // State's first field right before the error call — nothing else
-        // stores an i32 directly to %state base.
-        // Class 5: interrupt-family instructions lifted through
-        // __remill_sync_hyper_call (int3 hot-patch/padding bytes under
-        // synthesized PDB-gap entries, int1, hlt) — the error is the
-        // faithful lift of an instruction that traps natively too.
+        // Class 4: software-interrupt aborts (`int 29h`), identified by an `i32` store to `%state` base.
+        // Class 5: `int3`/`int1`/`hlt` via `__remill_sync_hyper_call` (e.g. padding bytes in gap entries).
         let is_int_abort = window.iter().any(|l| {
             (l.contains("store i32 ") && l.contains(", ptr %state, align"))
                 || l.contains("@__remill_sync_hyper_call")
@@ -7493,10 +6036,7 @@ fn preflight_scan(fn_name: &str, ir: &str, ud2_in_bytes: u32) {
     }
 }
 
-/// Count `0f 0b` (ud2) pairs in the machine bytes — the corroboration input
-/// for [`preflight_scan`]'s class-2 attribution. A plain byte scan can hit
-/// immediates, which only ever RAISES the allowance; the +2-shape test on
-/// the IR side is what actually attributes a site.
+/// Count `0f 0b` (`ud2`) byte pairs to bound [`preflight_scan`] class-2 attribution.
 fn count_ud2_pairs(bytes: &[u8]) -> u32 {
     bytes
         .windows(2)
@@ -7504,8 +6044,7 @@ fn count_ud2_pairs(bytes: &[u8]) -> u32 {
         .count() as u32
 }
 
-/// Count of functions Leaf-stubbed because remill/llc CRASHED (not the
-/// intentional Leaf classifications). Read by the startup lift-audit.
+/// Count of functions Leaf-stubbed due to remill/llc crashes, reported by the startup lift audit.
 static LIFT_FAILURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Relocation-canonical cache telemetry: translated hits vs fresh lifts,
@@ -7569,16 +6108,9 @@ pub fn preflight_report(settings: &WebLiftSettings) {
     }
 }
 
-/// S0 cache-v2a : content-keyed cache for produced wasm32
-/// OBJECTS. The per-bundle transitive walks (mini + layout + one per cb)
-/// re-compile byte-identical lifted IR for every shared dependency — with
-/// N callbacks that's up to N+2 redundant `llvm-link|opt|llc` subprocess
-/// chains per function, which the process sample showed dominating relift
-/// wall time once the lift cache hits. Key = post-rewrite lifted IR +
-/// helper IR + opt flag + the global env toggles that mutate IR pre-llc +
-/// engine fingerprint. Returns `None` (no caching) when the lift cache is
-/// off or any fn-matched IR-mutating diagnostic is active for this fn —
-/// instrumented objects must never be served stale.
+/// Content-keyed cache path for compiled wasm32 `.o` files (keyed on post-rewrite IR,
+/// helper IR, opt flag, IR-mutating env toggles, and engine fingerprint).
+/// Returns `None` when caching is disabled or per-function diagnostics are active.
 fn obj_cache_path(
     settings: &WebLiftSettings,
     engine_fp: u64,
@@ -7639,11 +6171,7 @@ fn obj_cache_path(
     )))
 }
 
-/// Root directory for the on-disk lift caches (raw IR + lifted objects).
-/// Defaults to `$TMPDIR/az-lift-cache`, but `AZ_LIFT_CACHE_DIR` overrides it
-/// with an absolute path. The override is what lets the Docker base image ship
-/// a *warm* cache at a fixed, image-baked location (the container's $TMPDIR is
-/// ephemeral and per-run) — see `docker/README.md`.
+/// Root directory for on-disk lift caches (`AZ_LIFT_CACHE_DIR`, defaulting to `$TMPDIR/az-lift-cache`).
 fn lift_cache_root(settings: &WebLiftSettings) -> PathBuf {
     match &settings.lift_cache_dir {
         Some(p) => p.clone(),
@@ -7651,16 +6179,9 @@ fn lift_cache_root(settings: &WebLiftSettings) -> PathBuf {
     }
 }
 
-/// On-disk cache for `lift_fn`'s raw remill IR. The IR is synth-addressed
-/// (stable across process restarts + dll relinks that don't change a
-/// function's machine bytes), so caching it skips the expensive
-/// `remill-lift-17` subprocess on re-lifts. Keyed by the (post-rewrite)
-/// function bytes + the synth lift address + the cache version + the ENGINE
-/// fingerprint (so an engine change auto-invalidates). Lives in
-/// `$TMPDIR/az-lift-cache` by default (override the root with
-/// `AZ_LIFT_CACHE_DIR=<abs path>`; persists across server restarts; clear with
-/// `rm -rf` or `AZ_LIFT_CACHE_CLEAR=1`). Disable entirely with
-/// `AZ_NO_LIFT_CACHE=1`.
+/// Exact-bytes on-disk cache path for `lift_fn` raw IR (keyed by rewritten bytes, synth
+/// `lift_addr`, cache version, and engine fingerprint; clear via `AZ_LIFT_CACHE_CLEAR=1`,
+/// disable via `AZ_NO_LIFT_CACHE=1`).
 fn lift_cache_path(
     settings: &WebLiftSettings,
     engine_fp: u64,
@@ -7678,23 +6199,10 @@ fn lift_cache_path(
     dir.join(format!("{key}.lifted.ll"))
 }
 
-// =====================================================================
-// Relocation-canonical lift cache
-// =====================================================================
-//
-// The exact-bytes key above misses on EVERY layout change: a rebuild (or
-// even an ASLR rebase) shifts each rel32 call, RIP-relative disp32, and
-// materialized address, so byte-identical-in-spirit functions rekey and
-// the whole 2h AzWriter-class lift goes cold. This layer keys on a
-// CANONICAL form instead: relocatable fields are zeroed out of the hashed
-// bytes and each site's target contributes a build-independent identity
-// (its symbol name + interior offset) to the key. The cached artifact is
-// the RAW lifted IR plus a manifest of `(old_target, identity)` pairs; on
-// a hit in a new layout every embedded address is re-derived from the
-// identity (or the intra-fn delta) and substituted textually. ANY
-// resolution or verification failure degrades to a plain miss — a
-// mistranslated artifact is never served. Non-x86_64 and undecodable
-// functions fall back to the exact-bytes key untouched.
+// Relocation-canonical lift cache: hashes function bytes with relocatable fields zeroed and
+// records `(old_target, symbol_identity)` manifests so cached raw IR translates across rebuilds
+// and ASLR rebases. Translation/verification failures fall back to the exact-bytes key;
+// currently x86-64 only.
 
 #[cfg(target_arch = "x86_64")]
 struct RelocSite {
@@ -7713,12 +6221,8 @@ struct RelocCanon {
     sites: Vec<RelocSite>,
 }
 
-/// Decode the (post-rewrite) fn bytes at `lift_addr` (synth space — synth
-/// preserves intra-image PC-relative distances, so decoded branch/disp
-/// targets are synth values) and canonicalize every EXTRA-function
-/// relocatable field. Intra-fn branches are layout-stable and stay in the
-/// hashed bytes. Returns None on any decode anomaly (padding, data-in-code)
-/// — the caller then uses the exact-bytes key.
+/// Decode post-rewrite x86-64 bytes at `lift_addr` and canonicalize cross-function relocatable
+/// fields while keeping intra-function branches intact. Returns `None` on decode anomalies.
 #[cfg(target_arch = "x86_64")]
 fn reloc_canonicalize(
     bytes: &[u8],
@@ -7740,18 +6244,8 @@ fn reloc_canonicalize(
         if let Some(tab) = table {
             let native = t.wrapping_add(bias) as usize;
             if let Some(e) = tab.resolve(native) {
-                // A name carried by several canonical addresses (duplicate
-                // monomorphizations) cannot identify this target: two
-                // callers, byte-identical after reloc masking, calling
-                // DIFFERENT same-named copies would collide on the cache
-                // key, and the stored template would splice the first
-                // copy's callee into the second's callers. A content
-                // fingerprint cannot arbitrate either — same-source copies
-                // share their first hundreds of bytes and differ only in
-                // reloc fields (verified: three write_str→do_reserve
-                // triplets, byte-identical through +32). $raw keys the
-                // caller per-exact-layout instead: a cross-build miss,
-                // never a wrong splice.
+                // Duplicate-named monomorphizations cannot be uniquely identified by name or
+                // 32-byte prologue fingerprint; return untemplateable so exact-bytes caching applies.
                 if tab.name_is_ambiguous(&e.canonical_name) {
                     return format!("$raw:{t:x}");
                 }
@@ -7760,11 +6254,8 @@ fn reloc_canonicalize(
                     return format!("{}+0x{:x}", e.canonical_name, off);
                 }
             }
-            // Anonymous data (string constants, jump tables, float pools):
-            // identify as nearest-named-neighbor + offset, VERIFIED by a
-            // 16-byte pointee fingerprint at translate time. This is what
-            // lifts the cross-build hit rate past call-only functions —
-            // without it every fn touching unnamed .rdata keys per-layout.
+            // Anonymous const data: identify as nearest-named-neighbor + offset, verified by a
+            // 16-byte pointee fingerprint at translate time.
             if let (Some(e), Some((lo, hi))) = (tab.nearest_below(native), img) {
                 let off = native.wrapping_sub(e.canonical_addr);
                 let n64 = native as u64;
@@ -7848,10 +6339,7 @@ fn reloc_canonicalize(
                 }
             }
         }
-        // Absolute 64-bit immediates: treat as a relocation ONLY when the
-        // symbol table positively names the target (a plain large constant
-        // must never be rewritten). Unresolved address-looking imm64s stay
-        // in the canonical bytes — per-layout key, always correct.
+        // Treat absolute 64-bit immediates as relocations only when positively named by the symbol table.
         for i in 0..insn.op_count() {
             if insn.op_kind(i) == OpKind::Immediate64 {
                 let t = insn.immediate64();
@@ -7909,10 +6397,8 @@ fn reloc_cache_paths(
     )
 }
 
-/// Shared token scanner for the v6 template machinery: yields
-/// (start, end, kind, value) for `sub_<hex>` name tokens (kind `s`, value =
-/// the hex) and decimal integer runs of 4+ digits (kind `d`). Literal text
-/// between tokens is what must match across the two probe lifts.
+/// Token scanner for v6 templates: yields `(start, end, kind, value)` for `sub_<hex>` (`s`)
+/// and 4+-digit decimal constants (`d`).
 #[cfg(target_arch = "x86_64")]
 fn reloc_next_token(b: &[u8], mut i: usize) -> Option<(usize, usize, u8, u64)> {
     while i < b.len() {
@@ -7959,17 +6445,9 @@ fn reloc_next_token(b: &[u8], mut i: usize) -> Option<(usize, usize, u8, u64)> {
     None
 }
 
-/// Build the v6 relocation template by DIFFING two fresh lifts of the SAME
-/// bytes at two different addresses: any token that varies between them is
-/// address-derived BY CONSTRUCTION (only the lift address changed), and
-/// every varying token must differ by exactly `probe - lift` (all embedded
-/// addresses shift together - rel32/RIP encodings are position-relative).
-/// Values inside [lift, lift+len] become entry-relative slots (`@rel:`);
-/// extra-function values resolve through symbol identities. Returns the
-/// manifest text ("v6 <lift> <len>" header + one "<off> <len> <kind>
-/// <ident>" line per slot, offsets into the STORED ir), or None when the
-/// two lifts differ structurally or an extra-fn slot has no build-stable
-/// identity - the exact-bytes cache still serves those.
+/// Build a v6 relocation template manifest by diffing fresh lifts at two addresses:
+/// varying tokens shift by `probe - lift`, mapping intra-fn slots to `@rel:` and external
+/// slots to symbol identities. Returns `None` if lifts differ structurally or lack stable identities.
 #[cfg(target_arch = "x86_64")]
 fn reloc_templateize(
     ir: &str,
@@ -7985,14 +6463,8 @@ fn reloc_templateize(
     let delta = probe_addr.wrapping_sub(lift_addr);
     let bias = (fn_addr as u64).wrapping_sub(lift_addr);
     let img = super::lift_audit::native_image_range(fn_addr);
-    // EVERY symbol identity is fingerprint-verified: by_name keeps ONE
-    // address per name, so duplicate-named monomorphization copies
-    // (write_fmt<String> at two addresses) resolve to the wrong copy for
-    // half their callers — the verifier caught exactly that as wrong-callee
-    // sub_ slots. The 16 pointee bytes discriminate copies at translate
-    // time (mismatch = miss, never wrong code). The fingerprint needs
-    // entropy: all-alike bytes (zeroed .bss around SKIP_DISPLAY_LIST)
-    // false-match everywhere, so low-entropy targets are untemplateable.
+    // Verify symbol identities with 16 pointee bytes to catch duplicate-named monomorphizations;
+    // reject low-entropy targets (e.g. zeroed `.bss`) that would false-match.
     let ident_for = |t: u64| -> Option<String> {
         let tab = table?;
         let native = t.wrapping_add(bias) as usize;
@@ -8010,12 +6482,7 @@ fn reloc_templateize(
             return None;
         }
         let fp = super::fnv1a64_hex(pointee);
-        // Duplicate-named copies defeat BOTH halves of this identity:
-        // `by_name` at translate answers with an arbitrary copy, and the
-        // 16-byte fingerprint false-matches because same-source copies
-        // share their prologues (they differ only in reloc fields deep in
-        // the body). Untemplatable is the only sound answer — the
-        // exact-bytes cache still serves these callers.
+        // Duplicate-named copies share prologues and fail fingerprint disambiguation; fall back to exact-bytes cache.
         if let Some(e) = tab.resolve(native) {
             if tab.name_is_ambiguous(&e.canonical_name) {
                 return None;
@@ -8059,25 +6526,10 @@ fn reloc_templateize(
                     if vb.wrapping_sub(va) != delta {
                         return None;
                     }
-                    // STRICTLY inside the fn: one-past-end IS the next
-                    // function's entry (tail shims target it), and that
-                    // neighbor shifts independently across layouts — the
-                    // verifier caught an inclusive bound here as a
-                    // 16-byte mistranslation in a 32-byte shim. At-or-
-                    // beyond-end targets resolve via symbol identity.
+                    // Strict `< end` bound: `end` is the adjacent function's entry and shifts independently.
                     let rel = va.wrapping_sub(lift_addr);
-                    // @delta translates by THIS fn's lift delta, which is only
-                    // sound for pc-ARITHMETIC tokens (`pc - fixed` difference
-                    // values in backward-offset computations). The old guard
-                    // tested va against the RUNTIME synth band — but va is
-                    // PROBE-space, where image addresses sit wherever the
-                    // probe base puts them (typically below 0x100000), so
-                    // cross-function targets slipped into @delta and were
-                    // translated by the wrong delta: the verifier caught
-                    // <str as Display>::fmt's tail-jmp to Formatter::pad
-                    // spliced 2014896 short, into Vec::Drain::drop. Decide by
-                    // mapping va through the probe bias instead: an address
-                    // inside the native image is never pc-arithmetic.
+                    // `@delta` shifts by this function's lift delta (valid for PC-arithmetic offsets);
+                    // map probe-space `va` via probe bias to reject cross-function image addresses.
                     let in_image = img
                         .map(|(lo, hi)| {
                             let n = va.wrapping_add(bias);
@@ -8110,12 +6562,8 @@ fn reloc_templateize(
     Some(format!("v6 {lift_addr:x} {fn_len:x}\n{slots}"))
 }
 
-/// Apply a v6 template: pure slot substitution, no scanning heuristics.
-/// Every slot value comes from its identity (`@rel:` = new_lift + rel;
-/// symbol identities re-resolve through the current table, `near:`
-/// verified by the pointee fingerprint) and splices at its recorded byte
-/// range, descending so offsets stay valid. Any unresolved identity is a
-/// miss.
+/// Apply a v6 relocation template by substituting `@rel:` offsets and re-resolved symbol
+/// identities (verified via `near:` pointee fingerprints) in descending byte order.
 #[cfg(target_arch = "x86_64")]
 fn reloc_translate(
     ir: &str,
@@ -8166,9 +6614,7 @@ fn reloc_translate(
             let (name, off_hex) = name_off.rsplit_once("+0x")?;
             let soff = u64::from_str_radix(off_hex, 16).ok()?;
             let e = table?.by_name(name)?;
-            // An entry can share the target's NATIVE address (fingerprint
-            // trivially matches) while its synthetic address was never
-            // assigned — translating through it produced values like 1551.
+            // Guard against entries with a native address and matching fingerprint but no synth assignment.
             if e.synthetic_addr < 0x1000 {
                 return None;
             }
@@ -8218,16 +6664,9 @@ fn reloc_translate(
     Some(out)
 }
 
-// The LLVM `-O<level>` flag for the lift's `opt` + `llc` passes is `WebLiftSettings::opt_flag`:
-// `-O2` by default; `AZ_OPT_LEVEL=0` (or 1/s/z) for faster-but-larger lifting during debug
-// iterations — the lift is still correct at `-O0` (only `alwaysinline` is mandatory;
-// SROA/inlining are size/speed, not semantics), it just produces bigger wasm.
+// `WebLiftSettings::opt_flag` controls `-O<level>` (`-O2` default; `AZ_OPT_LEVEL=0` still lifts validly).
 
-/// Per-fn opt level. When `AZ_LOWOPT_FNS` (comma-separated stems) matches the
-/// fn, use `-O0` instead of the global level — so an over-aggressive opt fold
-/// (e.g. proving a lifted PC-threaded loop's exit unreachable and deleting its
-/// body → infinite self-loop) is avoided for that one fn, lifting it faithfully.
-/// Bigger/slower wasm for that fn, but correct. Empty/unset → global level.
+/// Return per-function opt flag (`-O0` when `fn_name` matches `AZ_LOWOPT_FNS`, else global level).
 fn opt_flag_for(settings: &WebLiftSettings, fn_name: &str) -> &'static str {
     if settings.lowopt_fns.iter().any(|s| fn_name.contains(s)) {
         "-O0"
@@ -8236,10 +6675,7 @@ fn opt_flag_for(settings: &WebLiftSettings, fn_name: &str) -> &'static str {
     }
 }
 
-/// Per-function opt-bisect: when `AZ_BISECT_FN=<substr>` matches `fn_name`,
-/// return `-opt-bisect-limit=<AZ_BISECT_LIMIT>` for that function only. A
-/// binary search over the limit (the obj cache keys on it, so only the
-/// matched fn re-lifts) pinpoints the exact corrupting opt pass.
+/// Return `-opt-bisect-limit=<AZ_BISECT_LIMIT>` when `AZ_BISECT_FN` matches `fn_name`.
 fn opt_bisect_arg(settings: &WebLiftSettings, fn_name: &str) -> Option<String> {
     let pat = settings.bisect_fn.as_deref()?;
     if pat.is_empty() || !fn_name.contains(pat) {
@@ -8260,17 +6696,8 @@ fn sanitize_filename(name: &str) -> String {
             }
         })
         .collect();
-    // Bound the length. Deeply-nested-generic Rust mangled names — e.g.
-    // `<impl From<&RawGlyph<()>> for RawGlyph<SyriacData>>::from` — sanitize
-    // to 190-240+ chars. With a `.lifted.ll` / `.patched.ll` / `.opt.ll`
-    // suffix this exceeds the 255-byte filesystem NAME_MAX, so remill-lift-17
-    // (and our own writes) hit ENAMETOOLONG; remill's `StoreModuleIRToFile`
-    // then `LOG(FATAL)`s ("File name too long") → SIGABRT → the whole
-    // azul-mini.wasm falls back to an 8-byte stub. Truncate to a safe prefix
-    // and append a stable 64-bit FNV-1a hash of the full sanitized name so
-    // two long names sharing a prefix still get distinct, deterministic stems
-    // (the stem is recomputed to read each lift artifact back, so it must be a
-    // pure function of `name`).
+    // Truncate long sanitized Rust generic names and append a deterministic 64-bit FNV-1a hash
+    // so scratch filenames stay within the 255-byte `NAME_MAX` limit without colliding.
     const MAX_STEM: usize = 160;
     if s.len() <= MAX_STEM {
         return s;
@@ -8287,11 +6714,7 @@ fn sanitize_filename(name: &str) -> String {
     format!("{}_{:016x}", prefix, h)
 }
 
-/// M12.7 diagnostic: for each conditional branch into an empty self-loop
-/// (`br i1 %c, .., %SELFLOOP` where %c = `icmp eq i64 %v, 0`), insert
-/// `store volatile i64 %v, 0x40078` before the branch. Only the LIVE branch's
-/// store executes, so a post-trap peek of 0x40078 reveals the non-zero value
-/// opt folded the loop-exit on.
+/// Log the condition operand `%v` (`icmp eq i64 %v, 0`) to `0x40078` before empty self-loops trap.
 fn inject_selfloop_value_log(opt_ir: &str) -> (String, u32) {
     let lines: Vec<&str> = opt_ir.lines().collect();
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$' | b'-');
@@ -8357,12 +6780,8 @@ fn inject_selfloop_value_log(opt_ir: &str) -> (String, u32) {
     (out, n)
 }
 
-/// Rewrite empty infinite self-loops (`LABEL:` followed only by
-/// `br label %LABEL`) into `unreachable`. remill lifts `b .` / abort-spins —
-/// and opt can fold a real loop's exit away — into a block branching only to
-/// itself, which HANGS the wasm; those are abort paths, so trapping is
-/// correct and far faster to debug. Only empty self-loops are touched.
-/// Returns (rewritten_ir, count).
+/// Rewrite empty infinite self-loops (`LABEL:` -> `br label %LABEL`) into `unreachable`
+/// so abort/folded-unreachable paths trap instead of hanging. Returns `(rewritten_ir, count)`.
 fn rewrite_empty_self_loops(opt_ir: &str) -> (String, u32) {
     let lines: Vec<&str> = opt_ir.lines().collect();
     let mut out = String::with_capacity(opt_ir.len());
@@ -8397,15 +6816,9 @@ fn rewrite_empty_self_loops(opt_ir: &str) -> (String, u32) {
     (out, n)
 }
 
-/// Loop-fuel hang-finder: insert `call void @__az_fuel()` before every
-/// terminator; `__az_fuel` bumps a tick at 0x40068 and traps once it exceeds
-/// the fuel limit (default 200M, `AZ_FUEL_LIMIT` overrides), so an infinite
-/// loop becomes a named trap instead of a hang. Inserted before terminators
-/// and after block-leading PHIs, so it is CFG/SSA-safe.
+/// Insert `@__az_fuel()` ticks before terminators (and after PHIs) trapping at `AZ_FUEL_LIMIT` (default 200M).
 fn inject_fuel(opt_ir: &str, settings: &WebLiftSettings) -> (String, u32) {
-    // GLOBAL terminator id, unique across ALL fueled fns (AZ_FUEL=ALL). The
-    // trap records this gid at 0x40070; grep the saved `*.fuel.ll` files for
-    // `@__az_fuel(i32 <gid>)` to find WHICH fn+block looped.
+    // Global terminator id across fueled functions; traps record this gid at `0x40070` (`*.fuel.ll`).
     static FUEL_GID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let limit: u64 = settings.fuel_limit;
     let mut out = String::with_capacity(opt_ir.len() + opt_ir.len() / 4);
@@ -8440,14 +6853,8 @@ fn inject_fuel(opt_ir: &str, settings: &WebLiftSettings) -> (String, u32) {
     (out, n)
 }
 
-/// M12.7: tag each `unreachable` terminator in the post-opt IR with a
-/// unique id by inserting `store volatile i64 (0x554e0000|id), ptr
-/// inttoptr(0x40050)` immediately before it. `store volatile` survives
-/// llc (not DCE'd), and the store executes just before the trap — so a
-/// post-trap read of wasm memory at 0x40050 returns `0x554e0000|id` of the
-/// LIVE (taken) unreachable. Map `id = value & 0xffff` to the Nth
-/// `unreachable` in the saved `.untag.ll` to locate the opt-folded trap.
-/// Opt-in via the `AZ_TAG_UNREACHABLE` env var.
+/// Tag each post-opt `unreachable` with `store volatile i64 (0x554e0000|id)` to `0x40050`
+/// (`AZ_TAG_UNREACHABLE`), mapping `value & 0xffff` back to the Nth `unreachable` in `.untag.ll`.
 fn inject_unreachable_tagging(opt_ir: &str) -> (String, u32) {
     let mut out = String::with_capacity(opt_ir.len() + 4096);
     let mut id: u32 = 0;
@@ -8466,12 +6873,8 @@ fn inject_unreachable_tagging(opt_ir: &str) -> (String, u32) {
     (out, id)
 }
 
-/// Store-address tracer (`AZ_LOG_STORES`): before every `store` in the
-/// post-opt IR of a target dep, record the runtime address + a per-store id
-/// into a ring at 0x41000 when the address falls in the guest-stack window
-/// [0x20000, 0x40000). Post-opt injection observes the real store without
-/// perturbing the lift itself; the id maps back to the exact `.instr.ll`
-/// line for SSA tracing.
+/// Instrument post-opt stores in `AZ_LOG_STORES` targets to log stack-window `[0x20000, 0x40000)`
+/// writes to the `0x41000` ring with per-store IDs matching `.instr.ll`.
 fn inject_store_logging(
     opt_ir: &str,
     deptag: u32,
@@ -8487,23 +6890,14 @@ fn inject_store_logging(
     // a caller frame at 0x2exxx) without per-loop SP-region (0xffxx) or heap
     // writes flooding the 3500-entry ring.
     let win_lo: u32 = settings.lswin_lo;
-    // optional id floor — instrumentation ids follow static
-    // program order, so `AZ_LSID_LO=N` traces only a function's TAIL (e.g.
-    // an sret return-copy) regardless of target address, without the body's
-    // thousands of loop stores flooding the ring.
+    // Optional static-order floor (`AZ_LSID_LO=N`) to trace only tail stores without flooding the ring.
     let id_lo: u32 = settings.lsid_lo;
     for line in opt_ir.lines() {
-        // Log the destination + value of a `store`, OR the dest pointer + LENGTH
-        // of a memset/memcpy/memmove (a bulk zero/copy can clobber many cache
-        // bytes via one call whose start address is logged elsewhere — the
-        // length lets the reader detect a write that *spans* node_count).
+        // Log `(dest, value)` for stores or `(dest, length)` for memset/memcpy/memmove.
         if let Some((dest, valdef, valop)) = parse_logged_write(line, id) {
             let indent: String = line.chars().take_while(|c| *c == ' ').collect();
             if dest == "%SP" {
-                // SP-trajectory: the SP-slot store. Log with marker addr 0xF0000
-                // (bypasses the window) and val = the stored SP value, so the
-                // reader sees SP across every lifted call and pinpoints where it
-                // is left unbalanced (the caller's SP-relative locals then break).
+                // Log `%SP` slot updates under marker `0xF0000` to trace SP balance across calls.
                 if let Some(def) = valdef {
                     out.push_str(&format!("{indent}{def}\n"));
                 }
@@ -8524,13 +6918,9 @@ fn inject_store_logging(
         out.push_str(line);
         out.push('\n');
     }
-    // Ring buffer layout (wasm linear memory):
-    //   0x41000         : u32 count (total in-window writes; may exceed cap)
-    //   0x41010 + k*16  : (u32 addr, u32 id, u32 deptag, u32 val) for k in 0..3500
-    // val = stored value (int stores) / length (mem intrinsics) / 0xDEADBEEF
-    // (non-int store) / 0xBEEF0000 (mem, no parseable len). Window
-    // [0x2e000, 0x2f000) = the self/cache page (self ~0x2ee10).
-    // cap*16 = 56 KiB fits 0x41010..0x4EAD0 (< on_click stack base 0x50000).
+    // Ring layout: `0x41000` = `u32` total count; `0x41010 + k*16` = `(addr, id, deptag, val)`
+    // for `k` in `0..3500` (`0x41010..0x4EAD0`, below stack base `0x50000`).
+    // `val` = stored int / mem length / `0xDEADBEEF` (non-int) / `0xBEEF0000` (unknown mem len).
     out.push_str(&format!(
         "\ndefine internal void @__az_logst(i32 %addr, i32 %id, i32 %val) {{\nazentry:\n\x20 \
          %azlo = icmp uge i32 %addr, {win_lo}\n\x20 %azhi = icmp ult i32 %addr, {win_hi}\n\x20 \
@@ -8573,9 +6963,7 @@ fn parse_logged_write(line: &str, id: u32) -> Option<(String, Option<String>, St
                 }
             }
         }
-        // float / vector-float stores: log LANE-0's bit pattern so f32 layout
-        // values (a LogicalSize <2 x float>, a box-model <4 x float>, or a bare
-        // f32) are visible. 800.0f32 == 0x44480000 == 1145569280; 0.0f32 == 0.
+        // Float/vector-float stores: log lane-0 bit pattern (`800.0f32 == 0x44480000`).
         if let Some(rest) = body.strip_prefix("float ") {
             if let Some(end) = rest.find(", ptr ") {
                 let v = rest[..end].trim();
@@ -8618,8 +7006,7 @@ fn parse_logged_write(line: &str, id: u32) -> Option<(String, Option<String>, St
 }
 
 /// Extract the destination pointer `%name` of an `@llvm.memset/memcpy/memmove`
-/// (or bare host `@memset/@memcpy/@memmove`) call — the first `%`-operand after
-/// `(` (the dest is always the first pointer arg).
+/// (or bare `@memset/@memcpy/@memmove`) call -- the first `%`-operand after `(`.
 fn parse_memintrinsic_dest(line: &str) -> Option<String> {
     let t = line.trim_start();
     let is_mem = t.contains("@llvm.memset")
@@ -8647,8 +7034,8 @@ fn parse_memintrinsic_dest(line: &str) -> Option<String> {
     }
 }
 
-/// Extract the byte-length operand (`i64 <len>`) of a memset/memcpy/memmove —
-/// the first `i64` argument (dest/src are `ptr`).
+/// Extract the byte-length operand (`i64 <len>`) of a memset/memcpy/memmove --
+/// the first `i64` argument.
 fn parse_memintrinsic_len(line: &str) -> Option<String> {
     let open = line.find('(')?;
     let args = &line[open + 1..];
@@ -8667,40 +7054,14 @@ fn parse_memintrinsic_len(line: &str) -> Option<String> {
     }
 }
 
-/// M12.5y FIX — enforce the AArch64 ABI invariant that SP is **callee-preserved**
-/// across calls. Some lifted functions (notably `CssProperty::clone`, a large
-/// multi-exit `match`) execute their prologue `sub sp,#N` but the remill lift
-/// never emits the matching epilogue `add sp,#N` on the taken return path (its
-/// `.patched.ll` has only the prologue SP store). Each such call therefore LEAKS
-/// N bytes of guest SP; called in a loop (apply_ua_css clones ~24 properties),
-/// the caller's SP drifts steadily down, corrupting its SP-relative locals — the
-/// `create_from_compact_dom` cache-base = NULL / cascade-all-zero bug.
-///
-/// Fix: wrap every lifted `call ptr @sub_<hex>(ptr %state, ...)` so the caller
-/// reloads `State.SP` (byte offset 1040 in the remill AArch64 State) before the
-/// call and stores it back after — making SP preservation hold regardless of the
-/// callee's epilogue lift. This is the ABI-correct invariant (no callee may
-/// change its caller's SP), so it cannot mask a real bug; it only repairs leaks.
+/// Enforce callee-saved register and SP preservation around lifted calls for callees whose
+/// lifted epilogue omits stack/register restores (e.g. multi-exit matches or early returns).
+/// Snapshots callee-saved registers and SP from `%struct.State` before each call and restores
+/// them on return when a leak is detected.
 fn enforce_sp_preservation(opt_ir: &str, settings: &WebLiftSettings) -> (String, u32) {
-    // remill AArch64 State byte offsets of the callee-preserved registers:
-    // X19..X28 (848..992 step 16), X29/FP (1008), SP (1040). X30/LR (1024) is
-    // NOT preserved (link register). Saving/restoring these around a call is the
-    // ABI invariant; it repairs any callee whose lifted epilogue drops them.
-    //
-    // M12.7: ALSO preserve the callee-saved SIMD registers D8..D15 (the low 64
-    // bits of V8..V15), at State offsets 144..256 step 16 (V0=16, Vn=16+n*16).
-    // AAPCS64 §6.1.2 requires callees to preserve D8-D15; the layout solver
-    // holds widths/heights there across calls — e.g. calc_used_size's prologue
-    // spills d8-d13 and keeps the auto-width across `bl get_css_min_width` /
-    // `bl evaluate_calc_ast` in s8-s12. A lifted callee whose epilogue drops the
-    // D8-D15 restore then corrupts the caller's live float, so the body width
-    // 800 came back 0. GPR-only preservation missed this: it's opt-independent
-    // (survived -O0) and invisible to single-fn markers (no intervening call).
-    // Saving the low 64 bits (i64) matches the D-register callee-save width;
-    // the upper 64 bits of V8-V15 are caller-saved, so leaving them is correct.
-    // Index semantics relied on below: 0..=9 GPRs, 10 = FP, 11 = SP,
-    // 12.. = callee-saved SIMD low-64s. Keep BOTH arch arrays in that
-    // exact shape.
+    // AArch64 State offsets: X19..X28 (848..992 step 16), X29/FP (1008), SP (1040; X30/LR at
+    // 1024 is caller-saved), plus callee-saved SIMD D8..D15 low-64s (144..256 step 16).
+    // Index contract shared by both arch tables: 0..=9 = GPRs, 10 = FP, 11 = SP, 12.. = SIMD low-64s.
     #[cfg(target_arch = "aarch64")]
     const CS_OFFSETS: [u32; 20] = [
         // GPRs: X19..X28, X29/FP, SP
@@ -8708,11 +7069,8 @@ fn enforce_sp_preservation(opt_ir: &str, settings: &WebLiftSettings) -> (String,
         // SIMD: D8..D15 (low 64 bits of callee-saved V8..V15)
         144, 160, 176, 192, 208, 224, 240, 256,
     ];
-    // Windows x64 callee-saved set (compendium C5): RBX, RSI, RDI,
-    // R12–R15 (7 GPRs — indices 7..=9 pad with RBX duplicates so the
-    // FP/SP index contract holds; duplicate snapshot/restore of the
-    // same slot is harmless), RBP as FP, RSP as SP, then XMM6–XMM13
-    // low-64s (vec[] base 16, 64 B stride → 16+6·64=400 …).
+    // Win64 callee-saved set: RBX, RSI, RDI, R12-R15 (indices 7..=9 pad with RBX to match the
+    // FP/SP index contract), RBP (FP), RSP (SP), and XMM6-XMM13 low-64s (`16 + 6*64 = 400`, stride 64).
     #[cfg(target_arch = "x86_64")]
     const CS_OFFSETS: [u32; 20] = [
         2232, 2280, 2296, 2408, 2424, 2440, 2456, 2232, 2232,
@@ -8721,14 +7079,8 @@ fn enforce_sp_preservation(opt_ir: &str, settings: &WebLiftSettings) -> (String,
         400, 464, 528, 592, 656, 720, 784, 848, // XMM6..XMM13 low 64
     ];
     let mut out = String::with_capacity(opt_ir.len() + (1 << 16));
-    // [g170 az-web-lift TRACE] AZ_SP_TRACE=1 logs each wrapped call's guest SP + arg X1 (content
-    // ptr candidate) to a circular ring at 0x78000 (2048 entries x 16B) + counter at 0x77FF0. Peek
-    // post-trap to detect SP inconsistency / the wrong &inline_content across the deep call stack.
-    // X0/X1 GPR State offsets: X19=848 step 16 ⇒ X0=544, X1=560. Off by default (harmless free
-    // band). aarch64-ONLY: the trace block below hardcodes the X1 slot (560) and ring band,
-    // which are AAPCS64 geometry — meaningless on Windows-x64. Compile the gate to a const
-    // `false` on x86 so the block is dead-code-eliminated rather than emitting wrong-offset
-    // stores when toggled there.
+    // `AZ_SP_TRACE=1` (aarch64 only; dead-code-eliminated on x86-64): logs each wrapped call's
+    // guest SP and X1 (State+560) to ring `0x78000` (2048 x 16B) with counter at `0x77FF0`.
     #[cfg(target_arch = "aarch64")]
     let sp_trace = settings.sp_trace;
     #[cfg(not(target_arch = "aarch64"))]
@@ -8771,46 +7123,15 @@ fn enforce_sp_preservation(opt_ir: &str, settings: &WebLiftSettings) -> (String,
                         .unwrap_or(0),
                 ));
             }
-            // Emit the call with `tail ` stripped (stores follow it now).
-            // Strip `tail ` for ANY wrapped call (sub_ / __remill_function_call /
-            // __az_indirect_dispatch) — the save/restore stores now follow the call, so it can
-            // no longer be a tail call. (Previously only `tail call ptr @sub_` was de-tailed.)
+            // Strip `tail ` from wrapped calls because save/restore stores follow the call.
             out.push_str(&line.replacen("tail call ptr @", "call ptr @", 1));
             out.push('\n');
-            // LEAK-GATED restore (class-B root-cause fix). The original
-            // UNCONDITIONAL restore enforced AAPCS callee-saved preservation across every
-            // wrapped call — but `parse_sub_call` also matches lifted TAIL-JUMPS
-            // (`b <target>` → missing_block/__az_indirect_dispatch → call): those are
-            // CONTINUATIONS of the current frame, not call boundaries. A continuation
-            // legitimately pops the frame (SP_after > SP_before) and restores
-            // callee-saveds itself; force-rolling SP/X19-X29/D8-D15 back re-entered the
-            // dead frame and resurrected stale register values, so the caller's
-            // subsequent frame-relative reads/writes landed on garbage (the historic
-            // "sret Vec.len = pointer-shaped stack value" class-B corruption — e.g. the
-            // shape_text -> Result<Vec<Glyph>> chain whose inner shaper tail-jumps into
-            // unicode_bidi/get_ua_property).
-            //
-            // The repair this pass exists for (M12.6: a LEAKY callee whose lifted
-            // epilogue DROPS the `add sp,#N` restore, returning with SP *below* entry)
-            // is detected precisely by `SP_after < SP_before`. Restore the snapshot ONLY
-            // in that case; otherwise keep the callee's (correct) register state.
-            // [x86 SP ret-delta] The snapshot %azv_k_11 is SP as seen
-            // right before `call @sub_X`. On x86-64 the guest `call` has ALREADY
-            // pushed the 8-byte return address at that point, so a correctly
-            // returning callee (whose `ret` pops it) leaves SP at snapshot+8. A
-            // callee that drops its `ret`-pop — a leaky lift, OR a synthetic helper
-            // with no lifted `ret` — leaves SP AT the snapshot (== post-push), which
-            // the original strict `SP_after < snapshot` gate MISSES (V < V is false),
-            // so SP silently drifts down 8 B per such call (e.g. Css::from's
-            // element loop calling a leaky sub_13304b0 → SP underflows → the loop
-            // index reload reads garbage → OOB). Restore SP to snapshot+DELTA (the
-            // pre-push value) whenever SP_after < snapshot+DELTA. DELTA = 8 on
-            // x86-64 (the call's return-address push); 0 on aarch64, where `bl`
-            // uses the link register and never pushes — so %azsptgt == snapshot and
-            // %azleaksp == the original %azleak, preserving the verified aarch64
-            // behavior byte-for-byte. The non-SP callee-saved registers keep the
-            // original snapshot-vs-SP_after gate (they are not affected by the
-            // 8-byte return-address slot).
+            // Leak-gated restore: tail-jumps (`b <target>` -> `__az_indirect_dispatch`) share
+            // the caller's frame and legitimately advance `SP_after > SP_before` while restoring
+            // callee-saved registers themselves, so unconditional rollback clobbers live frames.
+            // Restore non-SP registers only when `SP_after < snapshot`, and restore SP to
+            // `snapshot + SP_RET_DELTA` only when `SP_after < snapshot + SP_RET_DELTA`
+            // (`SP_RET_DELTA = 8` on x86-64 for the pushed return address; `0` on aarch64).
             #[cfg(target_arch = "x86_64")]
             const SP_RET_DELTA: i64 = 8;
             #[cfg(target_arch = "aarch64")]
@@ -8822,30 +7143,17 @@ fn enforce_sp_preservation(opt_ir: &str, settings: &WebLiftSettings) -> (String,
                 delta = SP_RET_DELTA,
             ));
             for j in 0..CS_OFFSETS.len() {
-                // The leak gate %azleak fires when the callee returned with SP BELOW
-                // the pre-push value (snapshot+DELTA) — i.e. it dropped its epilogue's
-                // SP restore (and, by extension, its callee-saved-register restores).
-                // In that case roll BOTH SP and the callee-saved registers back to the
-                // caller's snapshot: a leaky x86 callee that leaves SP exactly at the
-                // post-push snapshot (no `ret`-pop) also clobbers RBX/RSI/RBP/R12-R15
-                // (e.g. azul_css::Css::from's element loop keeps its element count in
-                // RBP, byte-span in RSI, walking ptr in RBX across a leaky
-                // sub_13304b0 call — without this restore the count is garbage and the
-                // loop never terminates, walking off the heap → OOB). Continuations
-                // (tail-jumps that legitimately pop the frame, SP_after > snapshot+DELTA)
-                // do NOT trip the gate, so their intentional register state is kept.
-                // AZ_FULL_CS_RESTORE=1 ALSO restores the
-                // callee-saved GPRs (indices 0..=9) UNCONDITIONALLY (snapshot), not
-                // leak-gated — a stronger diagnostic for clobbers that don't even leak
-                // SP; default off, may re-break shape_text's tail-jump path.
+                // Roll back SP (to `snapshot + SP_RET_DELTA`) and callee-saved registers when
+                // `%azleak` triggers (`SP_after < snapshot + SP_RET_DELTA`); continuations
+                // advancing SP keep their register state. `AZ_FULL_CS_RESTORE=1` restores GPRs
+                // `0..=9` unconditionally.
                 let full_gpr = j <= 9 && settings.full_cs_restore;
                 if full_gpr {
                     out.push_str(&format!(
                         "{indent}store i64 %azv_{k}_{j}, ptr %azg_{k}_{j}, align 8\n"
                     ));
                 } else {
-                    // SP (index 11) rolls back to the pre-push value (snapshot+DELTA);
-                    // every other callee-saved register rolls back to its snapshot.
+                    // Roll SP (index 11) back to `snapshot + SP_RET_DELTA`; restore other slots to `snapshot`.
                     let tgt = if j == 11 {
                         format!("%azsptgt_{k}")
                     } else {
@@ -8867,24 +7175,9 @@ fn enforce_sp_preservation(opt_ir: &str, settings: &WebLiftSettings) -> (String,
     (out, k)
 }
 
-/// [x86 ret-pop] Insert the missing `ret` stack-pop (`RSP += 8`) before every
-/// `ret ptr %memory` in the synthetic helper bodies (`emit_helper_ir`'s
-/// `branch_stubs`). See the call site for the full rationale: a guest `call`
-/// pushes a return address (RSP -= 8) that the synthetic helper — having no
-/// lifted `ret` — never pops, so RSP drifts down 8 B per helper call and a
-/// loop's SP-relative spill slots get corrupted.
-///
-/// Keying on the exact `ret ptr %memory` terminator is precise: it matches the
-/// 11 call-modeling helper bodies (BumpAlloc/Realloc/Dealloc, LibcMemcpy/Memset/
-/// Snprintf, HashmapRandomKeys, CallIndirect[Layout4], ResolveCallback, Leaf)
-/// and SKIPS the recursive-bl forwarder (`ret ptr %r_…`, the real target pops),
-/// NeverLift (`unreachable`), and the unclassified case (no body). The
-/// `__remill_*`/`__az_indirect_dispatch` template helpers live OUTSIDE
-/// `branch_stubs` and are untouched — correct, since `__remill_function_return`
-/// already follows a lifted SP-popping `ret` and `__remill_jump` models a
-/// non-pushing transfer.
-///
-/// x86-only: aarch64 call/ret never touch the stack pointer.
+/// Insert `RSP += 8` before each `ret ptr %memory` in synthetic helper stubs (x86-64 only)
+/// to balance the return address pushed by the caller's `call`, skipping recursive forwarders
+/// (`ret ptr %r_...`), `unreachable`, and `__remill_*`/`__az_indirect_dispatch` templates.
 #[cfg(target_arch = "x86_64")]
 fn inject_helper_ret_pop(stubs: &str) -> String {
     let sp_off: u64 = pcs::SP; // RSP at State+2312
@@ -8907,21 +7200,10 @@ fn inject_helper_ret_pop(stubs: &str) -> String {
     out
 }
 
-/// Shared ring-buffer record emitter for the env-gated guest tracers
-/// (AZ_WRITE_TRACE / AZ_READ_TRACE / AZ_REG_TRACE). Emits the common
-/// straight-line sequence those three passes all duplicated:
-///   load counter@`counter_addr` → index = counter & `mask` (or, when
-///   `clamp`, umin(counter,`mask`)) → for each `(offset, value)` store
-///   the i32 `value` at `base_addr` + index·`stride` + `offset` →
-///   counter+1 store-back.
-/// The caller pre-materializes each field's i32 operand (ptrtoint+trunc,
-/// trunc, or a constant) and passes it ready-to-store. `prefix` (e.g.
-/// "wt"/"rt"/"gt") namespaces the SSA temps so several tracers can run in
-/// one lift without name collisions. All ring stores are `volatile`, so
-/// opt won't elide or reorder them past each other (safe on opt.ll —
-/// unlike instrumenting patched.ll's pre-opt __remill calls). `clamp`
-/// keeps the FIRST `mask+1` records (slot `mask` absorbs overflow);
-/// the default wrap keeps the tail trajectory.
+/// Emit volatile ring-buffer logging IR for `AZ_WRITE_TRACE` / `AZ_READ_TRACE` / `AZ_REG_TRACE`:
+/// reads `counter_addr`, computes `counter & mask` (or `umin(counter, mask)` when `clamp` keeps
+/// initial records), writes `(offset, value)` fields at `base_addr + index * stride`, and
+/// increments the counter. `prefix` namespaces SSA temporaries.
 fn emit_ring_record(
     k: u32,
     indent: &str,
@@ -8971,12 +7253,8 @@ fn emit_ring_record(
     s
 }
 
-/// [AZ_WRITE_TRACE] Instrument every guest `__remill_write_memory_{8,16,32,64}` call in a matched
-/// function to log (addr_lo32, val_lo32) to a ring at 0xD0000 (16384 entries x 8B), counter
-/// 0xCFFF0. The harness filters for stack-addr writes (0x10000..0x30000) of heap-ptr values
-/// (>=0x6000000) = the hashbrown RawTable ctrl/bucket_mask WRITE-BACK after resize. If that store
-/// lands at the WRONG address, the self-relative store mis-lift (the deep bug) is caught — without
-/// an inline probe that itself mis-lifts.
+/// `AZ_WRITE_TRACE`: instrument guest writes (`store volatile i64` post-opt) to log
+/// `(addr_lo32, val_lo32)` to ring `0xD0000` (16384 x 8B, counter `0xCFFF0`).
 fn instrument_guest_writes(opt_ir: &str) -> (String, u32) {
     let mut out = String::with_capacity(opt_ir.len() + (1 << 14));
     let mut k: u32 = 0;
@@ -9032,11 +7310,8 @@ fn parse_volatile_i64_store(line: &str) -> Option<(String, String)> {
     Some((ptr_op, val_op))
 }
 
-/// [AZ_READ_TRACE] Instrument every guest `load volatile double` (the hashbrown ctrl-group probe
-/// load) in a matched fn: log the load's ADDRESS (trunc i32) to the 0xE0000 ring (16384 x 4B,
-/// counter 0xDFFF0). The find spins on this load, so the ring tail = where the find reads ctrl →
-/// compare to the AZ_WRITE_TRACE ctrl write-back to prove the find reads a STALE/wrong
-/// self.table.ctrl.
+/// `AZ_READ_TRACE`: instrument `load volatile double` guest reads to log 32-bit addresses
+/// to ring `0xE0000` (16384 x 4B, counter `0xDFFF0`).
 fn instrument_guest_double_reads(opt_ir: &str) -> (String, u32) {
     let mut out = String::with_capacity(opt_ir.len() + (1 << 14));
     let mut k: u32 = 0;
@@ -9066,9 +7341,8 @@ fn instrument_guest_double_reads(opt_ir: &str) -> (String, u32) {
     (out, k)
 }
 
-/// Parse an opt.ll inlined GUEST read `%X = load volatile double, ptr <ptr>, align N, !alias.scope
-/// !3 ...`, returning the ptr operand. Guest-only (requires `!alias.scope !3`); skips host (State)
-/// reads. `None` otherwise.
+/// Parse an opt.ll inlined guest read `%X = load volatile double, ptr <ptr>, align N, !alias.scope !3 ...`,
+/// returning the ptr operand (skips host State reads).
 fn parse_volatile_double_load(line: &str) -> Option<String> {
     if !line.contains("!alias.scope !3") {
         return None;
@@ -9088,26 +7362,18 @@ fn parse_volatile_double_load(line: &str) -> Option<String> {
     Some(ptr_op)
 }
 
-/// [AZ_REG_TRACE] Instrument every `store i64 %v, ptr %X<n>` / `%SP` for the watched GPRs (X0,
-/// X19..X28, SP) to the 0xF0000 ring (8192 x 8B: reg_id@0, val_lo32@4; counter 0xEFFF0). Captures
-/// the runtime VALUES the lift assigns to the guest registers in program order → execution-differ
-/// vs a native lldb dump.
+/// `AZ_REG_TRACE`: log watched GPR stores (`reg_id@0`, `val_lo32@4`) to ring `0xF0000`
+/// (8192 x 8B, counter `0xEFFF0`).
 fn instrument_reg_stores(opt_ir: &str, settings: &WebLiftSettings) -> (String, u32) {
     let mut out = String::with_capacity(opt_ir.len() + (1 << 14));
-    // AZ_REG_TRACE_NOWRAP=1: clamp the ring index to [0,8191] instead of wrapping (`& 8191`),
-    // so the FIRST 8191 reg-stores are preserved (slot 8191 absorbs the overflow). Use this to
-    // capture a function's ENTRY + early blocks (e.g. an input-vec arg read + a loop preheader)
-    // when a later runaway loop would otherwise overwrite the ring. Default = wrap (tail
-    // trajectory).
+    // `AZ_REG_TRACE_NOWRAP=1`: clamp index to `[0, 8191]` to preserve initial entry records.
     let nowrap = settings.reg_trace_nowrap;
     let mut k: u32 = 0;
     for line in opt_ir.lines() {
         if let Some((reg_id, val_op)) = parse_reg_store(line) {
             let indent: String = line.chars().take_while(|c| *c == ' ').collect();
             out.push_str(&format!("{indent}%gtv_{k} = trunc i64 {val_op} to i32\n"));
-            // record = (reg_id@0, val_lo32@4); `nowrap` clamps the index to keep a
-            // function's ENTRY records (e.g. an input-vec arg read + a loop preheader)
-            // instead of the runaway-loop tail that wrapping would overwrite.
+            // Record `(reg_id@0, val_lo32@4)`; `nowrap` preserves initial records instead of wrapping.
             out.push_str(&emit_ring_record(
                 k,
                 &indent,
@@ -9154,10 +7420,8 @@ fn parse_reg_store(line: &str) -> Option<(u32, String)> {
         0
     } else if reg_name == "RCX" || reg_name == "ECX" {
         50
-    // x86 GPR fleet (Win-x64): args RCX/RDX/R8/R9 + callee-saved RBX/RBP/RSI/RDI/R12-R15. ids are
-    // arbitrary-but-distinct from aarch64 (0, 19..28, 50, 99). remill emits 32-bit
-    // (`%EDX`,`%EBP`,…) and byte (`%R13B`) alias GEPs even for i64 stores, so match ALL widths
-    // per reg.
+    // Win64 GPRs (RCX/RDX/R8/R9 + callee-saved RBX/RBP/RSI/RDI/R12-R15); match 32-bit and
+    // 8-bit alias GEPs (`%EDX`, `%EBP`, `%R13B`) alongside 64-bit stores.
     } else if reg_name == "RDX" || reg_name == "EDX" {
         52
     } else if reg_name == "R8" || reg_name == "R8D" || reg_name == "R8B" {
@@ -9191,19 +7455,9 @@ fn parse_reg_store(line: &str) -> Option<(u32, String)> {
     Some((reg_id, val_op))
 }
 
-/// Parse a lifted call `%N = [tail ]call ptr @sub_<hex>(ptr [nonnull ]%S, ...`
-/// (or `@__remill_function_call(ptr %S, ...)`), returning `(result_ssa, state_arg_ssa)`.
-/// `None` for other calls.
-///
-/// WEB-LIFT FIX (M12 SP class): also match `@__remill_function_call` — remill's
-/// indirect/computed-call dispatcher. Those LEAK guest SP exactly like `sub_<hex>` calls (the
-/// dispatched target may drop its epilogue `add sp,#N`), but `enforce_sp_preservation` was only
-/// wrapping `@sub_`. A `__remill_function_call` in `layout_document`'s post-reconcile window
-/// dropped SP, so the SP-relative read of `new_tree.nodes.len()` later read ZEROED stack memory
-/// (len 2→0) → `tree.get(root)=None` → `LayoutError::InvalidTree`. Verified: AZ_NO_FIX_SP=1 traps
-/// the cascade (SP-leaks are real+active); `layout_document.patched.ll` has 2 such calls (cascade
-/// has 0, hence cascade worked with sub_-wrapping alone). Wrapping them save/restores SP from the
-/// State around the call, the same ABI-correct invariant.
+/// Parse a lifted call (`@sub_<hex>`, `@__remill_function_call`, or `@__az_indirect_dispatch`),
+/// returning `(result_ssa, state_arg_ssa)`. Indirect dispatchers are included because dispatched
+/// targets may also leak guest SP or clobber callee-saved registers.
 fn parse_sub_call(line: &str) -> Option<(String, String)> {
     let t = line.trim_start();
     let res_end = t.find(" = ")?;
@@ -9214,22 +7468,8 @@ fn parse_sub_call(line: &str) -> Option<(String, String)> {
     let rest = &t[res_end + 3..];
     let rest = rest.strip_prefix("tail ").unwrap_or(rest);
     let rest = rest.strip_prefix("call ptr @")?;
-    // Accept `sub_<hex>(...)` OR `__remill_function_call(...)` OR `__az_indirect_dispatch(...)`;
-    // reject everything else.
-    //
-    // WEB-LIFT FIX (g129 — THE sret Vec-return-len root cause): also wrap
-    // `@__az_indirect_dispatch`. Indirect calls (trait methods / closures / fn-pointers — e.g.
-    // ParsedFontTrait::shape_text, the allsorts GSUB/GPOS shaping, iterator closures) are
-    // dispatched through `@__az_indirect_dispatch` (the M12.7 PC-switch), NOT `@sub_`.
-    // enforce_sp was NOT wrapping it, so the dispatched target (a lifted fn whose epilogue
-    // drops the callee-saved restore) CLOBBERS the caller's callee-saved registers — crucially
-    // X19, which holds the **sret (x8 indirect-result) pointer** that an aggregate-returning fn
-    // saves at its prologue. The sret store then writes to a garbage address; the caller reads
-    // STALE stack data → the returned Vec's {ptr,cap,len} are pointer-shaped garbage (the
-    // recurring "Vec-return len mis-lift"). Wrapping the dispatch save/restores
-    // X19-X28/X29/SP/D8-D15 around it, so the sret pointer survives every indirect call.
-    // `@__az_indirect_dispatch` takes `ptr %state` as arg 0, exactly like `@sub_`, so the
-    // gep/save/restore machinery is identical.
+    // Match `@sub_<hex>`, `@__remill_function_call`, and `@__az_indirect_dispatch` (which all take
+    // `ptr %state` as arg 0) so dispatched callees preserve SP and callee-saved registers (`X19`/sret).
     if !(rest.starts_with("sub_")
         || rest.starts_with("__remill_function_call")
         || rest.starts_with("__az_indirect_dispatch"))
@@ -9256,21 +7496,14 @@ fn parse_sub_call(line: &str) -> Option<(String, String)> {
     }
 }
 
-/// Extract the destination `%name` of an LLVM `store` line, or `None` if the
-/// line is not a store-to-named-pointer. The destination is the operand after
-/// the first `, ptr %` (the value operand, if itself a pointer, is preceded by
-/// `store ` not `, `, so the first `, ptr %` is always the destination).
+/// Extract the destination `%name` of an LLVM `store` (the first `, ptr %` operand).
 fn parse_store_dest(line: &str) -> Option<String> {
     if !line.trim_start().starts_with("store ") {
         return None;
     }
     let pos = line.find(", ptr %")?;
     let start = pos + ", ptr ".len(); // points at '%'
-                                      // LLVM unquoted local identifiers are
-                                      // [-a-zA-Z$._][-a-zA-Z$._0-9]* — note
-                                      // `-` (e.g. `%p.i972.pre-phi`) and `$` are valid and must be
-                                      // included or
-                                      // the name is silently truncated to a non-existent value.
+    // LLVM unquoted local identifiers allow `[-a-zA-Z$._][-a-zA-Z$._0-9]*` (including `-` and `$`).
     let name: String = line[start..]
         .chars()
         .take_while(|c| {
@@ -9284,18 +7517,9 @@ fn parse_store_dest(line: &str) -> Option<String> {
     }
 }
 
-/// Patch the lifted IR so the top-level `sub_<entry>` function carries
-/// the `alwaysinline` attribute. Without this, opt -O2's inliner won't
-/// pull the lifted body into the M6 `callback` wrapper and SROA can't
-/// promote the wrapper's `[4096 x i8]` State alloca.
-///
-/// The patch is a single-line rewrite — remill emits each function
-/// definition as `define ptr @sub_<hex>(<args>) {`; this finds the
-/// opening line for `sub_<lift_addr>` and rewrites it to
-/// `define ptr @sub_<hex>(<args>) alwaysinline {`. Other `sub_<hex>`
-/// declarations (the branch destinations outside the byte map remill
-/// saw) are left alone — they stay as `declare`s and get linked in
-/// later by M7's intercept pass.
+/// Add `alwaysinline` to `define ptr @sub_<lift_addr>` so `opt -O2` inlines the lifted body
+/// into the callback wrapper and SROA can promote the `%struct.State` alloca. Leaves external
+/// `declare` lines untouched.
 fn inject_alwaysinline(ir: &str, lift_addr: u64) -> String {
     let needle = format!("define ptr @sub_{:x}(", lift_addr);
     let mut out = String::with_capacity(ir.len() + 32);
@@ -9313,17 +7537,8 @@ fn inject_alwaysinline(ir: &str, lift_addr: u64) -> String {
     out
 }
 
-/// M10-B1.b variant — inject `alwaysinline` on EVERY
-/// `define ptr @sub_<hex>(...) {` line, not just the entry. Used by
-/// the merged-compile transitive-lift path so opt -O2 can inline the
-/// entire dep call graph into the entry wrapper. State alloca then
-/// has no escape via call → SROA promotes it to registers.
-///
-/// Recursion check: the lift's BFS dep enumeration assumes the call
-/// graph is a DAG (cycles cause MAX_RECURSIVE_DEPTH exhaustion).
-/// Any actual recursive cycle in the user binary's lifted code would
-/// reach this function and cause an LLVM error at inline time. The
-/// caller is responsible for not landing here with a cyclic graph.
+/// Mark every `define ptr @sub_<hex>` in `ir` as `alwaysinline` for merged-module compilation
+/// so `opt -O2` can SROA `%struct.State` across dependencies (requires an acyclic call graph).
 fn inject_alwaysinline_all_subs(ir: &str) -> String {
     let mut out = String::with_capacity(ir.len() + 4 * 1024);
     for line in ir.lines() {
@@ -9350,26 +7565,17 @@ fn inject_alwaysinline_all_subs(ir: &str) -> String {
     out
 }
 
-// M10-B1.a metadata-ID slots. Numbers are arbitrary within each
-// module — they MUST NOT collide with metadata IDs the lifted IR or
-// llvm-link's own emission uses, so pick high IDs unlikely to clash.
-// llvm-link uniques metadata nodes by structural content, so the
-// identical `!{!"az_alias_domain"}` etc. emitted by the helper IR
-// (here) and by `tag_state_accesses` in the lifted IR collapse to
-// one set of nodes after link.
+// High alias-scope metadata IDs chosen to avoid collisions with remill IR; `llvm-link` merges
+// identical string-named metadata nodes across helper and lifted modules.
 const AZ_DOMAIN_MD_ID: u32 = 90001;
 const AZ_GUEST_SCOPE_MD_ID: u32 = 90002;
 const AZ_HOST_SCOPE_MD_ID: u32 = 90003;
 const AZ_GUEST_LIST_MD_ID: u32 = 90004;
 const AZ_HOST_LIST_MD_ID: u32 = 90005;
 
-/// Emit the per-fn helper module: `__remill_*` intrinsics with real bodies
-/// (memory ops become load/store, control intrinsics thread the memory token,
-/// barriers are noops — all `alwaysinline`), plus the callback wrapper that
-/// allocates a State buffer and a separate stack-scratch buffer so SROA can
-/// promote State while SP-relative spills land in the scratch. The wrapper
-/// signature is synthesized per callback shape from `sig` (see
-/// `signature_for_callback_kind`); panic externs are nooped by the JS proxy.
+/// Emit the per-function helper IR module containing `alwaysinline` `__remill_*` memory/control
+/// intrinsics, the callback wrapper over `%struct.State` and `%stack_buf`, and stub bodies for
+/// resolved branch externs.
 fn emit_helper_ir(
     lift_addr: u64,
     sig: &CallbackSignature,
@@ -9386,62 +7592,24 @@ fn emit_helper_ir(
     let arg1_off: u64 = pcs::ARG[1];
     let arg2_off: u64 = pcs::ARG[2];
     let arg3_off: u64 = pcs::ARG[3];
-    // Scalar return slot(s): X0 (== arg0) on aarch64; RAX (≠ RCX!) on
-    // x86-64. Bodies STORE results here and LOAD args from ARG[n] —
-    // on aarch64 the two coincide, preserving the verified IR.
+    // Scalar return slot (`X0` on aarch64, `RAX` on x86-64); bodies store results here and load args from `ARG[n]`.
     let ret_off: u64 = pcs::RET;
     let ret_hi_off: u64 = pcs::RET_HI;
     // State alloca size — covers the full State struct, rounded up to
     // a multiple of 16 for alignment (1088 on aarch64, 3520 on x86-64).
     let state_size: u64 = pcs::STATE_SIZE;
-    // Separate stack-scratch buffer for the lifted body's
-    // SP-relative spills. The body's prologue decrements SP and
-    // stores callee-saves at SP-relative addresses. Each lifted
-    // function adds ~96-256 bytes of spill area. Deep libazul call
-    // chains (layout cb's pipeline crosses ~50+ frames) need real
-    // headroom — 4 KiB underflows SP, wraps to a huge u64, and the
-    // first SP-relative load traps OOB. wasm-ld's default global
-    // $stack_pointer reserves 64 KiB; making `%stack_buf` larger
-    // than that would itself overflow the wasm stack as soon as
-    // the wrapper enters.
-    //
-    // M12.8 update: with NEON Q-reg STP now lifted in our remill
-    // fork, hello-world.bin's layout cb traverses a deeper dep
-    // chain (StyledDom::create-style helpers, etc.). 32 KiB
-    // underflows. Bump to 128 KiB — wasm-ld's stack ceiling for
-    // a fresh wasm instance is well above this, and `%stack_buf`
-    // lives in linear memory not the wasm function-call stack, so
-    // the wasm instance's own stack budget isn't affected.
-    // [g67 reverted] 512 KiB OOB'd AzStartup_init — the stack_buf alloca overflows the 128 KiB
-    // wasm shadow-stack SLOT (STACK_BASE_STRIDE). Back to 128 KiB (the verified-good value).
+    // 128 KiB linear-memory scratch buffer (`%stack_buf`) for SP-relative guest spills:
+    // 32 KiB underflowed deep call chains, while 512 KiB exceeded the 128 KiB shadow-stack slot.
     let stack_size: u64 = pcs::STACK_BUF_SIZE;
-    // Initial guest SP: top of %stack_buf on aarch64; on Windows x64,
-    // SP_HEADROOM bytes BELOW the top so the fake return-address slot
-    // ([SP]), the 32-byte shadow space, guest-stack args ([SP+40+…])
-    // and ByValCopyPtr aggregate copies ([SP+96+…]) all stay inside
-    // the buffer.
+    // Seed guest SP at top of `%stack_buf` on aarch64, or `SP_HEADROOM` bytes below top on Win64
+    // so the return slot, shadow space, stack args, and `ByValCopyPtr` copies stay in bounds.
     let sp_init_off: u64 = stack_size - pcs::SP_HEADROOM;
     let (params, prologue) = emit_wrapper_args_and_prologue(sig);
     let (ret_ty, ret_code) = emit_wrapper_return(sig);
-    // M7: emit a body for every branch-destination extern the lift
-    // surfaced. Bodies depend on the symbol's dladdr-resolved
-    // classification:
-    //   - Noop (default): return memory unchanged. Lift's call site reads back garbage from X0 —
-    //     fine for void/error returns but breaks any caller that uses the result as a pointer.
-    //   - RustAlloc / RustAllocZeroed: bump `@__bump_ptr` by X0's value (size), write the old
-    //     `@__bump_ptr` value back to X0 (the returned pointer). After opt -O2 inlines this into
-    //     the lift's call site, allocator-flowed pointers are real wasm32 offsets and subsequent
-    //     Box::new / Vec::push / BTreeMap::insert code paths execute correctly.
-    //   - RustRealloc: bump alloc fresh region of new_size, memcpy min(old_size, new_size) bytes
-    //     from old, leak the old region. Required for Vec resizes in the layout-cb path.
-    //   - RustDealloc: noop body (bump-only allocator doesn't free).
-    //
-    // `@__bump_ptr` is declared `linkonce_odr` so the wasm-ld link
-    // step over multiple object files (the azul-mini eventloop
-    // case) dedupes to one shared global — every AzStartup_* shares
-    // the same heap. Initial offset 65536 (64 KiB) leaves the wasm
-    // stack guard zone alone; subsequent grow is fine because
-    // azul-mini.wasm imports `memory` from JS with growth allowed.
+    // Emit bodies for resolved branch externs by `SymbolTable` classification:
+    // `Noop` leaves memory unchanged; `BumpAlloc*`/`BumpRealloc` advance the shared bump pointer
+    // at `0x40020` (zero-initializing allocations and leaking old blocks); `BumpDealloc` is a no-op;
+    // `CallIndirect*` and `ResolveCallback` bridge to `__indirect_function_table` and JS.
     let mut branch_stubs = String::new();
     for ext in branch_externs {
         // SSA-name suffix: derive from the sym_name's hex. After
@@ -9449,45 +7617,12 @@ fn emit_helper_ir(
         // address-based suffix is unique across call sites.
         let n_suffix = ext.sym_name.as_str();
         match ext.classification {
-            // Recursable: NO body — the recursive walker lifts this
-            // function in a sibling .o, and wasm-ld matches the
-            // sub_<canonical_addr_hex> defn to the sub_<canonical_addr_hex>
-            // declare automatically. Drop through to no-emission.
+            // `Recursable`: no helper body needed; `wasm-ld` binds to the sibling `.o` definition.
             Some(SymFnClass::Recursable) => {}
-            // M10-D BoundaryImport: NO body either, but for a different
-            // reason — there's no sibling .o either. wasm-ld sees the
-            // `declare ptr @sub_<canonical_hex>(...)` as undefined and
-            // (with `--allow-undefined`) emits a wasm function-import
-            // for it. At instantiate time, loader.js wires
-            // `env.sub_<canonical_hex>` to the matching boundary-shard
-            // wasm's exported body. The boundary-lift pass runs once
-            // per server start and produces one wasm per boundary.
+            // `BoundaryImport`: leave undefined so `--allow-undefined` emits an `env.sub_<hex>` import wired by `loader.js`.
             Some(SymFnClass::BoundaryImport) => {}
-            // BumpAlloc: __rust_alloc / __rust_alloc_zeroed body.
-            // The lifted Rust code expects `__rust_alloc_zeroed` to
-            // return zero-init memory. wasm linear memory is
-            // zero-init at startup, so a *fresh* alloc returns 0.
-            // But the bump_ptr only moves forward, so a "fresh"
-            // alloc is always at memory the bump never touched —
-            // also zero. So in principle the `zeroed` semantics are
-            // satisfied for free.
-            //
-            // ...except a previous call to `__rust_alloc` (non-zero)
-            // also moves the bump_ptr forward, and the lifted code
-            // for THAT call writes into the allocation. If the same
-            // bump_ptr range is later seen by a future alloc, it
-            // contains the old writes, not zero. Bump-only never
-            // reuses regions, so this can't happen in steady state.
-            //
-            // HOWEVER, before the cascade's first alloc, the bump_ptr
-            // is at @__az_bump_ptr's init value (96 MiB). Earlier
-            // wasm Data segments OR wasm instructions may have
-            // populated bytes in that region. To make this fully
-            // correct we memset(0) the freshly allocated region.
-            // Negligible cost (memset is intrinsic-fast on wasm).
-            // HeapAlloc(heap, flags, dwBytes) shape: identical bump body,
-            // size read from ARG[2] instead of ARG[0]. See
-            // FnClass::BumpAllocWinHeap.
+            // `BumpAllocWinHeap` (`ARG[2]` size) / `BumpAlloc` (`ARG[0]` size): advance the
+            // shared bump pointer at `0x40020` and `memset(0)` the fresh block.
             Some(SymFnClass::BumpAllocWinHeap) => {
                 branch_stubs.push_str(&format!(
                     "; bump-allocator body for {sym} (HeapAlloc arg shape: size in arg3)
@@ -9546,13 +7681,8 @@ fn emit_helper_ir(
                     ret_off = ret_off,
                 ));
             }
-            // std HashMap entropy: `hashmap_random_keys() -> (u64, u64)` returns
-            // the two SipHash keys in X0:X1. The getentropy syscall can't lift,
-            // and the default Leaf stub returns 0/garbage → RandomState's hasher
-            // is degenerate and every lifted `std::HashMap` comes back empty.
-            // Emit a body that returns a FIXED non-zero seed (golden-ratio /
-            // xxHash constants) so all lifted HashMaps hash + probe consistently.
-            // The seed only needs to be stable within the process, not random.
+            // `HashmapRandomKeys`: return fixed non-zero SipHash keys in `X0:X1` / `RAX:RDX`
+            // (`getentropy` cannot lift, and zero keys make `RandomState` degenerate).
             Some(SymFnClass::HashmapRandomKeys) => {
                 branch_stubs.push_str(&format!(
                     "; std hashmap_random_keys → fixed SipHash seed for {sym}\ndefine \
@@ -9563,25 +7693,14 @@ fn emit_helper_ir(
                      %k1p_{n}, align 8\n  ret ptr %memory\n}}\n",
                     sym = ext.sym_name,
                     n = n_suffix,
-                    // Pair RETURN slots (Rust-internal ScalarPair):
-                    // X0:X1 on aarch64, RAX:RDX on x86-64.
+                    // ScalarPair return slots: `X0:X1` on aarch64, `RAX:RDX` on x86-64.
                     x0_off = ret_off,
                     x1_off = ret_hi_off,
                 ));
             }
-            // EnvVarOs: `std::env::var_os(key) -> Option<OsString>`.
-            //   Windows x64: hidden sret pointer in ARG[0] (RCX); the callee also
-            //   returns that pointer in RAX. There is no process environment in
-            //   wasm, so the semantically correct answer is ALWAYS `None`.
-            //   `Option<OsString>` = `Option<Vec<u8>>`-shaped {ptr,cap,len} = 24 B
-            //   using the null-pointer niche, so writing 24 zero bytes IS `None`.
-            //   Without this the Leaf stub leaves the sret buffer untouched and the
-            //   caller reads stack garbage as `Some(..)` → `from_utf8` OOB.
-            // __chkstk / _alloca_probe: probe guard pages, return RAX UNCHANGED.
-            // wasm has no guard pages, so the correct body is *empty* — and it must
-            // NOT write the return slot, because the caller's next instruction is
-            // `sub rsp, rax`. The default Leaf stub writes 0 there, which silently
-            // deletes the whole stack frame (see FnClass::ChkStk).
+            // `EnvVarOs`: zero-fill the 24-byte `Option<OsString>` sret buffer (`ARG[0]` / `RCX`)
+            // to return `None` (null-pointer niche) and echo the sret pointer in `RAX`.
+            // `ChkStk`: empty no-op preserving `RAX` untouched (`sub rsp, rax` follows the call).
             Some(SymFnClass::ChkStk) => {
                 branch_stubs.push_str(&format!(
                     "; __chkstk/_alloca_probe no-op (RAX left untouched: caller does `sub rsp, \
@@ -9609,14 +7728,8 @@ fn emit_helper_ir(
                     ret_off = ret_off,
                 ));
             }
-            // BumpRealloc: __rust_realloc(old_ptr, old_size, align, new_size).
-            //   X0=old_ptr, X1=old_size, X2=align (ignored), X3=new_size.
-            //   Returns: new_ptr in X0.
-            //
-            // Bump-only allocator — alloc fresh region of new_size,
-            // memcpy min(old_size, new_size) bytes from old, leak the
-            // old region. Vec::push past capacity (layout-cb's NodeData
-            // accumulation) needs this to work.
+            // `BumpRealloc` (`old_ptr`, `old_size`, `align`, `new_size`): allocate fresh block,
+            // copy `min(old_size, new_size)` bytes, and leak the old block.
             Some(SymFnClass::BumpRealloc) => {
                 branch_stubs.push_str(&format!(
                     "; bump-realloc body for {sym}\ndefine linkonce_odr ptr @{sym}(ptr %state, \
@@ -9651,22 +7764,8 @@ fn emit_helper_ir(
                     ret_off = ret_off,
                 ));
             }
-            // LibcMemcpy: libc memcpy / memmove.
-            //   X0=dest, X1=src, X2=n. Returns dest in X0.
-            //
-            // The real symbol is an out-of-image libsystem address
-            // (PLT-chased), so it can't be lifted; the default `Leaf`
-            // stub RETURNS without copying. Rust emits an out-of-line
-            // `bl _memcpy` for large struct moves (`Box::new` of a
-            // Vec-containing struct, slice `.to_vec()`, …), so a
-            // no-op stub silently leaves the destination at its
-            // zero-init bump bytes — e.g. `Box::new(styled)` of a
-            // 352-byte StyledDom read back `node_data.len == 0`.
-            //
-            // Emit a real `@llvm.memmove` (overlap-safe superset of
-            // memcpy; correct for the `_platform_memmove` spelling
-            // too). X0 is left holding `dest`, which is exactly
-            // memcpy/memmove's return value.
+            // `LibcMemcpy` (`dest`, `src`, `n` -> `dest`): out-of-image libc memcpy/memmove;
+            // emit `@llvm.memmove` (overlap-safe) instead of a no-op leaf stub.
             Some(SymFnClass::LibcMemcpy) => {
                 branch_stubs.push_str(&format!(
                     "; libc memcpy/memmove body for {sym} (X0=dst, X1=src, X2=n)\ndefine \
@@ -9691,31 +7790,9 @@ fn emit_helper_ir(
                     ret_off = ret_off,
                 ));
             }
-            // LibcMemset: libc memset.
-            //   X0=dest, X1=byte (low 8 bits), X2=n. Returns dest in X0.
-            //
-            // Same out-of-image problem as LibcMemcpy: the default Leaf
-            // stub returns without writing. CRITICAL for hashbrown — a
-            // freshly-allocated table's control bytes are set to EMPTY
-            // (0xFF) via `ptr::write_bytes` = memset; a no-op leaves them
-            // at the bump allocator's 0x00, so `HashMap::insert`'s probe
-            // never finds an empty slot → infinite loop (the M12.7 sizing
-            // hang). Emit a real `@llvm.memset`. X0 still holds dest.
-            //
-            // [g199 az-web-lift] The memset is VOLATILE (i1 true). When the
-            // resize that fills a fresh table's ctrl bytes is INLINED into
-            // its caller (e.g. TextShapingCache::layout_flow's entry()), a
-            // NON-volatile memset can be reordered/sunk relative to the
-            // VOLATILE guest ctrl loads of the immediately-following probe
-            // (find_or_find_insert_slot's match_empty) → the probe reads the
-            // 0x00 pre-fill bytes, never finds EMPTY, and spins (the
-            // web-nested-text hang, root-caused g178-g198). An explicit
-            // `reserve(1)` before entry() avoids the hang precisely because
-            // the separate call is an optimization barrier. Volatile is the
-            // general fix: LLVM may not reorder volatile ops relative to
-            // other volatile ops, so the fill stays ordered before the
-            // volatile probe loads even when inlined → the g180/reserve(1)
-            // azul workarounds can be deleted.
+            // `LibcMemset` (`dest`, `byte`, `n` -> `dest`): emit volatile `@llvm.memset` so
+            // hashbrown's `0xFF` EMPTY control-byte initialization is never dropped or reordered
+            // after subsequent inlined volatile probe loads.
             Some(SymFnClass::LibcMemset) => {
                 branch_stubs.push_str(&format!(
                     "; libc memset body for {sym} (X0=dst, X1=byte, X2=n)\ndefine linkonce_odr \
@@ -9738,28 +7815,12 @@ fn emit_helper_ir(
                     ret_off = ret_off,
                 ));
             }
-            // LibcSnprintf: minimal libc snprintf/vsnprintf for the "%d" format.
-            //   AArch64 ABI for __snprintf_chk(buf,maxlen,flag,slen,fmt,...):
-            //   X0=buf, X4=fmt, X5=first vararg; returns the written length in X0.
-            //   The real symbol is out-of-image, so the default Leaf stub returns
-            //   WITHOUT writing → empty buffer (e.g. hello-world's
-            //   snprintf(buf,20,"%d",counter) leaves the counter label EMPTY →
-            //   height-0 wrapper). We ONLY activate for the exact format "%d\0"
-            //   (3 bytes read at X4 == '%','d','\0') so any other snprintf use
-            //   falls through to the no-op (X0=0) unchanged. For "%d" we itoa the
-            //   NON-NEGATIVE i32 vararg into the buffer + NUL-terminate, and return
-            //   the digit count in X0 (the caller uses it as the AzString length).
-            //   Two SSA loops: count digits (udiv by 10), then write them MSD→LSD
-            //   at buf[cdn-1..0]. Both terminate (udiv reaches 0; <=10 digits).
+            // `LibcSnprintf`: handles exact `"%d\0"` format by formatting the non-negative `i32`
+            // vararg into `buf`, NUL-terminating, and returning digit count; other formats return `0`.
             Some(SymFnClass::LibcSnprintf) => {
-                // Arch-neutral "%d" formatter. buf = first arg
-                // (X0 / RCX = pcs::ARG[0] via x0_off); fmt + first vararg
-                // come from pcs::SNPRINTF_FMT / SNPRINTF_VA0 — X4/X5 for
-                // aarch64 __snprintf_chk, R8/R9 for the Windows-x64
-                // `snprintf(buf, count, fmt, …)` symbol (the resolved
-                // callee is plain `snprintf`, NOT the ucrt
-                // __stdio_common_vsprintf inner fn — so the first vararg
-                // rides R9 directly, no va_list deref).
+                // Arch-neutral `%d` formatter: `buf` in `ARG[0]`, `fmt`/`va0` in
+                // `pcs::SNPRINTF_FMT`/`SNPRINTF_VA0` (`X4`/`X5` for aarch64 `__snprintf_chk`,
+                // `R8`/`R9` for Win64 direct `snprintf`).
                 branch_stubs.push_str(&format!(
                     "; libc snprintf \"%d\" body for {sym} (buf=ARG0, fmt=SNPRINTF_FMT, \
                      arg=SNPRINTF_VA0)\ndefine linkonce_odr ptr @{sym}(ptr %state, i64 %pc, ptr \
@@ -9812,10 +7873,7 @@ fn emit_helper_ir(
                     x5_off = pcs::SNPRINTF_VA0,
                 ));
             }
-            // BumpDealloc: __rust_dealloc(ptr, size, align). Bump-only
-            // allocator doesn't free — body is a noop that returns
-            // memory unchanged. X0 (ptr) is left alone (return type
-            // is void; caller discards X0).
+            // `BumpDealloc`: no-op under bump allocation; returns memory token unchanged.
             Some(SymFnClass::BumpDealloc) => {
                 branch_stubs.push_str(&format!(
                     "; bump-dealloc body for {sym} — noop (bump+leak)\ndefine linkonce_odr ptr \
@@ -9825,16 +7883,9 @@ fn emit_helper_ir(
                 ));
             }
             Some(SymFnClass::CallIndirect) => {
-                // table_idx=X0(u32), refany_lo=X1(u64), refany_hi=X2(u64),
-                // info_ptr=X3(u32). Returns i32 in X0.
-                //
-                // The LLVM wasm backend lowers `inttoptr i32 %tidx to ptr`
-                // followed by an indirect `call` to wasm `call_indirect`
-                // using __indirect_function_table (which wasm-ld auto-imports
-                // from env when any indirect call is present).
-                //
-                // Same anti-DCE rationale as AzResolveCallback:
-                // volatile store to @__az_call_observer after the call.
+                // `CallIndirect(table_idx, refany_lo, refany_hi, info_ptr) -> i32`: lowers
+                // `inttoptr` to wasm `call_indirect` over `__indirect_function_table`, with a
+                // volatile store to `@__az_call_observer` to prevent DCE.
                 branch_stubs.push_str(&format!(
                     "; __az_call_indirect bridge — lowers to wasm call_indirect\ndefine \
                      linkonce_odr ptr @{sym}(ptr %state, i64 %pc, ptr %memory) alwaysinline {{\n  \
@@ -9861,17 +7912,8 @@ fn emit_helper_ir(
                 ));
             }
             Some(SymFnClass::CallIndirectLayout4) => {
-                // M9-3: 4-arg layout dispatch shape.
-                //   table_idx=X0(u32), refany_lo=X1(u64), refany_hi=X2(u64),
-                //   info_ptr=X3(u32), out_ptr=X4(u32). Returns i32 in X0.
-                //
-                // The called function (the layout cb wrapper) has the
-                // M9-1 signature `(i64, i64, i32, i32) -> i32` (the
-                // extra i32 is `out_ptr`, the caller-allocated AzDom
-                // destination buffer).
-                //
-                // Mechanically identical to `CallIndirect` plus one
-                // extra X4 load + the call sig gains one i32 arg.
+                // `CallIndirectLayout4(table_idx, refany_lo, refany_hi, info_ptr, out_ptr) -> i32`:
+                // 4-arg layout callback variant appending `out_ptr` for sret `AzDom` writes.
                 branch_stubs.push_str(
                     &format!(
                         "; __az_call_indirect_layout4 bridge — wasm call_indirect for layout cb \
@@ -9897,10 +7939,7 @@ fn emit_helper_ir(
                         x2_off = arg2_off,
                         x3_off = arg3_off,
                         ret_off = ret_off,
-                        // 5th arg (out_ptr): X4 register slot on aarch64;
-                        // GUEST-STACK slot [SP_entry+40] on Windows x64
-                        // (the caller's lifted `mov [rsp+0x20]` pre-call
-                        // store + remill's modeled return-address push).
+                        // 5th arg (`out_ptr`): `X4` on aarch64, guest stack `[SP_entry + 40]` on Win64.
                         out_load = if cfg!(target_arch = "x86_64") {
                             format!(
                                 "                       %sp_p_{n} = getelementptr inbounds i8, \
@@ -9926,23 +7965,8 @@ fn emit_helper_ir(
                 );
             }
             Some(SymFnClass::ResolveCallback) => {
-                // Read u64 fn_addr from State.X0. Call the JS-imported
-                // @__az_resolve_callback(i64 fn_addr) -> i32. Result
-                // goes into State.X0.
-                //
-                // The `store volatile` to @__az_call_observer is an
-                // anti-DCE measure. Without it, opt -O2 treats the
-                // wrapper's local State alloca as fully-tracked SSA,
-                // determines the resolve call's result only flows
-                // through State (which doesn't escape), and DCEs the
-                // entire call chain even with `memory(readwrite)` on
-                // the import declaration. A volatile store to a
-                // global is observable in the IR-level memory model
-                // and forces opt to keep the call.
-                //
-                // The `declare @__az_resolve_callback` is emitted
-                // once outside the loop (see `shared_decls`) so
-                // multiple resolve-call sites don't duplicate it.
+                // `ResolveCallback`: calls imported `@__az_resolve_callback(ARG[0]) -> i32` and
+                // writes the result to `RET` plus a volatile `@__az_call_observer` sink to defeat DCE.
                 branch_stubs.push_str(&format!(
                     "; __az_resolve_callback bridge → JS-imported\ndefine linkonce_odr ptr \
                      @{sym}(ptr %state, i64 %pc, ptr %memory) alwaysinline {{\n  %addr_p_{n} = \
@@ -9958,29 +7982,8 @@ fn emit_helper_ir(
                     ret_off = ret_off,
                 ));
             }
-            // Leaf: known-not-recursable (system libs, mangled Rust
-            // runtime). Emit a noop body so the symbol resolves at
-            // link time — avoids `env.sub_<hex>` imports that would
-            // otherwise require JS-side Proxy noops. The body
-            // returns memory unchanged + zeroes State.X0 so the
-            // caller reads back 0 as the return value.
-            //
-            // Why zero X0: leaving X0 untouched returned whatever
-            // arg the caller staged into X0 before the bl — typically
-            // a buffer pointer for libc helpers like snprintf /
-            // memmove / strlen. Downstream code interpreting that
-            // as `bytes_written` (snprintf) or `length` would memcpy
-            // a multi-megabyte garbage range → OOB trap. Zeroing X0
-            // makes the caller see "0 bytes / null result" which
-            // downstream code typically short-circuits cleanly
-            // (AzString with len=0 → empty, ptr==null → skip).
-            //
-            // Tradeoff: real Leaf functions that actually return
-            // a meaningful value get 0 instead. Callers that
-            // depend on a specific non-zero return (e.g. strlen of
-            // a literal) will misbehave but won't trap. The fix is
-            // to either classify the symbol differently (BumpAlloc /
-            // CallIndirect / etc.) or to add a dedicated stub kind.
+            // `Leaf`: emit a no-op returning memory unchanged and zeroing `RET` (`X0`/`RAX`)
+            // so callers do not interpret a staged input pointer as a non-zero length or pointer.
             Some(SymFnClass::Leaf) => {
                 branch_stubs.push_str(&format!(
                     "; Leaf body for {sym} — noop with the scalar-return slot zeroed (avoids \
@@ -9990,8 +7993,7 @@ fn emit_helper_ir(
                      ptr %memory\n}}\n",
                     sym = ext.sym_name,
                     n = n_suffix,
-                    // Zero the RETURN slot (X0 / RAX) — the caller
-                    // reads its result from there, not from arg0.
+                    // Zero the return slot (`X0` / `RAX`) rather than `ARG[0]`.
                     x0_off = ret_off,
                 ));
             }
@@ -9999,9 +8001,7 @@ fn emit_helper_ir(
             // never appear in a cb body; emit a trap so we hear about
             // it loudly if it ever fires through.
             Some(SymFnClass::NeverLift) => {
-                // DEBUG: record which NeverLift sym was reached (its synth
-                // addr) at 0x40048 just before trapping, so a post-trap peek
-                // can tell handle_alloc_error (0x37993a0) from panic_* etc.
+                // Record the reached `NeverLift` synth address at `0x40048` before trapping.
                 let nl_marker = ext
                     .sym_name
                     .strip_prefix("sub_")
@@ -10015,20 +8015,8 @@ fn emit_helper_ir(
                     marker = nl_marker,
                 ));
             }
-            // No classification: the SymbolTable didn't have this
-            // address. Indicates an image we didn't enumerate, or a
-            // dynamically-resolved address. Leave as extern so
-            // wasm-ld emits an `env.sub_<hex>` import; the M8.8
-            // verification flags this as a coverage gap.
-            //
-            // EXCEPTION — recursive-bl rewrite marker: when
-            // `rewrite_recursive_bl` rewrites a bl-target-inside-buffer
-            // to `bl <pc + 0x4000000>`, the resulting synth addr
-            // appears here as an unclassified extern. Detect it
-            // (addr near `lift_addr + 0x4000000`) and emit a
-            // forwarding stub back to `sub_<lift_addr>` so the
-            // recursive call dispatches to the same function being
-            // lifted.
+            // Unclassified address: leave as `env.sub_<hex>` import unless it falls near
+            // `lift_addr + REC_MARKER`, in which case emit a recursive forwarder to `sub_<lift_addr>`.
             None => {
                 // ext.sym_name is `sub_<hex>`. Parse the address.
                 let parsed_addr = ext
@@ -10036,20 +8024,8 @@ fn emit_helper_ir(
                     .strip_prefix("sub_")
                     .and_then(|h| u64::from_str_radix(h, 16).ok());
                 let is_recursive_marker = parsed_addr.map_or(false, |a| {
-                    // The recursive-call rewriter shifts a same-buffer call's
-                    // target by a FIXED per-arch marker delta — this MUST equal
-                    // the rewriter's constant or the marker lands here as an
-                    // unclassified extern → env-import stub → the recursive call
-                    // dispatches to garbage. aarch64 `rewrite_recursive_bl` uses
-                    // +0x4000000; x86-64 `x86_scan::rewrite_recursive_call` sets
-                    // `new_rel = 0x1000_0000` (+0x10000000). (THE x86 browser
-                    // text-shaping OOB: allsorts' recursive parsers
-                    // hit this — the aarch64-hardcoded 0x4000000 never matched on
-                    // x86, so every self-recursive call stubbed to garbage.) The
-                    // call's PC is in [lift_addr, lift_addr + fn_size); functions
-                    // are < 16 MiB, so target − marker lands near lift_addr. The
-                    // forwarder below passes the dynamic %pc through, so the
-                    // lifted body's PC-dispatch resumes at the real target.
+                    // Match each arch's recursive-call bias (`+0x4000000` on aarch64,
+                    // `+0x10000000` on x86-64) so self-recursive targets forward to `sub_<lift_addr>`.
                     #[cfg(target_arch = "aarch64")]
                     const REC_MARKER: u64 = 0x0400_0000;
                     #[cfg(target_arch = "x86_64")]
@@ -10058,24 +8034,9 @@ fn emit_helper_ir(
                     delta >= lift_addr && delta < lift_addr.saturating_add(0x0100_0000)
                 });
                 if is_recursive_marker {
-                    // [x86 recursive-pc fix] Pass the recursive fn's
-                    // ENTRY pc (lift_addr) as the callee %pc, NOT the incoming %pc.
-                    // The lifted body computes the recursive target as
-                    // `next_pc + REC_MARKER` (the rewriter's 0x1000_0000 sentinel,
-                    // baked into the lifted call-target arithmetic), so the incoming
-                    // %pc carries +0x1000_0000. On x86 the lifted body uses %pc for
-                    // PC-relative DATA (switch jump tables `[%pc + disp]`), so the
-                    // marker both points those loads at garbage AND ACCUMULATES
-                    // +0x1000_0000 per recursion depth (each frame re-adds the
-                    // sentinel) → after ~3 levels %pc ≈ 768 MB and the jump-table
-                    // load blows past linear memory → trap (the hydrate
-                    // StyledDom::create cascade OOB: func698 `i64.load32_s
-                    // [%pc+0x9FB888+idx*4]`, root-caused). Forcing
-                    // %pc == lift_addr makes every recursion frame's pc identical to
-                    // the first (non-recursive) call's pc (= the entry), so
-                    // PC-relative data + PC-dispatch both resolve correctly. aarch64
-                    // keeps %pc passthrough (its body uses %pc only for PC-dispatch,
-                    // not data — ADRP-based; verified-good, do not change).
+                    // On x86-64, pass entry `lift_addr` as callee `%pc` so `%pc`-relative jump-table
+                    // loads resolve and do not accumulate `+0x1000_0000` across recursive frames;
+                    // aarch64 passes `%pc` through unchanged for PC-dispatch.
                     let rec_pc_arg = if cfg!(target_arch = "x86_64") {
                         format!("i64 {}", lift_addr)
                     } else {
@@ -10096,12 +8057,7 @@ fn emit_helper_ir(
                         ext.sym_name, lift_addr,
                     );
                 } else {
-                    // Unresolvable target (out-of-image / negative devirt
-                    // artifact). Emitting an env import let the loader's
-                    // Proxy zero-stub it, so the call silently returned 0
-                    // and the caller walked garbage into an allocator
-                    // failure. Trap instead: a wild target is a wild call
-                    // natively too, and the marker at 0x40048 names it.
+                    // Unresolvable out-of-image target: record address at `0x40048` and trap instead of stubbing.
                     let marker = parsed_addr.unwrap_or(0xDEAD);
                     branch_stubs.push_str(&format!(
                         "; unresolvable-extern trap for {sym}
@@ -10122,76 +8078,23 @@ fn emit_helper_ir(
             }
         }
     }
-    // [x86 ret-pop] On x86-64 a guest `call` PUSHES the return
-    // address (RSP -= 8; modeled by remill — see the CallIndirectLayout4
-    // `[SP+40]` read above) and the callee's `ret` POPS it (RSP += 8). The
-    // synthetic helper bodies above model the callee but have NO lifted `ret`,
-    // so the push is never balanced: RSP drifts down 8 bytes per helper call.
-    // Across a loop this accumulates — e.g. azul_css::Css::from's element-init
-    // loop makes 3 helper calls/iter (memcpy, __rust_no_alloc_shim,
-    // __rust_alloc); after ~6 iters RSP is 152 B (19×8) low, so the loop
-    // index's SP-relative reload (`mov rdi,[rsp+0x58]`) reads a pushed return
-    // address instead of the index → `mov [rax+rdi<<7],8` indexes ~2.4 GB →
-    // OOB (the full-hello-world trap, root-caused). enforce_sp_*
-    // can't fix it: these bodies are `alwaysinline` and GONE (inlined into the
-    // caller) by the time enforce_sp runs on opt.ll, so there's no `@sub_` call
-    // left to wrap. Model the missing `ret`-pop directly in the body instead.
-    // Correct for BOTH call- and tail-jmp-reached helpers: each stands in for a
-    // real function whose `ret` pops exactly one pushed return address. x86
-    // ONLY — aarch64 `bl`/`ret` use the link register (X30) and never touch the
-    // stack, so the verified-good aarch64 path must stay untouched.
+    // On x86-64, synthetic `alwaysinline` helper bodies model calls without a `ret` instruction
+    // (`RSP += 8`), so `inject_helper_ret_pop` balances the pushed return address directly
+    // (aarch64 `bl`/`ret` uses `X30` and does not touch SP).
     #[cfg(target_arch = "x86_64")]
     {
         branch_stubs = inject_helper_ret_pop(&branch_stubs);
     }
-    // attributes #1 marks the JS import. Two key parts:
-    //   1. wasm-import-module/wasm-import-name — keeps the declare as a wasm import (resolved by JS
-    //      at instantiate-time).
-    //   2. memory(readwrite, inaccessiblemem: readwrite) — explicit side-effect annotation. WITHOUT
-    //      this, modern LLVM (21+) treats an attribute-less external import as `memory(none)`
-    //      (pure), which lets opt DCE the call along with everything that depends on it. We were
-    //      losing the entire dispatch chain to this in M8.5a until we added the memory clause.
-    //
-    // The #1 group number is local to this module; both `llvm-link`
-    // (subprocess) and `llvm::Linker::linkInModule` (native compile
-    // path) auto-renumber attribute groups when merging modules so
-    // local-#1 collisions across helper + patched IR can't occur at
-    // link time.
+    // `#1` marks the JS import with `memory(readwrite, inaccessiblemem: readwrite)` so LLVM 21+
+    // does not treat the external import as `memory(none)` and DCE the call chain; `llvm-link`
+    // and `Linker::linkInModule` renumber local attribute groups on merge.
     let import_attrs = "attributes #1 = { nounwind memory(readwrite, inaccessiblemem: readwrite) \
                         \"wasm-import-module\"=\"env\" \
                         \"wasm-import-name\"=\"__az_resolve_callback\" }\n";
-    // Shared heap pointer for the bump allocator. linkonce_odr means
-    // wasm-ld dedupes across objects → all AzStartup_*'s + any
-    // per-callback module that gets the same helper IR see one heap.
-    //
-    // @__az_call_observer is an anti-DCE sink: every external-call
-    // bridge body (AzResolveCallback, AzCallIndirect) stores its
-    // result here via `store volatile` so opt can't eliminate the
-    // call when the result only flows through the wrapper's local
-    // State alloca. The store is observable (volatile + global) so
-    // opt must preserve the chain ending in it.
-    //
-    // The `declare @__az_resolve_callback` is emitted once here so
-    // multiple AzResolveCallback bridges in the same helper IR
-    // don't duplicate it (which causes wasm-ld to disambiguate
-    // them as `__az_resolve_callback.1` and break the JS import).
-    // Initial bump pointer: 1 MiB. wasm-ld places the C stack between
-    // the data section and ~65 KiB (default 64 KiB stack), so our
-    // heap MUST start above the stack-top to avoid overlap.
-    // 1 MiB = 1048576 is comfortably past any reasonable stack growth
-    // for the eventloop's 5 KiB per-dispatch stack frames. The wasm
-    // module declares initial memory ≥16 pages (1 MiB) via the
-    // `--initial-memory=1048576` flag in link_objects_to_wasm so the
-    // first AzStartup_alloc call is in-bounds without a manual grow.
-    // Bump base: 96 MiB. With the synth-addr scheme, every image's
-    // text+data sits below this in its assigned band (see
-    // `SymbolTable::assign_synthetic_addresses` + the comment in
-    // `link_objects_to_wasm`). The heap [96..128 MiB] absorbs
-    // ~32 MiB of bump-allocated short-lived data per request;
-    // memory.grow extends it at runtime if needed.
-    // @__az_bump_ptr is GONE — the bump pointer is now a fixed shared linear
-    // address (0x40020) referenced by inttoptr in the BumpAlloc/Realloc bodies,
-    // so every module shares one bump heap (see emit_bump_helpers_object).
+    // `@__az_call_observer` is a volatile anti-DCE sink for bridge stubs; `@__az_resolve_callback`
+    // is declared once here so multiple bridge sites do not duplicate it. The shared bump pointer
+    // lives at fixed linear address `0x40020` (see `emit_bump_helpers_object`), above the
+    // 64 KiB wasm stack and `[0..96 MiB)` image bands.
     let bump_global = "@__az_call_observer = linkonce_odr global i32 0, align 4\ndeclare i32 \
                        @__az_resolve_callback(i64) #1\n";
     let _ = export_as; // used inside the format string via the named arg below
@@ -10530,15 +8433,8 @@ define {ret_ty} @{export_as}({params}) {{
     )
 }
 
-/// Parse the lifted IR for `declare ptr @sub_<hex>(...)` entries
-/// (excluding the lift entry `sub_<lift_addr_hex>` which has a
-/// `define`, not a `declare`). Returns the bare symbol names like
-/// `"sub_fffffda4"`.
-///
-/// **M8.8 Stage 1**: post-rewrite IR no longer carries `.N` suffix
-/// duplicates — `rewrite_sub_names_to_canonical` collapsed every
-/// reference to the same canonical address into one name. So this
-/// parser doesn't need the per-call-site dedup logic anymore.
+/// Parse `declare ptr @sub_<hex>(...)` external declarations in lifted IR (excluding the
+/// defined entry `sub_<lift_addr_hex>`), returning bare `"sub_<hex>"` names.
 fn parse_extern_sub_declares(ir: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -10562,26 +8458,9 @@ fn parse_extern_sub_declares(ir: &str) -> Vec<String> {
     out
 }
 
-/// Collapse repeated `declare ptr @sub_<hex>(...)` lines AND drop
-/// declares for symbols that already have a `define` in the same
-/// module. Either case is `error: invalid redefinition` from
-/// llvm-link / opt.
-///
-/// Two situations trigger this:
-///
-///   1. After `rewrite_sub_names_to_canonical`, two `.N`-suffixed externs that mapped to the same
-///      canonical address both became `declare ptr @sub_<canonical>(...)`.
-///
-///   2. The IR's entry function self-recurses (e.g. AzStartup_alloc calling itself). remill emits
-///      `declare ptr @sub_<entry>` for the call site + `define ptr @sub_<entry>.2` for the body
-///      definition. After the rewriter strips `.2`, both end up named `sub_<entry>` and LLVM
-///      rejects the double-declaration.
-///
-/// We do a two-pass: first scan for every `define ... @sub_<hex>(`
-/// to learn which symbols are defined, then drop redundant
-/// `declare`s. The pass is scoped to `sub_<hex>` lines so other
-/// LLVM IR (`define linkonce_odr ptr @__remill_*` etc.) isn't
-/// touched.
+/// Deduplicate `declare ptr @sub_<hex>(...)` lines and drop declarations that already have a
+/// `define` in the same module (e.g. after canonical renaming or self-recursion `.2` stripping)
+/// so `llvm-link`/`opt` do not reject redefinitions.
 fn dedup_sub_declares(ir: &str) -> String {
     use std::collections::HashSet;
     // Pass 1: enumerate defined sub_<hex> names.
@@ -10631,44 +8510,9 @@ fn dedup_sub_declares(ir: &str) -> String {
     out
 }
 
-/// M10-B1.a — post-process the lifted IR (or wrapper helper IR) to
-/// tag every `load` / `store` with `!alias.scope !host_list` +
-/// `!noalias !guest_list` metadata. Combined with the helper IR's
-/// guest-tagged `__remill_*memory_*` bodies, this lets LLVM's scoped
-/// alias analysis prove that the wrapper's State alloca (host) and
-/// the lifted body's inttoptr loads (guest) don't alias — SROA then
-/// promotes State to scalar registers, layout.wasm shrinks
-/// significantly.
-///
-/// The metadata definitions are appended at the bottom of every IR
-/// the lift pipeline produces. llvm-link uniques metadata nodes by
-/// structural content, so the identical `!{!"az_alias_domain"}`,
-/// `!{!"az_guest_scope", !{!"az_alias_domain"}}`, etc. emitted by
-/// every module collapse to one set of nodes after link.
-///
-/// Skips lines that already carry `!alias.scope` / `!noalias`
-/// metadata (the helper IR's memory intrinsics are tagged at
-/// emission with the guest scope and must keep that classification).
-///
-/// Atomic loads/stores (`load atomic`, `store atomic`) and volatile
-/// variants are detected via the keyword and treated identically.
-/// Lines whose tail is a `; preds = …` comment get metadata inserted
-/// BEFORE the comment.
-/// M12.5d — replace AArch64 target triple / datalayout in remill's
-/// lifted IR with wasm32 equivalents. Without this, opt + InstCombine
-/// + SROA run with i64 pointers (per AArch64 datalayout `n32:64`),
-/// then llc retargets at emission. The mismatch causes pointer
-/// arithmetic on the State struct to use i64 ops, and SROA splits
-/// State fields with i64-aligned slots. The wasm output then has
-/// function signatures like `(i64, i64, i32) -> i32` for state-ptr
-/// args, and cross-function state propagation breaks because callees
-/// see the state ptr's low-32 truncated address but write/read at
-/// i64-offset boundaries.
-///
-/// Rewriting the header to wasm32-unknown-unknown lets opt run with
-/// 32-bit pointers from the start, so SROA splits State on i32
-/// boundaries and the wasm output uses `(i32, i64, i32) -> i32`
-/// signatures consistently.
+/// Rewrite the target triple and datalayout in lifted IR to `wasm32-unknown-unknown` before
+/// `opt` runs, ensuring SROA and InstCombine use 32-bit pointers and `(i32, i64, i32)` State
+/// signatures instead of splitting `%struct.State` with 64-bit host pointer arithmetic.
 fn retarget_to_wasm32(ir: &str) -> String {
     let mut out = String::with_capacity(ir.len());
     let mut saw_datalayout = false;
@@ -10694,27 +8538,10 @@ fn retarget_to_wasm32(ir: &str) -> String {
     out
 }
 
-/// M12.5d-fix — strip `noalias` attribute from lifted sub_* function
-/// args. Remill emits `define ptr @sub_<addr>(ptr noalias %state,
-/// i64 %pc, ptr noalias %memory)`. The `noalias` on %state and
-/// %memory enables LLVM's cross-function alias analysis to make
-/// aggressive assumptions about which addresses different
-/// functions can access. With many lifted functions in one
-/// translation unit, this causes optimization passes to
-/// incorrectly conclude that other functions' const-pool reads
-/// don't alias the current function's accesses, leading to
-/// dropped/reordered loads in the wasm output.
+/// Strip `noalias` from lifted `sub_*` function arguments and declarations.
 ///
-/// Bisect verified (commit 62a4ada71): adding a single function
-/// with `(&mut T) -> Struct` signature corrupts UNRELATED lifted
-/// functions' const-pool reads. By-value args don't trigger it.
-/// The Rust `&mut` lowers to LLVM `ptr noalias`.
-///
-/// This pass removes `noalias` from sub_* function definitions
-/// and declarations so the optimizer treats lifted args
-/// conservatively (may-alias). Performance cost is minimal —
-/// lifted bodies don't aggressively share memory across calls
-/// anyway.
+/// Cross-function alias analysis over `&mut` (`ptr noalias`) parameters can otherwise drop or
+/// reorder constant-pool reads across unrelated functions in large translation units.
 fn strip_noalias_from_sub_args(ir: &str) -> String {
     let mut out = String::with_capacity(ir.len());
     for line in ir.lines() {
@@ -10738,27 +8565,16 @@ fn strip_noalias_from_sub_args(ir: &str) -> String {
     out
 }
 
-/// [WEB-LIFT FIX] Remove ALL `!alias.scope`/`!noalias` metadata
-/// from a linked module. remill emits `!alias.scope !0, !noalias !3` on every
-/// State-register access and guest-memory intrinsic to declare registers and
-/// guest memory mutually-non-aliasing — TRUE on hardware (disjoint address
-/// spaces) but FALSE on wasm, where both live in one linear memory and guest
-/// pointers truncate to 32 bits (so a guest store can land on the State
-/// struct). EarlyCSE trusts the metadata and forwards a non-volatile register
-/// load across volatile guest stores, collapsing distinct stores to one value
-/// → garbage Vec/String lengths (the class-B family). Pinned to `-O2` pass
-/// #560 EarlyCSE by opt-bisect; stripping the metadata removes the unsound
-/// premise. NOTE: this removes BOTH remill's native scopes (`!0`/`!3`) and
-/// `tag_state_accesses`'s host/guest lists (`!90004`/`!90005`) — the latter's
-/// `AZ_NO_HOST_SCOPE` toggle never touched remill's, which is why it failed to
-/// fix class-B. Returns (stripped_ir, replacements_made).
+/// Strip all `!alias.scope` and `!noalias` metadata from linked IR, returning `(ir, count)`.
+///
+/// Because wasm shares one 32-bit linear address space for `%struct.State` and guest memory,
+/// hardware disjointness assumptions are invalid and let EarlyCSE forward non-volatile register
+/// loads across volatile guest stores. Removes both remill scopes and `tag_state_accesses` tags.
 fn strip_alias_scope_metadata(ir: &str) -> (String, u32) {
     let mut out = String::with_capacity(ir.len());
     let mut n: u32 = 0;
     for line in ir.lines() {
-        // Only instruction lines carry trailing `, !alias.scope`/`, !noalias`;
-        // metadata DEFINITIONS (`!0 = !{...}`) start with `!` and are left as
-        // dead defs (harmless — LLVM drops unreferenced metadata).
+        // Strip per-instruction `, !alias.scope`/`, !noalias` tails; metadata defs (`!0 = ...`) are dropped by LLVM.
         if line.contains("!alias.scope") || line.contains("!noalias") {
             let mut s = line.to_string();
             for tag in [", !alias.scope !", ", !noalias !"] {
@@ -10801,18 +8617,8 @@ fn tag_state_accesses(ir: &str, settings: &WebLiftSettings) -> String {
         ", !alias.scope !{}, !noalias !{}",
         AZ_HOST_LIST_MD_ID, AZ_GUEST_LIST_MD_ID,
     );
-    // [ az-web-lift] AZ_NO_HOST_SCOPE=1 disables the host/guest alias-scope SEPARATION
-    // (State/local accesses stay untagged → conservative AA). Kept as a diagnostic toggle, default
-    // OFF. ⚠ g188/g189 LESSON: AZ_NO_HOST_SCOPE appeared to fix the hashbrown hang, but that
-    // was CONFOUNDED by AZ_FUEL — every "fixed" run (g186/g187/g188) also had AZ_FUEL=ALL,
-    // whose per-terminator fuel-tick VOLATILE writes act as optimization BARRIERS that
-    // themselves defeat the heisenbug. g189 (this gate default-conservative, NO AZ_FUEL,
-    // bypasses deleted) HANGS ⇒ conservative AA ALONE does NOT fix it. The real bug IS a
-    // barrier-defeatable optimizer mis-transform (load-forward / dead-store-elim / reorder
-    // of guest mem ops across an inline-cloned alias scope), but the fix is a BARRIER, not (only)
-    // disabling the scope. NEXT: isolate AZ_FUEL-barrier-alone vs scope; a minimal barrier pass
-    // (a volatile fence per guest store, like the write-tracer minus logging) is the likely
-    // real fix. See handoff g189.
+    // `AZ_NO_HOST_SCOPE=1`: diagnostic toggle leaving host State/local accesses untagged
+    // (conservative AA). Does not by itself replace volatile barriers for guest memory ordering.
     let disable_host_scope = settings.no_host_scope;
 
     for line in ir.lines() {
@@ -10847,9 +8653,7 @@ fn tag_state_accesses(ir: &str, settings: &WebLiftSettings) -> String {
             continue;
         }
 
-        // Locate the position to insert metadata. If a trailing
-        // `; preds = ...` (or any other comment) exists, insert
-        // BEFORE the semicolon; otherwise append to end of line.
+        // Insert metadata before any trailing `; ...` comment, or at end of line.
         let comment_idx = line.find(';');
         if let Some(idx) = comment_idx {
             let before = line[..idx].trim_end();
@@ -10865,16 +8669,8 @@ fn tag_state_accesses(ir: &str, settings: &WebLiftSettings) -> String {
         out.push('\n');
     }
 
-    // Append metadata definitions. Use string-named nodes so
-    // llvm-link merges identical definitions from helper / patched /
-    // lifted IRs into one scope graph.
-    //
-    // Skip appending if the IR already contains the domain def — the
-    // helper IR template emits its own copy at format time, and we're
-    // also invoked on the post-format helper IR (to tag the wrapper
-    // prologue/return + bump-alloc bodies' host accesses). Without
-    // this guard the same `!{az_domain_id}` would be defined twice,
-    // and LLVM's parser errors with "Metadata id is already used".
+    // Append string-named alias metadata definitions once so `llvm-link` merges identical
+    // scope graphs without duplicate metadata ID errors.
     let domain_def_marker = format!("!{} = !", AZ_DOMAIN_MD_ID);
     if !out.contains(&domain_def_marker) {
         out.push_str(&format!(
@@ -10894,39 +8690,10 @@ fn tag_state_accesses(ir: &str, settings: &WebLiftSettings) -> String {
     out
 }
 
-/// Scan a function's raw .text bytes for ARM64 `BL imm26` and
-/// `B imm26` instructions and return the absolute target addresses.
-/// Used by [`pre_walk_transitive_deps`] to discover dependencies via
-/// byte-pattern inspection BEFORE lifting — enables batched lift to
-/// cover the entire dep set in one call.
+/// Scan ARM64 instructions for `adrp` (and PC-relative `ldr` literal) targets, returning
+/// 4 KiB-aligned native page addresses so data mirroring ships only referenced pages.
 ///
-/// Both BL (call) and B (branch / tail-call) use the same imm26
-/// encoding. B targets that fall inside the function's own byte
-/// range are intra-function branches (loops, if/else); the BFS
-/// caller filters them via visited-set tracking. B targets outside
-/// the range are tail-call shims which the SymbolTable's
-/// `detect_arm64_tail_shims` would normally collapse, so they hit
-/// the same canonical address as the chained target — visited-set
-/// dedup at the caller side still handles it.
-///
-/// BLR / BR (indirect call / jump) cannot be statically resolved
-/// from bytes — they route through __az_call_indirect machinery
-/// and are bridged in helper IR, not via direct dep traversal.
-/// M9-after-review: scan ARM64 bytes for `adrp` instructions and
-/// return their target PAGE addresses (page-aligned native addrs).
-/// Used by `link_objects_to_wasm` to compute the precise set of
-/// 4 KiB pages each wasm needs mirrored, instead of indiscriminately
-/// shipping every byte of `libazul`'s `__const` / `__cstring` (~27 MiB
-/// for the lifter-static build, mostly LLVM string tables that the
-/// user's cb never touches).
-///
-/// ARM64 `adrp x<n>, imm21`:
-///   - opcode bits 31, 28..24 = `1xx10000` (top byte is `0x90` or `0x91`)
-///   - bit 31 selects ADR (0) vs ADRP (1) — we only care about ADRP
-///   - immediate is 21 bits split as `immlo[1:0]` (bits 30..29) + `immhi[20:2]` (bits 23..5),
-///     shifted left by 12 → page offset
-///
-/// Target page = `(pc & ~0xFFF) + sign_extend(imm21, 33) << 12`.
+/// Target page = `(pc & ~0xFFF) + (sign_extend(imm21, 33) << 12)`.
 #[cfg(target_arch = "aarch64")]
 fn scan_arm64_adrp_pages(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     let mut out = Vec::new();
@@ -10939,8 +8706,8 @@ fn scan_arm64_adrp_pages(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
             fn_bytes[offset + 3],
         ]);
         let pc = fn_addr.wrapping_add(offset);
-        // ADR / ADRP family: bits 28..24 = 10000. Bit 31 = 0 → ADR
-        // (byte-offset, ±1 MiB), 1 → ADRP (page-offset, ±4 GiB shifted).
+        // ADR / ADRP family: bits 28..24 = 10000. Bit 31 = 0 -> ADR
+        // (byte-offset, +/-1 MiB), 1 -> ADRP (page-offset, +/-4 GiB shifted).
         if ((instr >> 24) & 0x1F) == 0x10 {
             let immlo = (instr >> 29) & 0x3;
             let immhi = (instr >> 5) & 0x7FFFF;
@@ -10980,30 +8747,9 @@ fn scan_arm64_adrp_pages(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     out
 }
 
-/// M10-E1 — exact-range scan for ADRP-anchored memory accesses.
-///
-/// Returns a list of `(native_addr, len)` pairs covering the exact
-/// byte ranges the function will load from per-page data sections.
-/// Recognizes three idioms:
-///
-/// 1. `adrp Xn, page` + `ldr Xt, [Xn, #lo12]` (single load).
-/// 2. `adrp Xn, page` + `add Xn, Xn, #lo12` + chain of `ldr` / `str` / `add` (computed-pointer
-///    base; we conservatively bound the range as `[page+lo12, page+lo12+128]` — covers a small
-///    struct or pointer table).
-/// 3. `adrp Xn, page` + `ldr Wt, [Xn, #lo12]` (32-bit load).
-///
-/// Patterns that don't fit fall through to the legacy whole-page
-/// mirror via [`scan_arm64_adrp_pages`]. The caller can dedup the
-/// two sets — exact ranges take precedence; if an exact range is
-/// found for a page, the whole-page mirror is skipped.
-/// M12.7: build the `--extra_data` arg for remill-lift-17 — the fn's adrp-referenced
-/// .rodata (jump-table offset tables + constants) at SYNTH addresses, so the devirt's
-/// exact-target decoder can read the jump tables during the lift. The lifter uses
-/// `lift_addr` (synth) as --address while the bytes are read from `fn_addr` (real);
-/// they share the low-12-bit page offset (synth = file_vmaddr+0x110000, real =
-/// page-aligned load_base + file_vmaddr), so synth_target = real_target + (lift_addr -
-/// fn_addr) for every adrp page. Format: "<synthaddrhex>:<bytehex>;...". Empty (→ the
-/// devirt falls back to a window sweep) if there are no adrp data refs.
+/// Build `--extra_data` (`"<synth_hex>:<bytes_hex>;..."`) for `remill-lift-17` containing
+/// referenced `.rodata` jump tables and constants rebased to `lift_addr` synthetic space
+/// (`synth_target = real_target + (lift_addr - fn_addr)`), so devirtualization decodes tables exactly.
 fn build_extra_data(bytes: &[u8], fn_addr: usize, lift_addr: u64) -> String {
     let synth_off = (lift_addr as i128) - (fn_addr as i128);
     let mut regions: Vec<String> = Vec::new();
@@ -11013,11 +8759,7 @@ fn build_extra_data(bytes: &[u8], fn_addr: usize, lift_addr: u64) -> String {
             continue;
         }
         if total + len > 8_000_000 {
-            // Bound the arg size. Raised from 1 MB with LEA_MIRROR_WINDOW 128->1024:
-            // this `break` DROPS every remaining region, and a dropped region is a
-            // jump table remill then can't read — i.e. a silently skipped `match`.
-            // run_tool switches to a --flagfile once the args are long, so the old
-            // command-line limit no longer applies.
+            // Cap total `--extra_data` payload at 8 MB (long arg lists spill to `--flagfile`).
             eprintln!(
                 "[azul-web]   ⚠ extra_data cap hit at {} regions ({} bytes) — later jump tables \
                  will NOT devirtualize",
@@ -11030,12 +8772,8 @@ fn build_extra_data(bytes: &[u8], fn_addr: usize, lift_addr: u64) -> String {
         // read-only data — the same ranges the wasm data-mirror reads.
         let data = unsafe { std::slice::from_raw_parts(raddr as *const u8, len) };
         let synth = ((raddr as i128) + synth_off) as u64;
-        // Translate pointer-shaped content before handing it to remill —
-        // absolute jump tables carry NATIVE addresses, and untranslated
-        // they surface as devirt switch targets in native space, i.e.
-        // unclassified `sub_7ff6…` externs that zero-stub at runtime (the
-        // AzWriter bootstrap trap). Same 8-aligned rule as the data
-        // mirror's pointer pass.
+        // Translate 8-byte-aligned native image pointers (e.g. absolute jump tables) to synth
+        // addresses before passing to remill so devirtualized targets resolve in synth space.
         let mut owned = data.to_vec();
         if let Some(tab) = symbol_table::get() {
             let mis = (synth % 8) as usize;
@@ -11071,18 +8809,9 @@ fn scan_arm64_adrp_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
         ]);
         let pc = fn_addr.wrapping_add(offset);
 
-        // ADR / ADRP encoding (bits 28..24 = 10000). Bit 31 = 0 →
-        // ADR (byte-aligned target, exact address), 1 → ADRP
-        // (page-aligned target, page-truncated address).
-        //
-        // M10-E3: ADR is used for LLVM jump-table dispatch:
-        //   ADR  Xj, <table>
-        //   LDRB Wk, [Xj, Wm, UXTW]
-        //   ADD  Xj, Xj, Wk, LSL #2
-        //   BR   Xj
-        // The table sits inline in __TEXT immediately after the
-        // dispatching block. Emit a 256-byte conservative range so
-        // the mirror grabs the table bytes (up to 256 switch cases).
+        // `ADR` (bit 31 = 0, byte-aligned) / `ADRP` (bit 31 = 1, page-aligned):
+        // `ADR` is used by inline LLVM jump tables (`ADR Xj, table; LDRB; ADD; BR`), so emit
+        // a conservative 256-byte range when `ADR` is followed by indexed table loads.
         if ((instr >> 24) & 0x1F) == 0x10 {
             let immlo = (instr >> 29) & 0x3;
             let immhi = (instr >> 5) & 0x7FFFF;
@@ -11109,15 +8838,8 @@ fn scan_arm64_adrp_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
             continue;
         }
 
-        // LDRB (register, UXTW extension): top byte 0x38, bits 21=1,
-        // bits 15..13 = 010 (UXTW), bit 11 = 1, bit 10 = 0. Mask:
-        // (instr & 0xFFE0_0C00) == 0x3860_0800
-        //
-        // Used after `ADR Xn, table` to load a byte offset from the
-        // table indexed by another register. If we know Rn's address,
-        // emit a conservative 256-byte range covering typical
-        // jump-table sizes (up to 256 cases). Same fix as the ADR
-        // arm above, reached when the LDRB is decoded.
+        // `LDRB` register UXTW (`(instr & 0xFFE0_0C00) == 0x3860_0800`): indexed byte
+        // jump-table lookup; emit a conservative 256-byte range from the known base address.
         if (instr & 0xFFE0_0C00) == 0x3860_0800 {
             let rn = ((instr >> 5) & 0x1F) as usize;
             if let Some(base) = adrp_targets[rn] {
@@ -11129,21 +8851,9 @@ fn scan_arm64_adrp_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
             continue;
         }
 
-        // LDRH (register, UXTW/LSL #1): size=01 (halfword) → top byte 0x78,
-        // same opc/bit21/bits11-10 layout as the LDRB arm above. This is the
-        // HALFWORD jump-table dispatch form:
-        //   ADRP Xj,<pg>; ADD Xj,Xj,#off   (table base)
-        //   LDRH Wk,[Xj, Wm, LSL #1]        (offset = table[idx], halfword)
-        //   ADD  Xn,<arm_block>,Wk,LSL #2
-        //   BR   Xn
-        // emitted by LLVM for LARGE #[repr(C,u8)] enum matches (e.g.
-        // CssProperty::{clone,eq,hash,cmp}, 179 variants). The ADD-imm arm
-        // only emits 64 bytes (~32 halfword entries), truncating the table so
-        // discriminants past idx 32 read 0 → dispatch to arm 0 → mis-lift
-        // (the systemic CssProperty::clone OOB on complex Vec-bearing variants).
-        // Emit the full 512 bytes (256 halfword entries = max u8-index table)
-        // from the table base so the devirt's exact-target decoder reads every
-        // entry. Only ADDS --extra_data ranges → can only help the devirt.
+        // `LDRH` register `UXTW`/`LSL #1` (`0x78` top byte): halfword jump-table lookup for
+        // large enum matches (e.g. 179-variant `CssProperty`); emit 512 bytes (256 halfword
+        // entries) from the base address so devirtualization reads all arms.
         if (instr & 0xFFE0_0C00) == 0x7860_0800 {
             let rn = ((instr >> 5) & 0x1F) as usize;
             if let Some(base) = adrp_targets[rn] {
@@ -11168,12 +8878,7 @@ fn scan_arm64_adrp_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
                 let new_target = base.wrapping_add(lo12);
                 // Propagate to Rd.
                 adrp_targets[rd] = Some(new_target);
-                // Conservative range: 64 bytes covers a typical
-                // pointer-table line. Most accesses through this
-                // pointer get emitted as their own precise ranges by
-                // the LDR/LDP scanners below; this emit only matters
-                // when the pointer is passed to another fn (whose
-                // scan wouldn't re-derive the page from this adrp).
+                // Emit a 64-byte range for pointer bases in case the address crosses into another call.
                 out.push((new_target, 64));
             } else {
                 adrp_targets[rd] = None;
@@ -11182,12 +8887,8 @@ fn scan_arm64_adrp_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
             continue;
         }
 
-        // MOV (register, alias of ORR with zero register): copy
-        // adrp_targets[Rm] → adrp_targets[Rd]. Without this we lose
-        // the address through a register-shuffle. Encoding:
-        // ORR Xd, XZR, Xm → bits = sf||01_01010|0||0|0|Xm|0|0|0|Xn=31|Xd
-        // For mov xN, xM: instr = 0xAA0003E0 | (m<<16) | (d<<0).
-        // Match top 16 bits 0xAA00 with Xn (bits 9..5) == 0b11111 (31).
+        // `MOV Xd, Xm` (`ORR Xd, XZR, Xm`, `(instr & 0xFFE0_03E0) == 0xAA00_03E0`):
+        // propagate tracked `adrp` target from `Rm` to `Rd`.
         if (instr & 0xFFE0_FC1F) == 0xAA00_03E0 {
             let rm = ((instr >> 16) & 0x1F) as usize;
             let rd = (instr & 0x1F) as usize;
@@ -11196,21 +8897,9 @@ fn scan_arm64_adrp_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
             continue;
         }
 
-        // LDUR/STUR (immediate, unscaled offset, signed 9-bit).
-        //   Top 8 bits: 0xF8 (X), 0xB8 (W), 0x78 (H), 0x38 (B), 0xFC/0xBC (FP).
-        //   Distinguished from regular LDR by bits 11..10 = 00 and bit 21 = 0.
-        //   imm9 at bits 20..12, sign-extended.
-        // M12.5c: LDUR Qt also has top8 = 0x3C but bit 23 = 1 — must
-        // be checked BEFORE the byte-width arm below.
-        // M12.5d-fix: DO NOT include top8 = 0x3D in the Q-LDUR
-        // detection. 0x3D is LDR-scaled (unsigned offset), NOT LDUR.
-        // Previously this clause incorrectly matched LDR Q whose
-        // imm12 % 4 == 0 (every other one in make_test_struct's
-        // const-pool reads), causing the scanner to record bogus
-        // 16-byte ranges at imm9 instead of the real imm12*16
-        // targets. Result: every other q0 LDR target was missed,
-        // leaving the mirror with zero bytes at those addresses
-        // and the sret heap with corresponding 16-byte gaps.
+        // `LDUR`/`STUR` (unscaled signed 9-bit `imm9` at bits 20..12; bits 11..10 = 00, bit 21 = 0):
+        // top bytes `0xF8`/`0xB8`/`0x78`/`0x38`/`0xFC`/`0xBC`, plus `0x3C` with bit 23 = 1 for `Q`.
+        // Exclude `0x3D` (scaled unsigned-offset `LDR`, not `LDUR`) so `LDR Q` uses `imm12 * 16`.
         let top8_unscaled = instr >> 24;
         let unscaled_w_for_top8: Option<usize> =
             if top8_unscaled == 0x3C && ((instr >> 23) & 1) == 1 {
@@ -11244,46 +8933,17 @@ fn scan_arm64_adrp_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
             }
         }
 
-        // LDP/STP (GPR and SIMD&FP): family of pair-load/store ops.
-        //
-        // GPR variants (V=0):
-        //   X signed offset:  0xA940_0000 (LDP) / 0xA900_0000 (STP)  width=16 scale=8
-        //   X pre-index:      0xA9C0_0000 (LDP) / 0xA8C0_0000 (STP)
-        //   X post-index:     0xA980_0000 (LDP) / 0xA880_0000 (STP)
-        //   W signed offset:  0x2940_0000 (LDP) / 0x2900_0000 (STP)  width=8  scale=4
-        //
-        // SIMD&FP variants (V=1) — same layout, bit 26 set:
-        //   Q signed offset:  0xAD40_0000 (LDP) / 0xAD00_0000 (STP)  width=32 scale=16
-        //   Q pre-index:      0xADC0_0000 (LDP) / 0xAC80_0000 (STP)   <-- per ARM ARM
-        //   Q post-index:     0xACC0_0000 (LDP) / 0xAC80_0000 (STP)
-        //   D signed offset:  0x6D40_0000 (LDP) / 0x6D00_0000 (STP)  width=16 scale=8
-        //   D pre-index:      0x6DC0_0000 (LDP) / 0x6C80_0000 (STP)
-        //   D post-index:     0x6CC0_0000 (LDP) / 0x6C80_0000 (STP)
-        //   S signed offset:  0x2D40_0000 (LDP) / 0x2D00_0000 (STP)  width=8  scale=4
-        //   S pre-index:      0x2DC0_0000 (LDP) / 0x2C80_0000 (STP)
-        //   S post-index:     0x2CC0_0000 (LDP) / 0x2C80_0000 (STP)
-        //
-        // For mirror purposes we only need: (base, byte_imm, total_width).
-        // Determine width/scale from the top 2 bits (opc[1:0]) and bit 26 (V).
+        // `LDP`/`STP` pair load/store (width/scale from `opc[31..30]` and `V[26]`):
+        // - GPR (`V=0`): `X` (`0xA940`/`0xA900`, `w=16,s=8`), `W` (`0x2940`/`0x2900`, `w=8,s=4`)
+        // - SIMD (`V=1`): `Q` (`0xAD40`, `w=32,s=16`), `D` (`0x6D40`, `w=16,s=8`), `S` (`0x2D40`, `w=8,s=4`)
+        // across signed-offset, pre-index, and post-index encodings.
         let masked = instr & 0xFFC0_0000;
         let is_ldp_stp_family = {
             // top10 must be `XX_0_011_010_X` (signed-offset)
             // or `XX_0_011_011_X` (pre/post-index) for GPR (V=0)
             // or `XX_1_011_010_X` / `XX_1_011_011_X` for SIMD (V=1).
             let top10 = (instr >> 22) & 0x3FF;
-            // top10 bits 9..7 = opc[1:0]V, bits 6..1 = 10110 + (signed or indexed bit), bit 0 = L
-            // We accept any of:
-            //   00 010110 1 X (W signed/STP+LDP)
-            //   01 010110 1 X (S signed STP/LDP — V=1)
-            //   10 010110 1 X (X signed)
-            //   10 010111 1 X (X pre-idx)
-            //   10 010110 0 X (X post-idx)   ← (bit 23 differentiates)
-            // Simpler: bits 28..25 must be `1011`, bit 27..25 = 011, bit 24 part of index mode.
-            //
-            // Cleaner check: bits 28..25 = 0b1011 and bit 24 distinguishes indexed (=0) vs
-            // signed/no-allocate (=1) — except this isn't quite right either.
-            //
-            // Easiest: enumerate the 24 valid masks. (Cheap, exhaustive.)
+            // Match the 24 valid `(bits 31..22)` `LDP`/`STP` masks directly for GPR and SIMD variants.
             const LDP_STP_MASKS: &[u32] = &[
                 // GPR X
                 0xA940_0000,
@@ -11365,30 +9025,16 @@ fn scan_arm64_adrp_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
             continue;
         }
 
-        // LDR/STR (immediate, unsigned offset): three groups by top byte.
-        //   0xF9 → LDR Xt, [Xn, #imm*8]   width=8
-        //   0xB9 → LDR Wt, [Xn, #imm*4]   width=4
-        //   0x79 → LDRH Wt, [Xn, #imm*2]  width=2
-        //   0x39 → LDRB Wt, [Xn, #imm]    width=1
-        //   0xFD → LDR Dt, [Xn, #imm*8]   width=8 (FP)
-        //   0xBD → LDR St, [Xn, #imm*4]   width=4 (FP)
-        //   0xF8 / 0xB8 → STR/LDR unscaled (LDUR/STUR) — also match.
-        // Store variants share encoding except for opc bits — same
-        // address calculation so we treat them identically for the
-        // mirror (we only READ from the data anyway; the lifted code
-        // may STORE back into mirrored locations, which is fine).
+        // Scaled `LDR`/`STR` unsigned-offset (plus unscaled `0xF8`/`0xB8`):
+        // `0xF9`/`0xFD`=8B, `0xB9`/`0xBD`=4B, `0x79`=2B, `0x39`=1B.
+        // Stores use the same address calculation and are treated identically for mirroring.
         let top8 = instr >> 24;
         let (width, scale): (usize, usize) = match top8 {
             0xF9 | 0xFD => (8, 8),
             0xB9 | 0xBD => (4, 4),
             0x79 | 0x7D => (2, 2),
-            // SIMD LDR Qt 128-bit must precede the 0x3D 8-bit case —
-            // both ldr Bt and ldr Qt have top8 = 0x3D, distinguished by
-            // bit 23 of opc (opc[1] = 1 means 128-bit Q).
-            // BUG FIX (M12.5b): previously this arm was unreachable
-            // because `0x39 | 0x3D => (1, 1)` matched first, so all
-            // ldr q?, [xn, #imm] loads only mirrored 1 byte → const pool
-            // reads returned zero → all sret writes stored zeros.
+            // Match 128-bit SIMD `LDR Qt` (`top8 == 0x3D`, bit 23 = 1) before the 8-bit `0x3D`
+            // arm so 16-byte constant-pool loads mirror all 16 bytes instead of 1.
             0x3D if (instr >> 23) & 1 == 1 => (16, 16),
             0x39 | 0x3D => (1, 1),
             _ => {
@@ -11412,13 +9058,8 @@ fn scan_arm64_adrp_accesses(fn_bytes: &[u8], fn_addr: usize) -> Vec<(usize, usiz
     out
 }
 
-/// Scan ARM64 bytes for `adrp Xd, page` followed (within the same window, same
-/// register, no intervening overwrite of Xd by another adrp) by
-/// `add Xd2, Xd, #imm12{, lsl #12}` — the idiom that materializes a CODE
-/// ADDRESS into a register (taking a function pointer). Returns the computed
-/// absolute targets. Callers must filter through `SymbolTable::resolve` (exact
-/// entry match) — data/string adrp+adds produce addresses that resolve to
-/// nothing and are discarded.
+/// Scan ARM64 bytes for `adrp Xd, page` followed by `add Xd2, Xd, #lo12` materializing a
+/// code address; callers filter targets through `SymbolTable::resolve` to discard data refs.
 #[cfg(target_arch = "aarch64")]
 fn scan_arm64_adrp_add_code_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     let mut out = Vec::new();
@@ -11502,20 +9143,14 @@ fn scan_arm64_bl_b_targets(fn_bytes: &[u8], fn_addr: usize) -> Vec<usize> {
     out
 }
 
-/// Parse a `sub_<hex>` symbol name back into a host address. Returns
-/// `None` for malformed inputs. After
-/// `rewrite_sub_names_to_canonical`, every `sub_<hex>` reference in
-/// the IR uses the canonical address as its hex, so this is a direct
-/// host-address parser — no lift-space arithmetic needed.
+/// Parse a post-rewrite `sub_<hex>` symbol name into its canonical address.
 fn parse_sub_hex_as_addr(sym_name: &str) -> Option<usize> {
     let hex = sym_name.strip_prefix("sub_")?;
     usize::from_str_radix(hex, 16).ok()
 }
 
-/// Re-encode LLVM `0xK…` (x87 extended) float literals as f64 bit patterns.
-/// Zero maps to zero; normals re-bias 16383 -> 1023 and drop the explicit
-/// integer bit. Anything malformed is left alone so the caller's own guards
-/// (and llc) still reject it loudly rather than silently mis-encoding.
+/// Re-encode LLVM `0xK...` x87 80-bit float literals as `f64` bit patterns (normals re-biased
+/// 16383 -> 1023 without explicit integer bit), leaving malformed literals for `llc` to reject.
 fn rewrite_fp80_literals(ir: &str) -> String {
     let mut out = String::with_capacity(ir.len());
     let mut rest = ir;
@@ -11557,16 +9192,9 @@ fn rewrite_fp80_literals(ir: &str) -> String {
     out
 }
 
-/// Demote x87 80-bit floats to `double` in lifted IR.
-///
-/// wasm has no 80-bit float type, and an `x86_fp80` load/store reaching the
-/// LLVM wasm backend is a hard llc assert that would cost the whole function
-/// a Leaf stub. `double` is the closest faithful lowering; the extended
-/// mantissa/exponent are lost and an 80-bit store writes 8 bytes, both
-/// strictly better than a stub returning 0. Only forms that stay
-/// type-consistent under a uniform token swap are rewritten; anything else
-/// returns `None` so the crash-stub path and the audit's F2 finding still
-/// fire loudly.
+/// Demote `x86_fp80` operations to `double` in lifted IR so `llc`'s wasm backend does not
+/// assert and force a Leaf stub. Returns `None` if unsupported bit-pattern casts remain so
+/// the lift fails loudly instead of silently mis-lowering.
 fn demote_x86_fp80(ir: &str) -> Option<String> {
     if !ir.contains("x86_fp80") {
         return None;
@@ -11578,47 +9206,27 @@ fn demote_x86_fp80(ir: &str) -> Option<String> {
             return None;
         }
     }
-    // remill models the x87 register file as raw i80 bit patterns and casts
-    // into the float domain with `bitcast i80 %v to x86_fp80`. Decoding that
-    // to f64 is expressible in LLVM but needs i80 shifts/truncs, which the
-    // wasm backend cannot legalize (it segfaults outright), so functions
-    // carrying x87 BIT-PATTERN plumbing are left for the crash path and the
-    // audit's F2 finding — deliberately not silently stubbed. Only the
-    // float-domain shapes below are demoted.
+    // Leave functions with `bitcast i80 ... to x86_fp80` untouched (the wasm backend cannot
+    // legalize `i80` shifts/truncs); demote only direct float-domain `x86_fp80` forms.
     if ir.contains("bitcast i80") {
         return None;
     }
     let out = ir.to_string();
-    // fp80 LITERALS: LLVM writes them as `0xK` + 20 hex digits (16-bit
-    // sign/exponent, then the 64-bit mantissa with its explicit integer
-    // bit). Re-encode each as the equivalent f64 bit pattern (`0x` + 16
-    // hex), the same decode the runtime sequence above performs.
+    // Re-encode `0xK` + 20-hex fp80 literals to `0x` + 16-hex `f64` bit patterns.
     let out = rewrite_fp80_literals(&out);
     Some(out.replace("x86_fp80", "double").replace(".f80", ".f64"))
 }
 
-/// Post-lift IR rewriter: every `@sub_<hex>[.N]` token becomes
-/// `@sub_<canonical_addr_hex>` via the SymbolTable chain map. This one pass
-/// dissolves four problems at once: remill's `.N` per-call-site duplicates
-/// (wasm-ld now dedupes naturally), PLT-stub vs real-address name mismatches
-/// (no bridging thunks needed), bare-`b imm26` tail-call shims (chain map
-/// entries from `detect_arm64_tail_shims`), and per-callsite
-/// `lift_addr` arithmetic (all downstream helpers operate in
-/// canonical-address space). Tokens without a hex body after `sub_` are
-/// left intact.
+/// Rewrite every `@sub_<hex>[.N]` token in lifted IR to `@sub_<canonical_addr_hex>` via the
+/// `SymbolTable` chain map, unifying `.N` duplicates, PLT stubs, and tail-call shims.
 fn rewrite_sub_names_to_canonical(
     ir: &str,
     table: &symbol_table::SymbolTable,
     _fn_addr: usize,
     _lift_addr: u64,
 ) -> String {
-    // M9-review: `lift_addr` is now `entry.synthetic_addr` (passed
-    // to remill via `--address=`), so the IR's `sub_<hex>` values
-    // are already in synthetic-address space. No more lift→host
-    // arithmetic — just chase the synth chain to canonical synth
-    // and emit the canonical hex. The fn_addr / lift_addr params
-    // are kept in the signature for back-compat with call sites
-    // but no longer used.
+    // IR `sub_<hex>` tokens are already in synthetic space (`--address=entry.synthetic_addr`);
+    // chase the synth chain to canonical synth (`_fn_addr` and `lift_addr` are kept for callers).
     let mut out = String::with_capacity(ir.len() + 128);
     let bytes = ir.as_bytes();
     let mut cursor = 0;
@@ -11669,22 +9277,10 @@ fn rewrite_sub_names_to_canonical(
     out
 }
 
-// `BranchExternKind` + `classify_branch_extern` deleted in M8.8
-// Stage 1. The SymbolTable's `FnClass` is the unified classification;
-// `symbol_table::classify_for_name` does the suffix matching against
-// `rust_alloc` / `az_call_indirect` / `az_resolve_callback` once at
-// table build time. Every lift consumer reads
-// `entry.classification` (already populated) instead of redoing the
-// regex per call site.
+// Branch extern classification lives on `SymbolTable` entries (`entry.classification`).
 
-/// Per-extern resolution info passed to [`emit_helper_ir`].
-///
-/// **M8.8 Stage 1**: the structure collapsed from three fields to two
-/// once the SymbolTable handles PLT-stub chasing and `.N`-suffix
-/// dedup. The helper IR now drives body shape directly off
-/// `classification` (`SymFnClass`). `None` classification means the
-/// table didn't know about this address — log loudly, emit no body,
-/// let it become an env import.
+/// Per-extern resolution info passed to [`emit_helper_ir`]; `None` classification emits an
+/// external import rather than a helper body.
 #[derive(Debug, Clone)]
 pub struct ResolvedBranchExtern {
     /// The `sub_<canonical_addr_hex>` name as it appears in the
@@ -11696,19 +9292,9 @@ pub struct ResolvedBranchExtern {
     pub classification: Option<SymFnClass>,
 }
 
-/// Run a lift-pipeline tool, retrying a small number of times on
-/// TRANSIENT Windows process-init failures. Under the heavy subprocess
-/// churn of a full closure lift (hundreds of remill/opt/llc/llvm-link/
-/// wasm-ld spawns back-to-back), a child occasionally fails to start
-/// with `0xC0000142` (STATUS_DLL_INIT_FAILED) or `0xC0000017`
-/// (STATUS_NO_MEMORY) — a momentary resource race, NOT a real tool
-/// error (the same tool runs fine on the next attempt). Without the
-/// retry, the eventloop-lift resilience would Leaf-stub the affected
-/// function — fine for a cold getter, but catastrophic if it lands on
-/// the load-bearing `on_click` cb (the whole click flow goes dead).
-///
-/// `flag_dir` is where Windows spills an argument set that is too long for the command line
-/// (`WebLiftSettings::temp_dir`; `<flag_dir>/azul-flagfiles`).
+/// Run a lift-pipeline tool, retrying transient Windows process-init failures (`0xC0000142`
+/// `STATUS_DLL_INIT_FAILED` / `0xC0000017` `STATUS_NO_MEMORY`). Spills oversized command lines
+/// into flagfiles under `<flag_dir>/azul-flagfiles`.
 fn run_tool(
     prog: &Path,
     args: &[&str],
@@ -11763,13 +9349,8 @@ fn run_tool_once(
     // only Windows spills long argument sets into files
     #[cfg(not(target_os = "windows"))]
     let _ = flag_dir;
-    // Windows: CreateProcess caps the command line at 32,767 chars,
-    // but `--bytes <hex>` for a 64 KiB fn is ~128 K chars (macOS
-    // ARG_MAX ~1 MiB never hit this). remill-lift uses gflags, whose
-    // built-in `--flagfile=<path>` reads `--flag=value` lines with no
-    // length limit — spill long arg sets there. Only remill-lift gets
-    // long args (llc/opt/wasm-ld take file paths), and its args are
-    // strict `--flag value` pairs, which is what the spill encodes.
+    // On Windows (`CreateProcess` 32,767-char limit), spill long `--flag value` pairs for
+    // `remill-lift` into a gflags `--flagfile=<path>`.
     #[cfg(target_os = "windows")]
     {
         let total: usize = args.iter().map(|a| a.len() + 3).sum::<usize>() + prog.as_os_str().len();
@@ -11783,10 +9364,7 @@ fn run_tool_once(
         if total > 30_000 && !pairwise {
             let mut content = String::with_capacity(total + args.len() * 2);
             for a in args {
-                // LLVM response files: whitespace separates args. The
-                // Windows tokenizer treats backslashes as literal (only
-                // a backslash run directly before a quote escapes), so
-                // plain paths need no escaping — quote only on spaces.
+                // Quote only whitespace-containing args in LLVM `@response` files (backslashes are literal).
                 if a.contains(' ') {
                     content.push('"');
                     content.push_str(a);
@@ -11857,11 +9435,7 @@ fn run_tool_once(
                     reason: format!("spawn {}: {e}", prog.display()),
                 })?;
             if !out.status.success() {
-                // KEEP the flagfile on failure: it is the EXACT reproducer
-                // (bytes + extra_data) for a lifter crash, and those crashes are
-                // only reachable via the devirt path, so they cannot be
-                // reproduced from the function bytes alone. Deleting it first
-                // (as this did) threw away the one artifact needed to debug it.
+                // Preserve the flagfile on tool failure so crash inputs (`bytes` + `extra_data`) remain reproducible.
                 return Err(TranspileError {
                     fn_name: fn_name.to_string(),
                     reason: format!(

@@ -1,8 +1,5 @@
-//! The pure part of the EGL binding the phone shells' GPU path (and its Linux host test) use: the constants, the names of
-//! the error codes, the extensions a display answers, the attribute lists of the config requests, the damage rectangles a
-//! swap takes, and what an error of a swap means. `std` only, so a host checks every table without an EGL library.
-//!
-//! The binding itself (`egl_gles`) loads `libEGL.so` at run time and calls these.
+//! Pure `std`-only EGL constants, error names, extension parsing, config attribute builders,
+//! swap damage rectangle conversion, and swap error classification used by `egl_gles` and host tests.
 
 /// `EGLint`.
 pub type EglInt = i32;
@@ -152,9 +149,8 @@ impl EglCaps {
     }
 }
 
-/// One request for a framebuffer configuration. WebRender draws into the default framebuffer without a depth buffer
-/// (`DrawTarget::Default` has none; the targets with depth are textures it makes itself), so the first wish is the
-/// cheapest one: colour only. The others are what a driver that offers no config without depth gives.
+/// Requested framebuffer configuration; tries color-only first (`DrawTarget::Default` needs no
+/// depth buffer) before falling back to depth/stencil configs required by some drivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfigWish {
     /// `EGL_DEPTH_SIZE` asked for.
@@ -171,9 +167,8 @@ pub const CONFIG_WISHES: [ConfigWish; 3] = [
 ];
 
 impl ConfigWish {
-    /// The attribute list of `eglChooseConfig`: RGBA8888, OpenGL ES 3 renderable, the surface types in
-    /// `surface_type` (a window and a pbuffer: `EGL_WINDOW_BIT | EGL_PBUFFER_BIT`, so the context can be current on
-    /// the pbuffer while the window has no surface; a window only; a pbuffer only for the host test).
+    /// Builds an `eglChooseConfig` attribute list for RGBA8888 / OpenGL ES 3 with `surface_type`
+    /// (e.g. `EGL_WINDOW_BIT | EGL_PBUFFER_BIT` so the context stays current without a window surface).
     #[must_use]
     pub fn attribs(self, surface_type: EglInt) -> Vec<EglInt> {
         vec![
@@ -204,9 +199,8 @@ pub fn context_attribs(major: EglInt) -> Vec<EglInt> {
     vec![EGL_CONTEXT_CLIENT_VERSION, major, EGL_NONE]
 }
 
-/// The damage of a frame as `eglSwapBuffersWithDamage` takes it: `x, y, width, height` rectangles with the origin at
-/// the BOTTOM left, from WebRender's rectangles with the origin at the top left (`(x, y, width, height)` in device
-/// pixels, as `wr_translate2::device_rects_to_present_rects` makes them). `buffer_height` is the height of the surface.
+/// Converts top-left WebRender device damage rects `(x, y, width, height)` to bottom-left origin
+/// coordinates for `eglSwapBuffersWithDamage`, given `buffer_height`.
 #[must_use]
 pub fn damage_rects_for_swap(rects: &[(u32, u32, u32, u32)], buffer_height: u32) -> Vec<EglInt> {
     let to_int = |v: u32| EglInt::try_from(v).unwrap_or(EglInt::MAX);
@@ -224,8 +218,8 @@ pub enum SwapError {
     /// The context is gone (`EGL_CONTEXT_LOST`, `EGL_BAD_CONTEXT`): the renderer and every GL object in it are, too. The
     /// shell rebuilds both.
     ContextLost,
-    /// The window's surface is gone (`EGL_BAD_SURFACE`, `EGL_BAD_NATIVE_WINDOW`, `EGL_BAD_CURRENT_SURFACE`): the system
-    /// took the window (a `TerminateWindow` is on its way). The frame is dropped, the next surface gets the next one.
+    /// Window surface lost (`EGL_BAD_SURFACE`, `EGL_BAD_NATIVE_WINDOW`, `EGL_BAD_CURRENT_SURFACE`);
+    /// drop the frame and wait for the next surface (`TerminateWindow`).
     SurfaceLost,
     /// Anything else (`EGL_BAD_ALLOC`, `EGL_NOT_INITIALIZED`, an unknown code): the frame is lost and the cause is in
     /// the log; a second one in a row is a reason to leave the GPU path.

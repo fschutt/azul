@@ -1,17 +1,9 @@
-//! The THEME CHAIN (scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md §7.1): the
-//! active app themes, most specific first - `AZ_THEME=xyz:pink` is `[xyz:pink, xyz, <default>]`.
-//! Which `@theme(<name>)` blocks it makes live:
+//! Verifies `@theme(<name>)` block selection against an ordered theme chain (most specific first).
 //!
-//! * PREFIX, by `:` segment (the `LanguageCondition::Prefix` precedent): `@theme(xyz)` is live
-//!   under a chain holding `xyz` or a spin-off of it (`xyz:pink`), never under `xyzzy`.
-//! * The compiled-in themes (`flat`, `flora`, later `native`) are EXCLUSIVE FLOORS: every widget
-//!   carries a complete block for each, so only the FIRST of them in the chain is live. Under
-//!   `[flora, flat]` (flora, with the app default as the implicit last entry) flat's blocks must
-//!   not fill the gaps of flora's look - flora draws no `border`, and would inherit flat's.
-//! * A theme no widget knows (`[abc, flat]`) shows the flat floor, not nothing.
-//!
-//! The contexts here set the chain directly: building it (`AZ_THEME`, `:` expansion, `fallback:`
-//! headers) is a separate step; the matcher only consumes it.
+//! - Prefix matching operates by `:` segment (e.g. `xyz` matches `xyz:pink`, not `xyzzy`).
+//! - Built-in floor themes (`flat`, `flora`, `native`) are mutually exclusive: only the first
+//!   floor present in the chain activates so missing rules do not fall through to another floor.
+//! - Unknown themes in a chain like `[abc, flat]` fall back to the `flat` floor.
 
 use azul_css::{
     dynamic_selector::{
@@ -87,8 +79,7 @@ fn user_themes_layer_on_top_of_the_compiled_in_floor() {
     assert!(!live("flat", &["xyz:pink", "xyz", "flora", "flat"]));
 }
 
-/// A widget's const statics under a chain holding a theme no widget knows: the flat floor's
-/// values, so an unknown theme looks like the default, not like nothing.
+/// Verifies that an unknown theme in the chain falls back to the `flat` floor's const statics.
 #[test]
 fn an_unknown_theme_shows_the_flat_floor() {
     const FLAT_INK: ColorU = ColorU::rgb(0x01, 0x02, 0x03);

@@ -1,58 +1,17 @@
-//! The shell half of `<transient-window>`: popups as child windows.
+//! Shell-side window management for `<transient-window>` popups, dialogs, and tear-off panels.
 //!
-//! The engine half (`azul_layout::transient`) decides WHAT is open — it finds
-//! every `<transient-window open>` node after a layout pass, lays each one's
-//! subtree out under its own `DomId`, measures it, and reconciles the set
-//! against what was open before, so a popup survives a parent rebuild instead
-//! of flickering. This module turns that into windows.
+//! `azul_layout::transient` discovers open `<transient-window>` nodes, lays out each subtree under
+//! its own `DomId`, and reconciles changes across rebuilds. This module maps them onto `Menu` /
+//! `Dialog` child windows (`PlatformWindow::queue_window_create`) backed by the parent's extracted
+//! subtree (`azul_core::transient::extract_subtree_as_dom`).
 //!
-//! # Why a popup is a full child window, not a thin surface
-//!
-//! Every backend's popup is already a complete window with its own
-//! `LayoutWindow`, renderer and GL context — including Wayland's `xdg_popup`.
-//! So a transient window is created through the one path each backend already
-//! has for a `Menu`-type window (`PlatformWindow::queue_window_create`), sized
-//! to the content the engine measured, and positioned from the anchor. What
-//! makes it still "one tree": its layout callback returns the parent's
-//! extracted subtree (resolved style baked in, see
-//! `azul_core::transient::extract_subtree_as_dom`), so every callback inside
-//! it is the same function pointer on the same `RefAny` as in the parent.
-//!
-//! # The mailbox
-//!
-//! Parent and popup are different windows; on Wayland the popup is not even a
-//! registered window, so there is no "close window by id". The channel is the
-//! popup's layout-callback ctx: a [`TransientWindowData`] inside a `RefAny`
-//! that the parent's manager keeps a clone of. The parent writes content,
-//! placement and `closed`; the popup writes `dismissed`. After writing, the
-//! writer wakes every window (`request_regeneration_all_windows`) so the
-//! reader's next layout pass sees it. `RefAny` clones share one allocation
-//! with runtime borrow checking, which is exactly a mailbox.
-//!
-//! # Dismiss, once, for every platform
-//!
-//! - In the popup: Escape (`dismiss=outside|escape`), or losing window focus (`dismiss=outside`) →
-//!   it closes itself and posts `dismissed`.
-//! - In the parent: any fresh mouse press while popups are open (`dismiss=outside`) → it closes
-//!   them. The parent KNOWS such a press is outside, because the popup is a different window.
-//! - The parent then marks the node dismissed (edge-triggered, so the node's still-`open` attribute
-//!   cannot reopen it), and fires `ComponentEventFilter::Dismissed` on the node so the app drops
-//!   its flag.
-//!
-//! # Tear-off
-//!
-//! A `tearoff` window's `-azul-app-region: drag` strip does not hand the
-//! gesture to the window manager (an override-redirect popup has no WM, an
-//! `xdg_popup` cannot be moved at all): the popup's OWN pipeline runs the
-//! drag. `DragStart` on the strip records the press, every `Drag` moves the
-//! window by the pointer's offset from it (the window follows the pointer,
-//! so the offset stays small), and `DragEnd` posts where the window and the
-//! pointer ended up, in PARENT coordinates, to the mailbox. The parent's next
-//! sync hands that to the engine (`LayoutWindow::drop_transient_window`),
-//! which decides - dock, dock onto a zone, tear off - and the surface diff
-//! that follows is an ordinary close + open: the popup becomes a
-//! `WindowType::Normal` toplevel (title bar, no light-dismiss, the same
-//! mailbox layout callback) or the toplevel becomes a popup again.
+//! - Mailbox: parent and popup share a [`TransientWindowData`] inside `RefAny` (needed because
+//!   Wayland `xdg_popup` has no registered window ID) and wake all windows after writes.
+//! - Light dismiss: popups close on Escape (`dismiss=outside|escape`) or focus loss
+//!   (`dismiss=outside|outside-only`); parent presses outside the anchor dismiss popups
+//!   edge-triggered and fire `ComponentEventFilter::Dismissed`.
+//! - Tear-off: popups handle `-azul-app-region: drag` locally and report parent-relative drop
+//!   coordinates to `LayoutWindow::drop_transient_window`.
 
 use alloc::vec::Vec;
 
@@ -79,7 +38,7 @@ use azul_layout::{
 use super::debug_server::LogCategory;
 use crate::log_debug;
 
-/// Shared between a parent window and one of its popups — see the module doc.
+/// Shared between a parent window and one of its popups -- see the module doc.
 #[derive(Debug, Clone)]
 pub struct TransientWindowData {
     /// The parent's registry id, as `WindowCreateOptions::parent_window_id`.
@@ -92,10 +51,8 @@ pub struct TransientWindowData {
     /// parent's coordinates: what a Wayland compositor's positioner is handed,
     /// and what `origin` is resolved from everywhere else.
     pub floating: FloatingPlacement,
-    /// How many of the backend's screen units (the unit `WindowPosition`
-    /// carries) one logical px of the parent is: what turns `origin` and a
-    /// tear-off drag into window positions. 1 where the parent has no screen
-    /// mapping.
+    /// Scale factor from parent logical px to backend screen units (`WindowPosition` units); 1
+    /// when the parent has no screen mapping.
     pub screen_scale: f32,
     /// What the parent measured the content at; the popup window's size.
     pub content_size: LogicalSize,
@@ -104,82 +61,55 @@ pub struct TransientWindowData {
     pub content: Dom,
     /// Bumped whenever the parent replaces `content`/`placement`.
     pub generation: u64,
-    /// Parent → popup: close yourself on your next pass.
+    /// Parent -> popup: close yourself on your next pass.
     pub closed: bool,
-    /// Popup → parent: the user dismissed me (I am already closing).
+    /// Popup -> parent: user dismissed the popup (already closing).
     pub dismissed: bool,
-    /// The window's top-left in the PARENT's logical coordinates: the
-    /// resolved placement for a popup, the drop origin for a torn-off
-    /// toplevel. Kept live by the popup's own tear-off drag.
+    /// Window top-left in parent logical coordinates (resolved placement for popups, drop origin
+    /// for torn-off toplevels), updated live during tear-off drags.
     pub origin: LogicalPosition,
     /// This window is a torn-off toplevel, not a popup on its anchor.
     pub torn: bool,
-    /// MODALITY INHERITANCE. `true` when the parent opened this window from a
-    /// KEYBOARD-indicated focus (Tab to a swatch, then Enter/Space), so the
-    /// control the popup autofocuses must show a focus ring; `false` when a
-    /// pointer opened it, where a ring would look like the user had tabbed.
-    ///
-    /// This is the `:focus-visible` bit of the ELEMENT THAT OPENED THE POPUP,
-    /// carried across the window boundary - a popup is a separate OS window
-    /// with its own `FocusManager`, so it cannot see the parent's modality any
-    /// other way, and without it a keyboard-opened picker autofocused its
-    /// colour plane INVISIBLY (device report, 2026-09-01).
+    /// Inherited `:focus-visible` bit of the opener element (`true` for keyboard activation,
+    /// `false` for pointer activation) so the popup's autofocused control shows a focus ring
+    /// across the separate OS window boundary.
     pub focus_visible: bool,
-    /// Popup → popup: a tear-off drag in progress (see [`TearDrag`]).
+    /// Popup -> popup: tear-off drag in progress (see [`TearDrag`]).
     pub drag: Option<TearDrag>,
-    /// Popup → parent: the tear-off drag ended; decide what it meant.
+    /// Popup -> parent: tear-off drag ended; parent decides dock vs. tear-off.
     pub drop: Option<TearDropReport>,
-    /// Parent → popup: this torn window is a live drag PROXY, driven by the
-    /// PARENT's ongoing gesture (an inline panel torn off the moment the drag
-    /// crossed the threshold — the parent owns the mouse, so the parent writes
-    /// `origin` every frame). While set, the window places itself at `origin`
-    /// even though it is `torn`, so it follows the cursor from drag START, not
-    /// only once the pointer leaves the parent. Cleared on drop.
+    /// Parent -> popup: marks a live drag proxy driven by the parent's ongoing tear gesture. While
+    /// set, the window tracks `origin` every frame even though `torn` is true. Cleared on drop.
     pub following: bool,
-    /// Parent → popup: keyboard transitions the PARENT received while this
-    /// popup held the keyboard, oldest first, for the popup to replay through
-    /// its own pipeline (see [`forward_key`]).
+    /// Parent -> popup: keyboard transitions received by the parent while this popup held focus,
+    /// oldest first, for replay through the popup's pipeline (see [`forward_key`]).
     pub forwarded_keys: Vec<ForwardedKey>,
-    /// Parent → popup: does this popup TAKE focus when it opens (a picker,
-    /// anything you work in), or leave it on its invoker (a combobox's list)?
-    /// See `azul_layout::transient::transient_takes_focus`. A popup that
-    /// leaves it does not autofocus its first control.
+    /// Parent -> popup: whether opening transfers focus (pickers) or leaves it on the invoker
+    /// (combobox lists; see `azul_layout::transient::transient_takes_focus`).
     pub takes_focus: bool,
-    /// Popup → popup: the autofocus of its first control has happened. It
-    /// happens ONCE per window: a click on nothing that clears focus later
-    /// must not be undone by the next pass.
+    /// Popup -> popup: autofocus of the first control has run once (subsequent focus clears stay
+    /// cleared across rebuilds).
     pub autofocused: bool,
-    /// Popup → parent: a callback that ran in this popup closed "the window"
-    /// (`CallbackInfo::close_window`) - the window its node belongs to, the
-    /// parent ([`post_close_owner`]). The parent's next sync takes it
-    /// ([`SyncOutcome::close_owner`]).
+    /// Popup -> parent: a callback in this popup called `CallbackInfo::close_window` on its owner
+    /// ([`post_close_owner`]), consumed on the parent's next sync ([`SyncOutcome::close_owner`]).
     pub close_owner: bool,
-    /// Popup → parent: the threads a callback that ran in this popup started
-    /// (`CallbackInfo::add_thread`) - the OWNER's work, on the owner's data,
-    /// which must outlive the popup ([`post_owner_thread`]). The parent's
-    /// next sync adopts them ([`SyncOutcome::threads`]).
+    /// Popup -> parent: threads started in this popup (`CallbackInfo::add_thread`) that belong to
+    /// the owner and must outlive the popup ([`post_owner_thread`], [`SyncOutcome::threads`]).
     pub owner_threads: Vec<(ThreadId, Thread)>,
 }
 
-/// One keyboard transition a parent received while its popup held the
-/// keyboard. X11 never gives an override-redirect popup the input focus, so
-/// every key lands in the parent; the parent hands it over here instead of
-/// running its own defaults on it (report 2: arrows moved the parent's focus
-/// onto a control hidden under the colour picker, and the picker never saw a
-/// key). Wayland does the same forwarding in its `handle_key`; macOS and
-/// Win32 make the popup the key window, so their parents never see the key.
+/// Keyboard transition received by a parent while its popup held keyboard focus.
+///
+/// X11 override-redirect popups never receive input focus (and Wayland forwards in `handle_key`),
+/// so the parent forwards transitions here instead of running its own handlers. macOS and Win32
+/// make focus-taking popups the key window natively.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForwardedKey {
-    /// The parent's whole keyboard state AFTER the transition. The popup
-    /// adopts it, so its own state diff yields the KeyDown / KeyUp /
-    /// ModifiersChanged - the same events it would have seen as the key
-    /// window, modifiers included.
+    /// Parent's keyboard state after the transition; adopted so the popup's diff emits `KeyDown`,
+    /// `KeyUp`, and `ModifiersChanged` identically to a key window.
     pub keyboard: azul_core::window::KeyboardState,
-    /// The key the parent's PREVIOUS state held as current. The popup's diff
-    /// starts from it, so it sees exactly the transition the parent saw - an
-    /// auto-repeat included, which the backends express as `None` -> the key
-    /// (X11 clears the previous key for a repeat; without this a held arrow
-    /// would nudge the picker once).
+    /// Parent's previous current key, preserving auto-repeat transitions (`None` -> key on X11)
+    /// when diffing in the popup.
     pub previous_key: azul_core::window::OptionVirtualKeyCode,
     /// Text the key typed, as the parent's input method resolved it.
     pub text: Option<String>,
@@ -195,7 +125,7 @@ pub struct TearDrag {
     pub origin_at_press: LogicalPosition,
 }
 
-/// Where a tear-off drag ended, in the PARENT's logical coordinates.
+/// Tear-off drag end coordinates in the parent's logical coordinate space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TearDropReport {
     /// The window's top-left.
@@ -216,7 +146,7 @@ impl TransientWindowData {
     }
 }
 
-/// The popup's layout callback: the parent's extracted subtree, nothing else.
+/// Popup layout callback returning the parent's extracted subtree.
 extern "C" fn transient_layout_callback(_data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let ctx = info.get_ctx();
     let Some(mut mailbox) = TransientWindowData::from_ctx(&ctx) else {
@@ -238,10 +168,8 @@ pub fn mailbox_of(state: &FullWindowState) -> Option<RefAny> {
     TransientWindowData::from_ctx(&state.layout_callback.ctx)
 }
 
-/// Did the parent open this window from a KEYBOARD-indicated focus?
-///
-/// Reads [`TransientWindowData::focus_visible`] out of the popup's own
-/// mailbox; `false` for a window that is not a transient at all.
+/// Returns `true` if the parent opened this popup from keyboard-indicated focus
+/// ([`TransientWindowData::focus_visible`]); `false` for non-transient windows.
 #[must_use]
 pub fn opened_with_visible_focus(state: &FullWindowState) -> bool {
     mailbox_of(state)
@@ -258,8 +186,7 @@ pub fn popup_takes_focus(state: &FullWindowState) -> bool {
         .unwrap_or(true)
 }
 
-/// Has this popup already autofocused its first control? `true` for a
-/// window that is not a transient (nothing to autofocus there).
+/// Returns `true` if this popup has already autofocused its first control (or is non-transient).
 #[must_use]
 pub fn popup_autofocused(state: &FullWindowState) -> bool {
     mailbox_of(state)
@@ -295,9 +222,7 @@ pub fn list_popup_mailbox(lw: &LayoutWindow) -> Option<RefAny> {
     }
 }
 
-/// The keys that belong to an open LIST popup even though its invoker keeps
-/// focus: the ones that walk a list and pick from it. Everything else - the
-/// text, Backspace, the caret keys Left / Right - keeps editing the field.
+/// Keys routed to an open list popup while its invoker keeps text-editing focus.
 #[must_use]
 pub const fn is_list_navigation_key(key: VirtualKeyCode) -> bool {
     matches!(
@@ -313,9 +238,8 @@ pub const fn is_list_navigation_key(key: VirtualKeyCode) -> bool {
     )
 }
 
-/// Where a keyboard transition the PARENT received goes while popups are
-/// open - the one routing rule `PlatformWindow::forward_keys_to_popup`
-/// applies on every backend.
+/// Cross-backend routing target for a parent keyboard transition while popups are open
+/// (`PlatformWindow::forward_keys_to_popup`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParentKeyRoute {
     /// The parent's own key: it runs through the parent's pass.
@@ -323,21 +247,17 @@ pub enum ParentKeyRoute {
     /// The key of the popup that holds the keyboard (a picker): forwarded
     /// with the text it typed; the parent's pass does not see it.
     KeyboardOwner,
-    /// A key of the open LIST popup (a combobox's options): forwarded; the
-    /// field keeps its focus and every other key.
+    /// Navigation key for the open list popup (e.g. combobox options); invoker keeps focus and
+    /// all other keys.
     ListPopup,
 }
 
-/// Decides [`ParentKeyRoute`] for one transition of `key`, given whether a
-/// focus-taking popup (`keyboard_owner`) and a list popup (`list_popup`) are
-/// open with a window, and whether this backend gives a focus-taking popup
-/// its keys by itself (`PlatformWindow::popups_route_keys_natively`).
+/// Decides [`ParentKeyRoute`] given whether a focus-taking popup (`keyboard_owner`) or list popup
+/// (`list_popup`) is open and whether the backend routes focus-taking popup keys natively
+/// (`PlatformWindow::popups_route_keys_natively`).
 ///
-/// `native` only concerns the focus-taking popup: where it is the key /
-/// active window (macOS, Win32, Wayland's grab) a key that reached the
-/// parent was typed INTO the parent. A list popup is never the key window
-/// on any backend - its invoker keeps focus - so its navigation keys always
-/// come through here.
+/// When `native` is true (macOS, Win32, Wayland grab), keys reaching the parent were intended for
+/// the parent; list popups never take key-window status, so their navigation keys always route here.
 #[must_use]
 pub fn parent_key_route(
     keyboard_owner: bool,
@@ -358,10 +278,8 @@ pub fn parent_key_route(
     ParentKeyRoute::Parent
 }
 
-/// Parent side: hand one keyboard transition to the popup behind `mailbox`,
-/// which replays it on its next pass ([`take_forwarded_keys`]). Returns
-/// whether the mailbox took it - a popup the parent already closed takes
-/// nothing.
+/// Forwards one keyboard transition to the popup behind `mailbox` for replay on its next pass
+/// ([`take_forwarded_keys`]); returns `false` if the parent already closed the popup.
 pub fn forward_key(mailbox: &RefAny, key: ForwardedKey) -> bool {
     if read(mailbox, |d| d.closed).unwrap_or(true) {
         return false;
@@ -405,22 +323,12 @@ fn write(mailbox: &RefAny, f: impl FnOnce(&mut TransientWindowData)) -> bool {
     true
 }
 
-/// Build the child window for a popup the engine just opened, plus the
-/// mailbox the parent keeps to talk to it.
+/// Builds child `WindowCreateOptions` and the shared mailbox for a newly opened popup.
 ///
-/// `Menu` is the window type on purpose: it is what every backend already
-/// treats as "a borderless, always-on-top, parent-owned popup" — X11 adds
-/// override-redirect + `_NET_WM_WINDOW_TYPE_POPUP_MENU`, Wayland turns it
-/// into an `xdg_popup`, macOS and Windows make it borderless and keep it on
-/// top. The size is the engine's measurement, so there is no
-/// `size_to_content` 1×1-then-resize dance — the Wayland positioner needs a
-/// real size up front.
-///
-/// `screens` are the screens of the machine in the parent's logical px
-/// ([`screens_seen_from`]; none where the backend cannot tell): the popup stays on
-/// the work area of the one its anchor is on. They are an argument, not asked
-/// of the operating system in here, so what a popup does at a screen's edge is
-/// the same on every machine the tests run on.
+/// Uses `WindowType::Menu` so all backends create a borderless, always-on-top, parent-owned popup
+/// (X11 override-redirect + `_NET_WM_WINDOW_TYPE_POPUP_MENU`, Wayland `xdg_popup`), sized upfront
+/// without a 1x1 `size_to_content` pass (required by Wayland positioners). `screens` are supplied
+/// in parent logical px ([`screens_seen_from`]) so edge clamping is deterministic in tests.
 #[must_use]
 pub fn popup_create_options(
     parent_window_id: u64,
@@ -502,14 +410,9 @@ pub fn popup_create_options(
     (options, mailbox)
 }
 
-/// Build the window for a torn-off transient window. It is a `Menu`-type,
-/// borderless, `RelativeToParentWindow`-positioned popup — the SAME window a
-/// picker's popover uses — that merely happens to be `torn`. That is the one
-/// path every backend already renders correctly: per-pixel alpha (so rounded
-/// corners are real, not a black rectangle) and parent-relative positioning
-/// (so it lands under the cursor, not at some absolute-coordinate offset). A
-/// `Normal` toplevel got neither on macOS. The same mailbox layout callback
-/// as a popup: it is still the one subtree.
+/// Builds `WindowCreateOptions` for a torn-off transient window using the same `Menu`-type,
+/// borderless, `RelativeToParentWindow` path as popups so per-pixel alpha and parent-relative
+/// positioning work identically across backends (a `Normal` toplevel lacked both on macOS).
 #[must_use]
 pub fn toplevel_create_options(
     parent_window_id: u64,
@@ -552,12 +455,8 @@ pub fn toplevel_create_options(
         owner_threads: Vec::new(),
     });
 
-    // A torn-off panel is exactly the popover the picker uses, only `torn`:
-    // borderless, parent-owned, positioned RELATIVE to the parent (the model
-    // that survives Wayland and lands under the cursor), and — through the
-    // Menu window type — given per-pixel alpha by every backend, so a
-    // Transparent panel keeps its real rounded corners instead of a black
-    // rectangle. A `Normal` toplevel at an absolute position got neither.
+    // Use the borderless, parent-relative `Menu` popup setup rather than a `Normal` toplevel so
+    // Wayland positioning and per-pixel alpha for rounded corners work across all backends.
     let mut window_state = popup_window_state(
         title,
         "azul-transient-torn",
@@ -567,9 +466,7 @@ pub fn toplevel_create_options(
     window_state.size.dpi = parent.size.dpi;
     window_state.mode = parent.mode;
     window_state.flags.background_material = open.placement.material;
-    // Unlike a menu/picker popup, a torn-off panel is a window the user parks
-    // and works next to — it must not sit permanently above every other
-    // window. (It stays borderless + parent-relative, just not pinned.)
+    // Torn-off panels stay borderless and parent-relative, but do not float above other windows.
     window_state.flags.is_always_on_top = false;
     window_state.layout_callback = LayoutCallback {
         cb: transient_layout_callback,
@@ -594,12 +491,8 @@ pub fn toplevel_create_options(
     (options, mailbox)
 }
 
-/// Where a popup anchored at `anchor` may go, given every screen in the
-/// parent's own coordinates: the work area of the screen the ANCHOR is on,
-/// which for a parent spanning two monitors need not be the one the parent is
-/// mostly on. Without any screen to go by - Wayland, which never tells - the
-/// parent's own rect is the best available bound; the compositor's positioner
-/// does its own constraint adjustment there anyway.
+/// Work area of the screen containing `anchor` in parent coordinates, falling back to the
+/// parent's bounds when screen geometry is unavailable (e.g. Wayland).
 fn popup_bounds(
     screens: &[ScreenRects],
     parent_size: LogicalSize,
@@ -612,15 +505,8 @@ fn popup_bounds(
 /// How far a popup stays off the edges of the screen's work area.
 const POPUP_SCREEN_MARGIN: f32 = 8.0;
 
-/// The most room a popup anchored at `anchor` may take, for a parent of
-/// `parent_size` among `screens` (both in the parent's logical px): the work
-/// area of the screen the ANCHOR is on less a margin on every side, so a
-/// popover too big for the screen comes up at the screen's size and scrolls
-/// (the placement then keeps it on the screen). Without a screen to go by -
-/// Wayland, which never tells, or a layout pass off the main thread - the width
-/// is the parent's (what a popup was always measured against there) and the
-/// height is not limited; the compositor's positioner keeps the popup on
-/// screen there.
+/// Maximum popup dimensions for `anchor` within `screens` (anchor screen work area minus margin),
+/// falling back to `(parent_size.width, f32::INFINITY)` on Wayland or off-thread layout.
 #[must_use]
 pub fn popup_room(
     parent_size: LogicalSize,
@@ -636,8 +522,7 @@ pub fn popup_room(
     }
 }
 
-/// Room enough for a title bar: 28 pt on macOS, about 31 px on Windows, up
-/// to 46 px for a GNOME header bar.
+/// Title bar allowance: 28 pt on macOS, ~31 px on Windows, up to 46 px on GNOME header bars.
 const TITLE_BAR_ROOM: f32 = 48.0;
 
 /// The room a popup's content has in `room`: less a title bar, when its
@@ -650,10 +535,8 @@ pub fn content_room(room: LogicalSize, titled: bool) -> LogicalSize {
     }
 }
 
-/// Every screen, in the logical px of the window `window` maps onto the
-/// screen; none without a mapping (Wayland, headless). Off the main thread on
-/// macOS the screen list is empty, so a layout pass there keeps the
-/// parent-rect bound.
+/// Screens in `window`'s logical px; empty when unmapped (Wayland, headless, or off-main-thread
+/// macOS layout).
 #[must_use]
 pub fn screens_seen_from(window: Option<WindowToScreen>) -> Vec<ScreenRects> {
     window.map_or_else(Vec::new, |window| {
@@ -661,16 +544,10 @@ pub fn screens_seen_from(window: Option<WindowToScreen>) -> Vec<ScreenRects> {
     })
 }
 
-/// The window state every popup window starts from — a transient window
-/// or a fallback (window-based) menu alike. ONE place for "what a popup is":
-/// the `Menu` window type every backend already treats as borderless,
-/// always-on-top and parent-owned (X11 adds override-redirect +
-/// `_NET_WM_WINDOW_TYPE_POPUP_MENU`, Wayland turns it into an `xdg_popup`),
-/// no decorations, not resizable, and positioned RELATIVE TO THE PARENT's
-/// content origin (`position`, a `RelativeToParentWindow` offset in the
-/// backend's screen units, see [`relative_position`]) — the one model that
-/// works where absolute screen coordinates do not exist (Wayland) and is
-/// re-resolved against the parent's live origin everywhere else.
+/// Base `FullWindowState` shared by transient popups and window-based fallback menus:
+/// borderless, always-on-top `Menu` type (X11 override-redirect + `_NET_WM_WINDOW_TYPE_POPUP_MENU`,
+/// Wayland `xdg_popup`), non-resizable, positioned via `RelativeToParentWindow`
+/// ([`relative_position`]).
 #[must_use]
 pub fn popup_window_state(
     title: &str,
@@ -700,12 +577,8 @@ pub fn popup_window_state(
     window_state
 }
 
-/// A popup's window state as a dialog window's (`anchor="dialog"`): the `Dialog` window type,
-/// which every backend gives the system's title bar and close box and keeps above its parent
-/// (a child window on macOS, an owned window on Windows, `WM_TRANSIENT_FOR` with
-/// `_NET_WM_WINDOW_TYPE_DIALOG` on X11, a toplevel with a parent on Wayland) without pinning
-/// it above other programs; titled by the dialog, opaque, its size the content's. X11 must
-/// manage it (no override-redirect), or there is no title bar to move it by.
+/// Configures a popup as an opaque, titled `Dialog` window ordered above its parent (X11 skips
+/// override-redirect so the window manager provides a draggable title bar).
 pub fn as_dialog_window(window_state: &mut FullWindowState, title: &str) {
     window_state.flags.window_type = WindowType::Dialog;
     window_state.flags.decorations = WindowDecorations::Normal;
@@ -741,10 +614,7 @@ pub(crate) fn transient_has_titlebar(
         .unwrap_or(anchor == TransientAnchor::Dialog)
 }
 
-/// The window kind of a just-opened transient window: a window with a title
-/// bar is a dialog window (the system's title bar, movable by it, ordered
-/// with its parent); one without stays the borderless popup
-/// `popup_window_state` made it.
+/// Converts a newly opened transient window into a `Dialog` when titled (or when `anchor == Dialog`).
 fn style_transient_window(
     window_state: &mut FullWindowState,
     anchor: TransientAnchor,
@@ -783,17 +653,12 @@ impl SyncOutcome {
     }
 }
 
-/// The parent side: reconcile the engine's popup set with real windows.
-///
-/// 1. Popups that posted `dismissed` are closed in the manager (edge-triggered) and their
-///    `Dismissed` event is queued.
-/// 2. Newly opened popups get a window each.
-/// 3. Still-open popups whose content or placement changed get the new content pushed.
-/// 4. Closed popups' mailboxes get `closed`.
-///
-/// Runs after every layout pass of a window that has — or had — popups, and is
-/// a no-op otherwise, so a window without `<transient-window>`s pays one empty
-/// diff check per pass.
+/// Reconciles the engine's popup state with OS child windows after a parent layout pass
+/// (no-op unless the window has or had popups):
+/// 1. Close popups that posted `dismissed` and queue `Dismissed`.
+/// 2. Create windows for newly opened popups.
+/// 3. Push updated content/placement to still-open popups.
+/// 4. Mark closed popups' mailboxes `closed`.
 pub fn sync_parent(
     parent_window_id: u64,
     parent_state: &FullWindowState,
@@ -835,9 +700,7 @@ pub fn sync_parent(
             changed
         );
         if changed {
-            // The drop changed where the window anchors (a zone) or what
-            // kind of window it is: re-place it against the parent's CURRENT
-            // layout now, rather than one layout late.
+            // Re-place against the parent's current layout immediately after drop changes anchor/kind.
             super::layout::reconcile_transient_windows(lw, parent_state);
         }
     }
@@ -884,11 +747,8 @@ pub fn sync_parent(
         lw.refresh_focus_ring();
     }
 
-    // 4 (first). Closed by the app (`open=false`) or by a node going away: the manager already
-    //    dropped them; their mailboxes are handed over here. BEFORE the early return below: a
-    //    rebuild that drops a window's node leaves no open window and may leave no diff, and the
-    //    popup was never told - a Modal whose Delete removed it from the DOM stayed open
-    //    (a_modal_button_that_changes_app_state_rebuilds_its_parent_window).
+    // 4 (first). Handle mailboxes closed by `open=false` or node removal before the early return
+    //    below, since a rebuild that removes the transient node may leave an empty open list/diff.
     for m in lw.transient_windows.take_closed_surfaces() {
         if let OptionRefAny::Some(m) = m {
             // The answer that closed the parent also dropped its question
@@ -940,11 +800,7 @@ pub fn sync_parent(
         azul_core::transient::fit_root_to(&mut content, w.content_size);
         match &w.surface {
             OptionRefAny::None => {
-                // Just opened (or a surface never attached): create the
-                // window - a popup on its anchor, or a toplevel if torn off.
-                // Inherit the OPENER's `:focus-visible` modality: a picker
-                // reached by Tab+Space rings the control it autofocuses, one
-                // opened by a click does not.
+                // Create popup or torn-off toplevel window, inheriting the opener's `:focus-visible` bit.
                 let focus_visible = lw.focus_manager.focus_is_visible;
                 let title = transient_window_title(
                     styled,
@@ -984,10 +840,8 @@ pub fn sync_parent(
                         &title,
                     );
                 }
-                // If this torn window is the panel of a live inline tear, it is
-                // born FOLLOWING — mouse-transparent from its first frame — so
-                // the drag the parent already owns is not interrupted the
-                // instant the proxy materialises under the cursor.
+                // Live inline-tear panels start mouse-transparent (`following = true`) so the
+                // parent's ongoing drag is not interrupted when the proxy appears under the cursor.
                 if lw.inline_tear.map(|t| t.node) == Some(w.source_node) {
                     write(&mailbox, |d| d.following = true);
                 }
@@ -1025,8 +879,8 @@ pub fn sync_parent(
                 let moved = diff.moved.contains(&w.content_dom);
                 let changed = read(m, |d| looks_different(&d.content, &content)).unwrap_or(false);
                 if !moved && !changed {
-                    // The same look with the callbacks' fresh payloads: the popup lays them out
-                    // on its next pass. Nothing to re-place, no window to wake.
+                    // Same visual appearance with fresh callback payloads: update content without
+                    // moving or waking the window.
                     write(m, |d| d.content = content);
                 } else {
                     // A popup follows its anchor (the parent scrolled, the
@@ -1075,21 +929,14 @@ pub fn sync_parent(
     out
 }
 
-/// Whether the popup content `new` looks different from `old`: the engine's own fingerprints
-/// (structure and style, the test the window's own rebuild skips its cascade by), which read the
-/// callbacks' event types but not their payloads. An app makes its payloads anew in every layout
-/// (an event payload per button), so `Dom ==`, which compares payloads by identity, called every
-/// rebuild a change: it woke every other window, and a dialog that owns a popup of its own woke
-/// its parent, whose rebuild woke the dialog again - without end in a real window.
+/// Returns `true` when `new` differs structurally or visually from `old` using DOM fingerprints
+/// (ignoring callback payload identity, which changes on every parent rebuild).
 fn looks_different(old: &Dom, new: &Dom) -> bool {
     azul_core::dom::fingerprint_built_dom(old).0 != azul_core::dom::fingerprint_built_dom(new).0
 }
 
-/// The title of a transient window - a popup, a torn-off toplevel, a dialog
-/// window: the `<transient-window>` node's `title` attribute, else its
-/// accessible name (`aria-label`, what a modal names its window by), else
-/// `parent_title`. A dialog the app did not name belongs to the window that
-/// opened it, so it carries that window's title, as a message box does.
+/// Resolves a transient window title from `<transient-window>` `title`, then `aria-label`,
+/// falling back to `parent_title`.
 fn transient_window_title(
     styled: &azul_core::styled_dom::StyledDom,
     node: NodeId,
@@ -1115,7 +962,7 @@ fn transient_window_title(
 /// What the popup side found in its mailbox this pass.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PopupAction {
-    /// Nothing to do.
+    /// No transient action required.
     Nothing,
     /// The parent closed this popup: close the window.
     Close,
@@ -1161,10 +1008,7 @@ pub fn poll_popup(state: &FullWindowState) -> PopupAction {
     if dragging {
         return PopupAction::Nothing;
     }
-    // A live drag proxy follows the parent's cursor: place it at `origin`
-    // every frame even though it is torn (a torn window normally stays where
-    // the user put it, but during the parent-driven tear the parent IS the
-    // one putting it, one frame at a time).
+    // Live drag proxy tracks the parent's cursor via `origin` every frame while torn.
     if following {
         let position = relative_position(origin, scale);
         if state.position != position {
@@ -1203,12 +1047,10 @@ pub fn inline_tear_mailbox(lw: &LayoutWindow, node: NodeId) -> Option<RefAny> {
         })
 }
 
-/// Is this window a live drag proxy the parent is driving? A following proxy
-/// must be MOUSE-TRANSPARENT: the gesture belongs to the parent (mouse-down
-/// landed there), and the proxy pops up UNDER the cursor — if it ate mouse
-/// events the drag would break the instant the proxy appeared, and the drop
-/// would never reach the parent's zone hit-test. So events fall through it to
-/// the parent, exactly as a drag ghost does. Interactive again once dropped.
+/// Returns `true` if this window is a parent-driven live drag proxy.
+///
+/// Following proxies must be mouse-transparent so pointer events pass through to the parent's
+/// ongoing drag and drop-zone hit-test; restored to interactive once dropped.
 #[must_use]
 pub fn proxy_is_following(state: &FullWindowState) -> bool {
     mailbox_of(state)
@@ -1216,10 +1058,8 @@ pub fn proxy_is_following(state: &FullWindowState) -> bool {
         .unwrap_or(false)
 }
 
-/// Parent → proxy: slide a live inline-tear proxy to `origin` (parent logical
-/// coordinates) this frame. Sets `following` so the window honours `origin`
-/// even though it is torn. The parent owns the gesture, so it — not the child
-/// — advances the position. Returns whether the mailbox took it.
+/// Parent -> proxy: moves a live inline-tear proxy to `origin` (parent logical coordinates) and
+/// sets `following` so the window honors `origin` while torn. Returns `false` if not a mailbox.
 pub fn drive_proxy(mailbox: &RefAny, origin: LogicalPosition) -> bool {
     write(mailbox, |d| {
         d.origin = origin;
@@ -1234,11 +1074,8 @@ pub fn release_proxy(mailbox: &RefAny) -> bool {
     write(mailbox, |d| d.following = false)
 }
 
-/// The `RelativeToParentWindow` position of a popup whose top-left is `origin`
-/// in its parent's logical px: the offset from the parent's content origin in
-/// the backend's screen units, `screen_scale` of them per logical px (the
-/// parent's DPI scale on Windows and X11, 1 on macOS and where there is no
-/// screen mapping).
+/// Converts `origin` (parent logical px) into a `RelativeToParentWindow` `WindowPosition` using
+/// `screen_scale` (parent DPI scale on Windows/X11, 1.0 elsewhere).
 #[must_use]
 pub fn relative_position(origin: LogicalPosition, screen_scale: f32) -> WindowPosition {
     let window = WindowToScreen::new(ScreenPoint::new(0.0, 0.0), screen_scale);
@@ -1251,11 +1088,8 @@ pub fn tear_drag_active(state: &FullWindowState) -> bool {
     mailbox_of(state).is_some_and(|m| read(&m, |d| d.drag.is_some()).unwrap_or(false))
 }
 
-/// The popup side, on `DragStart` over its `-azul-app-region: drag` strip:
-/// begin a tear-off drag if the window allows one. Returns whether it did -
-/// if not, the caller may hand the gesture to the window manager as for any
-/// other window. `press` is where the gesture was PRESSED (the pointer has
-/// moved past the drag threshold by now); the window catches up to it.
+/// Popup side (`DragStart` over `-azul-app-region: drag`): starts a tear-off drag if allowed,
+/// using `press` (where the button went down) as the local anchor; returns `false` if disallowed.
 pub fn tear_drag_begin(state: &FullWindowState, press: Option<LogicalPosition>) -> bool {
     let Some(m) = mailbox_of(state) else {
         return false;
@@ -1277,18 +1111,12 @@ pub fn tear_drag_begin(state: &FullWindowState, press: Option<LogicalPosition>) 
     })
 }
 
-/// The popup side, on every `Drag` while a tear-off drag runs: the window
-/// moves so the pointer stays where it pressed. Returns the new window
-/// position to apply, or `None` when nothing moved / no drag runs. The
-/// mailbox `origin` (parent coordinates) moves with it, so the drop can be
-/// reported without knowing the screen.
+/// Popup side (`Drag` while tearing): updates mailbox `origin` and returns the new
+/// `WindowPosition`, or `None` if idle or unmoved.
 ///
-/// `window_follows`: whether this backend actually moves the window when
-/// the position is applied. Where it does (macOS, Windows, X11), the
-/// pointer's offset from the press point is the RESIDUAL after the last
-/// move, and the origin advances by it. Where it cannot (Wayland at
-/// `xdg_wm_base` v1 has no `xdg_popup.reposition`), the offset is the whole
-/// drag so far, and the origin is the press origin plus it.
+/// When `window_follows` is `true` (macOS, Windows, X11), cursor delta is residual since the last
+/// move and advances `origin`; when `false` (`xdg_wm_base` v1 without `xdg_popup.reposition`),
+/// delta is cumulative from `origin_at_press`.
 #[must_use]
 pub fn tear_drag_move(state: &FullWindowState, window_follows: bool) -> Option<WindowPosition> {
     let m = mailbox_of(state)?;
@@ -1326,11 +1154,9 @@ pub fn tear_drag_move(state: &FullWindowState, window_follows: bool) -> Option<W
     Some(position)
 }
 
-/// The popup side, on `DragEnd`: report where the window and the pointer
-/// ended up (parent coordinates) for the parent to decide. Returns whether a
-/// report was posted (the caller wakes all windows). `window_follows` as in
-/// [`tear_drag_move`]: the pointer is `local` from wherever the window
-/// ACTUALLY is - the moved origin, or the press origin if it never moved.
+/// Popup side (`DragEnd`): posts final window origin and pointer coordinates (in parent space) to
+/// the mailbox, using the moved origin when `window_follows` is `true` or `origin_at_press` when
+/// `false`. Returns `true` if a report was posted.
 pub fn tear_drag_end(state: &FullWindowState, window_follows: bool) -> bool {
     let Some(m) = mailbox_of(state) else {
         return false;
@@ -1367,35 +1193,24 @@ pub enum DismissCause {
     FocusLost,
 }
 
-/// The popup side: should this input transition dismiss the popup?
+/// Popup side: returns the [`DismissCause`] for this input transition, if any.
 ///
-/// Escape counts for `dismiss=outside` and `dismiss=escape`; focus loss for
-/// `outside` and `outside-only` (whose content answers Escape itself).
-/// `dismiss=none` never dismisses — the app closes it.
-///
-/// `pick_in_flight`: a screen-colour pick of the app is running (its eyedropper channel has one in
-/// flight). The loupe window (or the system sampler) takes the focus, and the popup that asked must
-/// survive that to hear the answer: while a pick runs, nothing dismisses a popup.
+/// Escape dismisses `outside` and `escape`; focus loss dismisses `outside` and `outside-only`
+/// (which handles Escape internally); `none` never auto-dismisses. When `pick_in_flight` is `true`
+/// (screen color picker active), popups stay open across focus loss to receive the sampled color.
 #[must_use]
 pub fn popup_dismiss_cause(
     previous: &FullWindowState,
     current: &FullWindowState,
     pick_in_flight: bool,
 ) -> Option<DismissCause> {
-    // A transient window carries its policy in the mailbox. A window-based
-    // MENU (no mailbox, `Menu` type) light-dismisses by definition — this is
-    // the one dismiss implementation serving both, which is what the plan's
-    // "lift Menu's window into TransientWindow" step is for: Escape and
-    // focus loss close a fallback menu on every backend the same way.
+    // Window-based fallback menus (Menu type without a mailbox) light-dismiss identically.
     let policy = match mailbox_of(current) {
         Some(m) => {
             let (torn, dismiss) = read(&m, |d| (d.torn, d.placement.dismiss))?;
             if torn {
-                // A torn-off palette is FRAMELESS (a Menu-type drag proxy —
-                // no OS close button), so Escape is the only way to close it.
-                // It must NOT light-dismiss on focus loss, though: the user
-                // parked it to work next to the document. Force Escape-only,
-                // whatever policy the docked form carried.
+                // Torn-off palettes are frameless (no close button), so keep Escape dismissal while
+                // disabling focus-loss dismissal so users can work alongside the document.
                 TransientDismiss::Escape
             } else {
                 dismiss
@@ -1432,7 +1247,7 @@ pub fn popup_dismiss_cause(
 /// window and wakes all windows.
 pub fn post_dismissed(state: &FullWindowState) -> bool {
     mailbox_of(state).is_some_and(|m| {
-        // A window the parent already closed has nothing to report.
+        // Parent already closed this popup; skip reporting dismissal.
         if read(&m, |d| d.closed).unwrap_or(true) {
             return false;
         }
@@ -1440,11 +1255,8 @@ pub fn post_dismissed(state: &FullWindowState) -> bool {
     })
 }
 
-/// The popup side: a callback that ran in this popup closed "the window"
-/// (`CallbackInfo::close_window`). The popup only shows a subtree of its
-/// owner's DOM, so that is the OWNER: post it for the parent's next sync
-/// ([`SyncOutcome::close_owner`]). Returns whether this window is a popup
-/// that took it - `false` for any other window, which closes itself.
+/// Popup side: forwards `CallbackInfo::close_window` to the owning parent via
+/// [`SyncOutcome::close_owner`]; returns `false` for non-popups (which close themselves).
 pub fn post_close_owner(state: &FullWindowState) -> bool {
     mailbox_of(state).is_some_and(|m| {
         // A torn-off toplevel is a window of its own (it closes itself and
@@ -1465,12 +1277,9 @@ fn take_close_owner(mailbox: &RefAny) -> bool {
     asked
 }
 
-/// The popup side: a callback that ran in this popup started a thread
-/// (`CallbackInfo::add_thread`). Its writeback runs on the OWNER's data and
-/// the popup may close before it ends - a dialog's OK closes the dialog and
-/// leaves the export running - so the thread is the owner's: post it for the
-/// parent's next sync ([`SyncOutcome::threads`]). Returns whether this window
-/// is a popup that took it - `false` for any other window, which keeps it.
+/// Popup side: transfers `CallbackInfo::add_thread` threads to the owning parent via
+/// [`SyncOutcome::threads`] so background work outlives popup closure; returns `false` for
+/// non-popups.
 pub fn post_owner_thread(state: &FullWindowState, thread_id: ThreadId, thread: Thread) -> bool {
     mailbox_of(state).is_some_and(|m| {
         // A torn-off toplevel is a window of its own; a popup the parent
@@ -1489,10 +1298,8 @@ fn take_owner_threads(mailbox: &RefAny) -> Vec<(ThreadId, Thread)> {
     taken
 }
 
-/// The popup side: the window is closing for ANY reason the parent did not
-/// cause (the torn-off toplevel's close button, the app) - tell the parent,
-/// so the node closes too and the app hears `Dismissed`. A no-op for a
-/// window the parent closed.
+/// Popup side: notifies the parent when a popup or torn toplevel closes independently (e.g. close
+/// button or app request) so `Dismissed` fires; no-op if already closed by the parent.
 pub fn post_dismissed_on_close(previous: &FullWindowState, current: &FullWindowState) -> bool {
     if previous.flags.close_requested || !current.flags.close_requested {
         return false;
@@ -1529,10 +1336,8 @@ pub fn fresh_escape(previous: &FullWindowState, current: &FullWindowState) -> bo
     esc(current) && !esc(previous)
 }
 
-/// The parent side: Escape was pressed while popups are open. The popup
-/// handles its own Escape when it has keyboard focus; on a platform (or in a
-/// moment) where the parent still has it, the parent closes every popup
-/// whose policy allows Escape. Returns whether any were.
+/// Parent side: closes popups permitting Escape when the parent receives Escape while open;
+/// returns `true` if any popup was closed.
 pub fn dismiss_on_escape(
     previous: &FullWindowState,
     current: &FullWindowState,
@@ -1568,13 +1373,9 @@ pub fn dismiss_on_escape(
     any
 }
 
-/// The parent side: this window is going away (its own parent's rebuild dropped it, its user
-/// or its app closed it). Every popup it opened goes with it: the manager closes them all
-/// ([`TransientWindowManager::close_all`]) and each popup's mailbox is told to close. A popup's
-/// own popup is hoisted into the root window's children (headless `pump_children`, the
-/// registries elsewhere), so nothing else would ever close it - the parent closed without
-/// laying out a DOM that no longer holds it, and its mailbox was never written. Returns whether
-/// a mailbox was told: the caller wakes every window so the popups read it.
+/// Parent side: closes all open popups ([`TransientWindowManager::close_all`]) and marks their
+/// mailboxes closed when the parent window closes (ensuring nested popups hoisted into root
+/// registries are closed even without a final layout pass). Returns `true` if any mailbox changed.
 ///
 /// [`TransientWindowManager::close_all`]: azul_layout::transient::TransientWindowManager::close_all
 pub fn close_parent(lw: &mut LayoutWindow) -> bool {
@@ -1588,9 +1389,8 @@ pub fn close_parent(lw: &mut LayoutWindow) -> bool {
     told
 }
 
-/// The parent side: a fresh mouse press landed in the parent while popups
-/// with `dismiss=outside` are open — that press is, by construction, outside
-/// them. Dismisses those popups; returns whether any were.
+/// Parent side: dismisses `dismiss=outside` popups when a fresh mouse press lands in the parent
+/// window; returns `true` if any popup was dismissed.
 pub fn dismiss_outside_on_press(
     previous: &FullWindowState,
     current: &FullWindowState,
@@ -1599,11 +1399,8 @@ pub fn dismiss_outside_on_press(
     if !fresh_press(previous, current) {
         return false;
     }
-    // A press on the popup's own ANCHOR is not "outside": the anchor is the
-    // invoker (a swatch, a button), and its own click handler decides — a
-    // toggle there closes the popup itself. Dismissing here as well would
-    // let the release re-open it, the press/release flip HTML popovers
-    // avoid by exempting the invoker from light dismiss.
+    // Exempt presses on the popup's own anchor/invoker so its click handler handles toggling
+    // without light-dismiss racing with release and reopening it.
     let press_at = match current.mouse_state.cursor_position {
         azul_core::window::CursorPosition::InWindow(p) => Some(p),
         _ => None,
@@ -1621,9 +1418,7 @@ pub fn dismiss_outside_on_press(
         .transient_windows
         .open_windows()
         .iter()
-        // Light-dismiss is a POPUP's behaviour: an inline-docked panel is
-        // content, a torn-off palette is a window of its own - a press in
-        // the parent is not "outside" either.
+        // Light-dismiss applies only to docked popups (not inline panels or torn palettes).
         .filter(|w| !w.is_inline() && w.torn.is_none())
         .filter(|w| {
             matches!(
@@ -1645,15 +1440,9 @@ pub fn dismiss_outside_on_press(
     any
 }
 
-/// The parent side: this window was DEACTIVATED (the user went to another
-/// window or app) while popups that leave focus on their invoker are open -
-/// a combobox's list. Such a popup is never the active window, so it has no
-/// focus loss of its own to close on; its parent's is the one. Dismisses
-/// those with a light-dismiss policy; returns whether any were.
-///
-/// A popup that TAKES focus is left alone: its parent resigns the keyboard
-/// TO it (macOS, Win32), which is no reason to close it - it closes on its
-/// own focus loss.
+/// Parent side: dismisses light-dismiss list popups (which leave focus on their invoker and have
+/// no active window focus loss of their own) when the parent deactivates. Focus-taking popups are
+/// left open since the parent deactivates in their favor. Returns `true` if any popup closed.
 pub fn dismiss_list_popups_on_deactivation(
     previous: &FullWindowState,
     current: &FullWindowState,
@@ -1696,10 +1485,7 @@ pub fn dismiss_list_popups_on_deactivation(
     any
 }
 
-/// Which of a window's surfaces a Wayland `wl_keyboard.enter` / `leave`
-/// names. The events for a parent AND its `xdg_popup` arrive at the parent's
-/// one keyboard listener; the surface argument says which one got (or lost)
-/// the keyboard.
+/// Target surface for a Wayland `wl_keyboard.enter` / `leave` event shared by parent and `xdg_popup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyboardFocusSurface {
     /// The window's own surface: the window itself was (de)activated.
@@ -1710,16 +1496,10 @@ pub enum KeyboardFocusSurface {
     Other,
 }
 
-/// Route a Wayland keyboard enter / leave by its surface. `surface`,
-/// `parent` and `popup` are the `wl_surface` addresses (`popup` is `None`
-/// while no popup is open).
+/// Routes a Wayland keyboard enter/leave event by `wl_surface` (`parent` vs. `popup`).
 ///
-/// The listener used to ignore the surface, so the popup taking the
-/// keyboard read as leave(parent) + enter(parent) and the parent flickered
-/// back to ACTIVE while the popup held the keyboard. Routed, the parent
-/// stays inactive until the keyboard enters its own surface again - the
-/// macOS / Win32 behaviour, which is what the focus ring and `:backdrop`
-/// follow.
+/// Keeps the parent inactive while an open popup holds keyboard focus (matching macOS/Win32
+/// behavior for focus rings and `:backdrop`) rather than flickering on popup focus transfer.
 #[must_use]
 pub fn keyboard_focus_surface(
     surface: usize,
@@ -1737,11 +1517,8 @@ pub fn keyboard_focus_surface(
     }
 }
 
-/// The serial an `xdg_popup.grab` must carry: the one of the input event
-/// that opened the popup. `last_input_serial` is the latest key OR button
-/// serial - a keyboard-opened picker's is the key's; the pointer's own
-/// serial can be an `enter` serial, which a strict compositor (Mutter)
-/// answers by dismissing the popup at once. `0` = no input seen yet.
+/// Serial for `xdg_popup.grab`: prefers `last_input_serial` (latest key or button press) over
+/// `pointer_serial` (which may be a pointer-enter serial rejected by strict compositors like Mutter).
 #[must_use]
 pub const fn popup_grab_serial(last_input_serial: u32, pointer_serial: u32) -> u32 {
     if last_input_serial != 0 {
@@ -1779,10 +1556,8 @@ mod tests {
         }
     }
 
-    /// A popup or dialog window starts in its parent's mode, on that mode's
-    /// background. Seeded from the desktop's mode instead, a dialog opened
-    /// from a dark window on a light desktop showed a white window until its
-    /// first frame was drawn (the save guard's "Save changes?" flashed white).
+    /// Popups and dialogs inherit their parent's light/dark mode and background rather than the
+    /// desktop's mode, preventing a white flash on dark windows before the first frame.
     #[test]
     fn a_dialog_opened_from_a_dark_window_starts_on_the_dark_background() {
         use azul_core::window::{DarkLightMode, OptionDarkLightMode};
@@ -1908,14 +1683,8 @@ mod tests {
         assert_eq!(read(&mailbox, |d| d.generation), Some(0));
     }
 
-    /// A popup that leaves focus on its invoker (a combobox's list) is never
-    /// the key / active window, on ANY backend: the parent keeps every key
-    /// (typing keeps editing the field) and hands the list its navigation
-    /// keys through the mailbox. So the list route cannot depend on whether
-    /// the backend gives a FOCUS-TAKING popup its keys by itself (macOS and
-    /// Win32 make that one the key window; X11 never does). It used to: on
-    /// macOS / Win32 every popup was the key window, the list included, and
-    /// text typed while it was open went to the list and was lost.
+    /// List popups leave key-window focus on their invoker across all backends (including macOS
+    /// and Win32) so typing keeps editing the field while navigation keys forward via mailbox.
     #[test]
     fn a_list_popup_gets_its_navigation_keys_through_the_parent_on_every_backend() {
         use azul_core::window::VirtualKeyCode::{Down, Return, A};
@@ -1934,8 +1703,7 @@ mod tests {
                 "text keeps editing the field, native={native}"
             );
         }
-        // A popup that TAKES focus: forwarded where it never gets the
-        // keyboard itself (X11), the parent's own key where it does.
+        // Focus-taking popup: forwarded on backends without native popup focus (X11), parent-local otherwise.
         assert_eq!(
             parent_key_route(true, false, false, Some(A)),
             ParentKeyRoute::KeyboardOwner
@@ -1950,8 +1718,8 @@ mod tests {
         );
     }
 
-    /// Escape dismisses under `outside` and `escape`; focus loss only under
-    /// `outside`; nothing under `none`. Edges, not levels.
+    /// Escape dismisses under `outside` and `escape`; focus loss only under `outside`; `none`
+    /// never auto-dismisses.
     #[test]
     fn dismiss_causes_follow_the_policy() {
         let mk = |dismiss: TransientDismiss| {
@@ -2031,12 +1799,8 @@ mod tests {
         );
     }
 
-    /// A popup reports itself dismissed through the mailbox, and the parent
-    /// can see it; a closed flag travels the other way.
-    /// P1-9: a keyboard enter / leave on the POPUP's surface is the popup's.
-    /// The listener ignored the surface, so the popup taking the keyboard
-    /// read as leave(parent) + enter(parent): the parent flickered inactive
-    /// and straight back to active while the popup held the keyboard.
+    /// Wayland `wl_keyboard` enter/leave events on the popup surface route to the popup so the
+    /// parent does not flicker active/inactive while the popup holds keyboard focus.
     #[test]
     fn a_wayland_keyboard_enter_is_routed_by_its_surface() {
         let (parent, popup) = (0x1000_usize, 0x2000_usize);
@@ -2065,10 +1829,8 @@ mod tests {
         );
     }
 
-    /// P1-9: `xdg_popup.grab` must carry the serial of the input that opened
-    /// the popup - for a keyboard-opened picker that is the KEY's serial.
-    /// The pointer's serial can be an `enter` serial, which a strict
-    /// compositor (Mutter) rejects by dismissing the popup at once.
+    /// `xdg_popup.grab` uses the opening input's serial (preferring key/button over pointer-enter
+    /// serials rejected by strict compositors like Mutter).
     #[test]
     fn a_popup_grab_carries_the_serial_of_the_last_input() {
         assert_eq!(
@@ -2083,9 +1845,8 @@ mod tests {
         );
     }
 
-    /// A parent window that spans two monitors opens its popover on the monitor
-    /// its CONTROL is on. Bounded by the monitor the parent is mostly on, the
-    /// popover was slid back across the seam, away from the control.
+    /// Popovers in a multi-monitor parent clamp to the monitor containing the anchor control
+    /// rather than the monitor containing most of the parent window.
     #[test]
     fn a_popover_anchored_on_a_second_monitor_stays_on_that_monitor() {
         // Parent at (1000, 100) on the left monitor, 1000 wide, so its right part
@@ -2121,18 +1882,13 @@ mod tests {
         );
     }
 
-    /// A popup's position is an offset in the backend's SCREEN units from the
-    /// parent's content origin. From a parent at twice the DPI the popup
-    /// below its swatch at (48, 72) logical is 96, 144 pixels in; written
-    /// as 48, 72 it opened halfway between the window's corner and its swatch.
+    /// Popup offsets convert from parent logical px into backend screen units using DPI scale.
     #[test]
     fn a_popup_on_a_scaled_window_is_offset_in_screen_pixels() {
         let parent = FullWindowState::default();
         let w = open_window(0);
         let window = WindowToScreen::new(ScreenPoint::new(500.0, 300.0), 2.0);
-        // One 1920 x 1080 screen at the screen origin, in the parent's logical px (the window sits at
-        // (500, 300) at twice the scale): what a popup does must not depend on the monitors of the
-        // machine the test runs on (a CI runner's virtual display is small, and it moved the popup).
+        // Pin a 1920x1080 virtual screen so popup clamping stays independent of the host display.
         let screen = LogicalRect::new(LogicalPosition::new(-250.0, -150.0), LogicalSize::new(960.0, 540.0));
         let screens = [ScreenRects { bounds: screen, work_area: screen }];
         let (opts, _) = popup_create_options(
@@ -2226,7 +1982,7 @@ mod tests {
         assert_eq!(read(&mailbox, |d| d.dismissed), Some(true));
         assert!(write(&mailbox, |d| d.closed = true));
         assert_eq!(poll_popup(&opts.window_state), PopupAction::Close);
-        // A window that is not a popup has no mailbox and nothing to do.
+        // Non-popup windows have no mailbox and return no-op results.
         assert_eq!(
             poll_popup(&FullWindowState::default()),
             PopupAction::Nothing

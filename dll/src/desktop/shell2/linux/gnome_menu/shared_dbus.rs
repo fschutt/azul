@@ -1,7 +1,4 @@
-//! Shared DBus library instance
-//!
-//! This module provides a singleton DBusLib that can be shared across
-//! all windows in the application. The library is loaded once at startup.
+//! Process-wide singleton `DBusLib` instance loaded once at startup.
 
 use std::sync::{Arc, OnceLock};
 
@@ -11,16 +8,12 @@ use crate::desktop::shell2::linux::dbus::DBusLib;
 /// Global shared DBus library instance, initialized once
 static DBUS_LIB: OnceLock<Option<Arc<DBusLib>>> = OnceLock::new();
 
-/// Get or initialize the shared DBus library instance
-///
-/// This function is thread-safe and will load the library only once.
-/// Returns `None` if the library cannot be loaded.
+/// Returns the process-wide `DBusLib` singleton, loading `libdbus-1.so` on first call (or `None` if unavailable).
 pub fn get_shared_dbus_lib() -> Option<Arc<DBusLib>> {
     get_shared_dbus_lib_traced(MenuTrace::OFF)
 }
 
-/// [`get_shared_dbus_lib`] for the GNOME menu integration: when this call is the one that
-/// loads the library, `trace` logs the attempt and its outcome.
+/// Like [`get_shared_dbus_lib`], logging the load attempt and outcome via `trace` on initialization.
 pub fn get_shared_dbus_lib_traced(trace: MenuTrace) -> Option<Arc<DBusLib>> {
     DBUS_LIB
         .get_or_init(|| {

@@ -30,7 +30,7 @@ fn without_xdg_directories_the_home_decides() {
     let (data, cache) = directories(&[("HOME", "/home/u")]);
     assert_eq!(data, "/home/u/.local/share/notes/webview");
     assert_eq!(cache, "/home/u/.cache/notes/webview");
-    // an empty variable names nothing
+    // Empty env value is treated as unset.
     let (data, cache) = directories(&[
         ("HOME", "/home/u"),
         ("XDG_DATA_HOME", ""),

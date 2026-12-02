@@ -1,14 +1,11 @@
-//! What the Apple keyring DECIDES, without an Apple: the answers the Security and LocalAuthentication frameworks give
-//! (an `OSStatus`, an `LAError` code, whether an item is there) turned into the keyring's answers, the record kept
-//! beside a protected item, and the access-control flags of a protection level. Compiled on every host, so the table
-//! is tested on a Linux runner; `apple.rs` does the calls (iOS + macOS).
+//! Pure Apple Security/LocalAuthentication status mapping and meta-record encoding.
 //!
-//! The model (briefs/mobile_capabilities_ledger_2026-11-28.md, MODEL): a protected item is bound by the OS to a user
-//! check (SecAccessControl `.userPresence` / `.biometryCurrentSet` on the keychain); beside it lives an UNPROTECTED
-//! META item (service `<service>.azul-meta`, account = key) that outlives it. Meta present and the protected item
-//! gone = `Invalidated` (the OS deletes a `biometryCurrentSet` item when the enrolled set changes), not `NotFound`.
+//! Compiled on every host so `apple_logic_test` runs on Linux; `apple.rs` performs the iOS/macOS calls.
+//! Protected items use `SecAccessControl` (`.userPresence` / `.biometryCurrentSet`) paired with an
+//! unprotected metadata item (`<service>.azul-meta`) so OS-evicted biometric items report `Invalidated`
+//! rather than `NotFound`.
 
-// ---- OSStatus codes (`<Security/SecBase.h>`) ---------------------------------------------------------------------
+// OSStatus codes (<Security/SecBase.h>)
 pub(crate) const ERR_SEC_SUCCESS: i32 = 0;
 pub(crate) const ERR_SEC_PARAM: i32 = -50;
 pub(crate) const ERR_SEC_USER_CANCELED: i32 = -128;
@@ -21,7 +18,7 @@ pub(crate) const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
 /// ad-hoc macOS build): the item cannot be bound there.
 pub(crate) const ERR_SEC_MISSING_ENTITLEMENT: i32 = -34018;
 
-// ---- LAError codes (`<LocalAuthentication/LAError.h>`, domain LAErrorDomain) -----------------------------------------
+// LAError codes (<LocalAuthentication/LAError.h>, domain LAErrorDomain)
 pub(crate) const LA_AUTHENTICATION_FAILED: i64 = -1;
 pub(crate) const LA_USER_CANCEL: i64 = -2;
 pub(crate) const LA_USER_FALLBACK: i64 = -3;
@@ -39,17 +36,16 @@ pub(crate) const LA_NOT_INTERACTIVE: i64 = -1004;
 pub(crate) const ACCESS_USER_PRESENCE: usize = 1 << 0;
 pub(crate) const ACCESS_BIOMETRY_CURRENT_SET: usize = 1 << 3;
 
-/// The protection levels that bind an item to a user check (`DeviceUnlocked` binds nothing).
+/// Protection levels that bind a keychain item to a user check (`DeviceUnlocked` is unprotected).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Level {
-    /// Biometric OR the device passcode, on every read; survives an enrolment change.
+    /// Biometric or device passcode on every read; survives enrollment changes.
     UserPresence,
-    /// Biometric only, on every read; invalidated when the enrolled set changes.
+    /// Biometric only on every read; invalidated when enrolled biometrics change.
     Biometric,
 }
 
-/// The access-control constraint of a level: what `SecAccessControlCreateWithFlags` is asked for. (The accessibility
-/// of such an item is `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`: no passcode, no item, never a weaker one.)
+/// `SecAccessControlCreateWithFlags` constraint for `level` (paired with `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`).
 #[must_use]
 pub(crate) const fn access_flags(level: Level) -> usize {
     match level {
@@ -109,8 +105,7 @@ pub(crate) enum Outcome {
     Error,
 }
 
-/// A read of a protected item WITH the user check (`keyring_unlock`): the status the keychain answered after the
-/// sheet, the device's own state (asked after a failure) and whether the meta record is there.
+/// Maps a `keyring_unlock` read result (`status`, `device`, `meta_present`) after a user check.
 #[must_use]
 pub(crate) const fn after_unlock(status: i32, device: DeviceState, meta_present: bool) -> Outcome {
     match status {
@@ -128,7 +123,7 @@ pub(crate) const fn after_unlock(status: i32, device: DeviceState, meta_present:
                 Outcome::NotFound
             }
         }
-        // A sheet was forbidden (or the device is locked and the item needs it unlocked): nothing was shown.
+        // Sheet forbidden or device locked while the item requires unlock; no prompt was shown.
         ERR_SEC_INTERACTION_NOT_ALLOWED => Outcome::WouldPrompt,
         // `errSecParam` on a bound read: the access control cannot be evaluated (no passcode / biometric left).
         ERR_SEC_PARAM => match device {
@@ -140,8 +135,7 @@ pub(crate) const fn after_unlock(status: i32, device: DeviceState, meta_present:
     }
 }
 
-/// A read WITHOUT any user check (`keyring_get`, the quiet statics) of an item the caller holds no secret for: the
-/// secret came (`Ok`), or the keychain wanted a sheet it was not allowed to show (`WouldPrompt`), or the item is gone.
+/// Maps a quiet `keyring_get` result without user interaction (`Ok`, `WouldPrompt`, or missing).
 #[must_use]
 pub(crate) const fn after_plain_read(status: i32, meta_present: bool) -> Outcome {
     match status {
@@ -177,8 +171,7 @@ pub(crate) const fn after_store(status: i32, protected: bool, device: DeviceStat
     }
 }
 
-/// What `Keyring::needs_prompt` answers (the values of `KeyringNeed` this backend produces), from the quiet facts: the
-/// level in the meta record (when there is one) and whether the protected item (its attributes, no secret) is there.
+/// Prompt requirement returned by `Keyring::needs_prompt` from metadata level and attribute presence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Need {
     NotFound,
@@ -188,7 +181,7 @@ pub(crate) enum Need {
     Invalidated,
 }
 
-/// Whether the item is there: asked WITHOUT its secret (the attributes of an item behind a user check are readable).
+/// Presence of a keychain item's attributes (queried without reading its secret).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemState {
     Present,
@@ -219,8 +212,7 @@ pub(crate) enum GateOutcome {
     Error,
 }
 
-/// The `LAError` code of a failed `evaluatePolicy` as the gate's answer. `userFallback` is the user choosing the
-/// fallback button ("Enter password"), which the gate reports as such; a biometric that does not match is `Failed`.
+/// Maps an `evaluatePolicy` `LAError` code to a gate outcome (`userFallback` -> `FellBackToPasscode`).
 #[must_use]
 pub(crate) const fn gate_outcome(code: i64) -> GateOutcome {
     match code {
@@ -234,10 +226,10 @@ pub(crate) const fn gate_outcome(code: i64) -> GateOutcome {
     }
 }
 
-// ---- the meta record ---------------------------------------------------------------------------------------------
+// Meta record serialization
 
-/// The text of a meta record: `AZM1:<U|B>` and, after a `:`, the enrolment stamp (the library gate of an unsigned
-/// macOS build keeps the hash of `evaluatedPolicyDomainState` there: a changed one = `Invalidated`).
+/// Meta record prefix: `AZM1:<U|B>[:<domain-state-hash>]` (unsigned macOS builds track
+/// `evaluatedPolicyDomainState` hash to detect biometric enrollment changes).
 const META_PREFIX: &str = "AZM1:";
 
 #[must_use]

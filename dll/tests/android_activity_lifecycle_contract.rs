@@ -1,21 +1,14 @@
-//! What `AzulActivity` and the manifest must do for the lifecycle of a native app, pinned in source.
+//! Source-level contract tests for `AzulActivity.java` and `AndroidManifest.xml` lifecycle behavior:
 //!
-//! The Java side of a NativeActivity app cannot be run where the tests run, and these are the things the
-//! first emulator runs of 2026-11-26 found it got wrong. Each test names its evidence:
+//! - Process termination on `onDestroy`: `libazul` hands window options to `android_main` once per
+//!   process, so a second activity in the same process cannot reinitialize.
+//! - Manifest `android:configChanges`: must cover all config changes (including `screenSize`,
+//!   `smallestScreenSize`, `fontScale`) so settings changes do not restart the activity.
+//! - Bridge attachment waits until `android_main` publishes its object rather than a focus event.
+//! - Sensors pause/resume with the activity and stop only in `onDestroy`.
+//! - No automatic media session unless requested via `AppConfig::expose_system_media_controls`.
 //!
-//! * the process ends with its activity: libazul is not re-entrant (its load-time constructor hands the
-//!   app's window options to `android_main` ONCE per process, the JNI cookies and the input view are
-//!   per-process), so a second activity in the same process (BACK, then the launcher icon; any
-//!   configuration change the manifest does not list) found no options, `android_main` returned at once
-//!   and the user saw a window that never drew (QA runs 45771255766, "BACK then relaunch");
-//! * the manifest lists every configuration change the app handles: "apps targeting API 13+ must declare
-//!   screenSize AND smallestScreenSize" (android:configChanges), and a font size changed in Settings
-//!   (`fontScale`) restarted every running app;
-//! * the bridges attach when `android_main` has published its object, not at "the next focus event";
-//! * sensors stopped at the first `onPause` and never came back (a permission dialog pauses the activity);
-//! * no media session until the app asks (`AppConfig::expose_system_media_controls`).
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_activity_lifecycle_contract.rs -o /tmp/t && /tmp/t
+//! Run: `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_activity_lifecycle_contract.rs -o /tmp/t && /tmp/t`
 
 use std::{fs, path::Path};
 
@@ -129,9 +122,8 @@ fn the_activity_does_not_start_the_media_session() {
     );
 }
 
-/// A hardware keyboard's letters (and `adb shell input text`) reach the activity after the IME and the
-/// native input queue passed them by, and only Java can read the character off the event
-/// (`KeyEvent.getUnicodeChar()`): the activity forwards it, the shell decides whether it types.
+/// Hardware keyboard characters (and `adb shell input text`) bypass the IME and native input
+/// queue; Java reads `KeyEvent.getUnicodeChar()` and forwards it to the shell.
 #[test]
 fn the_activity_forwards_the_character_of_a_key_nobody_consumed() {
     let src = java_code("scripts/android/AzulActivity.java");
@@ -142,12 +134,9 @@ fn the_activity_forwards_the_character_of_a_key_nobody_consumed() {
     );
 }
 
-/// An app process has no HOME and no XDG_* variables: `dirs::home_dir()` is None on Android (dirs-sys'
-/// getpwuid fallback is compiled out), so `FilePath::get_data_dir()`, `get_cache_dir()` and
-/// `get_config_dir()` answered None and `std::env::temp_dir()` was `/data/local/tmp`, which an app cannot
-/// write: an app that keeps a pairing or a cache through them kept nothing (AzCompanion paired again at
-/// every start). The activity sets them from `getFilesDir()` / `getCacheDir()` before the library loads
-/// (the app's load-time constructor runs inside `System.loadLibrary`).
+/// Verifies that `HOME`, `XDG_*`, and `TMPDIR` are populated from `getFilesDir()` / `getCacheDir()`
+/// before `System.loadLibrary` runs (Android lacks them by default, causing `dirs::home_dir()`
+/// to return `None` and `std::env::temp_dir()` to point to unwritable `/data/local/tmp`).
 #[test]
 fn the_apps_private_folders_are_in_the_environment_before_the_library_loads() {
     let src = java_code("scripts/android/AzulActivity.java");
@@ -162,12 +151,10 @@ fn the_apps_private_folders_are_in_the_environment_before_the_library_loads() {
     assert!(prepare.contains("getFilesDir()") && prepare.contains("getCacheDir()"));
 }
 
-/// Coming back to the app (HOME and back, the recents screen, a dialog of another app that covered it) the
-/// surface may have lost what it showed without the shell being told (QA run 45776829730: a black window after
-/// HOME + RESUME that stayed black until something redrew it; the system sends `RedrawNeeded` when it knows, a
-/// compositor that dropped the layer's buffers does not always): `Resume` posts the frame the shell holds once, whole.
+/// Verifies that `MainEvent::Resume` requests a full redraw and re-render because the surface
+/// buffer may be discarded while backgrounded without `RedrawNeeded` being emitted.
 ///
-/// Mutation: `Resume` a no-op (the state of 0f3e1eb093: "No-op for now").
+/// Mutation guard: making `Resume` a no-op leaves the window black after returning from home.
 #[test]
 fn resuming_posts_the_frame_the_shell_holds_once_whole() {
     let src = read("dll/src/desktop/shell2/android/mod.rs");
@@ -177,12 +164,10 @@ fn resuming_posts_the_frame_the_shell_holds_once_whole() {
     assert!(arm.contains("needs_rerender = true"), "and ask for the frame to be made again: {arm}");
 }
 
-/// A scroll moves every node under its container without a layout, and the accessibility snapshot carries the bounds
-/// (the demo pipeline's AzCompanion run 45787048273: the uiautomator dump after a scroll of 96 px was byte-identical to
-/// the one before, a key listed where it was no longer drawn). A repaint-only frame notes that the snapshot is behind, and
-/// the loop rebuilds it once the repaints settle (`android_core::a11y_refresh`); a rebuild settles the debt.
+/// Verifies that repaint-only frames (e.g., scrolling) mark the accessibility snapshot dirty via
+/// `note_repaint` and rebuild it once repaints settle via `refresh_accessibility_tree`.
 ///
-/// Mutation: no `note_repaint` in the repaint arm (the snapshot only ever followed a layout).
+/// Mutation guard: omitting `note_repaint` leaves uiautomator bounds stale after scrolling.
 #[test]
 fn the_accessibility_snapshot_is_rebuilt_after_the_repaints_of_a_scroll_settle() {
     // the code without its comments and without whitespace: the calls are broken over lines

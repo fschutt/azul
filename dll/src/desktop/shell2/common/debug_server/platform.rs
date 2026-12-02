@@ -1,23 +1,9 @@
-//! The parts of the debug/E2E server that CANNOT live in `azul-layout`.
+//! Crate-specific transport and timer hooks for the debug/E2E server (`azul_layout::e2e` hosts
+//! the op dispatcher, schema, and assertion runner).
 //!
-//! The ~12k-line op dispatcher, the `DebugEvent` schema, the E2E scenario runner
-//! and the assertion library now live once, in [`azul_layout::e2e`], and are
-//! re-exported by the parent module. Two copies of that file existed until this
-//! commit and had drifted 1,300 lines apart, so an assertion fixed in one was
-//! silently not fixed in the other.
-//!
-//! What stays here is exactly what has a hard dependency on this crate:
-//!
-//! * the HTTP transport (`start_debug_server`, `serve_response`, `handle_http_connection`,
-//!   `compile_and_send_zip`) — it serves the debugger UI from
-//!   `include_bytes!(concat!(env!("OUT_DIR"), "/debugger.*.br"))`, and those assets are emitted by
-//!   THIS crate's `build.rs`;
-//! * `register_debug_timer`, which takes a `&mut dyn PlatformWindow` — a trait that only exists in
-//!   the DLL.
-//!
-//! Everything else these functions need (`DebugRequest`, `DebugServerHandle`,
-//! `handle_event_request`, the log queue, …) is public API of
-//! `azul_layout::e2e`.
+//! Kept in `azul-dll` because:
+//! - The HTTP server embeds compressed debugger UI assets built by this crate's `build.rs`.
+//! - [`register_debug_timer`] accepts `&mut dyn PlatformWindow`, which is defined only in this crate.
 
 use alloc::{string::String, vec::Vec};
 use std::sync::{mpsc, Arc, Mutex};
@@ -29,18 +15,11 @@ use azul_layout::e2e::{
     LogCategory, LogLevel, LogMessageJson, ResponseData,
 };
 
-/// Initialize and start the debug server.
+/// Initialize and start the debug server on `port`, returning the shared handle and receiver.
 ///
-/// This function:
-/// 1. Creates an `spmc::channel` for debug requests
-/// 2. Binds to the port (exits process if port is taken)
-/// 3. Starts the HTTP server thread (captures the `spmc::Sender`)
-/// 4. Blocks until the server is ready to accept connections
-/// 5. Stores the handle in `DEBUG_SERVER` for global access
-/// 6. Returns the handle AND the `spmc::Receiver` for window timers
-///
-/// Called once from `run()` when `AZ_DEBUG=<port>` is set.
-/// Subsequent calls return the existing handle (without a new receiver).
+/// Binds `127.0.0.1:port` (exiting if taken), starts the HTTP server thread, registers `DEBUG_SERVER`,
+/// and blocks until ready. Called once from `run()` when `AZ_DEBUG=<port>` is set; subsequent calls
+/// return the existing handle without a new receiver.
 #[cfg(feature = "std")]
 #[cfg(feature = "debug-server")]
 pub fn start_debug_server(port: u16) -> (Arc<DebugServerHandle>, spmc::Receiver<DebugRequest>) {
@@ -50,9 +29,8 @@ pub fn start_debug_server(port: u16) -> (Arc<DebugServerHandle>, spmc::Receiver<
     )
 }
 
-/// [`start_debug_server`] for an app whose start is timed (`AZ_STARTUP=1`): `GET /startup`
-/// answers that timeline as JSON ([`crate::desktop::startup_timeline::StartupTimeline::to_json`]),
-/// so a harness (the phone QA runs) reads the numbers without parsing a log.
+/// Variant of [`start_debug_server`] exposing `GET /startup` as JSON
+/// ([`crate::desktop::startup_timeline::StartupTimeline::to_json`]) when `AZ_STARTUP=1`.
 #[cfg(feature = "std")]
 #[cfg(feature = "debug-server")]
 pub fn start_debug_server_with_startup(
@@ -129,10 +107,8 @@ pub fn start_debug_server_with_startup(
                 // Try to accept a connection (non-blocking)
                 match listener.accept() {
                     Ok((mut stream, _addr)) => {
-                        // NOTE: Stream explicitly set to blocking mode
-                        // The listener is non-blocking, but accepted streams may inherit this.
-                        // This causes the final read loop to fail immediately with WouldBlock,
-                        // closing the socket before the client has read all data.
+                        // Set accepted streams to blocking mode; non-blocking inheritance from the
+                        // listener causes the final read loop to fail with WouldBlock early.
                         stream.set_nonblocking(false).ok();
                         // Set read timeout
                         stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
@@ -186,7 +162,7 @@ pub fn start_debug_server_with_startup(
     (handle, request_rx)
 }
 
-// ==================== HTTP Server ====================
+// HTTP Server
 
 #[cfg(feature = "std")]
 fn serve_response(stream: &mut std::net::TcpStream, header: &str, body: &[u8]) {
@@ -215,15 +191,8 @@ fn serve_response(stream: &mut std::net::TcpStream, header: &str, body: &[u8]) {
 #[cfg(feature = "std")]
 const MAX_HTTP_REQUEST: usize = 64 * 1024 * 1024;
 
-/// Read ONE whole HTTP request: the head up to its blank line, then as many
-/// body bytes as `Content-Length` announces.
-///
-/// This used to be a single `read()` into a 16 KiB buffer, which cut every
-/// larger body (an imported component library, the builder's `render_tree`,
-/// a big `set_app_state`) and could cut even a small one that the client
-/// wrote in two TCP segments — the JSON then failed to parse and the UI got
-/// an error for a request it sent correctly. Stops early (with what it has)
-/// when the peer closes or the read timeout (set by the accept loop) fires.
+/// Reads one complete HTTP request (headers through the blank line, then `Content-Length` body
+/// bytes) across arbitrary TCP segments, stopping early on peer close or read timeout.
 #[cfg(feature = "std")]
 fn read_http_request(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
     use std::io::Read;
@@ -305,7 +274,7 @@ fn handle_http_connection(
     let method = parts[0];
     let path = parts[1];
 
-    // ── Route: GET /startup → the startup timeline (AZ_STARTUP=1) as JSON ──
+    // Route: GET /startup -> startup timeline (AZ_STARTUP=1) as JSON
     if method == "GET" && path == "/startup" {
         let body = startup.to_json();
         let header = format!(
@@ -316,7 +285,7 @@ fn handle_http_connection(
         return;
     }
 
-    // ── Route: GET /material-icons.ttf → serve embedded Material Icons font ──
+    // Route: GET /material-icons.ttf -> serve embedded Material Icons font
     if method == "GET" && path == "/material-icons.ttf" {
         if let Some(font_bytes) = crate::desktop::material_icons::get_material_icons_font_bytes() {
             let header = format!(
@@ -337,7 +306,7 @@ fn handle_http_connection(
         return;
     }
 
-    // ── Route: GET /debugger-project.js → AzBuilder's project tree + editor ──
+    // Route: GET /debugger-project.js -> AzBuilder project tree + editor
     if method == "GET" && path == "/debugger-project.js" {
         static DEBUGGER_PROJECT_JS_BR: &[u8] =
             include_bytes!(concat!(env!("OUT_DIR"), "/debugger-project.js.br"));
@@ -361,7 +330,7 @@ fn handle_http_connection(
         include_bytes!(concat!(env!("OUT_DIR"), "/debugger-export.js.br"));
     static DEBUGGER_HTML_BR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/debugger.html.br"));
 
-    // ── Route: GET /debugger.css → serve brotli-compressed CSS ──
+    // Route: GET /debugger.css -> serve brotli-compressed CSS
     if method == "GET" && path == "/debugger.css" {
         let header = format!(
             "HTTP/1.0 200 OK\r\nContent-Type: text/css; charset=utf-8\r\nContent-Encoding: \
@@ -372,7 +341,7 @@ fn handle_http_connection(
         return;
     }
 
-    // ── Route: GET /debugger.js → serve brotli-compressed JS ──
+    // Route: GET /debugger.js -> serve brotli-compressed JS
     if method == "GET" && path == "/debugger.js" {
         let header = format!(
             "HTTP/1.0 200 OK\r\nContent-Type: application/javascript; \
@@ -384,7 +353,7 @@ fn handle_http_connection(
         return;
     }
 
-    // ── Route: GET /debugger-dnd.js → the builder's drag and drop (AzBuilder) ──
+    // Route: GET /debugger-dnd.js -> builder drag and drop (AzBuilder)
     if method == "GET" && path == "/debugger-dnd.js" {
         let header = format!(
             "HTTP/1.0 200 OK\r\nContent-Type: application/javascript; \
@@ -396,7 +365,7 @@ fn handle_http_connection(
         return;
     }
 
-    // ── Route: GET /debugger-export.js → the builder's quick export dialogs ──
+    // Route: GET /debugger-export.js -> builder quick export dialogs
     if method == "GET" && path == "/debugger-export.js" {
         let header = format!(
             "HTTP/1.0 200 OK\r\nContent-Type: application/javascript; \
@@ -408,7 +377,7 @@ fn handle_http_connection(
         return;
     }
 
-    // ── Route: GET / → serve brotli-compressed debugger HTML ──
+    // Route: GET / -> serve brotli-compressed debugger HTML
     if method == "GET" && (path == "/" || path == "/index.html") {
         let header = format!(
             "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Encoding: \
@@ -419,7 +388,7 @@ fn handle_http_connection(
         return;
     }
 
-    // ── Route: POST /debug/compile?lang=<any azul_css::codegen language> → generated project as ZIP ──
+    // Route: POST /debug/compile?lang=<azul_css::codegen language> -> generated project ZIP
     if method == "POST" && path.starts_with("/debug/compile") {
         let lang = path
             .split_once('?')
@@ -599,12 +568,7 @@ fn compile_and_send_zip(stream: &mut std::net::TcpStream, lang: &str, css_source
     }
 }
 
-/// Register the debug timer on a window if `AZ_DEBUG` or E2E mode is active.
-///
-/// This is the single cross-platform entry point that replaces the
-/// copy-pasted registration blocks in each platform window constructor.
-/// It reads `app_data` and `window_id` from the window, then creates
-/// a `DebugTimerData` with the given channel receiver and component map.
+/// Registers a `DebugTimerData` polling timer on `window` when `AZ_DEBUG` or E2E mode is active.
 #[cfg(feature = "std")]
 pub fn register_debug_timer(
     window: &mut dyn crate::desktop::shell2::common::event::PlatformWindow,
@@ -632,9 +596,7 @@ pub fn register_debug_timer(
     // the timer's own re-arming (`DebugPollPace`).
     let timer_id: usize = azul_layout::e2e::DEBUG_TIMER_ID;
     let app_data_for_timer = window.get_app_data().borrow().clone();
-    // A request names its window by id: a window under an id a registered one has already (a
-    // dialog's popover beside the dialog, both `azul-transient`, on a backend that does not
-    // number them itself) takes the first free `-N` of it, or it could never be reached.
+    // Disambiguate duplicate window IDs (e.g. `azul-transient`) with `-N` so requests can address each window.
     let window_id = crate::desktop::shell2::common::free_window_id(
         window.get_current_window_state().window_id.as_str(),
         |id| {
@@ -684,9 +646,8 @@ fn shared_debug_channel(
     SHARED.get_or_init(|| Mutex::new(None))
 }
 
-/// Gives a window the app opened at runtime (`CallbackInfo::create_window`: a dialog, a second
-/// window) the debug timer the first window has, so the debug server reaches it too (a request
-/// names it by its `window_id`). Nothing when the debug server is off.
+/// Registers the active debug timer on dynamically opened windows (`CallbackInfo::create_window`);
+/// no-op when the debug server is inactive.
 #[cfg(feature = "std")]
 pub fn register_debug_timer_on_new_window(
     window: &mut dyn crate::desktop::shell2::common::event::PlatformWindow,
@@ -700,15 +661,12 @@ pub fn register_debug_timer_on_new_window(
     }
 }
 
-// ==================== Host hooks ====================
+// Host hooks
 
-/// Install this crate's implementation for the one call site
-/// `azul_layout::e2e` cannot satisfy on its own: the native OS screenshot
-/// (see `azul_layout::e2e::hooks`).
+/// Installs the native OS screenshot hook (`azul_layout::e2e::hooks`) for `azul_layout::e2e`.
 ///
-/// Called once from `setup_debug_and_e2e` before any request can be dispatched.
-/// Without it the `screenshot` op errors out — loudly, not silently: the
-/// headless default is an `Err`, never a fake success.
+/// Called once from `setup_debug_and_e2e` so `screenshot` ops return real captures or an explicit
+/// `Err` rather than a fake success.
 #[cfg(feature = "std")]
 pub fn install_e2e_host_hooks() {
     use azul_layout::e2e::hooks::{set_host_hooks, E2eHostHooks};
@@ -728,11 +686,9 @@ pub fn install_e2e_host_hooks() {
         take_native_screenshot_base64: Some(screenshot),
     });
 
-    // A queued request wakes the desktop run loop (an NSEvent on macOS, the
-    // wake fd in the X11 / Wayland poll set); the loop then re-arms the
-    // window's debug poll at the busy rate
-    // (`PlatformWindow::serve_debug_request_wake`). The headless loop
-    // registers its own condvar waker.
+    // Queued requests wake the desktop run loop (NSEvent on macOS, wake fd on X11/Wayland) to
+    // re-arm the busy-rate debug poll (`PlatformWindow::serve_debug_request_wake`). Headless uses
+    // its own condvar waker.
     azul_layout::e2e::add_debug_request_waker(std::sync::Arc::new(
         crate::desktop::loop_waker::wake,
     ));

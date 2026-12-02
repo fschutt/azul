@@ -1,70 +1,8 @@
-//! Generic icon provider system for Azul
+//! Generic callback-based icon provider and resolution pipeline.
 //!
-//! This module defines a generic, callback-based icon resolution infrastructure.
-//! The actual parsing/loading implementations live in `azul-layout`.
-//!
-//! # Architecture
-//!
-//! The icon system is fully generic using RefAny:
-//!
-//! 1. `IconProviderHandle` - stores icons in nested map: pack_name → (icon_name → RefAny)
-//! 2. The resolver callback turns (icon_data, original_dom) into a StyledDom
-//! 3. Differentiation between Image/Font/SVG/etc. is via RefAny::downcast
-//! 4. Supports any icon source: images, fonts, SVGs, animated icons, etc.
-//!
-//! # Resolution Flow
-//!
-//! 1. User creates Icon nodes: `Dom::create_icon("home")`
-//! 2. Before layout, `resolve_icons_in_styled_dom()` is called
-//! 3. Each Icon node is looked up across all packs (first match wins)
-//! 4. The resolver callback is invoked with the found RefAny data + original DOM
-//! 5. The callback returns a StyledDom subtree that replaces the icon node
-//!
-//! # Caching
-//!
-//! Resolution results are CACHED on the [`SharedIconProvider`], keyed by
-//! (icon spec, the original icon node's full `NodeData`, its `StyledNode`),
-//! and flushed when the `SystemStyle` changes. The engine calls
-//! `resolve_icons_in_styled_dom` on EVERY DOM regeneration — during a Wayland
-//! drag-resize that is one call per pixel of mouse movement (373 in a measured
-//! 5-second drag), and each un-cached resolution runs `StyledDom::create`'s
-//! full single-node cascade whose output is then thrown away by the host's
-//! own cascade recompute. ~66 ribbon icons × 373 regenerations ≈ 24 600
-//! throwaway cascades per drag, all yielding bit-identical results
-//!.
-//!
-//! The cache stores the resolver's output DECONSTRUCTED into exactly the
-//! fields the replacement consumes (node type, inline style, accessibility,
-//! styled node), so a hit is four field clones — no `Dom`, no `StyledDom`,
-//! no cascade, no `CssPropertyCache`, not even the single-node extraction of
-//! the original.
-//!
-//! Correctness notes:
-//! - The KEY includes the whole original `NodeData` + `StyledNode`, because a custom resolver may
-//!   read anything from `original_icon_dom` (the default one copies inline styles and accessibility
-//!   info). Same name with different inline styles → separate entries; a hover-state flip on the
-//!   node → different `StyledNode` → re-resolve.
-//! - The icon SET and the resolver are frozen once the provider is shared (`App::run` consumes the
-//!   handle; `SharedIconProvider` exposes no registration), so registration invalidation cannot be
-//!   needed post-share.
-//! - "Animated icons" remain compatible: animation is carried by the DATA the resolver returns
-//!   (e.g. an image-callback node that animates per frame), not by re-resolving per frame —
-//!   re-resolution only ever happened on DOM regeneration anyway.
-//!
-//! # Custom Resolvers
-//!
-//! Users can provide custom C callbacks for complete control:
-//!
-//! ```c
-//! AzStyledDom my_resolver(
-//!     AzRefAny* icon_data,           // NULL if icon not found
-//!     AzStyledDom* original_icon_dom, // Contains icon_name, styles, a11y
-//!     AzSystemStyle* system_style
-//! ) {
-//!     // Custom resolution logic - icon_data contains your registered data
-//!     return create_my_icon_dom(...);
-//! }
-//! ```
+//! [`IconProviderHandle`] stores pack-qualified and named icon payloads as `RefAny`, plus pack
+//! ranks, pack conditions, and user remap rules. Before cascade, [`resolve_icons_in_dom`]
+//! replaces `NodeType::Icon` nodes via [`SharedIconProvider`]'s resolution cache.
 
 use alloc::{
     boxed::Box,
@@ -170,27 +108,26 @@ const FONT_ICON_DATA_TYPE_NAME: &str = "FontIconData";
 
 // Icon Resolver Callback
 
-/// Callback type for resolving icon data to a `StyledDom`.
+/// Callback signature that resolves an `<icon>` DOM node into replacement DOM content.
 ///
-/// Parameters:
-/// - `icon_data`: The `RefAny` data from the icon pack (cloned, or None if not found)
-/// - `original_icon_dom`: The original icon node's `StyledDom` (contains inline styles, a11y info,
-///   `icon_name`)
-/// - `system_style`: Current system style (theme, colors, etc.)
+/// Note: `icon_name` can be read via `original_icon_node.get_node_type()` (`NodeType::Icon(name)`).
 ///
-/// Returns: A `StyledDom` that will replace the icon node.
-/// The resolver should copy relevant styles from `original_icon_dom` to the result.
-/// Return an empty `StyledDom` to show a placeholder or nothing.
+/// # Arguments
 ///
-/// Note: `icon_name` is accessible via `original_icon_dom.node_data[0].get_node_type()` →
-/// `NodeType::Icon(name)`
+/// * `icon_data` - Optional `RefAny` data looked up from the icon pack (`OptionRefAny::None` when no data was registered).
+/// * `original_icon_node` - Borrowed reference to the original icon `NodeData` carrying inline attributes, styles, accessibility info, and `NodeType::Icon(name)`.
+/// * `system_style` - Borrowed `SystemStyle` describing active platform theme, dark mode, accent colors, and metrics.
+///
+/// # Returns
+///
+/// Replacement `Dom` subtree rendered in place of the icon node (for example an SVG or image `Dom`, or `Dom::create_div()` as an empty fallback).
 pub type IconResolverCallbackType = extern "C" fn(
     icon_data: OptionRefAny,
     original_icon_node: &NodeData,
     system_style: &SystemStyle,
 ) -> Dom;
 
-/// Default resolver: an empty div, i.e. the icon renders as nothing.
+/// Default icon resolver returning an empty `<div>` fallback.
 #[must_use]
 pub extern "C" fn default_icon_resolver(
     _icon_data: OptionRefAny,
@@ -200,18 +137,9 @@ pub extern "C" fn default_icon_resolver(
     Dom::create_div()
 }
 
-// Icon metadata
-//
-// What the ARTWORK can honour, as opposed to what the system asks for
-// (`IconStyleOptions`: grayscale, tint, inherit the text colour). The default
-// resolver combines the two - request x capability - and never guesses from
-// the kind of icon: a tint on `Mask` artwork is `flood(tint) composite(in)`,
-// on `CurrentColor` it is the `color`, on `Palette` the palette is remapped,
-// on `None` only the variant for the mode is picked.
-// (scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md 8.1 / 8.2)
+// Icon metadata: pairs artwork capabilities (`IconRecolor`) with requested `IconStyleOptions`.
 
-/// The colour MODE (light or dark background) an icon's artwork was drawn
-/// for. A mode, not a theme: themes are `flat` / `flora` / user themes.
+/// Background color mode (light or dark) an icon's artwork was drawn for (distinct from app themes like `flat` or `flora`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum IconDesignedFor {
@@ -252,12 +180,9 @@ impl IconDesignedFor {
     }
 }
 
-/// Alternative artwork for other modes, each an icon SPEC (the same
-/// comma-separated fallback chain `Dom::create_icon` takes).
+/// Alternative icon specs for other color modes using the comma-separated fallback syntax of `Dom::create_icon`.
 ///
-/// The default resolver redirects to the variant for the current mode by
-/// resolving the `<icon>` to that spec, so a variant is any registered icon:
-/// another image, a font glyph, an SVG, a DOM.
+/// - The default resolver redirects to the variant for the active mode, supporting any registered image, font glyph, SVG, or DOM icon.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct IconVariants {
@@ -297,7 +222,9 @@ impl IconVariants {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct IconColorMapping {
+    /// Source color in SVG/icon artwork to replace.
     pub from: ColorU,
+    /// Target replacement color.
     pub to: ColorU,
 }
 
@@ -327,12 +254,14 @@ impl_vec_partialeq!(IconColorMapping, IconColorMappingVec);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct IconModeColors {
+    /// Palette used in light mode windows.
     pub light: ColorU,
+    /// Palette used in dark mode windows.
     pub dark: ColorU,
 }
 
 impl IconModeColors {
-    /// The same colour in both modes.
+    /// The same color in both modes.
     #[must_use]
     pub const fn same(color: ColorU) -> Self {
         Self {
@@ -341,7 +270,7 @@ impl IconModeColors {
         }
     }
 
-    /// The colour for the given mode.
+    /// The color for the given mode.
     #[must_use]
     pub const fn for_mode(&self, dark: bool) -> ColorU {
         if dark {
@@ -352,8 +281,7 @@ impl IconModeColors {
     }
 }
 
-/// HOW an icon's artwork may be recoloured - the capability half of
-/// "request x capability". The resolver never guesses it from the kind.
+/// How an icon's artwork may be recolored, never inferred automatically from the icon kind.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 // The C API's repr(C) recolor mode: boxing the palette would change its ABI.
@@ -362,9 +290,7 @@ pub enum IconRecolor {
     /// The artwork follows the cascaded `color` of the `<icon>` node, like a
     /// font glyph (the font default). A tint request becomes that colour.
     CurrentColor,
-    /// Monochrome ink on alpha: a tint (or, drawn for the other mode, the
-    /// text colour) is flooded through the artwork's own alpha
-    /// (`flood(c) composite(in)`). Without a request it is drawn as it is.
+    /// Monochrome ink on alpha: floods the requested tint (or text color for the opposite mode) through the artwork's alpha (`flood(c) composite(in)`), or draws unchanged without a tint.
     Mask,
     /// Multi-colour artwork whose listed paints are swapped when drawn
     /// (SVG). Tints are ignored.
@@ -377,17 +303,17 @@ pub enum IconRecolor {
     None,
 }
 
-/// Metadata of a registered icon: which mode its artwork was drawn for,
-/// its variants for other modes, and how it may be recoloured.
+/// Metadata for a registered icon (designed color mode, mode variants, and recoloring rule).
 ///
-/// Carried by the registered data itself (`ImageIconData::meta`,
-/// `FontIconData::meta`, `SvgIconData::meta` in `azul_layout::icon`), so a
-/// custom resolver reads it where it reads the artwork.
+/// - Stored alongside the artwork in `ImageIconData::meta`, `FontIconData::meta`, and `SvgIconData::meta` in `azul_layout::icon`.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct IconMeta {
+    /// Theme-specific variant specs (light, dark, high-contrast) resolving this icon.
     pub variants: IconVariants,
+    /// Tinting or palette substitution policy applied when rendering the icon.
     pub recolor: IconRecolor,
+    /// Target visual weight / contrast surface the source artwork was authored for.
     pub designed_for: IconDesignedFor,
     /// The artwork is one colour on alpha, so flooding it through its alpha
     /// recolours it without losing detail. Required for `CurrentColor` and
@@ -396,14 +322,18 @@ pub struct IconMeta {
 }
 
 impl Default for IconMeta {
-    /// The conservative default: [`Self::for_image`], never recoloured.
+    /// Returns [`Self::for_image`] (never recolored).
     fn default() -> Self {
         Self::for_image()
     }
 }
 
 impl IconMeta {
-    /// The default for font icons: the glyph IS the text colour.
+    /// Creates default icon metadata for font icons, tinting the glyph to match the current text color.
+    ///
+    /// # Returns
+    ///
+    /// A new `IconMeta` instance initialized via `create_for_font` (for example `IconMeta::create_for_font(...)`).
     #[must_use]
     pub fn for_font() -> Self {
         Self {
@@ -414,7 +344,11 @@ impl IconMeta {
         }
     }
 
-    /// The default for images: full-colour artwork, never recoloured.
+    /// Creates default icon metadata for bitmap images, preserving original colors without recoloring.
+    ///
+    /// # Returns
+    ///
+    /// A new `IconMeta` instance initialized via `create_for_image` (for example `IconMeta::create_for_image(...)`).
     #[must_use]
     pub fn for_image() -> Self {
         Self {
@@ -426,6 +360,10 @@ impl IconMeta {
     }
 
     /// Monochrome ink on alpha that a tint may flood (a symbolic PNG).
+    ///
+    /// # Returns
+    ///
+    /// A new `IconMeta` instance initialized via `create_for_mask` (for example `IconMeta::create_for_mask(...)`).
     #[must_use]
     pub fn for_mask() -> Self {
         Self {
@@ -436,48 +374,115 @@ impl IconMeta {
         }
     }
 
-    /// Is the artwork an alpha mask a colour can be flooded through?
+    /// Returns whether this icon is a monochrome alpha mask that can be tinted with text color.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_mask_artwork(&self) -> bool {
         self.monochrome || matches!(self.recolor, IconRecolor::Mask)
     }
 
+    /// Replaces the icon's theme variant lookup specs and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `variants` - Variants parameter (`IconVariants`, passed as `IconVariants`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `variants` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_variants(mut self, variants: IconVariants) -> Self {
         self.variants = variants;
         self
     }
 
+    /// Sets the light-mode variant icon spec and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Spec string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `light variant` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_light_variant(mut self, spec: impl Into<AzString>) -> Self {
         self.variants.light = OptionString::Some(spec.into());
         self
     }
 
+    /// Sets the dark-mode variant icon spec and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Spec string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `dark variant` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_dark_variant(mut self, spec: impl Into<AzString>) -> Self {
         self.variants.dark = OptionString::Some(spec.into());
         self
     }
 
+    /// Sets the high-contrast variant icon spec and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Spec string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `high contrast variant` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_high_contrast_variant(mut self, spec: impl Into<AzString>) -> Self {
         self.variants.high_contrast = OptionString::Some(spec.into());
         self
     }
 
+    /// Sets the tinting / recoloring policy and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `recolor` - Recolor parameter (`IconRecolor`, passed as `IconRecolor`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `recolor` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_recolor(mut self, recolor: IconRecolor) -> Self {
         self.recolor = recolor;
         self
     }
 
+    /// Sets the target surface polarity (`designed_for`) and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `designed_for` - Designed for parameter (`IconDesignedFor`, passed as `IconDesignedFor`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `designed for` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_designed_for(mut self, designed_for: IconDesignedFor) -> Self {
         self.designed_for = designed_for;
         self
     }
 
+    /// Marks whether the icon artwork should be flood-tinted through its alpha channel and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `monochrome` - Boolean flag controlling `monochrome` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `monochrome` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_monochrome(mut self, monochrome: bool) -> Self {
         self.monochrome = monochrome;
@@ -490,8 +495,7 @@ impl IconMeta {
 /// Inner data for `IconProviderHandle` - all fields behind single mutex
 #[derive(Debug, Clone)]
 pub struct IconProviderInner {
-    /// Nested map: `pack_name` → (`icon_name` → `RefAny`)
-    /// Differentiation between Image/Font/SVG is via `RefAny::downcast`
+    /// Nested map: `pack_name` -> (`icon_name` -> `RefAny`), downcast by the resolver callback.
     pub icons: BTreeMap<String, BTreeMap<String, RefAny>>,
     /// The resolver callback
     pub resolver: IconResolverCallbackType,
@@ -503,11 +507,8 @@ pub struct IconProviderInner {
     /// chain, so `icons/xyz/pink/` beats `icons/xyz/` beats the app's own
     /// packs. Packs without a rank are searched after every ranked pack.
     pub pack_ranks: BTreeMap<String, u32>,
-    /// Pack conditions: a pack listed here takes part in the search for a
-    /// bare icon name only while all its terms hold under the lookup's live
-    /// context - the flora theme's icon pack under `theme=flora`
-    /// ([`IconProviderHandle::set_pack_condition`]). Like a rank, a setting
-    /// about the pack NAME.
+    /// Per-pack conditions (`IconProviderHandle::set_pack_condition`): a pack participates in
+    /// bare-name lookups only when all its conditions hold under the live selector context.
     pub pack_conditions: BTreeMap<String, Vec<IconRuleCondition>>,
     /// Remap rules, icon name (lowercase) -> its rules in the order they were
     /// added. See [`IconRemapRule`].
@@ -530,21 +531,13 @@ impl Default for IconProviderInner {
     }
 }
 
-// Icon remap rules
-//
-// The user's per-name rules (`~/.azul/icons/remap.json`, and one table per
-// theme in `~/.azul/icons/<theme>/remap.json`): "draw `material/home` as
-// this file when `theme=monokai,mode=dark`". Design:
-// scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md section 8.
+// User icon remap rules (`~/.azul/icons/remap.json` and per-theme tables).
 
 /// One term of a rule's `apply-if` (the comma is AND).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IconRuleCondition {
-    /// A term in the dynamic-selector vocabulary CSS conditions use:
-    /// `theme=<app theme>` (chain membership, like `@theme(name)`),
-    /// `theme=light|dark` / `mode=light|dark` (the mode), `os=<@os content>`,
-    /// `contrast=high|normal`. Matched by `DynamicSelector::matches`, the
-    /// same matcher the cascade uses.
+    /// Dynamic-selector term (`theme=<name|light|dark>`, `mode=light|dark`, `os=<...>`,
+    /// `contrast=high|normal`) evaluated with `DynamicSelector::matches`.
     Selector(DynamicSelector),
     /// `app=<name>`: the application's name (the executable's).
     App(String),
@@ -629,10 +622,8 @@ pub fn parse_icon_apply_if(apply_if: &str) -> Vec<IconRuleCondition> {
 /// as `target`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IconRemapRule {
-    /// The theme whose directory the rule came from (`xyz:pink` for
-    /// `icons/xyz/pink/`), `None` for the global table. A theme's rules apply
-    /// only while that theme is in the chain, and rank by its place there;
-    /// the global table ranks after every theme.
+    /// Theme directory the rule belongs to (`None` for the global table); applies while that
+    /// theme is active in the chain, ranked ahead of global rules.
     pub theme: Option<String>,
     /// All must hold ([`parse_icon_apply_if`]).
     pub conditions: Vec<IconRuleCondition>,
@@ -646,27 +637,15 @@ pub const ICON_PACK_UNRANKED: u32 = u32::MAX;
 
 // Icon Provider Handle
 
-/// Icon provider stored in `AppConfig`.
+/// C-ABI icon provider stored in `AppConfig` as a boxed `IconProviderInner`.
 ///
-/// This is a Box<IconProviderInner> for C FFI compatibility.
-/// When `App::run()` is called, it gets converted to Arc<Mutex<IconProviderInner>>
-/// and cloned to each window.
-///
-/// Icons are stored in a nested map: `pack_name` → (`icon_name` → `RefAny`)
-/// This allows:
-/// - Multiple packs with different sources (app-images, material-icons, etc.)
-/// - Easy unregistration of entire packs
-/// - First-match-wins lookup across all packs
+/// - Converted to `Arc<Mutex<IconProviderInner>>` and cloned to each window when `App::run()` starts.
+/// - Stores icons in a nested `pack_name -> (icon_name -> RefAny)` map supporting multiple packs, bulk pack unregistration, and first-match-wins lookup.
 #[repr(C)]
 pub struct IconProviderHandle {
-    /// Boxed inner data - Box<T> is repr(C) compatible (single pointer).
-    /// `ManuallyDrop` so the Box is freed ONLY by our `Drop` (gated on
-    /// `run_destructor`), never by drop-glue. The codegen Az wrapper nests an
-    /// `AzIconProviderHandle` field (in `AzAppConfig`) whose own `Drop` re-runs
-    /// `_delete` -> `drop_in_place::<IconProviderHandle>` on the SAME bytes; with
-    /// a bare `Box` the glue freed it a second time -> double free. Same
-    /// convention as `GlContextPtr` / `CssPropertyCachePtr`.
+    /// Boxed inner provider wrapped in `ManuallyDrop` so deallocation is controlled solely by `Drop` (gated on `run_destructor`) across FFI wrappers.
     pub inner: ManuallyDrop<Box<IconProviderInner>>,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -725,8 +704,7 @@ impl IconProviderInner {
             .insert(icon_name.to_lowercase(), data);
     }
 
-    /// Remove a whole pack, and its place in the registration order (its
-    /// rank, a setting about the pack NAME, stays).
+    /// Removes a pack while preserving its registration-order rank.
     pub fn remove_pack(&mut self, pack_name: &str) {
         self.icons.remove(pack_name);
         self.pack_order.retain(|p| p != pack_name);
@@ -761,10 +739,8 @@ impl IconProviderInner {
             .collect()
     }
 
-    /// Does the pack `pack_name` take part in the search for a bare name
-    /// under `context`? A pack without a condition always does; one with a
-    /// condition ([`IconProviderHandle::set_pack_condition`]) only while all
-    /// its terms hold - and never without a context to hold under.
+    /// Returns `true` if `pack_name` participates in bare-name lookups under `context` (always
+    /// `true` when unconditioned; requires all conditions and `Some(context)` otherwise).
     fn pack_takes_part(&self, pack_name: &str, context: Option<&DynamicSelectorContext>) -> bool {
         self.pack_conditions.get(pack_name).is_none_or(|conditions| {
             context.is_some_and(|ctx| conditions.iter().all(|c| c.matches(ctx, &self.app_name)))
@@ -784,18 +760,12 @@ impl IconProviderInner {
             .find_map(|(pack_name, pack)| pack.get(name_lower).map(|d| (pack_name, d)))
     }
 
-    /// Resolves an icon SPEC to registered icon data.
+    /// Resolves a comma-separated icon spec to registered icon data.
     ///
-    /// A spec is a comma-separated fallback list of entries, each either a
-    /// bare icon name (`"content_copy"`, searched across all packs in lookup
-    /// order - rank, then registration order - first match wins) or a
-    /// pack-qualified name (`"material-icons:save"`, searched only in that
-    /// pack). The first entry that resolves wins, so markup can express
-    /// per-platform fallbacks: `<icon>ios:open_menu,kde:three-lines,menu</icon>`.
-    /// Icon names are case-insensitive; pack names are case-sensitive.
-    ///
-    /// No window context: a pack with a condition takes no part in the
-    /// search ([`Self::lookup_spec_in_context`] evaluates it).
+    /// Each entry is either a bare icon name (searched across packs by rank, then registration
+    /// order) or `pack:icon`; the first matching entry wins. Icon names are case-insensitive and
+    /// pack names are case-sensitive. Conditional packs are skipped without a window context;
+    /// use [`Self::lookup_spec_in_context`] when a context is available.
     #[must_use]
     pub fn lookup_spec(&self, spec: &str) -> Option<RefAny> {
         self.lookup_spec_with(spec, None)
@@ -808,9 +778,7 @@ impl IconProviderInner {
         spec: &str,
         context: Option<&DynamicSelectorContext>,
     ) -> Option<RefAny> {
-        // Verbatim first: a registered name is always found as-is (names may
-        // legally contain ':', ',' or whitespace). The spec syntax below only
-        // applies when nothing is registered under the literal name.
+        // Check verbatim name first (names may contain ':', ',', or whitespace) before parsing spec syntax.
         let verbatim = spec.to_lowercase();
         if let Some((_, data)) = self.find_in_packs(&verbatim, context) {
             return Some(data.clone());
@@ -826,8 +794,7 @@ impl IconProviderInner {
                 None => (None, entry),
             };
             let name_lower = name.to_lowercase();
-            // A pack-qualified entry names its pack: a condition (which
-            // decides whether the pack joins the SEARCH) does not apply.
+            // Pack-qualified entries name their pack explicitly, bypassing pack conditions.
             let found = pack.map_or_else(
                 || self.find_in_packs(&name_lower, context).map(|(_, d)| d),
                 |p| self.icons.get(p).and_then(|pack| pack.get(&name_lower)),
@@ -848,11 +815,8 @@ impl IconProviderInner {
             .push(rule);
     }
 
-    /// The data the first applicable remap rule for `name_lower` draws it
-    /// as. Rules are ranked by their theme's place in `context`'s chain (the
-    /// global table after every theme; a theme not in the chain contributes
-    /// nothing), then by the order they were added; the first whose
-    /// conditions all hold AND whose target resolves wins.
+    /// Returns the target data from the first matching remap rule for `name_lower`, ordered by
+    /// theme-chain rank (global table last) and insertion order.
     fn remapped(&self, name_lower: &str, context: &DynamicSelectorContext) -> Option<RefAny> {
         let rules = self.remap.get(name_lower)?;
         let chain = context.theme_chain.as_ref();
@@ -878,14 +842,8 @@ impl IconProviderInner {
             .find_map(|(_, _, rule)| self.lookup_spec_with(&rule.target, Some(context)))
     }
 
-    /// [`Self::lookup_spec`] with the remap rules applied first, evaluated
-    /// against `context` - the live window's - at this lookup, as are the
-    /// packs' conditions (the flora theme's pack sits out under flat).
-    ///
-    /// Remap first, then the spec's own fallback list: the spec is the
-    /// app's statement (`ios:open_menu,kde:three-lines,menu`), the rules the
-    /// user's, so a rule for ANY entry (tried in the spec's order) beats the
-    /// app's chain, and an unmapped spec still falls through it.
+    /// Resolves `spec` under `context`, checking remap rules ahead of the spec's fallback list
+    /// and evaluating pack conditions against the live window context.
     #[must_use]
     pub fn lookup_spec_in_context(
         &self,
@@ -912,17 +870,25 @@ impl IconProviderInner {
 }
 
 impl IconProviderHandle {
-    /// Create a new empty icon provider with the default (no-op) resolver.
+    /// Creates an empty icon provider with the default resolver.
     ///
-    /// Note: The default resolver in core crate returns an empty `StyledDom`.
-    /// Use `set_resolver()` to set a proper resolver from the layout crate,
-    /// or use `with_resolver()` to create with a custom resolver.
+    /// # Returns
+    ///
+    /// A newly constructed `IconProviderHandle` instance ready for configuration or use.
     #[must_use]
     pub fn new() -> Self {
         Self::with_resolver(default_icon_resolver)
     }
 
-    /// Create with a custom resolver callback
+    /// Creates an icon provider with a custom resolver callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `resolver` - Callback of type `IconResolverCallbackType` invoked by `IconProviderHandle::with_resolver` (`IconResolverCallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A new `IconProviderHandle` instance initialized via `with_resolver` (for example `IconProviderHandle::with_resolver(...)`).
     pub fn with_resolver(resolver: IconResolverCallbackType) -> Self {
         Self {
             inner: ManuallyDrop::new(Box::new(IconProviderInner {
@@ -945,19 +911,32 @@ impl IconProviderHandle {
         Arc::new(Mutex::new(*inner))
     }
 
-    /// Set the resolver callback
+    /// Sets the resolver callback for this icon provider.
+    ///
+    /// # Arguments
+    ///
+    /// * `resolver` - Callback of type `IconResolverCallbackType` invoked by `IconProviderHandle::set_resolver` (`IconResolverCallbackType` callback wrapper).
     pub fn set_resolver(&mut self, resolver: IconResolverCallbackType) {
         self.inner.resolver = resolver;
     }
 
-    /// Register a single icon in a pack (creates pack if needed).
+    /// Registers an icon in `pack_name` under `icon_name`, creating the pack if needed.
     ///
-    /// Note: `pack_name` is case-sensitive, while `icon_name` is normalized to lowercase.
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
     pub fn register_icon(&mut self, pack_name: &str, icon_name: &str, data: RefAny) {
         self.inner.insert_icon(pack_name, icon_name, data);
     }
 
-    /// Unregister a single icon from a pack
+    /// Removes `icon_name` from `pack_name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
     pub fn unregister_icon(&mut self, pack_name: &str, icon_name: &str) {
         let now_empty = self.inner.icons.get_mut(pack_name).is_some_and(|pack| {
             pack.remove(&icon_name.to_lowercase());
@@ -968,35 +947,35 @@ impl IconProviderHandle {
         }
     }
 
-    /// Unregister an entire icon pack
+    /// Removes all icons in `pack_name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
     pub fn unregister_pack(&mut self, pack_name: &str) {
         self.inner.remove_pack(pack_name);
     }
 
-    /// Rank a pack: packs are searched in rank order (lower first), packs of
-    /// equal rank in registration order, and packs without a rank after
-    /// every ranked one. The user's theme packs rank by their theme's place
-    /// in the theme chain, so they beat the app's packs although the app
-    /// registered first.
+    /// Sets the search priority (`rank`) for `pack_name`.
+    /// Lower ranks are searched first, equal ranks follow registration order, and unranked packs are searched last.
+    ///
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
+    /// * `rank` - Rank value as `u32` (for example `0` or `1`).
     pub fn set_pack_rank(&mut self, pack_name: &str, rank: u32) {
         self.inner.pack_ranks.insert(pack_name.to_string(), rank);
     }
 
-    /// Let a pack take part in the search for a bare icon name only while
-    /// `apply_if` holds ([`parse_icon_apply_if`]: `theme=flora`, `mode=dark`,
-    /// `os=...`, `contrast=high`, `app=...`; the comma is AND). It is
-    /// evaluated at every lookup against the window's live context, so a
-    /// theme switch brings the pack in or takes it out with the next frame.
-    /// The flora theme's own icons, searched first under flora and not at
-    /// all under any other theme: `set_pack_rank(pack, 0)` and
-    /// `set_pack_condition(pack, "theme=flora")`.
+    /// Restricts unqualified icon lookups for `pack_name` to contexts where `apply_if` matches (empty removes the condition).
     ///
-    /// A pack-qualified spec (`pack:name`) still reaches the pack, the
-    /// user's remap rules still come first, and a lookup without a window
-    /// context (`lookup`, `has_icon`) passes the pack by. A term nobody
-    /// understands never holds: a typo keeps the pack out instead of making
-    /// it unconditional. An empty `apply_if` removes the condition; like the
-    /// rank, the condition belongs to the pack NAME.
+    /// Conditions use comma-separated `key=value` terms where all terms must match (such as `theme=flora`, `mode=dark`, `os=...`, `contrast=high`, or `app=...`).
+    /// Unrecognized terms evaluate to `false`, pack-qualified lookups (`pack:name`) bypass conditions, and lookups without a window context skip conditional packs.
+    ///
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
+    /// * `apply_if` - Apply if string (for example `"Hello"`).
     pub fn set_pack_condition(&mut self, pack_name: &str, apply_if: &str) {
         let conditions = parse_icon_apply_if(apply_if);
         if conditions.is_empty() {
@@ -1008,11 +987,14 @@ impl IconProviderHandle {
         }
     }
 
-    /// Add a global remap rule: while `apply_if` holds
-    /// ([`parse_icon_apply_if`]; empty = always), `icon_name` is drawn as
-    /// `target_spec`. Rules for one name are tried in the order they were
-    /// added; the first that applies and resolves wins. Evaluated at lookup
-    /// against the live window context, so `mode=dark` follows a mode switch.
+    /// Adds a global remap rule that renders `icon_name` as `target_spec` while `apply_if` matches (empty applies unconditionally).
+    /// Rules are evaluated in insertion order against the live window context, and the first matching target wins.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    /// * `apply_if` - Apply if string (for example `"Hello"`).
+    /// * `target_spec` - Target spec string (for example `"Hello"`).
     pub fn add_icon_remap_rule(&mut self, icon_name: &str, apply_if: &str, target_spec: &str) {
         self.inner.add_remap_rule(
             icon_name,
@@ -1024,10 +1006,15 @@ impl IconProviderHandle {
         );
     }
 
-    /// [`Self::add_icon_remap_rule`] for a rule of the THEME `theme`
-    /// (`xyz:pink`): it applies only while that theme is in the window's
-    /// theme chain, and beats the rules of the themes after it in the chain
-    /// and the global table - whatever order the rules were added in.
+    /// Adds an icon remap rule scoped to `theme`, matching while that theme is in the window's active theme chain.
+    /// Rules for earlier themes in the chain take precedence over later themes and global rules.
+    ///
+    /// # Arguments
+    ///
+    /// * `theme` - Theme string (for example `"Hello"`).
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    /// * `apply_if` - Apply if string (for example `"Hello"`).
+    /// * `target_spec` - Target spec string (for example `"Hello"`).
     pub fn add_theme_icon_remap_rule(
         &mut self,
         theme: &str,
@@ -1045,7 +1032,11 @@ impl IconProviderHandle {
         );
     }
 
-    /// The application's name, which `app=` rule terms compare against.
+    /// Sets the application name matched by `app=` terms in icon remap and pack conditions.
+    ///
+    /// # Arguments
+    ///
+    /// * `app_name` - App name string (for example `"Hello"`).
     pub fn set_app_name(&mut self, app_name: &str) {
         self.inner.app_name = app_name.to_string();
     }
@@ -1057,14 +1048,29 @@ impl IconProviderHandle {
         self.inner.find_in_packs(&icon_name.to_lowercase(), None)
     }
 
-    /// Look up an icon by spec (bare name, `pack:name`, or a comma-separated
-    /// fallback list of either form; first match wins).
+    /// Looks up `icon_name` across all packs and returns the first match.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionRefAny::Some(RefAny)` when available, or `OptionRefAny::None` if absent.
     #[must_use]
     pub fn lookup(&self, icon_name: &str) -> Option<RefAny> {
         self.inner.lookup_spec(icon_name)
     }
 
-    /// Check if an icon spec resolves in any pack
+    /// Returns whether `icon_name` exists in any pack.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_icon(&self, icon_name: &str) -> bool {
         self.inner.lookup_spec(icon_name).is_some()
@@ -1086,7 +1092,15 @@ impl IconProviderHandle {
             .unwrap_or_default()
     }
 
-    /// Debug lookup: returns detailed info about an icon's `RefAny` contents
+    /// Returns a debug description of the resolved entry for `icon_name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[allow(clippy::used_underscore_binding)] // intentional `_`-prefix (FFI/api.json pub field, or cfg-gated binding); access is deliberate
     #[must_use]
     pub fn debug_lookup(&self, icon_name: &str) -> AzString {
@@ -1145,25 +1159,18 @@ impl IconProviderHandle {
 #[derive(Debug, Clone)]
 pub struct SharedIconProvider {
     inner: Arc<Mutex<IconProviderInner>>,
-    /// Resolution cache — see the module-level `# Caching` section. Shared by
-    /// every clone of this provider (all windows), like `inner`.
+    /// Resolution cache shared across clones of this provider.
     cache: Arc<Mutex<IconResolutionCache>>,
 }
 
-/// Hard cap on cached resolutions. A frame's live icon set is typically a few
-/// dozen; the cap only matters when specs vary without bound (adversarial or
-/// generated names). Policy on overflow is FLUSH-ALL: the next frame re-fills
-/// with the live set, so a pathological producer degrades to today's uncached
-/// behaviour instead of growing without limit.
+/// Maximum cached resolutions; overflows flush the cache so the next frame refills with live icons.
 const ICON_CACHE_CAP: usize = 512;
 
 /// One cached resolution. `original`/`original_styled` are the KEY (together
 /// with the spec, the map key one level up); `resolution` is the value.
 #[derive(Debug)]
 struct IconCacheEntry {
-    /// The icon node as it was BEFORE resolution. Two `<icon>` nodes with the
-    /// same spec but different inline styles resolve differently, so the node
-    /// itself is part of the key.
+    /// Original icon node before resolution (included in the cache key so inline styles stay distinct).
     original: NodeData,
     /// The resolved replacement, spliced in whole. A `Dom` rather than a
     /// flattened single node: an icon may be an arbitrary styled subtree.
@@ -1177,14 +1184,9 @@ struct IconResolutionCache {
     /// resolvers read the style (theme, tint, grayscale), so entries from
     /// another style are wrong, not merely stale.
     system_style: Option<SystemStyle>,
-    /// The rule context every entry was looked up under
-    /// ([`icon_rule_context`]): remap rules read the mode, the theme chain,
-    /// the OS and the contrast preference, so another context is another
-    /// lookup. Holds ONLY what rules read, so a viewport change - every frame
-    /// of a drag-resize - does not flush.
+    /// Selector context subset used by remap rules (omits viewport metrics so resizes do not flush the cache).
     rule_context: Option<DynamicSelectorContext>,
-    /// spec → entries with that spec (usually exactly one; more when the same
-    /// icon name appears with different inline styles).
+    /// Cached entries grouped by icon spec.
     entries: BTreeMap<String, Vec<IconCacheEntry>>,
     /// Total entry count across all specs (the map holds vecs, so `len()` of
     /// the map alone cannot enforce [`ICON_CACHE_CAP`]).
@@ -1201,18 +1203,8 @@ impl SharedIconProvider {
         }
     }
 
-    /// Register (or REPLACE) one icon on a live shared provider.
-    ///
-    /// The registration path that exists after startup. `IconProviderHandle`
-    /// is consumed by [`Self::from_handle`], so a pack built once at
-    /// `App::create` could never be refreshed - and it has to be: a pack whose
-    /// artwork depends on the OS theme (the desktop's own icons, tinted with
-    /// the palette) is WRONG the moment the theme flips, and re-reading it is
-    /// the only way to get the dark variant.
-    ///
-    /// Flushes the resolution cache: entries there hold the Dom the OLD
-    /// artwork resolved to, and serving those back would make the
-    /// re-registration invisible.
+    /// Registers or replaces an icon on a live shared provider and flushes the resolution cache
+    /// so theme-dependent updates take effect immediately.
     pub fn register_icon(&self, pack_name: &str, icon_name: &str, data: RefAny) {
         if let Ok(mut inner) = self.inner.lock() {
             inner.insert_icon(pack_name, icon_name, data);
@@ -1226,9 +1218,7 @@ impl SharedIconProvider {
         }
     }
 
-    /// Flush the cache if the style or the rule context differs from the one
-    /// its entries were resolved under. Called ONCE per resolution pass, not
-    /// per icon, so the comparison is per-frame.
+    /// Flushes the cache when `system_style` or `rule_context` changes (called once per pass).
     fn validate_cache(&self, system_style: &SystemStyle, rule_context: &DynamicSelectorContext) {
         let Ok(mut cache) = self.cache.lock() else {
             return;
@@ -1313,11 +1303,8 @@ impl SharedIconProvider {
         resolver(lookup_result.into(), original_icon_node, system_style)
     }
 
-    /// [`Self::resolve_in_context`], memoised on `(spec, icon node)`.
-    ///
-    /// Neither the system style nor the rule context is part of the key: a
-    /// change to either clears the whole cache once per pass
-    /// (`validate_cache`), which is cheaper than carrying them in every entry.
+    /// Memoized wrapper around [`Self::resolve_in_context`] keyed by `(spec, icon node)`; style
+    /// and rule context changes flush the cache via `validate_cache`.
     #[must_use]
     fn resolve_cached(
         &self,
@@ -1357,51 +1344,13 @@ impl SharedIconProvider {
 
 // Icon Resolution in the Dom tree
 
-/// How many times an icon may resolve to another icon before we stop.
-///
-/// Chains are legitimate - restyling an existing icon by registering a `Dom`
-/// that contains it is the obvious way to do it - but a resolver is user code,
-/// so a cycle has to terminate. Direct self-reference is caught exactly; this
-/// bounds everything longer.
+/// Maximum nested icon-to-icon resolutions before halting to break cyclic resolvers.
 const MAX_ICON_INDIRECTION: usize = 8;
 
-/// Replace every `NodeType::Icon` node in `dom` with whatever the registered
-/// resolver returns for it.
+/// Replaces each `NodeType::Icon` node in `dom` using the registered resolver before cascade.
 ///
-/// # Why this runs on a `Dom`, BEFORE the cascade
-///
-/// This used to run on a `StyledDom`, after the cascade, and it is worth
-/// recording why that was wrong - the shape of the old code is still visible in
-/// the git history and in several comments elsewhere.
-///
-/// A `StyledDom` is a FLAT ARENA in DFS order: a node's first child is the next
-/// index. So a replacement's children could not be attached to the icon node
-/// after the fact without inserting mid-arena and shifting every index after
-/// them. The old code therefore flattened every replacement down to its ROOT
-/// node's `node_type` / `style` / `accessibility` plus a single glyph character
-/// threaded into a text leaf, and threw the rest away - including the whole
-/// `CssPropertyCache` that the resolver's own cascade had just built. Its own
-/// comment said so: "everything else in the returned `StyledDom` ... was always
-/// discarded".
-///
-/// That cost three things:
-///
-/// * **A wasted cascade per icon**, whose result was discarded.
-/// * **Any icon that is not one node was impossible.** Registering a styled `Dom` as an icon could
-///   not work, because only the root survived.
-/// * **A stale property cache.** Rewriting a node's inline `style` after the cascade left the
-///   precomputed per-node arrays describing the PRE-resolution node. For a font icon that hid
-///   `font-family: StyleFontFamily::Ref(face)` - the only place that face is named - from font
-///   collection, so shaping fell back to a face with no glyph at the icon's private-use codepoint
-///   and drew `.notdef`. It needed an explicit cache rebuild to paper over.
-///
-/// Running on the `Dom` removes all three by construction. A `Dom` is a real
-/// tree (`root` + `children` + its own `css`), so a replacement is spliced whole;
-/// nothing is cascaded twice because the cascade has not happened yet; and there
-/// is no property cache to invalidate. An icon is now free to be an arbitrary
-/// styled subtree, which is what makes "register a `Dom` as an icon" work -
-/// including the colour it should be, which travels with the icon rather than
-/// having to be threaded through every call site as a tint parameter.
+/// Running on `Dom` (prior to flattening into a `StyledDom` DFS arena) allows resolvers to splice
+/// arbitrary styled subtrees and avoids running throwaway cascades or invalidating property caches.
 pub fn resolve_icons_in_dom(
     dom: &mut Dom,
     provider: &SharedIconProvider,
@@ -1410,19 +1359,8 @@ pub fn resolve_icons_in_dom(
     resolve_icons_in_dom_with_context(dom, provider, system_style, None);
 }
 
-/// [`resolve_icons_in_dom`] under a window's selector context.
-///
-/// The context decides two things the `SystemStyle` alone cannot:
-///
-/// * the MODE the icons are drawn in - the window's (an app pinned dark on a light desktop, the
-///   `AZ_THEME` pin), handed to the resolver as the style's `theme`, which is where resolvers read
-///   it ([`style_in_window_mode`]);
-/// * what remap rules see: `apply-if` is evaluated at LOOKUP against this live context (mode,
-///   theme chain, OS, contrast), not once at startup, so a light -> dark switch swaps the artwork
-///   on the very next pass.
-///
-/// `None` (no window yet, a tray, the client-side decorations) uses the
-/// context the style implies.
+/// Resolves `<icon>` nodes under a window's selector context (`None` derives the context from
+/// `system_style`), providing window theme mode and live `apply-if` remap evaluation.
 pub fn resolve_icons_in_dom_with_context(
     dom: &mut Dom,
     provider: &SharedIconProvider,
@@ -1439,11 +1377,8 @@ pub fn resolve_icons_in_dom_with_context(
     resolve_icons_in_dom_inner(dom, provider, system_style, &rule_context);
 }
 
-/// The part of a selector context icon remap rules read - mode, theme
-/// chain, OS, desktop, contrast - taken from the live `context` when there is
-/// one; everything else at what `system_style` alone implies. Keeping the
-/// rest fixed is what lets the resolution cache compare contexts per frame
-/// without a resize (a new viewport every frame) flushing it.
+/// Extracts the selector-context fields read by icon remap rules (mode, theme chain, OS, desktop,
+/// contrast), omitting viewport dimensions so window resizes do not flush the resolution cache.
 fn icon_rule_context(
     system_style: &SystemStyle,
     context: Option<&DynamicSelectorContext>,
@@ -1484,22 +1419,10 @@ fn style_in_window_mode(
     Some(in_mode)
 }
 
-/// Resolve every `<icon>` in a user `Dom` and cascade it - the two halves of
-/// "a `Dom` the application handed us becomes a `StyledDom`", as one call.
+/// Resolves all `<icon>` nodes in `dom` and runs the CSS cascade in one step.
 ///
-/// The halves were separate, and that is exactly how a path came to skip one:
-/// three call sites ran `resolve_icons_in_dom` and then
-/// `StyledDom::create_from_dom`, while a fourth - the DOM a `VirtualView`
-/// callback returns - ran only the cascade. An `<icon>` inside a virtual view
-/// therefore never resolved, and nothing downstream would ever resolve it
-/// later, so it stayed an empty node for the life of the view.
-///
-/// The order is not interchangeable and is not obvious from either name:
-/// resolution MUST precede the cascade, because a replacement is a SUBTREE and
-/// `StyledDom` is a flat arena in DFS order - splicing one in afterwards would
-/// mean inserting mid-arena and shifting every index after it, which is what
-/// used to flatten every icon down to its root node. Giving the pair a single
-/// name is what stops the next caller from re-deriving that.
+/// Icon resolution must precede the cascade so subtree replacements can be spliced into the tree
+/// before `StyledDom` flattens nodes into a DFS arena.
 #[must_use]
 pub fn styled_dom_resolving_icons(
     dom: Dom,
@@ -1523,9 +1446,8 @@ pub fn styled_dom_resolving_icons_with_context(
     styled_dom_resolving_icons_with_user_sheets(dom, provider, system_style, context, &[])
 }
 
-/// [`styled_dom_resolving_icons_with_context`] with USER-origin stylesheets -
-/// the end user's rice - cascaded over the whole window
-/// (`StyledDom::create_from_dom_with_user_sheets`).
+/// Like [`styled_dom_resolving_icons_with_context`], applying user-origin stylesheets via
+/// `StyledDom::create_from_dom_with_user_sheets`.
 #[must_use]
 pub fn styled_dom_resolving_icons_with_user_sheets(
     mut dom: Dom,
@@ -1552,10 +1474,7 @@ pub struct IconViewState {
     pub css: AzString,
 }
 
-/// The body of [`Dom::create_icon_view`], which is where this is documented.
-///
-/// Not public itself: the constructor is the API, and two spellings of one
-/// thing is how they drift.
+/// Shared implementation of [`Dom::create_icon_view`].
 #[must_use]
 #[cfg(feature = "css_parser")]
 pub(crate) fn icon_view(spec: impl Into<AzString>, css: impl Into<AzString>) -> Dom {
@@ -1567,21 +1486,9 @@ pub(crate) fn icon_view(spec: impl Into<AzString>, css: impl Into<AzString>) -> 
         dataset.clone(),
         crate::callbacks::VirtualViewCallback::create(render_icon_view),
     )
-    // The SAME `RefAny` as the view's own payload, on the node: the swap API
-    // reaches it through `CallbackInfo::get_dataset`, and a clone points at
-    // the same data, so rewriting the spec here is what the callback reads
-    // there. (The progress bar's fast path is built the same way.)
+    // Share the dataset RefAny so live spec updates propagate to the VirtualView callback.
     .with_dataset(OptionRefAny::Some(dataset))
-    // Lays out like the icon node it stands in for. A `VirtualView` defaults
-    // to `display: block` (it exists to virtualize scrollable content) and to
-    // `overflow: auto` with it - but an icon is INLINE content, and one that
-    // grows a scrollbar is absurd. The view also reports the icon's MEASURED
-    // size, which can exceed a box the caller sized itself (a 40px icon asked
-    // to sit in a 24px button), and `auto` would answer that with a bar.
-    //
-    // A caller's own `with_css` is appended after this and so wins on anything
-    // it states; this only fills in what the caller has no reason to think
-    // about.
+    // Default to inline-block with hidden overflow so icons lay out inline without scrollbars; caller CSS still overrides.
     .with_css("display: inline-block; overflow: hidden;")
 }
 
@@ -1594,7 +1501,7 @@ extern "C" fn render_icon_view(
     use crate::geom::{LogicalPosition, LogicalRect, LogicalSize};
 
     let (spec, css) = match data.downcast_ref::<IconViewState>() {
-        // Foreign payload: render nothing rather than lie about bounds.
+        // Foreign dataset payload: return empty VirtualViewReturn rather than bogus bounds.
         None => return crate::callbacks::VirtualViewReturn::default(),
         Some(state) => (state.spec.clone(), state.css.clone()),
     };
@@ -1604,17 +1511,7 @@ extern "C" fn render_icon_view(
         Dom::create_icon(spec).with_css(css.as_str())
     };
 
-    // How big the icon actually is. `measure_dom` styles through the window,
-    // which resolves the icon first - so this measures the ARTWORK, not the
-    // empty `<icon>` node.
-    //
-    // Measured against the view's own box, which is what a replaced element's
-    // content is laid out in. An auto-sized view's box is the replaced-element
-    // default (300x150) on the first pass and the icon's own size afterwards;
-    // either is a box an icon fits in, so the measurement is the icon's
-    // natural size in both. A box of ZERO is the degenerate case - a view in a
-    // collapsed parent - where a real constraint would measure the icon to
-    // nothing.
+    // Measure resolved icon against view bounds (or `UNCONSTRAINED` if collapsed to zero).
     let bounds = info.bounds.get_logical_size();
     let available = if bounds.width > 0.0 && bounds.height > 0.0 {
         bounds
@@ -1622,8 +1519,7 @@ extern "C" fn render_icon_view(
         LogicalSize::new(UNCONSTRAINED, UNCONSTRAINED)
     };
     let measured = info.measure_dom(dom.clone(), available);
-    // A measurement of zero means there was no measure hook (or nothing to
-    // draw); reporting it would collapse an auto-sized view to nothing.
+    // Fall back to current bounds if measurement returns zero.
     let size = if measured.width > 0.0 && measured.height > 0.0 {
         measured
     } else {
@@ -1635,9 +1531,7 @@ extern "C" fn render_icon_view(
     crate::callbacks::VirtualViewReturn::with_dom(dom, rect, rect)
 }
 
-/// The "no constraint" box an auto-sized icon is measured in. Large enough
-/// that no icon is wrapped or clipped by it, finite so a bug cannot turn into
-/// a NaN geometry.
+/// Fallback constraint size when measuring an icon inside zero-sized bounds (avoids NaN or wrapping).
 const UNCONSTRAINED: f32 = 4096.0;
 
 /// The recursive half of [`resolve_icons_in_dom`].
@@ -1647,15 +1541,7 @@ fn resolve_icons_in_dom_inner(
     system_style: &SystemStyle,
     rule_context: &DynamicSelectorContext,
 ) {
-    // An icon may resolve TO another icon - registering
-    // `Dom::create_icon("favorite").with_css("color: red")` under another name
-    // is the natural way to restyle an existing icon - so this iterates rather
-    // than resolving once.
-    //
-    // Bounded two ways, because a resolver is user code and can trivially cycle:
-    // a resolution that yields the SAME spec is a self-reference and stops
-    // immediately, and any longer cycle stops at `MAX_ICON_INDIRECTION`. In both
-    // cases the node is left as-is rather than looping forever.
+    // Iterate resolution for chained icon aliases, bounded by self-reference checks and MAX_ICON_INDIRECTION.
     let mut seen = 0;
     while let Some(spec) = icon_spec_of(dom) {
         if seen >= MAX_ICON_INDIRECTION {
@@ -1667,26 +1553,12 @@ fn resolve_icons_in_dom_inner(
             // Resolves to itself: replacing would spin.
             break;
         }
-        // The whole node is replaced, children included: an `<icon>name</icon>`
-        // carries its spec as a text child, and leaving it would render the raw
-        // spec next to the resolved icon.
-        //
-        // Its STYLESHEETS are carried forward, though. `Dom::with_css` attaches
-        // a scoped stylesheet to `Dom::css` rather than inline properties, so
-        // `Dom::create_icon("favorite").with_css("color: red")` - the natural
-        // way to register a recoloured icon - keeps the colour in `css`, not on
-        // the node. Dropping it with the node made the replacement render in the
-        // default colour and silently ignore the caller's styling.
-        //
-        // The replaced node's sheets go FIRST so the replacement's own
-        // declarations still win on conflict.
+        // Replace the node subtree (dropping raw <icon> text) while prepending original scoped stylesheets so replacement styles still take precedence.
         let mut css = dom.css.clone().into_library_owned_vec();
         let mut replacement = replacement;
         css.extend(replacement.css.clone().into_library_owned_vec());
         replacement.css = css.into();
-        // And what made it THIS node of the app's tree: an icon button's
-        // click, the id it is found by, its classes, its tab stop
-        // (`NodeData::carry_identity_from`).
+        // Preserve node identity (callbacks, id, classes, tab index) across replacement.
         replacement.root.carry_identity_from(&dom.root);
         *dom = replacement;
         seen += 1;
@@ -1697,12 +1569,7 @@ fn resolve_icons_in_dom_inner(
     }
 }
 
-/// The icon spec for a node, or `None` if it is not an icon node.
-///
-/// An icon with an explicit non-empty name (`Dom::create_icon("x")`) uses it
-/// directly. One with an EMPTY name - the markup form `<icon>content_copy</icon>`,
-/// where the tag carries no name - derives the spec from its direct text
-/// children, exactly like a ligature icon font turns glyph text into an icon.
+/// Returns the icon spec for an icon node, falling back to direct text child content when the node name is empty.
 fn icon_spec_of(dom: &Dom) -> Option<AzString> {
     let NodeType::Icon(name) = dom.root.get_node_type() else {
         return None;

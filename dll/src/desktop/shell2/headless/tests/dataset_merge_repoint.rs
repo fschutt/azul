@@ -1,11 +1,5 @@
-//! A context menu's item counts into the model a rebuild's merge kept.
-//!
-//! A widget builds its dataset and the data of its handlers from clones of
-//! one `RefAny`. A rebuild merges the fresh build's dataset with the one the
-//! window holds, keeps one allocation and points every clone of the other at
-//! it: the event handlers, the views, the datasets. The items of a context
-//! menu were not among them, so after a rebuild a click on one counted into
-//! the copy the merge dropped, and the app's model never saw it.
+//! Tests that dataset merging during DOM rebuilds repoints context menu items alongside event
+//! handlers, views, and datasets so clicks mutate the surviving `RefAny` allocation.
 
 use azul_core::{
     callbacks::{CoreCallback, Update},

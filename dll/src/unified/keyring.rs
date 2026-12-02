@@ -1,9 +1,7 @@
-//! Unified `Keyring` namespace (the keyring's blocking calls for worker
-//! threads). See [`crate::unified`].
+//! Unified `Keyring` namespace for blocking worker-thread credential calls (see [`crate::unified`]).
 //!
-//! Off-wasm this is the real one of `desktop::extra::keyring`. On wasm there
-//! is no keyring backend: the stub below has the identical `#[repr(C)]` layout
-//! and answers every call `Unavailable`.
+//! Native targets re-export `desktop::extra::keyring::Keyring`; wasm provides a matching
+//! `#[repr(C)]` stub returning `Unavailable`.
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 use azul_core::keyring::{
@@ -56,11 +54,12 @@ impl Keyring {
     pub fn delete_blocking_in(_namespace: KeyringNamespace, _key: AzString) -> KeyringResult {
         KeyringResult::Unavailable
     }
-    /// No keyring on wasm.
+    /// Reads a credential from `namespace` without triggering interactive OS unlock or biometric prompts (returns `Denied` if user interaction would be required).
     pub fn get_quietly_in(_namespace: KeyringNamespace, _key: AzString) -> KeyringResult {
         KeyringResult::Unavailable
     }
-    /// No keyring on wasm.
+    /// `store_blocking_in` without ever showing a prompt (`Denied` where
+    /// the system would have to ask).
     pub fn store_quietly_in(
         _namespace: KeyringNamespace,
         _key: AzString,
@@ -68,7 +67,8 @@ impl Keyring {
     ) -> KeyringResult {
         KeyringResult::Unavailable
     }
-    /// No keyring on wasm.
+    /// `delete_blocking_in` without ever showing a prompt (`Denied`
+    /// where the system would have to ask).
     pub fn delete_quietly_in(_namespace: KeyringNamespace, _key: AzString) -> KeyringResult {
         KeyringResult::Unavailable
     }

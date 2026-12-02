@@ -1,13 +1,9 @@
-//! Who is on the local network: the endpoints that announced themselves there, with what they say
-//! about themselves (their advertised text) and the addresses a dial can use. The lookups of local
-//! discovery feed it ([`Nearby::seen`], [`Nearby::gone`]); the app reads it as a list
-//! (`IrohEndpoint::nearby_peers`) and as events (`NearbyAppeared`, `NearbyGone`). It never dials.
+//! Local-network peer cache populated by discovery ([`Nearby::seen`], [`Nearby::gone`]).
 //!
-//! Everything a neighbour announces is anybody's word, so what the list holds is cut down before
-//! the app sees it: at most [`MAX_NEARBY_PEERS`] endpoints, at most
-//! [`MAX_ADDRESSES_PER_PEER`](super::discovery::MAX_ADDRESSES_PER_PEER) usable addresses each, the
-//! advertised text without control and bidirectional-override characters and at most
-//! [`MAX_ADVERTISED_BYTES`] bytes.
+//! Exposes bounded snapshots (`IrohEndpoint::nearby_peers`) and delta events (`NearbyAppeared`,
+//! `NearbyGone`) without dialing: at most [`MAX_NEARBY_PEERS`] peers,
+//! [`MAX_ADDRESSES_PER_PEER`](super::discovery::MAX_ADDRESSES_PER_PEER) usable addresses each,
+//! and sanitized advertised text up to [`MAX_ADVERTISED_BYTES`].
 
 use std::{
     collections::BTreeMap,
@@ -47,10 +43,8 @@ pub(super) struct Advertised {
     pub(super) cut_from: Option<usize>,
 }
 
-/// `raw` as it may be announced and listed: control characters and the bidirectional overrides and
-/// isolates removed (a name that makes the text around it read backwards is a spoof, not a name),
-/// surrounding white space trimmed, and at most [`MAX_ADVERTISED_BYTES`] bytes, cut at a
-/// character boundary.
+/// Sanitizes `raw` advertised text: strips control and bidi-override characters (preventing
+/// direction spoofing), trims whitespace, and truncates to [`MAX_ADVERTISED_BYTES`] on a char boundary.
 pub(super) fn advertised_text(raw: &str) -> Advertised {
     let cleaned: String = raw
         .chars()
@@ -83,7 +77,7 @@ fn is_bidi_override(c: char) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NearbyPeer {
     pub(super) id: EndpointId,
-    /// What it advertises about itself, cleaned; empty when it advertises nothing.
+    /// Sanitized advertised text (empty if none was advertised).
     pub(super) advertised: String,
     /// The addresses it announced that a dial can use, at most 16.
     pub(super) addresses: Vec<SocketAddr>,
@@ -175,9 +169,8 @@ impl Nearby {
         lock(&self.inner).peers.values().cloned().collect()
     }
 
-    /// The next change the app has not been told of: `NearbyAppeared` for an endpoint that is new
-    /// or whose announcement changed (once, however often it changed since the app asked last),
-    /// `NearbyGone` for one it was told of that vanished. `None` when the app is up to date.
+    /// Pops the next unreported change (`NearbyAppeared` for new/updated peers, `NearbyGone` for
+    /// departed peers), or `None` when up to date.
     pub(super) fn take_event(&self) -> Option<IrohEvent> {
         let mut guard = lock(&self.inner);
         let inner = &mut *guard;

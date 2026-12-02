@@ -1,80 +1,15 @@
-//! Platform dispatcher for system-keyring operations
-//! (SUPER_PLAN_2 §4 P4.2).
+//! Platform dispatcher for system-keyring operations (`azul_layout::managers::keyring`).
 //!
-//! Cross-platform state lives in
-//! `azul_layout::managers::keyring::KeyringManager`. A callback queues a
-//! `KeyringRequest` (`CallbackInfo::keyring_store/get/delete`); the
-//! capability pump drains it and calls [`request`] here, which turns each
-//! op into the right native keyring call and parks its answer in the result
-//! channel (a later frame's `KeyringResult` event):
+//! Async UI ops arrive from the capability pump via [`request`] and deliver `KeyringResult`
+//! through `KeyringChannels::results` across native backends: Apple Keychain (`LAContext`),
+//! Android `KeyStore` + `BiometricPrompt`, Linux `libsecret` (`fprintd`/`polkit` gate), and
+//! Windows Credential Manager + DPAPI/Hello. Worker threads use [`request_blocking`] and
+//! [`request_quietly_blocking`] (unprotected items only; protected ops return `WouldPrompt`).
 //!
-//! | Platform | Backend | A protected item (`UserPresence` / `Biometric`) |
-//! |----------|---------|--------------------------------------------------|
-//! | iOS / macOS | Keychain `SecItemAdd` / `SecItemCopyMatching` / `SecItemDelete` (Security.framework) | `SecAccessControl` (`userPresence` / `biometryCurrentSet`), read through an `LAContext`: released by the Secure Enclave after the check |
-//! | Android | `KeyStore` keys + ciphertext in the app's storage (JNI helper) | a key per entry that needs the user (`setUserAuthenticationRequired`), opened through a `BiometricPrompt` `CryptoObject` |
-//! | Linux | libsecret (`secret_password_store/lookup/clear`) via the secret-service D-Bus | the library's gate: fprintd / polkit first, then the item (`KeyringSupport::Library`) |
-//! | Windows | Credential Manager (`CredWriteW` / `CredReadW` / `CredDeleteW`, generic credentials) | a Windows Hello key: the secret is sealed (DPAPI) with the Hello signature of a fixed challenge as entropy |
-//!
-//! One model on every platform (`azul_core::keyring`): the user-check sheet shows only for an
-//! `Unlock` and a protected `Store` ([`Interaction::UserCheck`]); every other op, and every op
-//! of a worker thread, answers `WouldPrompt` for what would need one. A protected item has a
-//! record readable without the sheet (its level), so [`need_in`] can say what a read needs and
-//! `Invalidated` can be told from `NotFound`.
-//!
-//! A protected `Unlock` parks its outcome in the app's result queue (`KeyringChannels::results`)
-//! asynchronously from the OS prompt's reply.
-//!
-//! [`request_blocking`] (the C API's [`Keyring`]: `Keyring::get_blocking`,
-//! `store_blocking`, `delete_blocking` and their `_in` forms) runs one op on the CALLING thread and
-//! returns its answer: what an app's worker `Thread` reads and writes the
-//! keyring with - it re-reads a secret another process may have changed (an
-//! Azlin drive's rotating token) and writes one before its work goes on. Both
-//! ways reach the same keyring. It never shows the user-check sheet and reads and writes
-//! UNPROTECTED items only: a protected one answers `WouldPrompt`.
-//!
-//! Every entry lives in a [`KeyringNamespace`] - the keyring service - so azul
-//! apps do not read each other's secrets by accident: an app's own (its app
-//! id) unless a call names one, which apps that share entries do (the Azlin
-//! apps' `io.azlin.shared`). An entry still under the service every app shared
-//! before (`com.azul.keyring`) moves into the first namespace that touches its
-//! name ([`answer_in`]).
-//!
-//! # Test hooks (cargo feature `test-hooks`; a shipped build has none)
-//!
-//! The environment variables below are TEST SWITCHES. They are read ONLY by a build with the
-//! cargo feature `test-hooks` (the unit tests of this module and the E2E builds turn it on:
-//! `cargo build --release -p azul-dll --features build-dll,test-hooks`). A release or
-//! distribution build never looks at them ([`RunFacts::from_env`]): a variable in a shell
-//! profile, a launcher's environment or a wrapper script cannot send a user's drive keys to
-//! process memory (lost at exit, an encrypted drive locked) or into a plaintext file.
-//!
-//! In a build with the hooks, headless / E2E runs (`AZ_BACKEND=headless`, `AZ_E2E_TEST`) never
-//! touch the REAL host secret store: both ways reach the stand-in of `memory.rs` - one
-//! map for the process, or the file `AZ_KEYRING_FILE` names (which keeps it
-//! for the next run of a test and shares it between the test's processes).
-//! A windowed run that names such a file keeps its keyring there too: an app
-//! on a test stack, in a real window, then shares no entry with the same app
-//! of the user's own (the system keyring's entries are the app's, not the
-//! stack's). The file holds the secrets in plain text - it is made readable by its owner alone
-//! (0600) -: test stacks only. `AZ_KEYRING` picks the keyring outright: `system`,
-//! `file` (the one `AZ_KEYRING_FILE` names) or `memory` ([`backend_for`]).
-//!
-//! A debug build of libazul keeps its secrets in memory as well, with or without the hooks:
-//! every rebuild is a new code signature, and the macOS keychain asks the user again for each
-//! entry such a binary reads.
-//!
-//! [`request_quietly_blocking`] (the C API's `Keyring::get_quietly_in`,
-//! `store_quietly_in` and `delete_quietly_in`) runs
-//! an op that never shows a prompt - what an app's background work uses, so a
-//! start, a timer or a poll never raises the keychain's dialog. Where the
-//! system would have to ask (an item behind Touch ID, another app's item, a
-//! locked keychain) it answers `WouldPrompt`, and the app waits for the user's own
-//! action to ask. Only the Apple keychain prompts per item; the Credential
-//! Manager never asks, and libsecret asks only to unlock a locked collection (the login keyring
-//! is unlocked at login): a quiet op looks at the default collection first ([`quiet_verdict`]) and
-//! answers `WouldPrompt` while it is locked, and for a store where there is no default collection yet
-//! (making one asks for a password). A libsecret too old to say whether a collection is locked
-//! (before 0.18) leaves that look out, and its unlock dialog can still come.
+//! Entries are isolated by [`KeyringNamespace`] (defaulting to the app id, or shared namespaces
+//! such as `io.azlin.shared`); legacy `com.azul.keyring` entries migrate on first access.
+//! Debug builds and `test-hooks` headless/E2E runs route to the in-memory or `AZ_KEYRING_FILE`
+//! stand-in (`AZ_KEYRING` overrides); release builds without `test-hooks` ignore env switches.
 
 use std::{
     collections::BTreeSet,
@@ -118,9 +53,8 @@ pub const KEYRING_FILE_VAR: &str = azul_core::run_mode::KEYRING_FILE_VAR;
 /// only.
 pub const KEYRING_CHOICE_VAR: &str = azul_core::run_mode::KEYRING_CHOICE_VAR;
 
-/// Present only in a libazul built with the cargo feature `test-hooks`: the scripts that need the
-/// keyring's test switches look for it in the library file (`grep -a`) before they run an app
-/// against it, so a test run never falls back to the user's own keychain by mistake.
+/// Marker symbol embedded only with feature `test-hooks` so test runners can verify (`grep -a`)
+/// that keyring test switches are enabled before running against a `libazul` binary.
 #[cfg(feature = "test-hooks")]
 #[no_mangle]
 #[used]
@@ -136,8 +70,7 @@ pub(crate) enum Interaction {
     /// A worker thread's blocking call: the system's own dialogs may show, the user-check sheet
     /// never (an op that needs it answers `WouldPrompt`).
     Dialogs,
-    /// Background work: nothing shows. An op the system would have to ask for, or that needs the
-    /// user-check sheet, answers `WouldPrompt`.
+    /// Background work: suppresses all prompts and returns `WouldPrompt` if interaction is needed.
     Quiet,
 }
 
@@ -147,7 +80,7 @@ impl Interaction {
         matches!(self, Self::UserCheck)
     }
 
-    /// Whether nothing at all may show.
+    /// Whether all prompts and dialogs are suppressed.
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "macos", target_os = "ios")),
         allow(dead_code) // only the Apple keychain and libsecret have a dialog to leave out
@@ -171,8 +104,7 @@ pub(crate) enum Backend {
 /// What decides which keyring a run uses.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RunFacts {
-    /// `AZ_KEYRING`: `system`, `file` or `memory` (any case); another word
-    /// chooses nothing.
+    /// `AZ_KEYRING`: `system`, `file`, or `memory` (case-insensitive); other values are ignored.
     pub choice: Option<std::ffi::OsString>,
     /// `AZ_KEYRING_FILE`: the stand-in's file; a blank name is none.
     pub file: Option<std::ffi::OsString>,
@@ -191,10 +123,7 @@ impl RunFacts {
         Self::from_hooks(azul_core::run_mode::test_hooks(), cfg!(debug_assertions))
     }
 
-    /// The facts of a run with the hooks `hooks`. The test switches (`AZ_KEYRING`,
-    /// `AZ_KEYRING_FILE`, `AZ_BACKEND=headless`, `AZ_E2E_TEST`) are `azul_core::run_mode`'s: a
-    /// release or distribution build has no hook, so nothing in its environment reaches the
-    /// facts.
+    /// Builds `RunFacts` from `hooks` (`test-hooks` env switches are empty in release builds).
     pub(crate) fn from_hooks(hooks: &azul_core::run_mode::TestHooks, debug_build: bool) -> Self {
         Self {
             choice: hooks.keyring_choice.clone(),
@@ -204,8 +133,7 @@ impl RunFacts {
         }
     }
 
-    /// The facts of a run whose environment is `var`, in a build that has the test hooks (`hooks`)
-    /// or not: a build without them reads nothing of `var`.
+    /// Builds `RunFacts` from `var` when `hooks` is true; ignores `var` otherwise.
     pub(crate) fn from_env(
         hooks: bool,
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
@@ -241,15 +169,11 @@ fn backend_of_run() -> Backend {
     backend
 }
 
-/// The keyring of a run. `AZ_KEYRING` decides first: `memory`; `file`, the
-/// file `AZ_KEYRING_FILE` names (memory without one); `system`, the platform's
-/// - except in a headless or E2E run, which never reaches it. Without a choice:
-/// the named file, windowed or headless; else memory in a headless / E2E run
-/// (the dispatcher is keyed on `target_os`, so a headless test on a dev Mac
-/// would otherwise write to the real login Keychain) and in a debug build;
-/// else the platform's. The facts come from [`RunFacts::from_env`]: a build without the cargo
-/// feature `test-hooks` has no choice, no file and no headless run in them, so it uses the
-/// platform's keyring (memory in a debug build) whatever its environment says.
+/// Selects the keyring backend from `run`.
+///
+/// Explicit `AZ_KEYRING` values (`memory`, `file`, or `system` when not headless) take precedence;
+/// otherwise a configured `AZ_KEYRING_FILE` selects `Backend::File`, headless/debug runs default
+/// to `Backend::Memory`, and release windowed runs use `Backend::Platform`.
 pub(crate) fn backend_for(run: &RunFacts) -> Backend {
     let file = run
         .file
@@ -285,18 +209,11 @@ pub fn service_of(namespace: &KeyringNamespace) -> String {
     }
 }
 
-/// Dispatch one keyring op in `namespace` to the native keyring. Called from
-/// the capability pump for each request drained from the channel; the answer
-/// is parked in `results` (the app's `KeyringChannels::results`, a clone of which
-/// the op's thread holds), which `CallbackInfo::get_keyring_result()` reads on a
-/// later frame.
+/// Dispatches one async keyring request in `namespace` and pushes its `KeyringResult` to `results`.
 ///
-/// iOS/macOS → Keychain; Windows → Credential Manager; Linux → libsecret,
-/// each op on a thread of its own (an `Unlock` waits for the OS
-/// prompt); Android → KeyStore (JNI, answered by its Java callback). Targets
-/// without any backend resolve to `Unavailable`. The stand-ins answer from `user`, the
-/// scripted user of the app (`BiometricChannels::user`): what is enrolled and what they do at
-/// each sheet.
+/// Desktop backends (Apple Keychain, Windows Credential Manager, Linux libsecret) run on a spawned
+/// thread; Android delegates to JNI; unsupported targets return `Unavailable`. Stand-in backends
+/// evaluate interactive prompts against `user`.
 pub fn request(
     namespace: &KeyringNamespace,
     req: &KeyringRequest,
@@ -320,7 +237,7 @@ pub fn request(
 fn platform_request(service: String, req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
     #[cfg(target_os = "android")]
     {
-        // The app's own storage holds every entry it keeps: the namespace changes nothing.
+        // Android storage is already scoped to the app; namespace is unused.
         let _ = service;
         android::request(req, results);
     }
@@ -356,11 +273,10 @@ fn platform_request(service: String, req: &KeyringRequest, results: &SharedQueue
     }
 }
 
-/// Runs one keyring op in `namespace` on the calling thread and answers it -
-/// blocking: a locked keychain waits for its unlock dialog. For worker threads; a UI callback
-/// queues its op with `CallbackInfo::keyring_*` instead. Never the user-check sheet: an op that
-/// needs it (an `Unlock`, a protected `Store`) answers `WouldPrompt`, and so does a `Get` of a
-/// protected item.
+/// Runs a synchronous keyring operation on the calling thread (for worker threads).
+///
+/// System keychain unlock dialogs may appear, but user-check sheets are never shown (ops
+/// requiring user verification or protected items return `WouldPrompt`).
 #[must_use]
 pub fn request_blocking(namespace: &KeyringNamespace, req: &KeyringRequest) -> KeyringResult {
     answer_with(
@@ -393,9 +309,7 @@ pub fn is_stand_in_run() -> bool {
     backend_for(&RunFacts::of_this_run()) != Backend::Platform
 }
 
-/// The scripted user of the stand-ins for a call that has no context (a worker thread's
-/// static): the one of the app this process runs, else a device with nothing set up. A real
-/// backend never reads it.
+/// Returns the app's stand-in user for worker calls without context, or an unenrolled default.
 fn process_user() -> StandInUser {
     crate::desktop::process_app::services()
         .map_or_else(StandInUser::new, |services| services.biometric.user)
@@ -415,11 +329,8 @@ pub fn support_for(protection: KeyringProtection) -> KeyringSupport {
     support_in(protection, &backend_of_run(), &process_user())
 }
 
-/// One op in `service` on `backend`, answered on this thread, with the system's own dialogs
-/// allowed and no user-check sheet ([`Interaction::Dialogs`]). The entry of the
-/// same name in the service every azul app shared before namespaces moves into
-/// `service` first ([`fold_legacy`]), so an app's entries survive the change
-/// and no other app finds them there any more.
+/// Runs a single operation in `service` on `backend` with system dialogs allowed (`Dialogs`),
+/// migrating any matching legacy shared-service entry into `service` first.
 #[cfg(test)]
 pub(crate) fn answer_in(service: &str, req: &KeyringRequest, backend: &Backend) -> KeyringResult {
     answer_with(service, req, backend, Interaction::Dialogs, &StandInUser::new())
@@ -456,16 +367,13 @@ pub(crate) fn answer_with(
     }
 }
 
-/// Whether `backend` keeps namespaces apart. Android's keyring is the app's
-/// own storage, which no other app reads: there is nothing to move.
+/// Returns `true` if `backend` isolates namespaces (Android platform storage is already app-scoped).
 fn namespaces_apply(backend: &Backend) -> bool {
     !(cfg!(target_os = "android") && *backend == Backend::Platform)
 }
 
-/// Whether the service, the key or the secret of `req` holds a NUL. Keys and secrets are text; a C
-/// string ends at a NUL, so a backend built on them would store and look up something other than
-/// what was named (AZ-W16: libsecret kept the secret `a\0b` as the empty one). Refused alike on every
-/// system and every stand-in, so a secret that works on one computer does not become nothing on another.
+/// Rejects embedded NUL bytes in `service`, key, or secret so C-string backends (such as libsecret)
+/// cannot silently truncate values.
 pub(crate) fn has_nul(service: &str, req: &KeyringRequest) -> bool {
     service.contains('\0')
         || req.key().as_str().contains('\0')
@@ -475,10 +383,7 @@ pub(crate) fn has_nul(service: &str, req: &KeyringRequest) -> bool {
 /// The most one Windows Credential Manager entry holds: `CRED_MAX_CREDENTIAL_BLOB_SIZE`, 5 * 512 bytes.
 pub(crate) const CREDENTIAL_BLOB_MAX: usize = 2560;
 
-/// Why a secret of `len` bytes cannot be kept in one Credential Manager entry; `None` when it fits.
-/// `CredWriteW` refuses a longer blob with an error the keyring reports as a bare "error"; the
-/// sentence says what the size was and what the most is (AZ-W16). The callers keep their entries under
-/// the limit (a list of pending checkouts is bounded by it); nothing is split over several entries.
+/// Returns an explanatory error if `len` exceeds Windows Credential Manager's 2560-byte limit.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn blob_refusal(len: usize) -> Option<String> {
     (len > CREDENTIAL_BLOB_MAX).then(|| {
@@ -497,16 +402,13 @@ pub(crate) enum Collection {
     Unlocked,
     /// It is there and locked: touching it asks the user for the keyring's password.
     Locked,
-    /// There is none yet: a store would make one, which asks for a password; a read finds nothing.
+    /// No default collection exists yet (a store would prompt to create one; reads return `NotFound`).
     Missing,
-    /// libsecret did not say (an old one, a refused call): the op goes on.
+    /// Collection lock state unavailable (older libsecret or failed query); proceed normally.
     Unknown,
 }
 
-/// What a quiet op answers when the default collection's `state` settles it without touching the
-/// collection; `None`: go on and ask libsecret. A locked collection is `WouldPrompt` for every op (the
-/// unlock would show a dialog nobody asked for); with no collection a read finds nothing, a delete
-/// has nothing to delete, and only a store - which would make one - is `WouldPrompt` (AZ-W16).
+/// Resolves a quiet operation from `state` without triggering libsecret prompts (`None` to continue).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn quiet_verdict(state: Collection, req: &KeyringRequest) -> Option<KeyringResult> {
     match (state, req) {
@@ -521,7 +423,7 @@ pub(crate) fn quiet_verdict(state: Collection, req: &KeyringRequest) -> Option<K
     }
 }
 
-/// One op in `service` on `backend`, nothing moved.
+/// Executes one operation in `service` on `backend` without legacy migration.
 fn op_in(
     service: &str,
     req: &KeyringRequest,
@@ -565,18 +467,12 @@ pub(crate) fn support_in(
     }
 }
 
-/// The entries of the platform's keyring this process has moved already (or
-/// found nothing to move for), by service and name: each is looked up in the
-/// old service once per process. The stand-ins are cheap and a test may seed
-/// their file at any time, so they look every time. Held while a move runs, so
-/// an op of another thread on the same entry waits for the move to finish.
+/// Platform `(service, key)` pairs already checked for legacy migration this process (stand-ins
+/// re-check on every access since test files may be seeded externally). Held across each move.
 static FOLDED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
-/// Moves the entry `key` of the old shared service ([`KeyringNamespace::LEGACY_SERVICE`])
-/// into `service`, unless `service` has one of its own (then the old one is the stale copy and
-/// goes). Before a store too, so a stale secret never stays readable there, and before a
-/// delete, so a deleted entry never comes back from it. A move that fails (a locked keyring)
-/// is tried again by the next op.
+/// Migrates `key` from `KeyringNamespace::LEGACY_SERVICE` into `service` (or deletes the stale
+/// legacy copy if `service` already has one). Retries on transient failures like a locked keyring.
 fn fold_legacy(service: &str, key: &AzString, backend: &Backend, interaction: Interaction) {
     let marker = (service.to_string(), key.as_str().to_string());
     let mut folded = FOLDED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -593,9 +489,8 @@ fn fold_legacy(service: &str, key: &AzString, backend: &Backend, interaction: In
     }
 }
 
-/// [`fold_legacy`] by reading the old entry, storing it in `service` and deleting it: for the
-/// keyrings with no other way (and no biometry binding to keep). `true` when nothing is left
-/// in the old service.
+/// Migrates a legacy entry by reading, writing to `service`, and deleting the legacy entry.
+/// Returns `true` once no entry remains in the legacy service.
 fn move_by_copy(
     key: &AzString,
     service: &str,
@@ -603,8 +498,7 @@ fn move_by_copy(
     interaction: Interaction,
 ) -> bool {
     let legacy = KeyringNamespace::LEGACY_SERVICE;
-    // The old shared service held unprotected entries only: nothing here shows a sheet, and
-    // the move needs no scripted user.
+    // Legacy shared entries are always unprotected, so migration never prompts.
     let user = StandInUser::new();
     let op = |service: &str, req: &KeyringRequest| op_in(service, req, backend, interaction, &user);
     let secret = match op(legacy, &KeyringRequest::Get { key: key.clone() }) {
@@ -763,30 +657,23 @@ fn platform_move(key: &AzString, service: &str, _interaction: Interaction) -> bo
     apple::move_entry(key.as_str(), KeyringNamespace::LEGACY_SERVICE, service)
 }
 
-/// libsecret and the Credential Manager have no protected item in the old service to keep.
+/// Non-Apple backends have no protected legacy entries to preserve, so copy-and-delete suffices.
 #[cfg(not(any(target_os = "ios", target_os = "macos")))]
 fn platform_move(key: &AzString, service: &str, interaction: Interaction) -> bool {
     move_by_copy(key, service, &Backend::Platform, interaction)
 }
 
-/// The system keyring as a worker thread uses it: every call runs its op
-/// where it is made and returns the answer (blocking) - unlike
-/// `CallbackInfo::keyring_*`, whose answer arrives on a later frame as the
-/// window's `KeyringResult` event. What an app's `Thread` re-reads a secret
-/// with that another process may have changed, and writes one with before
-/// its work goes on. Both reach the same keyring (in a headless / E2E run the
-/// same stand-in).
+/// Synchronous system keyring interface for worker threads (unlike `CallbackInfo::keyring_*`, which delivers results asynchronously as `KeyringResult` events).
 ///
-/// These calls NEVER show the user-check sheet (biometric / passcode / Hello) and read and write
-/// UNPROTECTED items only: a protected item answers `WouldPrompt` - the app asks the user with
-/// `CallbackInfo::keyring_unlock` from the callback of their action. The system keychain's own
-/// dialogs (a locked keychain, an unsigned build's access list) can still show for the blocking
-/// calls; the `*_quietly*` ones never show anything.
+/// - Accesses the same underlying keyring (or headless/E2E stand-in) as the async UI API.
+/// - Operates on unprotected items only without displaying biometric/passcode/Hello sheets; protected items return `WouldPrompt` (unlock via `CallbackInfo::keyring_unlock`).
+/// - Blocking calls may still trigger system keychain unlock or ACL dialogs; `*_quietly*` variants suppress all prompts.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
                                         // field
 pub struct Keyring {
+    /// Placeholder byte reserved for C ABI struct compatibility (zero in normal use).
     pub _reserved: u8,
 }
 
@@ -815,16 +702,34 @@ impl Keyring {
         Self { _reserved: 0 }
     }
 
-    /// Reads the secret stored under `key` in the app's own namespace (its
-    /// app id), on this thread: `Retrieved`, `NotFound`, or why not (`WouldPrompt` for a
-    /// protected item, `Invalidated`, `Denied`, `Unavailable`, `Error`).
+    /// Synchronously reads the secret stored under `key` in the application's namespace without showing an auth sheet.
+    ///
+    /// - Returns `Retrieved`, `NotFound`, or an error/prompt status (`WouldPrompt` for protected items, `Invalidated`, `Denied`, `Unavailable`, `Error`).
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested blocking as `KeyringResult` (passed as `KeyringResult`).
     #[must_use]
     pub fn get_blocking(key: AzString) -> KeyringResult {
         Self::get_blocking_in(KeyringNamespace::app(), key)
     }
 
-    /// Stores `secret` under `key` in the app's own namespace (replacing what
-    /// was there, unprotected), on this thread: `Stored`, or why not.
+    /// Synchronously stores an unprotected `secret` under `key` in the application's namespace, overwriting any existing entry without showing an auth sheet.
+    ///
+    /// - Use `CallbackInfo::keyring_store_protected` to store protected items.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::store_blocking`.
     #[must_use]
     pub fn store_blocking(key: AzString, secret: AzString) -> KeyringResult {
         Self::store_blocking_in(KeyringNamespace::app(), key, secret)
@@ -832,6 +737,14 @@ impl Keyring {
 
     /// Removes the item stored under `key` in the app's own namespace, on this
     /// thread: `Deleted` (also when there was none), or why not.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::delete_blocking`.
     #[must_use]
     pub fn delete_blocking(key: AzString) -> KeyringResult {
         Self::delete_blocking_in(KeyringNamespace::app(), key)
@@ -839,12 +752,31 @@ impl Keyring {
 
     /// Reads the secret stored under `key` in `namespace` (the entries apps
     /// share live in the namespace they all name), on this thread.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested blocking in as `KeyringResult` (passed as `KeyringResult`).
     #[must_use]
     pub fn get_blocking_in(namespace: KeyringNamespace, key: AzString) -> KeyringResult {
         request_blocking(&namespace, &KeyringRequest::Get { key })
     }
 
     /// Stores `secret` under `key` in `namespace`, unprotected, on this thread.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::store_blocking_in`.
     #[must_use]
     pub fn store_blocking_in(
         namespace: KeyringNamespace,
@@ -855,23 +787,47 @@ impl Keyring {
     }
 
     /// Removes the item stored under `key` in `namespace`, on this thread.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::delete_blocking_in`.
     #[must_use]
     pub fn delete_blocking_in(namespace: KeyringNamespace, key: AzString) -> KeyringResult {
         request_blocking(&namespace, &KeyringRequest::Delete { key })
     }
 
-    /// [`Self::get_blocking_in`] without ever showing anything: where the system
-    /// would have to ask the user (a protected item, another app's item,
-    /// a locked keychain) the answer is `WouldPrompt` and nothing shows. For
-    /// background work - a sync at the start, a timer's poll - which must not
-    /// raise a dialog the user did not ask for.
+    /// Reads a credential from `namespace` without triggering interactive OS unlock or biometric prompts (returns `Denied` if user interaction would be required).
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested quietly in as `KeyringResult` (passed as `KeyringResult`).
     #[must_use]
     pub fn get_quietly_in(namespace: KeyringNamespace, key: AzString) -> KeyringResult {
         request_quietly_blocking(&namespace, &KeyringRequest::Get { key })
     }
 
-    /// [`Self::store_blocking_in`] without ever showing anything (`WouldPrompt` where
+    /// `store_blocking_in` without ever showing a prompt (`Denied` where
     /// the system would have to ask).
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::store_quietly_in`.
     #[must_use]
     pub fn store_quietly_in(
         namespace: KeyringNamespace,
@@ -881,33 +837,65 @@ impl Keyring {
         request_quietly_blocking(&namespace, &plain_store(key, secret))
     }
 
-    /// [`Self::delete_blocking_in`] without ever showing anything (`WouldPrompt`
+    /// `delete_blocking_in` without ever showing a prompt (`Denied`
     /// where the system would have to ask).
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::delete_quietly_in`.
     #[must_use]
     pub fn delete_quietly_in(namespace: KeyringNamespace, key: AzString) -> KeyringResult {
         request_quietly_blocking(&namespace, &KeyringRequest::Delete { key })
     }
 
-    /// What a read of `key` in the app's own namespace needs, asked quietly (the item's record
-    /// only, never a sheet): nothing, the user's biometric, the user's biometric or passcode, or
-    /// the keyring's own unlock - so an app can explain BEFORE the sheet comes. See
-    /// [`Self::needs_prompt_in`].
+    /// Quietly queries item metadata in the application's namespace without showing an auth sheet (see `needs_prompt_in`).
+    ///
+    /// - Reports whether reading `key` requires no prompt, biometric verification, biometric or passcode, or unlocking the keyring.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringNeed` value from `Keyring::needs_prompt`.
     #[must_use]
     pub fn needs_prompt(key: AzString) -> KeyringNeed {
         Self::needs_prompt_in(KeyringNamespace::app(), key)
     }
 
-    /// [`Self::needs_prompt`] in `namespace`.
+    /// `needs_prompt` in `namespace`.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringNeed` value from `Keyring::needs_prompt_in`.
     #[must_use]
     pub fn needs_prompt_in(namespace: KeyringNamespace, key: AzString) -> KeyringNeed {
         need_for(&namespace, &key)
     }
 
-    /// What this device does for `protection`, asked quietly: `Hardware` (the OS or the secure
-    /// hardware releases the secret only after the user's check), `Library` (azul runs the
-    /// check, then reads an item that is not itself bound to it), `NotEnrolled` (nothing set up:
-    /// no biometric, no passcode) or `Unavailable`. For `DeviceUnlocked` it says whether the
-    /// platform keyring works at all.
+    /// Quietly queries device support for `protection` without prompting.
+    ///
+    /// - Returns `Hardware` (OS/secure hardware releases secret after user verification), `Library` (azul gates an unprotected item), `NotEnrolled` (no biometric or passcode configured), or `Unavailable`.
+    /// - For `DeviceUnlocked`, reports whether the platform keyring is functional.
+    ///
+    /// # Arguments
+    ///
+    /// * `protection` - Protection parameter (`KeyringProtection`, passed as `KeyringProtection`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringSupport` value from `Keyring::support`.
     #[must_use]
     pub fn support(protection: KeyringProtection) -> KeyringSupport {
         support_for(protection)

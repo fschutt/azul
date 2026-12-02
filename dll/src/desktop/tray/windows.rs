@@ -1,56 +1,14 @@
-//! Windows system tray — `Shell_NotifyIconW`. **NOT IMPLEMENTED YET.**
+//! Windows system tray backend stub (`Shell_NotifyIconW`, unimplemented).
 //!
-//! This stub exists so the branch cross-compiles while the backend is written;
-//! it reports the tray as unavailable rather than pretending to work.
-//!
-//! # What this needs, in order
-//!
-//! 1. **A hidden top-level window — NOT `HWND_MESSAGE`.** Message-only windows are children of
-//!    `HWND_MESSAGE`, therefore not top-level, therefore invisible to BROADCAST messages — and
-//!    `TaskbarCreated` is a broadcast, so the icon would never come back after an Explorer restart.
-//!    Use a normal `CreateWindowExW` with `WS_EX_TOOLWINDOW | WS_OVERLAPPED`, no `WS_VISIBLE`, and
-//!    simply never `ShowWindow` it.
-//!
-//! 2. **`Shell_NotifyIconW` in `Shell32Functions`** (`windows/dlopen.rs:623`). shell32 is already
-//!    dlopen'd there for drag-and-drop, on an optional/graceful-degradation path, so this fits
-//!    without new machinery. `NOTIFYICONDATAW` has to be declared locally (winapi's `shellapi`
-//!    feature is not enabled and enabling it is not worth it for one struct).
-//!
-//! 3. **`NIM_ADD` then `NIM_SETVERSION` with `NOTIFYICON_VERSION_4`** — and `NIM_SETVERSION` must
-//!    be re-sent after EVERY `NIM_ADD`, including the re-add on `TaskbarCreated`. Without v4 you
-//!    get no cursor coordinates and no `WM_CONTEXTMENU` for keyboard invocation.
-//!
-//! 4. **v4 message decoding — note the swap.** `LOWORD(lParam)` is the event, `HIWORD(lParam)` the
-//!    icon id (16-bit only, so keep `uID` small), and `GET_X_LPARAM(wParam)`/`GET_Y_LPARAM(wParam)`
-//!    are SCREEN coordinates. Reading these off the wrong parameter is the classic v4 bug. Map
-//!    `NIN_SELECT`/`NIN_KEYSELECT` -> Activate, `WM_CONTEXTMENU` (0x007B) -> ContextMenu,
-//!    `WM_MBUTTONUP` -> SecondaryActivate.
-//!
-//! 5. **`RegisterWindowMessage("TaskbarCreated")`** in `WM_CREATE`, re-add on receipt. It also
-//!    fires when the primary display's DPI changes on Win10, so it doubles as the cue to rebuild
-//!    the `HICON`.
-//!
-//! 6. **RGBA -> `HICON`**: `BITMAPV5HEADER` with `bV5Height = -h` (top-down), `BI_BITFIELDS`,
-//!    `bV5AlphaMask = 0xff000000`, `CreateDIBSection`, copy RGBA->BGRA **without premultiplying**
-//!    (`CreateIconIndirect` wants STRAIGHT alpha — the "GDI always premultiplies" rule is for
-//!    `AlphaBlend`/layered windows, not icons), plus a 1bpp AND mask that is actually COMPUTED
-//!    (`bit = alpha < 128`, where 1 means transparent). An all-zero mask is invisible in the normal
-//!    draw path and ugly wherever `DI_MASK` is used. `CreateIconIndirect` COPIES both bitmaps, so
-//!    `DeleteObject` both after, and neither may be selected into a DC at call time.
-//!
-//! 7. **Context menu**: reuse `WindowsMenuBar::recursive_construct_menu` with `CreatePopupMenu`,
-//!    then `SetForegroundWindow(hwnd)` before `TrackPopupMenu` (or the menu will not dismiss on an
-//!    outside click) and `PostMessage(hwnd, WM_NULL, 0, 0)` after it returns (or the NEXT
-//!    invocation flashes open and closes). `windows/mod.rs:5755` already has the
-//!    deferred-`TrackPopupMenu` half of this.
-//!
-//! 8. **Ownership**: we own the `HICON`; `NIM_ADD` does not take it. `DestroyIcon` only after
-//!    `NIM_MODIFY`/`NIM_DELETE` has replaced it.
-//!
-//! Every symbol needed is already dlopen'd except `Shell_NotifyIconW`,
-//! `RegisterWindowMessageW`, `CreateIconIndirect` and `DestroyIcon`
-//! (`CreatePopupMenu`, `TrackPopupMenu`, `SetForegroundWindow`,
-//! `CreateWindowExW`, `PostMessageW`, `CreateDIBSection` are all present).
+//! Reports unavailable rather than silently failing while the Win32 tray backend is pending.
+//! Key Win32 constraints when implementing:
+//! - Use a hidden top-level `CreateWindowExW` (`WS_EX_TOOLWINDOW | WS_OVERLAPPED`, not
+//!   `HWND_MESSAGE`) so it receives broadcast `TaskbarCreated` messages after Explorer restarts.
+//! - Re-send `NIM_SETVERSION` (`NOTIFYICON_VERSION_4`) after every `NIM_ADD`; `LOWORD(lParam)`
+//!   is the event, `HIWORD(lParam)` is the 16-bit icon ID, and `wParam` holds screen coordinates.
+//! - Build `HICON` via `BITMAPV5HEADER` (`BI_BITFIELDS`, negative height) with straight (non-premultiplied)
+//!   BGRA alpha and a computed 1bpp AND mask (`alpha < 128`), deleting both bitmaps after `CreateIconIndirect`.
+//! - Call `SetForegroundWindow` before `TrackPopupMenu` and `PostMessage(hwnd, WM_NULL, 0, 0)` after.
 
 use azul_core::tray::TrayIconData;
 
@@ -89,9 +47,9 @@ impl PlatformTray {
 }
 
 impl PlatformTray {
-    /// Unreachable — `new()` never returns a value on this platform yet.
+    /// Unreachable while `new()` returns `TrayError::Unsupported`.
     pub(super) fn pump(&mut self) -> Vec<azul_core::menu::CoreMenuCallback> {
-        // No menu backend yet, so nothing can be delivered.
+        // No menu backend yet.
         Vec::new()
     }
 

@@ -1,10 +1,7 @@
-//! System sounds through the shell's own drain, end to end on a headless window.
+//! End-to-end tests for system sounds through the shell drain on a headless window.
 //!
-//! `CallbackInfo::play_system_sound` queues a `CallbackChange::PlaySound`; the shell applies it into
-//! the window's `SoundManager` and, at the end of the outermost pass (`process_window_events` at
-//! depth 0), decides each request, records it and hands what plays to the platform. A headless
-//! window plays nothing: it records every request and marks what would have played
-//! `skipped:headless`, which is what `assert_sound` reads.
+//! `CallbackInfo::play_system_sound` queues into `SoundManager` and `process_window_events`
+//! (at depth 0) records each request as `skipped:headless` instead of playing audio.
 
 use std::{cell::RefCell, sync::Arc};
 

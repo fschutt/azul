@@ -9,20 +9,15 @@ mod autotest_generated {
     use super::*;
     use crate::resources::{ImageRef, RawImageFormat};
 
-    // ------------------------------------------------------------------
-    // Constructors / helpers
-    // ------------------------------------------------------------------
+    // Constructors and helpers
 
     fn text_node(s: &str) -> NodeType {
         NodeType::Text(BoxOrStatic::heap(AzString::from(s)))
     }
 
-    /// A VirtualView is a scroll container BY DEFAULT: `overflow: auto` on
-    /// both axes from the UA sheet, so app CSS no longer has to opt in (the
-    /// virtual-size-aware necessity rule keeps bars away until the published
-    /// `virtual_scroll_size` actually overflows). Opt-outs stay explicit
-    /// (`overflow: hidden` — map/video); invisible-but-scrollable composes
-    /// via `scrollbar-width: none`.
+    /// `VirtualView` defaults to `overflow: auto` on both axes in the UA stylesheet,
+    /// showing scrollbars when `virtual_scroll_size` overflows (opt out with
+    /// `overflow: hidden` or hide via `scrollbar-width: none`).
     #[test]
     fn virtual_view_defaults_to_overflow_auto_on_both_axes() {
         use azul_css::props::layout::LayoutOverflow;
@@ -276,14 +271,10 @@ mod autotest_generated {
         }
     }
 
-    // ==================================================================
-    // get_ua_property — table-wide invariants
-    // ==================================================================
+    // get_ua_property table-wide invariants
 
-    /// The single most important invariant of the lookup table: the property
-    /// that comes back must be *the property that was asked for*. A copy-paste
-    /// slip in the ~200-arm table (e.g. `(H1, MarginBottom) => &MARGIN_TOP_...`)
-    /// would silently mis-style elements; nothing else in the codebase checks it.
+    /// Verifies that `get_ua_property` always returns a `CssProperty` matching
+    /// the requested `CssPropertyType` across all ~200 arms.
     #[test]
     fn returned_property_always_has_the_requested_type() {
         for nt in sample_node_types() {
@@ -332,24 +323,15 @@ mod autotest_generated {
 
     #[test]
     fn unknown_elements_default_to_inline_display() {
-        // Per CSS spec, unknown/custom elements are inline: these are the
-        // node types WITHOUT a row of their own, so they take the `(_,
-        // Display)` catch-all. `address` was listed here until it got its
-        // `display: block` (HTML rendering 15.3.3) - an element with a UA
-        // rule is a known one, and its rule is what this table says.
+        // Per CSS spec, unknown/custom elements default to `display: inline`
+        // via the `(_, Display)` fallback arm.
         for nt in [NodeType::Output, NodeType::Legend, NodeType::Meter] {
             assert_eq!(display_of(&nt), LayoutDisplay::Inline, "{nt:?}");
         }
     }
 
-    /// SVG shapes are NOT unknown elements: they are painted boxes.
-    ///
-    /// `SvgPath` used to be listed above as an example of the inline default,
-    /// and that default is exactly what stopped an SVG in a DOM from painting -
-    /// `paint_node_background_and_border` skips inline boxes, because their
-    /// backgrounds belong to text layout, which knows nothing about SVG
-    /// geometry. The definition containers stay `display: none`: they define,
-    /// they do not draw.
+    /// SVG shapes resolve to box display types so background/border painting runs on them,
+    /// while SVG definition containers remain `display: none`.
     #[test]
     fn svg_shapes_are_boxes_and_svg_definitions_do_not_draw() {
         for nt in [
@@ -372,8 +354,7 @@ mod autotest_generated {
         ] {
             assert_eq!(display_of(&nt), LayoutDisplay::None, "{nt:?} must not draw");
         }
-        // The `<svg>` element itself is a REPLACED element, like `<img>`:
-        // inline-level, but with a box, so its intrinsic size applies.
+        // `<svg>` is a replaced inline-level element with an intrinsic box (`inline-block`).
         assert_eq!(display_of(&NodeType::Svg), LayoutDisplay::InlineBlock);
     }
 
@@ -391,9 +372,7 @@ mod autotest_generated {
         }
     }
 
-    // ==================================================================
-    // get_ua_property — payload-carrying node types (unicode / huge / empty)
-    // ==================================================================
+    // get_ua_property payload-carrying node types (unicode, large, empty)
 
     #[test]
     fn text_node_defaults_are_independent_of_the_payload() {
@@ -441,14 +420,10 @@ mod autotest_generated {
         assert_eq!(display_of(&image_node()), LayoutDisplay::InlineBlock);
     }
 
-    // ==================================================================
-    // get_ua_property — specific, load-bearing defaults
-    // ==================================================================
+    // get_ua_property specific defaults
 
-    /// Regression guard for the 2026-06-02 DIAG revert documented in the table:
-    /// `(Html, Height) => HEIGHT_100_PERCENT` is commented out on purpose. If it
-    /// comes back without the jump-table dispatch fix, children wrongly inherit
-    /// `height: 100%`.
+    /// Regression guard: `Html` must have no default `height: 100%`,
+    /// otherwise children inherit percentage heights without an explicit root height.
     #[test]
     fn html_has_no_default_height() {
         assert_eq!(
@@ -486,8 +461,7 @@ mod autotest_generated {
         assert!(get_ua_property(&NodeType::Body, CssPropertyType::Height).is_none());
     }
 
-    /// Block elements must have `width: auto`, not `width: 100%` — the comment in
-    /// the table calls this out as critical for flexbox (100% defeats flex-grow).
+    /// Block elements default to `width: auto` rather than `width: 100%` so flex items can grow properly.
     #[test]
     fn block_elements_have_no_default_width() {
         for nt in [
@@ -528,10 +502,7 @@ mod autotest_generated {
             NodeType::Script,
             NodeType::Style,
             NodeType::Link,
-            // SVG `<desc>` describes the drawing; it is not part of it. An
-            // icon theme's file carries one, and rendering it put the
-            // description on screen next to the glyph - the same defect as
-            // `<metadata>`, one element along.
+            // `<desc>` describes an SVG without rendering visually (like `<metadata>`).
             NodeType::SvgDesc,
         ] {
             assert_eq!(
@@ -744,10 +715,8 @@ mod autotest_generated {
         );
     }
 
-    /// `<hr>` is the HTML Standard's rule (15.3.11, as Chrome draws it): a 1px
-    /// inset gray border on ALL FOUR sides around no height - 2px tall - at
-    /// `width: auto` with `margin-inline: auto` (as wide as its block, centred
-    /// when narrowed). It was the top border alone at `width: 100%`.
+    /// `<hr>` uses a 1px inset gray border on all four sides (2px total height)
+    /// with `width: auto` and `margin-inline: auto`.
     #[test]
     fn hr_is_a_two_pixel_inset_rule_with_an_auto_width() {
         match get_ua_property(&NodeType::Hr, CssPropertyType::Height) {
@@ -854,9 +823,8 @@ mod autotest_generated {
 
     #[test]
     fn inline_emphasis_and_link_defaults() {
-        // The ELEMENT row of `<a>` carries no underline: only a link
-        // (`<a href>`) is underlined, through `get_ua_link_property`
-        // (`only_an_a_with_an_href_is_underlined`).
+        // Plain `<a>` elements without an `href` attribute are not underlined;
+        // only `<a href>` links receive underline via `get_ua_link_property`.
         assert_eq!(
             get_ua_property(&NodeType::A, CssPropertyType::TextDecoration),
             None
@@ -878,9 +846,7 @@ mod autotest_generated {
         assert!(get_ua_property(&NodeType::I, CssPropertyType::FontWeight).is_none());
     }
 
-    // ==================================================================
-    // const scrollbar helpers — numeric round-trips / boundaries
-    // ==================================================================
+    // Const scrollbar helpers: numeric round-trips and boundaries
 
     #[test]
     fn scrollbar_fade_delay_round_trips_every_boundary() {
@@ -926,9 +892,7 @@ mod autotest_generated {
         }
     }
 
-    /// `u32::MAX` in a `const` item: if either helper ever grew an arithmetic
-    /// conversion (ms → ns, ms → seconds), this fails to *compile* rather than
-    /// silently wrapping in release and panicking in debug.
+    /// Evaluates scrollbar fade helpers with `u32::MAX` at compile time to ensure no overflowing unit conversions.
     #[test]
     fn scrollbar_fade_helpers_are_const_evaluable_at_u32_max() {
         const MAX_DELAY: CssProperty = scrollbar_fade_delay(u32::MAX);
@@ -940,8 +904,7 @@ mod autotest_generated {
         assert_eq!(ZERO_DELAY, scrollbar_fade_delay(0));
     }
 
-    /// The two helpers take the same `u32` and differ only in the wrapper type —
-    /// exactly the shape a copy-paste bug likes. Assert they stay distinct.
+    /// Verifies that `scrollbar_fade_delay` and `scrollbar_fade_duration` return distinct property types.
     #[test]
     fn fade_delay_and_fade_duration_produce_distinct_property_types() {
         assert_eq!(
@@ -1055,13 +1018,10 @@ mod autotest_generated {
         }
     }
 
-    // ==================================================================
-    // UA_SCROLLBAR_CSS — table shape invariants
-    // ==================================================================
+    // UA_SCROLLBAR_CSS table shape invariants
 
-    /// `evaluate_ua_scrollbar_css` matches on exactly five property kinds and
-    /// silently drops everything else via `_ => {}`. A sixth property added to
-    /// the table would therefore never take effect — fail loudly here instead.
+    /// Verifies `UA_SCROLLBAR_CSS` only contains the five property kinds handled
+    /// by `evaluate_ua_scrollbar_css`.
     #[test]
     fn table_contains_only_property_kinds_the_evaluator_understands() {
         let understood = [
@@ -1101,10 +1061,8 @@ mod autotest_generated {
         }
     }
 
-    /// The documented guarantee ("unconditional fallback entries … guarantee that
-    /// every field resolves") plus the ordering rule it depends on: under
-    /// first-match-wins, an unconditional entry that is *not* last for its
-    /// property type would make every rule after it dead code.
+    /// Verifies each property type has exactly one unconditional fallback entry
+    /// placed last under first-match-wins evaluation.
     #[test]
     fn each_property_type_has_exactly_one_unconditional_entry_and_it_is_last() {
         for ty in [
@@ -1143,9 +1101,7 @@ mod autotest_generated {
         }
     }
 
-    // ==================================================================
     // evaluate_ua_scrollbar_css
-    // ==================================================================
 
     #[test]
     fn default_context_resolves_to_the_classic_light_scrollbar() {
@@ -1328,8 +1284,7 @@ mod autotest_generated {
                 ),
             ),
             (
-                // Linux has no OS-specific colour rule: dark falls through to the
-                // generic dark entry.
+                // Linux has no OS-specific color rule: dark falls through to the generic dark entry.
                 OsCondition::Linux,
                 azul_css::system::DarkLightMode::Dark,
                 LayoutScrollbarWidth::Auto,
@@ -1406,10 +1361,8 @@ mod autotest_generated {
         assert_eq!(r.fade_duration.ms, 0);
     }
 
-    /// Overlay scrollbars are a package deal: `thin` ⇔ `when-scrolling` ⇔ a
-    /// non-zero fade delay ⇔ a non-zero fade duration. A per-OS rule added to one
-    /// group but forgotten in another would produce an overlay scrollbar that
-    /// never fades (or a classic one that does).
+    /// Verifies overlay scrollbar fields stay mutually consistent (`thin`, `when-scrolling`,
+    /// and non-zero fade delay/duration) across all OSes and themes.
     #[test]
     fn overlay_scrollbar_fields_stay_consistent_across_every_os_and_theme() {
         for os in all_os() {
@@ -1432,7 +1385,7 @@ mod autotest_generated {
                     r.fade_duration.ms > 0,
                     "{os:?}/{theme:?}: an overlay scrollbar needs a fade duration"
                 );
-                // The table only ever supplies Custom colours.
+                // Table only supplies Custom colors.
                 assert!(
                     matches!(r.color, StyleScrollbarColor::Custom(_)),
                     "{os:?}/{theme:?}: colour resolved to Auto"
@@ -1441,9 +1394,7 @@ mod autotest_generated {
         }
     }
 
-    /// The evaluator `break`s early once all five fields are filled. Cross-check
-    /// it against a straight first-match-wins scan with no early exit: the two
-    /// must agree for every context, or the optimisation changed the semantics.
+    /// Verifies early exit once all five fields are populated matches a full first-match-wins scan.
     #[test]
     fn early_break_does_not_change_the_first_match_result() {
         for os in all_os() {
@@ -1553,8 +1504,7 @@ mod autotest_generated {
 
 #[cfg(test)]
 mod themed_ua_colours {
-    //! The UA defaults that are COLOURS resolve per theme through
-    //! `get_ua_property_themed`; everything else is unchanged by it.
+    //! Color UA defaults resolve per theme via `get_ua_property_themed`; non-color defaults are unchanged.
     use azul_css::{
         css::CssPropertyValue,
         dynamic_selector::{DynamicSelectorContext, OsCondition, ThemeCondition},
@@ -1634,7 +1584,7 @@ mod themed_ua_colours {
             get_ua_property_themed(&NodeType::Button, CssPropertyType::BorderTopColor, None),
             get_ua_property(&NodeType::Button, CssPropertyType::BorderTopColor),
         );
-        // A non-colour default is untouched by the theme in either mode.
+        // Non-color defaults are unchanged across light and dark themes.
         for theme in [azul_css::system::DarkLightMode::Light, azul_css::system::DarkLightMode::Dark] {
             assert_eq!(
                 get_ua_property_themed(&NodeType::Div, CssPropertyType::Display, Some(&ctx(theme))),
@@ -1644,8 +1594,7 @@ mod themed_ua_colours {
     }
 }
 
-/// Theme-chain analysis 2026-09-12, item 3: ONE themed UA table for both
-/// cascades, with the inherited text colour in it.
+/// Shared themed UA table supporting both cascades, including inherited text color.
 #[cfg(test)]
 mod one_themed_ua_table {
     use azul_css::{
@@ -1797,12 +1746,7 @@ fn editing_hosts_default_to_pre_wrap_and_break_word() {
     );
 }
 
-/// Only a LINK is underlined (HTML rendering 15.3.4: `:link, :visited {
-/// text-decoration: underline }`): an `<a>` without an `href` is a
-/// placeholder, not a hyperlink, and gets neither the link colour nor the
-/// underline. AzMail's sanitizer drops every href it cannot follow
-/// (`{{support_url}}`, `javascript:`), and the mail corpus' postmark invoice
-/// showed "support team" underlined in azul and plain in Chrome.
+/// Only `<a href>` links receive the link color and underline; `<a>` elements without `href` do not.
 #[test]
 fn only_an_a_with_an_href_is_underlined() {
     use crate::dom::{AttributeType, NodeData};

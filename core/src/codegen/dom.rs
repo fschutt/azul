@@ -1,53 +1,9 @@
-//! Lower MARKUP — a subtree of the builder's document, a component's
-//! template, a page, pasted HTML — to the language-neutral codegen IR
-//! ([`azul_css::codegen::ir`]).
+//! Lower DOM markup (subtrees, component templates, pages, and pasted HTML) to
+//! the language-neutral codegen IR ([`azul_css::codegen::ir`]).
 //!
-//! Every binding language's printer ([`azul_css::codegen::lang`]) turns the IR
-//! into source: `AzBuilder`'s "Subtree → code", "Component → code",
-//! "HTML → DOM (code)" and Export > Code.
-//!
-//! This module only DECIDES; it prints nothing. The decisions: the semantic /
-//! accessibility-aware constructor of an element (`analyze_node_ctor`), the
-//! zero-argument creator whitelist (`safe_container_tag`), and the CSS rule
-//! matching ([`CssMatcher`]) plus the `style` attribute (`inline_css`).
-//!
-//! An element becomes `Dom::create_<x>(..)` followed by builder methods:
-//! `with_css` (every matching rule of the stylesheet, then the node's own
-//! `style` attribute), `with_id`, `with_class`, then one `with_child` per
-//! child. A link is always `Dom::create_a(href, text, SmallAriaInfo::label(..))`
-//! (its text is its accessible name): the `create_a_no_a11y(href,
-//! OptionString)` form cannot be called from every binding (Python has no
-//! `OptionString` constructor).
-//!
-//! **Template placeholders.** When the fragment is a TEMPLATE (`params` is
-//! `Some`), `{name}` in a text or in an attribute value, where `name` is one
-//! of the parameters, becomes [`Expr::Param`] (inside [`Expr::Concat`] when
-//! mixed with text); `{{` / `}}` are literal braces and an unknown `{x}`
-//! stays literal text — the builder's template rules
-//! (`layout/src/e2e/builder.rs::substitute`). Plain markup (`params: None`)
-//! keeps every brace as text.
-//!
-//! **Whitespace.** Runs of whitespace in a text collapse to one space (except
-//! under `<pre>`), a whitespace-only text is dropped, and an element's first /
-//! last text child loses its leading / trailing space — `<p>Hello <b>you</b></p>`
-//! keeps the space before `you`.
-//!
-//! **Component boundaries.** With [`Components`], a component instance
-//! (`<library:name ..>`) is a CALL of that component's own function, never
-//! its tree inlined; every component used is lowered once into its own item
-//! ([`lower_components_fragment`], [`lower_components_app`],
-//! [`lower_component_library`]). How code builds a component is its
-//! `ComponentDef::codegen` (`ComponentCodegen`).
-//!
-//! **Attributes.** What an attribute sets on a node comes from the ONE table
-//! the XML loaders use (`azul_core::xml::attributes`): ids / classes /
-//! `style` (+ `dir`) as above, the focus as `.with_tab_index(..)`,
-//! `contenteditable` as `.with_contenteditable(true)`, the typed attributes as
-//! `.with_attribute(AttributeType::..)` (after the element's constructor,
-//! without the attributes the constructor took). What code cannot say yet (a
-//! `data-l10n` text, a callback named in markup) is a note in the item's doc.
-//!
-//! Not lowered yet: images (`<img>` becomes a `div`).
+//! Selects element constructors, CSS matches, inline styles, template `{name}`
+//! parameters, and component calls without emitting target-language source directly.
+//! Template placeholders apply only when `params` is `Some`; whitespace collapses outside `<pre>`.
 
 use alloc::{
     collections::BTreeMap,
@@ -87,15 +43,13 @@ use crate::{
     },
 };
 
-// ===========================================================================
 // Public API
-// ===========================================================================
 
 /// A `{name}` placeholder of a template fragment: a string parameter of the
 /// generated render function.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FragmentParam {
-    /// The placeholder's name (`text`, `href`, …), as the template writes it.
+    /// Placeholder name (`text`, `href`, ...) as written in the template.
     pub name: String,
     /// The value the component was made with (a keyword default in the
     /// languages that have them; the registration's fallback).
@@ -113,17 +67,15 @@ impl FragmentParam {
     }
 }
 
-/// Lower `root_nodes` — a subtree or a component template, NOT a whole page
-/// — to one IR item `fn_name` that builds it as a `Dom`, every tag an
-/// element.
+/// Lower `root_nodes` (a subtree or component template, not a whole page)
+/// to one IR item `fn_name` that builds a `Dom`.
+///
+/// - `stylesheet`: CSS source whose matching rules become `with_css` calls.
+/// - `params`: `Some` lowers a template (`{name}` placeholders become `String` parameters,
+///   `{{`/`}}` become literal braces); `None` lowers plain markup.
+/// - Multiple roots or a text root are wrapped in a single `div`; `doc` adds item doc lines.
 ///
 /// See [`lower_components_fragment`] for markup with component instances.
-///
-/// `stylesheet` is CSS source whose matching rules become each node's
-/// `with_css`. `params`: `Some` lowers a TEMPLATE (`{name}` placeholders
-/// become the item's `String` parameters, `{{` / `}}` literal braces);
-/// `None` lowers plain markup (braces are text). Several roots, or a text
-/// root, are wrapped in one `div`. `doc`: comment lines for the item.
 #[must_use]
 pub fn lower_xml_fragment(
     root_nodes: &[XmlNodeChild],
@@ -145,10 +97,9 @@ pub fn lower_xml_fragment(
     }
 }
 
-/// Lower `root_nodes` to an app ([`Module::app`]): one item `render_ui`, which
-/// a printer's `emit_project_files` puts in a window titled `title`.
+/// Lower `root_nodes` to an app ([`Module::app`]) with a `render_ui` item for `title`.
 ///
-/// A single `<body>` root IS the window's body; anything else goes inside one.
+/// A single `<body>` root becomes the window body; other roots are wrapped inside one.
 #[must_use]
 pub fn lower_xml_fragment_app(root_nodes: &[XmlNodeChild], stylesheet: &str, title: &str) -> Module {
     let mut m = lower_xml_fragment(root_nodes, stylesheet, APP_ROOT, None, Vec::new());
@@ -156,13 +107,12 @@ pub fn lower_xml_fragment_app(root_nodes: &[XmlNodeChild], stylesheet: &str, tit
     m
 }
 
-/// Lower a whole page (`<html>` with a `<head><style>` and a `<body>`, or a
-/// fragment the parser wraps into one) to an app: its body with its
-/// stylesheet (every `<style>` block, [`document_style_text`]).
+/// Lower a full HTML document (`<html>` with `<head><style>` and `<body>`, or a
+/// fragment wrapped into one) to a [`Module`] containing its body and `<style>` sheets.
 ///
 /// # Errors
 ///
-/// A document without a body the parser can find.
+/// Returns an error if the parsed document has no `<body>`.
 #[allow(clippy::result_large_err)] // the crate's #[repr(C,u8)] FFI error enum (xml.rs CompileError)
 pub fn lower_xml_page_app(root_nodes: &[XmlNodeChild], title: &str) -> Result<Module, CompileError> {
     let html = get_html_node(root_nodes)?;
@@ -196,14 +146,11 @@ pub fn document_style_text(root_nodes: &[XmlNodeChild]) -> String {
     out.join("\n")
 }
 
-/// Markup as what code builds.
-///
-/// A whole document (an `<html>` root, or a root `<body>` / `<head>`) is its
-/// `<body>`, anything else the markup itself; with every `<style>` block's text
-/// as the stylesheet, and whether it was a document.
+/// Split parsed XML into `(body_nodes, concatenated_style_css, is_full_document)`.
 ///
 /// # Errors
-/// A document without a body.
+///
+/// Returns an error if a full document has no `<body>`.
 pub fn markup_parts(
     root_nodes: &[XmlNodeChild],
 ) -> Result<(Vec<XmlNodeChild>, String, bool), String> {
@@ -222,19 +169,16 @@ pub fn markup_parts(
     Ok((vec![XmlNodeChild::Element(body)], css, true))
 }
 
-/// The name a render function of `root_nodes` gets.
-///
-/// `render_<first id | first class | tag>` of the only element root, else
-/// `render_ui` (also for a lone component instance, whose own function is
-/// `render_<name>`).
+/// Derives the default render function name (`render_<id_or_class_or_tag>`, or
+/// `render_ui` for multiple/text/component roots).
 #[must_use]
 pub fn default_fn_name(root_nodes: &[XmlNodeChild]) -> String {
     let Some(n) = single_element_root(root_nodes, true) else {
         return render_fn_name(APP_ROOT_BASE);
     };
     let raw = n.node_type.as_str();
-    // A lone component instance is a CALL of the component's own function
-    // (`render_<name>`); the fragment around it must not take that name.
+    // A lone component instance emits a call to its own function (`render_<name>`),
+    // so the enclosing fragment must not claim that name.
     if component_tag(raw).is_some() {
         return render_fn_name(APP_ROOT_BASE);
     }
@@ -252,34 +196,16 @@ pub fn default_fn_name(root_nodes: &[XmlNodeChild]) -> String {
 /// `render_ui`'s base.
 const APP_ROOT_BASE: &str = "ui";
 
-// ===========================================================================
 // Component boundaries
-// ===========================================================================
 //
-// With a [`Components`], a tag `<library:name ..>` is an INSTANCE of the
-// component `map.get(library, name)`, lowered the way the component's
-// `ComponentDef::codegen` says:
-//
-// - `RenderFunction`: a CALL (`Expr::ItemCall`) of the component's own
-//   render function `render_<name>(<fields>)`, which the module defines ONCE
-//   from the component's template (placeholders = parameters, nested
-//   instances = calls inside it) or, without one, from what it renders. The
-//   arguments are the instance's attributes (the builder stores the field
-//   values there), a `text` field takes the instance's text, a missing
-//   field its default. `class` / `id` / `style` attributes that are not
-//   fields style the returned `Dom`; the instance's children are appended.
-// - `Element`: the HTML element of that name.
-// - `Call`: the widget's constructor in api.json vocabulary
-//   (`Button::create(label).dom()`), arguments typed by the data model.
-//
-// Items come callees first (C and C++ need a function defined before its
-// use), the root last. A component that uses itself is cut (an empty div
-// with a note), a missing component is an empty div with a note.
+// `<library:name ..>` instances resolve via `Components`: `RenderFunction` emits an
+// `Expr::ItemCall` (callees ordered before callers; cycles or missing components emit
+// an empty div note), `Element` emits the HTML tag, and `Call` emits the widget constructor.
 
 /// A component's markup, as the code export reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentMarkup {
-    /// The template WITH its `{placeholders}` and nested instances as tags
+    /// The template with its `{placeholders}` and nested instances as tags
     /// (`is_template`), or what the component renders with its default data.
     pub nodes: Vec<XmlNodeChild>,
     /// The CSS its elements take (the component's own stylesheet).
@@ -288,11 +214,11 @@ pub struct ComponentMarkup {
 }
 
 impl ComponentMarkup {
-    /// What `def` renders with its default data (its `render_fn`), as
-    /// markup ([`styled_dom_markup`]).
+    /// Renders `def` with its default data model via [`styled_dom_markup`].
     ///
     /// # Errors
-    /// A failing `render_fn`.
+    ///
+    /// Returns an error if `def.render_fn` fails.
     pub fn rendered(def: &ComponentDef, map: &ComponentMap) -> Result<Self, String> {
         match (def.render_fn)(def, &def.data_model, map) {
             ResultStyledDomRenderDomError::Ok(sd) => Ok(Self {
@@ -308,20 +234,17 @@ impl ComponentMarkup {
     }
 }
 
-/// What the lowering knows about components: the component map (a tag
-/// `<library:name>` is an instance of `map.get(library, name)`) and where a
-/// component's TEMPLATE comes from.
+/// Component lookup context and optional template source for lowering.
 ///
-/// Core has no XML parser: a caller that has templates (`AzBuilder`'s) parses
-/// them; `template` answers `None` for a component without one, which is then
-/// exported as what it renders.
+/// Core has no XML parser, so `template` lets the caller supply parsed templates
+/// and returns `None` to fall back to rendered output.
 pub struct Components<'a> {
     pub map: &'a ComponentMap,
     pub template: &'a dyn Fn(&ComponentDef) -> Option<Result<ComponentMarkup, String>>,
 }
 
 impl core::fmt::Debug for Components<'_> {
-    /// The template callback has nothing to print.
+    /// Skips printing the non-debuggable template callback closure.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Components").finish_non_exhaustive()
     }
@@ -342,11 +265,8 @@ const fn no_template(_: &ComponentDef) -> Option<Result<ComponentMarkup, String>
     None
 }
 
-/// Lower `root_nodes` (plain markup that may hold component instances) to a
-/// module.
-///
-/// One item per component it uses (each lowered once, callees first), then item
-/// `fn_name` that builds the markup and calls them.
+/// Lowers `root_nodes` with component instances into a [`Module`],
+/// emitting each used component item in callee-first order before `fn_name`.
 #[must_use]
 pub fn lower_components_fragment(
     root_nodes: &[XmlNodeChild],
@@ -384,11 +304,8 @@ pub fn lower_components_app(
     m
 }
 
-/// The component library `library`: one item per component of `defs` (its
-/// render function) plus the components they use, and the [`LibrarySpec`] the
-/// printers register `defs` from.
-///
-/// `warnings`: a component without a template, one that fails to render.
+/// Lowers all components in `defs` under `library` into render items plus a [`LibrarySpec`],
+/// collecting warnings for missing templates or failed renders.
 #[must_use]
 pub fn lower_component_library(
     library: &str,
@@ -430,12 +347,8 @@ pub fn lower_component_library(
     }
 }
 
-/// A component's parameters: every data-model field that is a value (not a
-/// callback, not a child slot), with its default as text, and each field's
-/// description.
-///
-/// A render function takes them as strings, in this order (the builder's
-/// templates substitute text).
+/// Extracts template string parameters and field descriptions for non-callback,
+/// non-slot fields in `dm`.
 #[must_use]
 pub fn component_params(dm: &ComponentDataModel) -> (Vec<FragmentParam>, Vec<String>) {
     dm.fields
@@ -483,12 +396,7 @@ pub fn default_text(v: &OptionComponentDefaultValue) -> String {
     }
 }
 
-/// A rendered `StyledDom` as markup, the code export's view of a DOM: every
-/// element with its tag, classes and ids, and its text (whitespace-only text is
-/// left out).
-///
-/// What [`ComponentMarkup::rendered`] lowers; a caller with a DOM instead of
-/// markup lowers this.
+/// Converts a rendered [`StyledDom`] back into markup elements and non-whitespace text nodes.
 #[must_use]
 pub fn styled_dom_markup(sd: &StyledDom) -> Vec<XmlNodeChild> {
     let mut budget = sd.node_data.as_ref().len();
@@ -618,10 +526,10 @@ struct Def {
 /// Every component a module calls, lowered once each into its own item.
 struct Registry<'a> {
     components: &'a Components<'a>,
-    /// qualified name → its item; `None` while it is being lowered (a use
+    /// Qualified name -> item; `None` while lowering (for cycle detection).
     /// inside it is a recursion).
     defined: RefCell<BTreeMap<String, Option<Def>>>,
-    /// Item names taken → the component that has it (`""`: the root).
+    /// Taken item names -> owning component (`""` for the root).
     names: RefCell<BTreeMap<String, String>>,
     /// Finished items, callees first.
     items: RefCell<Vec<Item>>,
@@ -801,17 +709,15 @@ fn default_value(f: &ComponentDataField) -> Expr {
     }
 }
 
-// ===========================================================================
 // Strings
-// ===========================================================================
 
-/// A text or attribute value: [`Expr::Str`], [`Expr::Param`], or an
-/// [`Expr::Concat`] of both — placeholders only in a template.
+/// Text or attribute value: [`Expr::Str`], [`Expr::Param`], or [`Expr::Concat`]
+/// (placeholders apply only in templates).
 fn text_expr(raw: &str, params: Option<&[FragmentParam]>) -> Expr {
     params.map_or_else(|| Expr::str(raw), |params| split_template(raw, params))
 }
 
-/// `{name}` → the parameter, `{{` / `}}` → a literal brace, anything else
+/// `{name}` -> parameter, `{{` / `}}` -> literal brace, everything else
 /// literal (the builder's `substitute` rules).
 fn split_template(raw: &str, params: &[FragmentParam]) -> Expr {
     let mut parts: Vec<Expr> = Vec::new();
@@ -862,9 +768,7 @@ fn is_blank(e: &Expr) -> bool {
     }
 }
 
-// ===========================================================================
 // Lowering
-// ===========================================================================
 
 /// Elements that are document plumbing, not content.
 static SKIPPED_TAGS: &[&str] = &[
@@ -917,7 +821,7 @@ fn lower_roots(
             return e;
         }
     }
-    // Several roots, a text root, or nothing: one `div` around them.
+    // Wrap multiple roots, a text root, or an empty root list in a single `div`.
     let visible: Vec<&XmlNodeChild> = root_nodes.iter().collect();
     lower
         .children(&visible, &base, 0, false)
@@ -1261,10 +1165,8 @@ impl Lower<'_, '_> {
         e
     }
 
-    /// A widget's constructor in api.json vocabulary (`ComponentCodegen::Call`):
-    /// its arguments typed by the data model, a setter per field the instance
-    /// sets, then the finishing method. Also whether it took the instance's
-    /// text (a `text` argument).
+    /// Emits a widget constructor call (`ComponentCodegen::Call`) with typed arguments,
+    /// field setters, and the finishing method.
     fn widget(
         &self,
         call: &ComponentCallCodegen,
@@ -1305,7 +1207,7 @@ impl Lower<'_, '_> {
     }
 
     /// `kids`: the children to emit. Structural selectors (`:first-child`,
-    /// `:nth-child`) count ELEMENTS, as in CSS, so the matcher indexes the
+    /// `:nth-child`) count elements, as in CSS, so the matcher indexes the
     /// element children only.
     fn children(
         &self,
@@ -1372,9 +1274,7 @@ fn collapse_whitespace(s: &str) -> String {
     out
 }
 
-// ===========================================================================
-// Shared decisions: CSS matching and the constructor of an element
-// ===========================================================================
+// Shared decisions: CSS matching and element constructors
 
 #[derive(Debug, Clone)]
 pub struct CssMatcher {
@@ -1610,12 +1510,8 @@ fn css_blocks_to_inline_string(blocks: &[CssBlock]) -> String {
     parts.join(" ")
 }
 
-/// The inline CSS of an exported node: the stylesheet rules that match it
-/// (`css_blocks_to_inline_string`), its writing direction (`dir`), then its
-/// own `style` attribute — last, so it wins like an inline style does (the
-/// order the XML loaders apply them in, `xml::attributes::apply_settings`).
-/// The attribute's whitespace is collapsed to single spaces: a newline inside
-/// a C / C++ / Python string literal would not compile.
+/// Combines matched stylesheet blocks, writing direction (`dir`), and the node's `style`
+/// attribute (last, for precedence) into a single-line inline CSS string safe for C/C++/Python string literals.
 fn inline_css(
     blocks: &[CssBlock],
     direction: Option<azul_css::props::style::StyleDirection>,
@@ -1661,14 +1557,12 @@ fn get_css_blocks(css: &Css, matcher: &CssMatcher) -> Vec<CssBlock> {
 
 /// Tags with a zero-arg per-tag creator (`create_<tag>()` / `AzDom_create<Tag>()`
 /// / `create_node(NodeType::<Tag>)`). Interactive / data elements (Button, Input,
-/// Img, Select, Textarea, Label, A, Table, …) take constructor arguments, so an
+/// Img, Select, Textarea, Label, A, Table, ...) take constructor arguments, so an
 /// exported page maps them to a plain `div` container (structure preserved; the
 /// user re-wires behavior). Keep these CamelCase to match `NodeTypeTag` debug names.
 static SAFE_CONTAINER_TAGS: &[&str] = &[
-    // These must match the real `NodeType` Debug names exactly (the lookup below is a
-    // string compare against `{:?}`). Six used to be mis-cased — "Blockquote",
-    // "Colgroup", "Figcaption", "Tbody", "Tfoot", "Thead" — so those tags silently
-    // degraded to "Div".
+    // Must match `NodeType` Debug names exactly for string comparison
+    // (preserve PascalCase variants like "Blockquote" and "Tbody").
     "Abbr",
     "Acronym",
     "Address",
@@ -1760,34 +1654,19 @@ fn safe_container_tag(tag_dbg: &str) -> &'static str {
         .unwrap_or("Div")
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// Semantic / accessibility-aware constructor selection.
+// Semantic / accessibility-aware constructor selection
 //
-// Instead of mapping every element to a plain `div`, an exported live page
-// picks the *most specific* Azul constructor so the generated app keeps the
-// page's semantics + accessibility tree:
-//
-//   • Tier A  `create_<tag>_with_text(text)` — a tag with a single text child
-//             and no element children (P, Span, H1-H6, Li, Td, Code, …).
-//   • Tier B  aria-only / void widgets (Details, Summary, Form, Canvas, Area,
-//             …) — `create_<tag>(SmallAriaInfo::label(..))` when `aria-label`
-//             is present, else `create_<tag>_no_a11y()`.
-//   • Tier C  multi-arg widgets (Button, A, Label, Input, Select, Option,
-//             Optgroup, Textarea, Table) — args pulled from HTML attributes.
-//   • Tier D  scalar-driven widgets (Progress, Meter, Dialog) — the `*_no_a11y`
-//             form with extracted numeric args (the full aria structs are
-//             complex; the NoA11y form is simplest + correct).
-//
-// Every constructor chosen here exists in api.json (`Dom::create_*`); anything
-// else falls back to `safe_container_tag` (`div`). The lowering turns the
-// choice into IR (`Lower::ctor`); the printers spell it per language.
-// ───────────────────────────────────────────────────────────────────────────
+// Picks the most specific `Dom::create_*` constructor before falling back to `div`:
+// - Tier A: `create_<tag>_with_text(text)` for single-text-child elements
+// - Tier B: `create_<tag>(SmallAriaInfo)` / `create_<tag>_no_a11y()` for ARIA/void widgets
+// - Tier C: multi-arg widgets (Button, A, Label, Input, Select, Textarea, Table)
+// - Tier D: scalar-driven widgets (Progress, Meter, Dialog) via `*_no_a11y`
 
-/// A single positional argument of a semantic constructor. String payloads are
-/// RAW — the printers escape them.
+/// Positional argument of a semantic constructor; string payloads are raw
+/// and escaped by target printers.
 #[derive(Debug, Clone, PartialEq)]
 enum CtorArg {
-    /// Plain string literal (`AzString` / `String` / `"…"`).
+    /// Plain string literal (`AzString` / `String` / `"..."`).
     Str(String),
     /// `SmallAriaInfo` built from an accessible label.
     Aria(String),
@@ -1811,16 +1690,16 @@ enum NodeCtor {
         /// (e.g. `Button`, `ButtonNoA11y`, `PWithText`, `A`, `ANoA11y`).
         suffix: String,
         args: Vec<CtorArg>,
-        /// The node's direct text is folded into the ctor — skip text children
+        /// The node's direct text is folded into the ctor; skip text children
         /// in the walk so it isn't emitted twice.
         consumes_text: bool,
-        /// The table aria form injects its own `<caption>` child — drop the
+        /// The table aria form injects its own `<caption>` child; drop the
         /// first literal `<caption>` element so it isn't duplicated.
         skip_caption: bool,
     },
 }
 
-/// Uppercase the first character (`button` → `Button`, `h1` → `H1`). HTML tags
+/// Uppercase the first character (`button` -> `Button`, `h1` -> `H1`). HTML tags
 /// are single lowercase tokens, so this yields the exact `AzDom_create<Suffix>`
 /// spelling.
 fn cap_first(tag: &str) -> String {
@@ -1830,9 +1709,9 @@ fn cap_first(tag: &str) -> String {
     })
 }
 
-/// CamelCase → `snake_case` for the C++/Python/Rust method names
-/// (`ButtonNoA11y` → `button_no_a11y`, `PWithText` → `p_with_text`,
-/// `ANoA11y` → `a_no_a11y`, `H1WithText` → `h1_with_text`).
+/// CamelCase -> `snake_case` for C++/Python/Rust method names
+/// (`ButtonNoA11y` -> `button_no_a11y`, `PWithText` -> `p_with_text`,
+/// `ANoA11y` -> `a_no_a11y`, `H1WithText` -> `h1_with_text`).
 fn camel_to_snake(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
@@ -1852,7 +1731,7 @@ fn camel_to_snake(s: &str) -> String {
     out
 }
 
-/// Joined, trimmed text of a node's *direct* text children (`"  Go  "` → `"Go"`).
+/// Joined, trimmed text of a node's direct text children (`"  Go  "` -> `"Go"`).
 fn node_direct_text(node: &XmlNode) -> String {
     node.children
         .as_ref()
@@ -2225,9 +2104,7 @@ impl NodeCtor {
     }
 }
 
-// ===========================================================================
 // Attributes as builder calls
-// ===========================================================================
 
 /// The attributes an element's constructor takes as arguments
 /// (`analyze_node_ctor`): the table's settings of them are not written

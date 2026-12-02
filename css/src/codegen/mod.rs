@@ -1,30 +1,9 @@
-//! CSS -> source code, for every language azul has bindings for.
+//! CSS-to-source code generator (gated by the `codegen` feature).
 //!
-//! Compiled only with the `codegen` cargo feature. The pipeline is
-//!
-//! ```text
-//! CSS text --parser2--> Css --lower--> ir::Module --lang::<x>--> source / project
-//! ```
-//!
-//! * [`ir`] - ONE language-neutral IR: constructor calls, enum variants,
-//!   struct literals, vectors, strings and primitive literals, in api.json
-//!   vocabulary.
-//! * [`lower`] (+ the generated, exhaustive [`lower_types`]) - the parsed
-//!   model -> IR, written once: a `match` over every `CssProperty` variant and
-//!   one `impl Lower` per reachable api.json type (conditions `@media` /
-//!   `@os` / `@theme` / pseudo-states, `env()` references, gradients,
-//!   transforms, shadows, filters, grid, animations ...).
-//! * [`lang`] - one small printer per binding language, following that
-//!   language's binding naming rules (`doc/src/codegen/v2/lang_*`).
-//!
-//! Entry points: [`backend_for`] / [`all_backends`] and the
-//! [`CodegenBackend`] methods (`emit_css` = named styles, `emit_stylesheet` =
-//! the exact `Css` value, `emit_project` = a buildable standalone project).
-//!
-//! [`format`] is the legacy Rust-only `FormatAsRustCode` formatter (kept for
-//! this crate's `FormatAsRustCode` impls; superseded by this pipeline). The
-//! DOM half of the code generator (markup / components -> this IR) is
-//! `azul_core::codegen`.
+//! Pipeline: CSS text (`parser2`) -> `Css` -> [`lower`] -> [`ir::Module`] -> [`lang`] backend.
+//! Entry points: [`backend_for`], [`all_backends`], and [`CodegenBackend`]
+//! (`emit_css`, `emit_stylesheet`, `emit_project`).
+//! [`format`] holds the legacy `FormatAsRustCode` formatter; DOM lowering lives in `azul_core::codegen`.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 
