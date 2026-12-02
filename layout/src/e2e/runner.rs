@@ -3901,10 +3901,8 @@ impl Runner {
                     .as_deref()
                     .cloned()
                     .unwrap_or_default();
-                let wanted = self
-                    .system_language_override
-                    .clone()
-                    .unwrap_or_else(|| SystemStyle::default().language);
+                // (`SystemStyle` has a `Drop`: a field cannot be moved out of its default; the language's own default is the same en-US.)
+                let wanted = self.system_language_override.clone().unwrap_or_default();
                 if style.language == wanted {
                     ProcessEventResult::DoNothing
                 } else {

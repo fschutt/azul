@@ -127,8 +127,8 @@ without a restart: the DOM's `String::tr` text is translated again in place, `la
 where it read the locale (`LayoutCallbackInfo::get_locale` or `is_rtl`, and the text it builds
 for it, as `t()` of an app's helpers does) and a window listener hears
 `WindowEventFilter::SystemStyleChanged`. The language the app chose with `set_locale` stays while
-it stands. Where the platform tells a running app about a language change is in "The language" of
-`system/accessibility.md`.
+it stands. Where the platform tells a running app about a language change is in
+[The language](../system/accessibility.md#the-language) of the accessibility guide.
 
 ## Text That Is No DOM
 
