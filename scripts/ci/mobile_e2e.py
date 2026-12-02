@@ -512,7 +512,7 @@ def e2e_session(args):
         run.meta["locale_running"] = f"{w['changed']}/{w['named']} texts changed, same process {dev.pid() == pid0}"
         s.note(f"app locales held: {held}; running switch en -> de: {w['changed']} of {w['named']} named nodes changed ({w['share'] * 100:.0f} %); first: {w['sample'][:3]}")
         s.check("the language switched while the app ran, without a restart", dev.pid() == pid0 and bool(pid0), f"pid {pid0} -> {dev.pid()}")
-        s.check("the words changed with the language (texts of the same nodes differ)", w["changed"] > 0, f"{w['changed']} of {w['named']}; {w['sample'][:2]}", required=False)
+        s.check("the words changed with the language (texts of the same nodes differ)", w["changed"] > 0, f"{w['changed']} of {w['named']}; {w['sample'][:2]}", required=q.text_size_hard())
         s.check("no text is a message id after the switch", not w["raw_keys_b"], f"{w['raw_keys_b'][:4]}", required=False)
         # a cold start in German: the words must be German at the first frame
         dev.sh(f"am force-stop {pkg}")
@@ -528,10 +528,23 @@ def e2e_session(args):
             run.meta["locale_cold"] = f"{c['changed']}/{c['named']} texts changed"
             s.note(f"cold start in German: {c['changed']} of {c['named']} named nodes differ from English; first: {c['sample'][:3]}")
             s.check("the cold start in German shows words, not message ids", not c["raw_keys_b"], f"{c['raw_keys_b'][:4]}", required=False)
+            # WP-A11Y's live language (E11, master 733264a967): the running switch must show the SAME words as the cold start
+            s.check("a running switch to German shows the same words as a cold start in German (locale_running equals locale_cold)", w["changed"] == c["changed"],
+                    f"running {w['changed']} of {w['named']}, cold {c['changed']} of {c['named']} texts changed", required=q.text_size_hard())
         dev.sh(f"cmd locale set-app-locales {pkg} --locales en-US")
-        dev.settle(3.0)
-        # the engine does not read the language again while it runs (the running switch above changed 0 of 52 texts): without a restart the steps after this one ran
-        # in German (the AzMaps pictures of run 46136628553 are German). A cold start back in English, with the server up again, so that they run in English.
+        dev.settle(4.0)
+        try:
+            srv.op("wait_frame", timeout=15)
+        except Exception as ex:  # noqa: BLE001
+            s.note(f"wait_frame: {str(ex)[:100]}")
+        live_back = tree()
+        lb = la.compare_words(base, live_back)
+        s.check("setting English again while the app runs gives the English words again, without a restart", lb["changed"] == 0,
+                f"{lb['changed']} of {lb['named']} named nodes differ from the English ones; first: {lb['sample'][:3]}", required=q.text_size_hard())
+        if lb["changed"] == 0:
+            return
+        # the engine did not follow the language back while it ran: without a restart the steps after this one would run in German (the AzMaps pictures of run 46136628553 were
+        # German). A cold start back in English, with the server up again, so that they run in English.
         dev.sh(f"am force-stop {pkg}")
         dev.home()
         time.sleep(2.0)

@@ -1,0 +1,107 @@
+[
+  {
+    "name": "azul_widgets_system_language",
+    "description": "The 'Words: the system's language' block of the Display settings section under a change of the system's language, said by set_system_language (a window's own override: the same file runs on a desktop, the emulator and the Simulator, without a restart of the app): English, German, English again. The two Fluent keys of the block are translated again in place, the readout of the language is built again (its layout() reads the locale). The picture of each is the section at the language.",
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "set_system_language",
+        "locale": "en-US"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Words: the system's language",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Hello from the language block"
+      },
+      {
+        "op": "get_system_language"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"active\":\"en-US\""
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_system_language",
+        "locale": "de-DE"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Hallo aus dem Sprachblock",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Hallo aus dem Sprachblock"
+      },
+      {
+        "op": "get_system_language"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"system\":\"de-DE\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"active\":\"de-DE\""
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_system_language",
+        "locale": "en-US"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Hello from the language block",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Hello from the language block"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
