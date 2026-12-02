@@ -15,22 +15,34 @@ pub const OP_NAME: &str = "aznotes_load_sample";
 /// "Open a file" and the system's open handler use.
 pub const ARRIVE_OP_NAME: &str = "aznotes_arrive_files";
 
+/// The op that writes the same three files into a folder the scenario names and delivers nothing: the scenario then plays the system with
+/// the engine's `simulate_open` (its `files` are paths that exist), and the app's open handler does the rest.
+pub const STAGE_OP_NAME: &str = "aznotes_stage_files";
+
 /// Adds the debug server's ops to `config`.
 pub fn register_ops(config: &mut AppConfig) {
-    for (name, summary, description) in [
+    for (name, summary, description, args) in [
         (
             OP_NAME,
             "write the sample notes into the library and read it",
             "Writes the notes of the sample library that do not exist yet (the same files --sample writes) and loads the library: the first page opens.",
+            "[]",
         ),
         (
             ARRIVE_OP_NAME,
             "deliver a Markdown note, a text list and a picture to the app as files that arrive",
             "Writes three files into <data>/arrivals and hands them to the app as a drop does: the two text files become pages (the last one opens), the picture is refused and the status line says why.",
+            "[]",
+        ),
+        (
+            STAGE_OP_NAME,
+            "write a Markdown note, a text list and a picture into a folder, to be opened with simulate_open",
+            "Writes 'Trip plan.md', 'shopping.txt' and 'picture.md' (the bytes of a picture) into the folder `folder` (made if it is not there) and delivers nothing.",
+            "[{\"name\":\"folder\",\"type\":\"string\"}]",
         ),
     ] {
         let def = format!(
-            "{{\"name\":\"{name}\",\"summary\":\"{summary}\",\"description\":\"{description}\",\"args\":[],\"examples\":[]}}"
+            "{{\"name\":\"{name}\",\"summary\":\"{summary}\",\"description\":\"{description}\",\"args\":{args},\"examples\":[]}}"
         );
         let json = Json::parse(AzString::from(def.as_str()))
             .into_result()
@@ -47,7 +59,33 @@ fn answer(json: &str) -> CustomE2eOpResult {
     }
 }
 
-extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, _args: AzString) -> CustomE2eOpResult {
+/// The text argument `key` of an op (none: empty).
+fn text_of(args: &str, key: &str) -> String {
+    Json::parse(AzString::from(args))
+        .into_result()
+        .ok()
+        .and_then(|json| json.get_key(key).into_option())
+        .and_then(|value| value.as_string().into_option())
+        .map(|text| text.as_str().to_string())
+        .unwrap_or_default()
+}
+
+/// `aznotes_stage_files`: the sample files, written into the folder the scenario names.
+fn stage_files(args: &str) -> CustomE2eOpResult {
+    let folder = text_of(args, "folder");
+    if folder.trim().is_empty() {
+        return answer("{\"success\":false,\"error\":\"the op needs a folder\"}");
+    }
+    match crate::sample::write_arrivals(std::path::Path::new(&folder)) {
+        Ok(paths) => answer(&format!("{{\"success\":true,\"files\":{}}}", paths.len())),
+        Err(e) => answer(&format!("{{\"success\":false,\"error\":{:?}}}", e.to_string())),
+    }
+}
+
+extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
+    if name.as_str() == STAGE_OP_NAME {
+        return stage_files(args.as_str());
+    }
     if name.as_str() != OP_NAME && name.as_str() != ARRIVE_OP_NAME {
         return CustomE2eOpResult { handled: false, json: AzString::from("") };
     }

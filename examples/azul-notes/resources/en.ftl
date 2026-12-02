@@ -232,3 +232,5 @@ aznotes-open-left-out = { $count ->
     [one] 1 more file was left out (at most { $limit } at once)
    *[other] { $count } more files were left out (at most { $limit } at once)
  }
+aznotes-shared-text = Shared text
+aznotes-share-failed = The share sheet could not be shown: { $why }

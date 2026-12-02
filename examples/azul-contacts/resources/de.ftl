@@ -270,3 +270,4 @@ azcontacts-remove-address = Diese Adresse entfernen
 azcontacts-remove-field = Dieses Feld entfernen
 azcontacts-merge-previous = Vorheriges Paar
 azcontacts-merge-next = Nächstes Paar
+azcontacts-share-failed = Teilen fehlgeschlagen: { $why }

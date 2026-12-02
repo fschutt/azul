@@ -281,6 +281,9 @@ pub struct ContactsApp {
     /// Whether the platform has a share sheet to offer (WP-F; asked of the engine whenever a
     /// callback has it at hand, `share.rs`).
     pub(crate) can_share: bool,
+    /// What the system asked the app to open before the address book was read (the request that started the app): it arrives when the load
+    /// answers, the import preview compares the file with the contacts that are there.
+    pub(crate) pending_open: Vec<azul_appkit::arrive::Opened>,
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -442,6 +445,7 @@ impl ContactsApp {
             sheet: None,
             ribbon_tab: 1,
             can_share: false,
+            pending_open: Vec::new(),
         }
     }
 
@@ -1415,6 +1419,40 @@ pub(crate) fn arrive_files(s: &mut ContactsApp, info: &mut CallbackInfo, app: &R
 }
 
 
+/// The system asks the app to open something (`set_open_handler`: "Open with", "Share to"): its files arrive as a drop's do (`arrive_files`) and
+/// the files that did not arrive are named in the status line. A text or a link is none of AzContacts' business (it declares vCard files only).
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let opened = azul_appkit::arrive::opened(&info);
+    if opened.is_empty() {
+        return Update::DoNothing;
+    }
+    println!("AZCONTACTS_OPEN_REQUEST files {} failed {}", opened.files.len(), opened.failed.len());
+    with_app(&mut data, &mut info, |s, info, app| {
+        if s.loaded {
+            arrive_opened(s, info, app, &opened);
+        } else {
+            // the request that started the app comes before the address book is read: the import preview compares with what is in it
+            s.pending_open.push(opened);
+        }
+    })
+}
+
+/// One request of the system arrives: its files as a drop's (`arrive_files`), then what the status line says besides - the files that did not
+/// arrive with their reasons, the items the system's request left out.
+pub(crate) fn arrive_opened(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny, opened: &azul_appkit::arrive::Opened) {
+    let before = std::mem::take(&mut s.notice);
+    arrive_files(s, info, app, &opened.files);
+    let mut said = Vec::new();
+    if !s.notice.is_empty() {
+        said.push(std::mem::take(&mut s.notice));
+    }
+    said.extend(opened.failures().iter().map(azul_appkit::l10n::t_phrase));
+    if opened.skipped > 0 {
+        said.push(t_args("azcontacts-arrive-left-out", &[("count", Arg::from(opened.skipped))]));
+    }
+    s.notice = if said.is_empty() { before } else { said.join(" ") };
+}
+
 // ==== Callbacks: files ====
 
 /// The window is asked to close: it waits for the contact files on their way (their answer
@@ -1659,6 +1697,10 @@ fn after_load(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny) {
         s.import_files.clear();
         open_import_file(s, info, app, &path);
     }
+    // what the system sent while the address book was being read
+    for opened in std::mem::take(&mut s.pending_open) {
+        arrive_opened(s, info, app, &opened);
+    }
 }
 
 pub(crate) fn empty_import() -> ImportState {
@@ -1689,6 +1731,9 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         return Update::DoNothing;
     };
     kit::on_window_created(&s.kit, &mut info);
+    // The files other apps open with AzContacts or share to it (the types it opens are declared in scripts/demo_apps.toml): the request that
+    // started the app waits for this handler and arrives when it is set.
+    info.set_open_handler(app.clone(), on_open);
     kit::spawn_file_jobs(
         &mut info,
         &s.data_root,

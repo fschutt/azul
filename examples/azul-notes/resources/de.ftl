@@ -232,3 +232,5 @@ aznotes-open-left-out = { $count ->
     [one] 1 weitere Datei wurde ausgelassen (höchstens { $limit } auf einmal)
    *[other] { $count } weitere Dateien wurden ausgelassen (höchstens { $limit } auf einmal)
  }
+aznotes-shared-text = Geteilter Text
+aznotes-share-failed = Das Teilen-Menü konnte nicht geöffnet werden: { $why }

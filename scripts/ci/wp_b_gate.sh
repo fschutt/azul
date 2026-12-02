@@ -179,10 +179,10 @@ apps_clippy() {
   # --no-deps: the path dependencies of the apps (azul-routing, azul-search, the dll's build scripts) are not these apps' to lint.
   local code=0
   # azul-appkit has lints of its own that are other work's (qr.rs, files.rs, l10n.rs, ui.rs on clippy 1.91; the CI does not lint the kit): they are
-  # listed, not failed on; the kit modules of THIS work (arrive, follow, form, list and their tests) must have none.
+  # listed, not failed on; the kit modules of THIS work (arrive, follow, form, handover, list, scrub and their tests) must have none.
   cargo clippy -p azul-appkit --features azul --all-targets --no-deps 2>&1 | tee appkit-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  if grep -E -- '--> examples/azul-appkit/src/(arrive|follow|form|list)(_test)?\.rs' appkit-clippy.txt; then
+  if grep -E -- '--> examples/azul-appkit/src/(arrive|follow|form|handover|list|scrub)(_test)?\.rs' appkit-clippy.txt; then
     echo "clippy finds something in this work's kit modules (above)"
     code=1
   fi

@@ -197,9 +197,9 @@ On a phone the Preview is the bottom pane (a grip, four detents): scrolling the 
 
 ## contacts_phone_a_contacts_sheet_and_its_question
 
-A contact's quick-action sheet (opened by the debug op that a long press stands in for): Call, Mail, Favourite, Edit and, last and in red, Delete.
+A contact's quick-action sheet (opened by the debug op that a long press stands in for): Call, Mail, Share (where the platform has a share sheet), Favourite, Edit and, last and in red, Delete.
 
-1. A contact's quick-action sheet: Call, Mail, Favourite, Edit and, last and in red, Delete
+1. A contact's quick-action sheet: Call, Mail, Share (where the platform has a share sheet, as a scripted run does), Favourite, Edit and, last and in red, Delete
 2. Delete asks: the question in a sheet of its own, Delete in red and Keep
 3. Edit from the sheet: the form of that contact, in one column
 4. Deleted from the sheet: one contact fewer, the status line says who
@@ -276,3 +276,16 @@ AzContacts on a phone under the SYSTEM text size, which the run sets before it s
 1. A finger down on the strip: the letter under it is lit, a bubble beside the strip names it, the list shows that letter's section
 2. Dragged down the strip: the bubble follows the finger, the list follows the letter
 3. The finger lifted: the bubble is gone, the list stays at the letter
+
+## contacts_desktop_open_with
+
+The system plays "Open with" (the engine's simulate_open of friends.vcf and notes.txt): the vCard opens as the import preview - three cards, two new and one possible duplicate of Anna Berg - nothing is imported before Import is pressed, and the status line names notes.txt as no contacts file.
+
+1. Open with: the system hands the app friends.vcf and notes.txt - the vCard is the import preview (three cards, two new, one possible duplicate), the status line names the text file as no contacts file
+
+## contacts_phone_share_hands_the_card_to_the_system
+
+A contact's sheet has a Share row where the platform has a share sheet (a scripted run has one that records what it is given): the row writes the card as "Amelie Becker.vcf" into the exports folder and hands that one file to the system's sheet, titled with the contact's name; the sheet closes.
+
+1. The sheet of a contact: Call, Mail, Share, Favourite, Edit and, last and in red, Delete - Share is there because the platform has a share sheet
+2. Share: the card went to the system's sheet as one .vcf file titled with the contact's name, the sheet is closed

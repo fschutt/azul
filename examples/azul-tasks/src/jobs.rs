@@ -239,7 +239,15 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                     s.pending_share = None;
                     let path = s.root.join(&key);
                     let title = azul_appkit::l10n::t("aztasks-tasks");
-                    println!("AZTASKS_SHARED {} {}", path.display(), crate::share::share_out(&mut info, &path, &title));
+                    let handed = crate::share::share_out(&mut info, &path, &title);
+                    println!("AZTASKS_SHARED {} {}", path.display(), handed.word());
+                    // where the platform has a sheet and it could not be shown, the notice says why; otherwise the notice of the export stands
+                    if let Some(why) = handed.problem() {
+                        s.notice = azul_appkit::l10n::t_args(
+                            "aztasks-share-failed",
+                            &[("why", azul_appkit::l10n::Arg::from(why))],
+                        );
+                    }
                 }
             }
             for key in &result.done {

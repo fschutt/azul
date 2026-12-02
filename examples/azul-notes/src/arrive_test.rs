@@ -98,3 +98,24 @@ fn a_binary_file_a_missing_file_and_a_folder_are_refused_with_their_reasons() {
         Err(Refusal::NotAFile | Refusal::Unreadable(_))
     ));
 }
+
+#[test]
+fn a_shared_text_is_a_page_with_each_line_its_own_paragraph() {
+    let page = shared_text_page("A title\r\nhttps://example.org/a_b_c\n\n  \nlast line").expect("a text is a page");
+    assert_eq!(page.markdown, "A title\n\nhttps://example.org/a_b_c\n\nlast line\n");
+    assert_eq!(page.modified, None, "a text carries no date of its own");
+}
+
+#[test]
+fn a_shared_text_over_the_limit_is_refused_with_its_size_never_cut() {
+    let big = "x".repeat(usize::try_from(MAX_FILE_BYTES).expect("the limit fits") + 1);
+    assert_eq!(
+        shared_text_page(&big),
+        Err(Refusal::TooLarge {
+            bytes: MAX_FILE_BYTES + 1,
+            limit: MAX_FILE_BYTES
+        })
+    );
+    let exactly = "y".repeat(usize::try_from(MAX_FILE_BYTES).expect("the limit fits"));
+    assert!(shared_text_page(&exactly).is_ok(), "the limit itself is allowed");
+}

@@ -83,6 +83,25 @@ pub(crate) fn read_page(path: &Path) -> Result<Page, Refusal> {
     })
 }
 
+/// A text another app shared to AzNotes ("Share to", a browser's selection or a link) as a page: like a text file, each line is its own
+/// paragraph. At most [`MAX_FILE_BYTES`] of it; a longer text is refused with its size, never cut.
+///
+/// # Errors
+/// [`Refusal::TooLarge`] for a text over the limit.
+pub(crate) fn shared_text_page(text: &str) -> Result<Page, Refusal> {
+    let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    if bytes > MAX_FILE_BYTES {
+        return Err(Refusal::TooLarge {
+            bytes,
+            limit: MAX_FILE_BYTES,
+        });
+    }
+    Ok(Page {
+        markdown: lines_as_paragraphs(text),
+        modified: None,
+    })
+}
+
 #[cfg(test)]
 #[path = "arrive_test.rs"]
 mod arrive_test;

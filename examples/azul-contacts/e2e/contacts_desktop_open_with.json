@@ -1,0 +1,163 @@
+[
+  {
+    "name": "azcontacts_desktop_what_the_system_opens_with_the_app_arrives_as_a_drop_does_and_a_file_that_is_no_contacts_file_is_named",
+    "description": "The system plays 'Open with' (the engine's simulate_open of two files: friends.vcf and notes.txt): the vCard opens as the import preview - three cards, two new and one possible duplicate of Anna Berg - and nothing is imported before Import is pressed, and the status line names notes.txt as no contacts file.",
+    "only_on": [
+      "linux"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_stage_files",
+        "folder": "/tmp/azul-e2e-azcontacts-open-with"
+      },
+      {
+        "op": "simulate_open",
+        "action": "view",
+        "files": [
+          "/tmp/azul-e2e-azcontacts-open-with/friends.vcf",
+          "/tmp/azul-e2e-azcontacts-open-with/notes.txt"
+        ]
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "import"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.import_rows",
+        "equals": 3
+      },
+      {
+        "op": "assert_response",
+        "path": "result.import_problems",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 300
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "contains": "notes.txt is not a contacts file"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Mara Neumeier"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Zoe Zylinski"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "2 new"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "1 possible duplicate"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "notes.txt is not a contacts file"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Open with: the system hands the app friends.vcf and notes.txt - the vCard is the import preview (three cards, two new, one possible duplicate), the status line names the text file as no contacts file"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

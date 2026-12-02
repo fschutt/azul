@@ -38,7 +38,10 @@
 //! - [`files`]: file jobs (put / get / get-all / delete) on an azul-storage drive.
 //! - [`history`]: undo / redo of whole-state snapshots ([`UndoHistory`]).
 //! - [`arrive`]: what every app asks of a file that arrives (dropped, picked, sent by the system): is it a kind
-//!   it means, is it there, small enough, text - and the words for a refusal (`kit-arrive-*`), plain data.
+//!   it means, is it there, small enough, text - and the words for a refusal (`kit-arrive-*`), plain data; and
+//!   `arrive::opened` (feature `azul`), the one reading of the engine's open request as files, texts and links.
+//! - `handover` (feature `azul`): a file handed to the system's share sheet (a phone's Export ends there) and what
+//!   became of it - shown, no sheet on this platform, or why it could not be shown.
 //! - [`follow`]: the top-edge rule of a list with a Preview (the selection and the Preview follow the row at
 //!   the list's top edge while it scrolls; a tap holds them until it scrolls on), plain data.
 //! - `flow` (feature `azul`): the FLOW editor the writing apps share (AzWriter, AzNotes): the page the
@@ -146,6 +149,8 @@ pub mod flow;
 pub mod form;
 #[cfg(feature = "azul")]
 pub mod frame;
+#[cfg(feature = "azul")]
+pub mod handover;
 #[cfg(feature = "azul")]
 pub mod list;
 #[cfg(feature = "azul")]

@@ -461,7 +461,7 @@ pub(crate) fn export_pdf(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         eprintln!("[aznotes] the PDF export produced no bytes");
         return Update::DoNothing;
     }
-    export_bytes(data, name.as_str(), "application/pdf", bytes, "pdf")
+    export_bytes(data, info, name.as_str(), "application/pdf", bytes, "pdf")
 }
 
 /// The open note's file as it is on disk (front matter and Markdown).
@@ -475,17 +475,17 @@ pub(crate) fn export_markdown(data: &mut RefAny, info: &mut CallbackInfo) -> Upd
         Update::DoNothing
     });
     match file {
-        Some((name, bytes)) => export_bytes(data, &name, "text/markdown", bytes, "md"),
+        Some((name, bytes)) => export_bytes(data, info, &name, "text/markdown", bytes, "md"),
         None => update,
     }
 }
 
 /// How an export reaches the user: ONE function, so that every export does the same. A desktop shows
 /// the save dialog. A phone has none (`FileDialog::save_bytes` answers false there): the file is
-/// written into `<data>/exports` and the status line says where. WP-F's `CallbackInfo::share` (the
-/// phone's share sheet, `can_share`) joins this function's phone half when it is on master: one
-/// small change, here.
-fn export_bytes(data: &mut RefAny, name: &str, mime: &str, bytes: Vec<u8>, kind: &str) -> Update {
+/// written into `<data>/exports` and handed to the system's share sheet (`azul_appkit::handover`), from which the
+/// person saves it to Files, mails it or sends it on; where the platform has no sheet the status line says where
+/// the file is, and where the sheet could not be shown it says why.
+fn export_bytes(data: &mut RefAny, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>, kind: &str) -> Update {
     let len = bytes.len();
     if !azul_appkit::form::touch_platform() {
         if FileDialog::save_bytes(name, mime, bytes) {
@@ -502,7 +502,16 @@ fn export_bytes(data: &mut RefAny, name: &str, mime: &str, bytes: Vec<u8>, kind:
     match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &bytes)) {
         Ok(()) => {
             println!("AZNOTES_EXPORTED {kind} {len} {}", path.display());
-            s.notice = t_args("aznotes-exported-to", &[("path", Arg::from(path.display().to_string()))]);
+            let handed = azul_appkit::handover::hand_file(info, &path, name);
+            println!("AZNOTES_SHARED {} {}", path.display(), handed.word());
+            s.notice = match handed {
+                // the system's sheet is up: it says the rest
+                azul_appkit::handover::Handed::Shown => String::new(),
+                azul_appkit::handover::Handed::Unavailable(_) => {
+                    t_args("aznotes-exported-to", &[("path", Arg::from(path.display().to_string()))])
+                }
+                azul_appkit::handover::Handed::Problem(why) => t_args("aznotes-share-failed", &[("why", Arg::from(why))]),
+            };
         }
         Err(e) => {
             eprintln!("[aznotes] the export {} could not be written: {e}", path.display());

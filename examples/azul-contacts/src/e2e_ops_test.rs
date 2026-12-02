@@ -26,7 +26,7 @@ fn a_text_argument_is_read_and_a_missing_one_is_empty() {
 #[test]
 fn the_ops_are_named_with_the_apps_prefix_and_each_once() {
     let names: Vec<&str> = OPS.iter().map(|op| op.name).collect();
-    assert_eq!(names, [LOAD_SAMPLE, OPEN_SHEET, SHOW_TAB, ARRIVE_FILE, STATE]);
+    assert_eq!(names, [LOAD_SAMPLE, OPEN_SHEET, SHOW_TAB, ARRIVE_FILE, STAGE_FILES, STATE]);
     for name in &names {
         assert!(name.starts_with("azcontacts_"), "{name}");
     }

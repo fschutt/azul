@@ -9,6 +9,7 @@ use azul::{
     widgets::SidebarState,
 };
 use azul_appkit::{
+    handover::Handed,
     l10n::{label, t, t_args, Arg},
     ui as kit,
 };
@@ -222,19 +223,37 @@ fn reach(s: &mut ContactsApp, marker: &str, missing: &str, link_of: impl FnOnce(
     }
 }
 
-/// Share: the contact as vCard text to the platform's share sheet; where there is none, the file in
-/// `exports/` (the status line says where).
+/// Share: the contact as a vCard file (written into `exports/`) to the platform's share sheet; where there is none, the export file in
+/// `exports/` and the status line says where. Where the platform has a sheet and it could not be shown, the status line says why.
 fn share_selected(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny) {
     let Some(i) = s.selected_index() else {
         return;
     };
-    let name = ui::shown_name(&s.book[i]);
-    let text = s.book[i].to_vcf(s.export_version);
-    if share::share_text(info, &name, &text) {
-        println!("AZCONTACTS_SHARED {}", s.book[i].uid);
-    } else {
-        ui::export_contacts(s, info, app, &[i]);
+    if s.can_share {
+        let name = ui::shown_name(&s.book[i]);
+        let vcard = s.book[i].to_vcf(s.export_version);
+        match share::share_vcard(&s.data_root, info, &name, &vcard) {
+            Ok((path, handed)) => {
+                println!("AZCONTACTS_SHARED {} {} {}", s.book[i].uid, path.display(), handed.word());
+                match handed {
+                    // the system's sheet is up: it says the rest
+                    Handed::Shown => return,
+                    Handed::Problem(why) => {
+                        s.notice = t_args("azcontacts-share-failed", &[("why", Arg::from(why))]);
+                        return;
+                    }
+                    // no sheet after all: the export file stands in for it
+                    Handed::Unavailable(_) => {}
+                }
+            }
+            Err(e) => {
+                eprintln!("[azcontacts] the card of {name} could not be written to share it: {e}");
+                s.notice = t_args("azcontacts-share-failed", &[("why", Arg::from(e.to_string()))]);
+                return;
+            }
+        }
     }
+    ui::export_contacts(s, info, app, &[i]);
 }
 
 // ---- menus ----

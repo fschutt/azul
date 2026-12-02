@@ -353,3 +353,4 @@ aztasks-more-tasks = { $count ->
    *[other] { $count } more tasks are not shown. Narrow the list down with a search.
  }
 aztasks-file-pages = Pages
+aztasks-share-failed = Sharing failed: { $why }

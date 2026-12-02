@@ -38,6 +38,9 @@ pub const OPEN_SHEET: &str = "azcontacts_open_sheet";
 pub const SHOW_TAB: &str = "azcontacts_show_tab";
 /// The op that delivers a sample file.
 pub const ARRIVE_FILE: &str = "azcontacts_arrive_file";
+/// The op that writes the sample files into a folder the scenario names (the scenario then plays the system's "Open with" with the engine's
+/// `simulate_open`).
+pub const STAGE_FILES: &str = "azcontacts_stage_files";
 /// The op that reports the window's state.
 pub const STATE: &str = "azcontacts_state";
 
@@ -51,7 +54,7 @@ struct Op {
 }
 
 /// The ops, in the order the server lists them.
-static OPS: [Op; 5] = [
+static OPS: [Op; 6] = [
     Op {
         name: LOAD_SAMPLE,
         summary: "fill an empty address book with the sample contacts",
@@ -82,6 +85,15 @@ static OPS: [Op; 5] = [
                       and arrives like a dropped one: a contacts file opens as the import preview, a file that is \
                       none is named in the status line.",
         args: r#"[{"name":"name","type":"string"}]"#,
+    },
+    Op {
+        name: STAGE_FILES,
+        summary: "write the sample files into a folder, to be opened with simulate_open",
+        description: "folder: where to write friends.vcf (three people, two new and one possible duplicate), outlook.csv, picture.vcf \
+                      (a picture with a contacts file's name) and notes.txt (a text file that is no contacts file); the folder is made \
+                      if it is not there. Nothing is delivered: the scenario's simulate_open names the files, and the app's open handler \
+                      does what the system's Open with does.",
+        args: r#"[{"name":"folder","type":"string"}]"#,
     },
     Op {
         name: STATE,
@@ -278,6 +290,22 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                 } else {
                     format!("{{\"success\":true,\"path\":{}}}", quoted(&path.display().to_string()))
                 }
+            }
+            STAGE_FILES => {
+                rebuild = false;
+                let folder = text_of(args.as_str(), "folder");
+                if folder.trim().is_empty() {
+                    return reply(&failure("the op needs a folder"));
+                }
+                let folder = std::path::PathBuf::from(folder);
+                let mut written = 0;
+                for (file, _) in &arrive::ARRIVALS {
+                    match arrive::write_sample_file(&folder, file) {
+                        Ok(_) => written += 1,
+                        Err(e) => return reply(&failure(&e.to_string())),
+                    }
+                }
+                format!("{{\"success\":true,\"files\":{written}}}")
             }
             _ => return CustomE2eOpResult { handled: false, json: AzString::from("") },
         }

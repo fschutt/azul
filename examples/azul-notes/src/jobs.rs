@@ -16,8 +16,8 @@ use azul::{
     vec::U8VecRef,
 };
 use azul_appkit::{
-    arrive::file_label,
-    l10n::{t_args, t_phrase, Arg},
+    arrive::{file_label, Opened, Refusal},
+    l10n::{t, t_args, t_phrase, Arg},
 };
 use azul_storage::Drive;
 
@@ -87,6 +87,9 @@ pub extern "C" fn on_startup(mut data: RefAny, mut info: CallbackInfo) -> Update
     let state = &mut *guard;
     // The kit's part of the start: the `--shot` screenshot timer.
     azul_appkit::ui::on_window_created(&state.kit, &mut info);
+    // The files and texts other apps open with AzNotes or share to it (the types it opens are declared in scripts/demo_apps.toml): the request
+    // that started the app waits for this handler and arrives when it is set.
+    info.set_open_handler(app.clone(), on_open);
     let job = if state.args.app.sample {
         Job::Seed {
             files: crate::sample::sample_files(azul_storage::time::now_unix()),
@@ -334,18 +337,73 @@ pub fn new_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
     focus_editor_soon(info);
 }
 
-/// Text files arrive - dropped on the window, picked in File's "Open a file" and, once the engine's
-/// open handler is wired, sent by the system ("Open with", "Share to"): each becomes a page of the
-/// shown notebook (`arrive.rs` decides which files, how large, how many), the last one opens and
-/// all are saved. What was refused is named in the notice with its reason; nothing is cut.
+/// Text files arrive - dropped on the window, picked in File's "Open a file": each becomes a page of the shown notebook
+/// ([`open_arrivals`]).
 pub fn open_text_files(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, paths: &[std::path::PathBuf]) {
+    open_arrivals(info, app, state, paths, &[], Vec::new(), 0);
+}
+
+/// The system asks the app to open something (`set_open_handler`: "Open with", "Share to"): its files and shared texts become pages like a
+/// drop's, the files that did not arrive and the items the engine left out are named in the notice. A link is none of AzNotes' business (it
+/// declares no scheme).
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let opened = azul_appkit::arrive::opened(&info);
+    if opened.is_empty() {
+        return Update::DoNothing;
+    }
+    let app = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let state = &mut *guard;
+    println!("AZNOTES_OPEN_REQUEST files {} texts {} failed {}", opened.files.len(), opened.texts.len(), opened.failed.len());
+    if state.loaded {
+        open_opened(&mut info, &app, state, &opened);
+    } else {
+        // the request that started the app comes before the library is read: a page made now would be lost to the load
+        state.pending_open.push(opened);
+    }
+    Update::RefreshDom
+}
+
+/// The pages of one request of the system.
+fn open_opened(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, opened: &Opened) {
+    let said: Vec<String> = opened.failures().iter().map(t_phrase).collect();
+    let skipped = usize::try_from(opened.skipped).unwrap_or(usize::MAX);
+    open_arrivals(info, app, state, &opened.files, &opened.texts, said, skipped);
+}
+
+/// What arrives becomes pages of the shown notebook: the text files (`arrive.rs` decides which, how large, how many) and the texts shared to
+/// the app, each its own page, the last one opens and all are saved. `said` is what the notice says besides (the files that did not arrive),
+/// `skipped` how many items the system's request left out. What was refused is named in the notice with its reason; nothing is cut.
+fn open_arrivals(
+    info: &mut CallbackInfo,
+    app: &RefAny,
+    state: &mut AppState,
+    files: &[std::path::PathBuf],
+    texts: &[String],
+    mut said: Vec<String>,
+    skipped: usize,
+) {
     let now = azul_storage::time::now_unix();
     let notebook = notebook_for_new(state);
+    // a shared text with nothing in it is nothing to make a page of
+    let texts: Vec<&String> = texts.iter().filter(|text| !text.trim().is_empty()).collect();
+    let mut pages: Vec<(String, Result<arrive::Page, Refusal>)> = files
+        .iter()
+        .take(arrive::MAX_FILES)
+        .map(|path| (file_label(path), arrive::read_page(path)))
+        .collect();
+    let room = arrive::MAX_FILES.saturating_sub(pages.len());
+    pages.extend(
+        texts
+            .iter()
+            .take(room)
+            .map(|text| (t("aznotes-shared-text"), arrive::shared_text_page(text))),
+    );
     let mut made: Vec<String> = Vec::new();
-    let mut said: Vec<String> = Vec::new();
-    for path in paths.iter().take(arrive::MAX_FILES) {
-        let name = file_label(path);
-        match arrive::read_page(path) {
+    for (name, page) in pages {
+        match page {
             Ok(page) => {
                 let id = new_note_id();
                 state
@@ -360,13 +418,11 @@ pub fn open_text_files(info: &mut CallbackInfo, app: &RefAny, state: &mut AppSta
             }
         }
     }
-    if paths.len() > arrive::MAX_FILES {
+    let left_out = (files.len() + texts.len()).saturating_sub(arrive::MAX_FILES) + skipped;
+    if left_out > 0 {
         said.push(t_args(
             "aznotes-open-left-out",
-            &[
-                ("count", Arg::from(paths.len() - arrive::MAX_FILES)),
-                ("limit", Arg::from(arrive::MAX_FILES)),
-            ],
+            &[("count", Arg::from(left_out)), ("limit", Arg::from(arrive::MAX_FILES))],
         ));
     }
     if let Some(last) = made.last().cloned() {
@@ -450,6 +506,10 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                 .or_else(|| first_listed(state));
             if let Some(id) = wanted {
                 open_note(info, app, state, &id);
+            }
+            // what the system sent while the library was being read
+            for opened in std::mem::take(&mut state.pending_open) {
+                open_opened(info, app, state, &opened);
             }
             if state.screen == Screen::History {
                 crate::ui::show_history(info, app, state);

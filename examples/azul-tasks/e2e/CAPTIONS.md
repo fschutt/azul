@@ -108,3 +108,7 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 1. A busy day tapped with a finger's tap: its tasks under the grid
 2. The board on the phone itself: the switch of the three columns, one column with its count and cards
 3. Doing chosen
+
+## tasks_desktop_export_goes_to_the_share_sheet
+0. The command palette (Mod+K) lists every command, Export as iCalendar among them
+1. Exported: the status line says how many to-dos and where the file is, and the file went to the system's share sheet

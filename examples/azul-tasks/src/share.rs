@@ -1,30 +1,26 @@
-//! What leaves the app as a file: the ONE place that waits for WP-F's share call.
+//! What leaves the app as a file: the ONE place that asks the system's share sheet (`azul_appkit::handover`).
 //!
 //! Export writes the iCalendar file into AzTasks' own folder of the data tree (`aztasks/exports/`,
-//! through the write queue) and the notice says where it is. On a phone the file is then handed to the
-//! system's share sheet: `CallbackInfo::share(ShareRequest::file(path))` and `can_share()` (WP-F,
-//! `briefs/wp_f_api_for_apps_2026-12-02.md`) are not on master yet, so [`can_share`] and [`share_out`] are
-//! the two functions that change when they land - one small commit, here; the callers are done (the
-//! `Share` row of File's `...`, the ribbon's Share button, the share of a landed export in `jobs.rs`).
-//! Nothing is simulated in the meantime: no platform has a share sheet to offer yet, so the notice's
-//! "Exported 12 to-dos to <path>" is all that happens, and the Share row says why it cannot.
+//! through the write queue) and the notice says where it is. Where the platform has a share sheet - a phone -
+//! the file is then handed to it once it landed (`jobs.rs`: [`share_out`]), so that the person can save it to
+//! Files, mail it or send it on; a desktop has none and keeps the notice. The callers do not ask what the
+//! platform has: [`can_share`] is asked where an export starts, and the answer of the sheet - shown, not on
+//! this platform, or why it could not be shown - is the [`Handed`] [`share_out`] returns.
 
 use std::path::Path;
 
 use azul::callbacks::CallbackInfo;
+use azul_appkit::handover::{self, Handed};
 
 /// Whether the platform has a share sheet to offer (asked of the engine whenever the window has a
-/// `CallbackInfo` at hand). WP-F's `CallbackInfo::can_share` answers here once it lands; today no
-/// platform does.
+/// `CallbackInfo` at hand).
 #[must_use]
-pub fn can_share(_info: &CallbackInfo) -> bool {
-    false
+pub fn can_share(info: &CallbackInfo) -> bool {
+    handover::can_share(info)
 }
 
-/// Hands the file at `path` to the platform's share sheet, `title` its name there; `false` where it
-/// cannot (the caller keeps the notice that says where the file is). WP-F's
-/// `CallbackInfo::share(ShareRequest::file(path).with_title(title))` goes here.
+/// Hands the file at `path` to the platform's share sheet, `title` its title there; what became of it.
 #[must_use]
-pub fn share_out(_info: &mut CallbackInfo, _path: &Path, _title: &str) -> bool {
-    false
+pub fn share_out(info: &mut CallbackInfo, path: &Path, title: &str) -> Handed {
+    handover::hand_file(info, path, title)
 }

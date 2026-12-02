@@ -296,6 +296,9 @@ pub struct AppState {
     pub library: Library,
     /// The first load answered.
     pub loaded: bool,
+    /// What the system asked the app to open before the library was read (the request that started the app): it becomes pages when the load
+    /// answers.
+    pub pending_open: Vec<azul_appkit::arrive::Opened>,
     /// A notice the status line shows instead of the status (an export's place, a file changed on disk, a read
     /// that failed): the next edit or command clears it.
     pub notice: String,
@@ -432,6 +435,7 @@ pub fn start(args: Args) {
         root,
         library: Library::default(),
         loaded: false,
+        pending_open: Vec::new(),
         notice: String::new(),
         query: Query::default(),
         open: None,

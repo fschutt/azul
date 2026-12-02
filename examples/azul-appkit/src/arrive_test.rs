@@ -147,3 +147,98 @@ fn every_refusal_has_a_phrase_of_the_kits_resources_that_names_the_file() {
         Some(&Arg::from("denied"))
     );
 }
+
+// ==== What the system asked the app to open ====
+
+/// A file the engine made a working copy of.
+fn file_item(name: &str) -> Item {
+    Item {
+        kind: ItemKind::File,
+        name: name.to_string(),
+        path: Some(PathBuf::from(format!("/inbox/{name}"))),
+        text: String::new(),
+        error: None,
+    }
+}
+
+/// A file the engine could not copy, with its reason.
+fn failed_item(name: &str, error: Option<&str>) -> Item {
+    Item {
+        path: None,
+        error: error.map(str::to_string),
+        ..file_item(name)
+    }
+}
+
+fn text_item(kind: ItemKind, text: &str) -> Item {
+    Item {
+        kind,
+        name: String::new(),
+        path: None,
+        text: text.to_string(),
+        error: None,
+    }
+}
+
+#[test]
+fn a_request_is_sorted_by_kind_in_the_order_the_system_gave_it() {
+    let items = [
+        file_item("b.md"),
+        text_item(ItemKind::Text, "a line"),
+        file_item("a.md"),
+        text_item(ItemKind::Link, "mailto:a@b.c"),
+        text_item(ItemKind::Text, "another"),
+    ];
+    let opened = Opened::from_items(&items, 0, false);
+    assert_eq!(opened.files, [PathBuf::from("/inbox/b.md"), PathBuf::from("/inbox/a.md")]);
+    assert_eq!(opened.texts, ["a line", "another"]);
+    assert_eq!(opened.links, ["mailto:a@b.c"]);
+    assert!(opened.failed.is_empty());
+    assert!(!opened.is_empty());
+}
+
+#[test]
+fn a_file_without_a_working_copy_is_a_failure_with_the_engines_reason_never_dropped() {
+    let items = [
+        failed_item("huge.pdf", Some("too large for a copy (300 MiB; the limit is 256 MiB)")),
+        failed_item("odd.md", None),
+        failed_item("blank.md", Some("  ")),
+        file_item("fine.md"),
+    ];
+    let opened = Opened::from_items(&items, 0, false);
+    assert_eq!(opened.files, [PathBuf::from("/inbox/fine.md")]);
+    assert_eq!(
+        opened.failed,
+        [
+            (
+                "huge.pdf".to_string(),
+                Refusal::Unreadable("too large for a copy (300 MiB; the limit is 256 MiB)".to_string())
+            ),
+            ("odd.md".to_string(), Refusal::Missing),
+            ("blank.md".to_string(), Refusal::Missing),
+        ],
+        "a reason that says nothing is no reason"
+    );
+    let words = opened.failures();
+    assert_eq!(words.len(), 3, "one sentence per failed file");
+    assert_eq!(words[0].key, "kit-arrive-unreadable");
+    assert_eq!(words[0].get("name"), Some(&Arg::from("huge.pdf")));
+    assert_eq!(words[1].key, "kit-arrive-missing");
+}
+
+#[test]
+fn a_failed_file_with_no_name_is_called_a_question_mark_not_nothing() {
+    let opened = Opened::from_items(&[failed_item("", Some("denied"))], 0, false);
+    assert_eq!(opened.failures()[0].get("name"), Some(&Arg::from("?")));
+}
+
+#[test]
+fn the_request_that_started_the_app_and_the_items_left_out_are_kept() {
+    let opened = Opened::from_items(&[file_item("a.md")], 14, true);
+    assert!(opened.launched_app);
+    assert_eq!(opened.skipped, 14);
+    let only_skipped = Opened::from_items(&[], 3, false);
+    assert!(!only_skipped.is_empty(), "left-out items are something to say");
+    assert!(Opened::default().is_empty());
+    assert!(Opened::from_items(&[], 0, true).is_empty(), "a request with nothing in it has nothing to act on");
+}
