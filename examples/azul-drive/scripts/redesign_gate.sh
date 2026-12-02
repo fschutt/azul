@@ -24,6 +24,10 @@ names=()
 codes=()
 only="${AZDRIVE_ONLY:-}"
 
+# a runner is a shared, scarce thing: when the compile check failed, nothing that needs the compiled app can pass, and the long steps
+# (the real library, the QA build) are not started (their exit code is 99)
+compiled=1
+
 run() {
   local name="$1"
   shift
@@ -32,11 +36,22 @@ run() {
     *",$name,"*) ;;
     *) return 0 ;;
   esac
+  if [ "$compiled" -eq 0 ]; then
+    case "$name" in
+      tests|build|scenarios|py)
+        echo "=== STEP $name: skipped, the check failed"
+        names+=("$name")
+        codes+=(99)
+        return 0
+        ;;
+    esac
+  fi
   echo "=== STEP $name: $*"
   "$@"
   local code=$?
   names+=("$name")
   codes+=("$code")
+  [ "$name" = check ] && [ "$code" -ne 0 ] && compiled=0
   echo "=== STEP $name: exit $code"
 }
 
