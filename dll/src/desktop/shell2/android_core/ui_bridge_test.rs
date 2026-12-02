@@ -17,9 +17,7 @@ fn mirror_with(text: &str) -> ImeMirror {
     }
 }
 
-/// The type is what makes the rule: nothing in it is the window, and it can be shared between the UI
-/// thread and the loop thread. A field that is not `Sync` (a `RefCell`, a raw pointer, a window) stops
-/// this from compiling.
+/// Compile-time check that `UiQueues` is `Send + Sync` (locks and atomics only, no window references).
 #[test]
 fn the_queues_are_shared_between_threads_by_construction() {
     fn assert_send_sync<T: Send + Sync>() {}
@@ -28,10 +26,9 @@ fn the_queues_are_shared_between_threads_by_construction() {
     assert_send_sync::<ImeMirror>();
 }
 
-/// What the UI thread did, the loop sees in that order: a composition followed by its commit must not
-/// arrive commit first.
+/// Preserves FIFO ordering across UI-thread event pushes.
 ///
-/// Mutation: a stack; a map keyed by kind (a second commit replacing the first).
+/// Mutation: using LIFO ordering or overwriting same-kind events in a map.
 #[test]
 fn events_arrive_in_the_order_they_happened() {
     let q = UiQueues::new();
@@ -54,10 +51,7 @@ fn events_arrive_in_the_order_they_happened() {
     assert!(!q.has_events());
 }
 
-/// Many UI-side pushers and one loop: every event arrives exactly once and each pusher's events stay
-/// in its order.
-///
-/// Mutation: a push that is not under the lock.
+/// Delivers every event from multiple producer threads once in per-thread order.
 #[test]
 fn concurrent_pushes_are_all_delivered_once_and_in_each_threads_order() {
     let q = Arc::new(UiQueues::new());
@@ -94,11 +88,7 @@ fn concurrent_pushes_are_all_delivered_once_and_in_each_threads_order() {
     assert_eq!(q.pushed(), 2000);
 }
 
-/// A read made after a push waits for the loop to have seen that push, so an IME that asks for the
-/// text right after `commitText` gets the text WITH the commit.
-///
-/// Mutation: a read that answers the mirror at hand (the text before the commit); a publish that does
-/// not wake the reader (it waits out the whole bound).
+/// Ensures a mirror read after a push waits until the loop processes and publishes that push.
 #[test]
 fn a_read_after_a_push_waits_for_a_mirror_that_has_seen_it() {
     let q = Arc::new(UiQueues::new());
@@ -125,10 +115,7 @@ fn a_read_after_a_push_waits_for_a_mirror_that_has_seen_it() {
     assert!(waited < Duration::from_secs(2), "the reader was woken by the publish, not by its timeout ({waited:?})");
 }
 
-/// A loop that never answers (it is busy, or the app is in the background) costs the reader its bound
-/// and no more, and the answer is the last mirror: late-stale, never a deadlock.
-///
-/// Mutation: a wait without a bound.
+/// Ensures a stalled loop bounds reader wait time and returns the last published mirror without deadlocking.
 #[test]
 fn a_loop_that_never_answers_costs_the_reader_its_bound_and_no_more() {
     let q = UiQueues::new();
@@ -157,7 +144,7 @@ fn a_mirror_made_before_a_push_does_not_answer_for_it() {
     assert_eq!(q.published_through(), 1);
 }
 
-/// With nothing pushed since the publish a read answers at once.
+/// Returns immediately when no events were pushed since the last publish.
 #[test]
 fn a_read_with_nothing_pending_does_not_wait() {
     let q = UiQueues::new();
@@ -167,12 +154,7 @@ fn a_read_with_nothing_pending_does_not_wait() {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
-/// After the loop ended: no event is queued, a read answers the default at once and one that was waiting
-/// is let go, and the queues stay valid for a UI callback that arrives late (the address Java holds
-/// never dangles).
-///
-/// Mutation: a push that is accepted after close (it would grow without a reader); a reader that waits
-/// out its bound on a closed bridge.
+/// Ensures a closed bridge drops new pushes, unblocks waiting readers with defaults, and stays valid in memory.
 #[test]
 fn a_closed_bridge_takes_nothing_and_answers_defaults() {
     let q = Arc::new(UiQueues::new());
@@ -214,12 +196,9 @@ fn the_night_mode_is_latest_wins_and_taken_once() {
     assert_eq!(q.take_theme(), 0, "no preference expressed is no change");
 }
 
-/// The soft keyboard the engine asks for while it handles events is raised by the loop AFTER it published
-/// the mirror of the focused text (the IME asks the mirror which kind of field has the focus within
-/// milliseconds of `showSoftInput`): the request is a slot, the last word wins, and it is taken once.
+/// Defers soft-keyboard requests until after the loop publishes the focused IME mirror.
 ///
-/// Mutation: the request raised on the spot, from inside the event handling (the mirror then still described the
-/// previous field: a plain keyboard for an e-mail field).
+/// Mutation: issuing `showSoftInput` before updating the mirror.
 #[test]
 fn the_keyboard_request_is_a_slot_the_loop_takes_once_and_the_last_word_wins() {
     let q = UiQueues::new();

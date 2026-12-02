@@ -1,9 +1,7 @@
-//! Unified `Speech` namespace (text said aloud, speech heard) and `SpeechSession` (the chain of
-//! recognizers: the platform's, then the built-in model). See [`crate::unified`].
+//! Unified `Speech` and `SpeechSession` types.
 //!
-//! Off-wasm this is the real one of `desktop::extra::speech`. On wasm there is no speech
-//! backend yet: the stubs below have the identical `#[repr(C)]` layout and answer every call
-//! `Unavailable`.
+//! Re-exports `desktop::extra::speech` on desktop/mobile; on wasm, provides layout-compatible
+//! `#[repr(C)]` stubs that report `Unavailable`.
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 use azul_css::{impl_option, impl_vec, impl_vec_clone, impl_vec_debug, impl_vec_partialeq, AzString, StringVec};
@@ -254,7 +252,7 @@ impl Speech {
     pub const fn new() -> Self {
         Self { _reserved: 0 }
     }
-    /// No speech on wasm.
+    /// Queues `text` for text-to-speech in BCP 47 `language` (empty uses system voice).
     pub fn speak(_text: AzString, _language: AzString) -> SpeechStatus {
         SpeechStatus::Unavailable
     }
@@ -272,7 +270,7 @@ impl Speech {
     pub fn is_available() -> bool {
         false
     }
-    /// No speech on wasm.
+    /// Listens on the microphone for speech in `language` (empty uses system default) for up to `timeout_ms`. Blocking: call from a background thread.
     pub fn listen_blocking(_language: AzString, _timeout_ms: u32) -> SpeechHeard {
         SpeechHeard::unavailable("no speech recognition on the web yet")
     }
@@ -385,11 +383,11 @@ impl SpeechStream {
     pub fn wait_events(&self, _timeout_ms: u32) -> SpeechEventVec {
         SpeechEventVec::from_vec(Vec::new())
     }
-    /// Nothing listens on wasm.
+    /// No-op on wasm.
     pub fn stop(&self) {}
-    /// Nothing listens on wasm.
+    /// No-op on wasm.
     pub fn cancel(&self) {}
-    /// Nothing listens on wasm.
+    /// Always returns `false` on wasm.
     pub fn is_running(&self) -> bool {
         false
     }
@@ -429,7 +427,7 @@ impl Clone for SpeechSession {
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 impl SpeechSession {
-    /// A session that listens to nothing: there is no speech on wasm.
+    /// Returns an inactive stub session on wasm.
     pub fn new() -> Self {
         Self::default()
     }
@@ -445,15 +443,15 @@ impl SpeechSession {
     pub fn set_vocabulary(&self, _words: StringVec) -> AzString {
         AzString::from(String::new())
     }
-    /// Nothing to limit on wasm.
+    /// No-op on wasm.
     pub fn set_limits(&self, _limits: SpeechLimits) {}
-    /// Nothing is asked on wasm.
+    /// No-op on wasm.
     pub fn set_preference(&self, _preference: SpeechPreference) {}
     /// No speech on wasm: a stream that is over at once.
     pub fn start_stream(&self, _language: AzString, _options: SpeechStreamOptions) -> SpeechStream {
         SpeechStream::default()
     }
-    /// A session on wasm has nothing: it is cold.
+    /// Always returns `SpeechState::Cold` on wasm.
     pub fn state(&self) -> SpeechState {
         SpeechState::Cold
     }
@@ -461,9 +459,9 @@ impl SpeechSession {
     pub fn arm(&self) -> AzString {
         AzString::from("no microphone on the web yet".to_string())
     }
-    /// Nothing waits on wasm.
+    /// No-op on wasm.
     pub fn disarm(&self) {}
-    /// Nothing is kept open on wasm.
+    /// No-op on wasm.
     pub fn set_standby(&self, _standby: SpeechStandby) {}
     /// No model to fetch on wasm.
     pub fn set_model_download(&self, _policy: SpeechModelDownload) {}
@@ -486,7 +484,7 @@ impl SpeechSession {
     pub fn allow_model_download(&self) -> SpeechModelState {
         self.model_state()
     }
-    /// Nothing is fetched on wasm.
+    /// No-op on wasm.
     pub fn cancel_model_download(&self) {}
     /// No sound flows on wasm.
     pub fn audio_flowing(&self) -> bool {
@@ -496,12 +494,12 @@ impl SpeechSession {
     pub fn listen_blocking(&self, _language: AzString, _timeout_ms: u32) -> SpeechHeard {
         SpeechHeard::unavailable("no speech recognition on the web yet")
     }
-    /// Nothing listens on wasm.
+    /// No-op on wasm.
     pub fn cancel(&self) {}
     /// No recognizer on wasm.
     pub fn recognizers(&self) -> StringVec {
         StringVec::from_vec(Vec::new())
     }
-    /// Nothing to forget on wasm.
+    /// No-op on wasm.
     pub fn reset(&self) {}
 }

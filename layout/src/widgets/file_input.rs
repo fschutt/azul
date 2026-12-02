@@ -28,6 +28,7 @@ use crate::{
     },
 };
 
+/// File selection input widget pairing a clickable browse trigger with current path display and native file picker integration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct FileInput {
@@ -39,19 +40,17 @@ pub struct FileInput {
 
     /// Optional image that is displayed next to the label
     pub image: OptionImageRef,
-    /// Style for this button container, or `None` for "no opinion".
+    /// Inline CSS overrides for the button container (forwarded to the underlying `Button`).
     ///
-    /// A `FileInput` renders AS a [`Button`] and forwards these three fields to it,
-    /// so
-    /// `None` here means the Button resolves them. `Some(empty)` still means "no
-    /// properties at all", as everywhere else.
+    /// `None` uses the `Button` default style, whereas `Some(empty)` explicitly clears all
+    /// default properties.
     pub container_style: OptionCssPropertyWithConditionsVec,
     /// Style of the label, or `None` to let the Button decide.
     pub label_style: OptionCssPropertyWithConditionsVec,
     /// Style of the image, or `None` to let the Button decide.
     pub image_style: OptionCssPropertyWithConditionsVec,
     /// The widget theme, or `None` to follow the app theme
-    /// (`AppConfig::with_theme`). A file input renders AS a [`Button`]: the
+    /// (`AppConfig::with_theme`). A file input renders AS a `Button`: the
     /// theme is the button's, a DOM-level choice, so switching it rebuilds
     /// the input.
     pub theme: OptionUiTheme,
@@ -126,7 +125,7 @@ impl FileInput {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -135,10 +134,13 @@ impl FileInput {
     }
 }
 
+/// Retained FFI state wrapper pairing `FileInputState` with path-change callbacks and dialog title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct FileInputStateWrapper {
+    /// Current inner widget state struct passed to `FileInputState` callbacks.
     pub inner: FileInputState,
+    /// Optional callback invoked when the selected file path changes.
     pub on_path_change: OptionFileInputOnPathChange,
     /// Title displayed in the file selection dialog
     pub file_dialog_title: AzString,
@@ -186,6 +188,14 @@ impl Default for FileInputState {
 
 impl FileInputState {
     /// The state holding `paths`: `path` is the first.
+    ///
+    /// # Arguments
+    ///
+    /// * `paths` - Paths parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `FileInputState` instance initialized via `create_with_paths` (for example `FileInputState::create_with_paths(...)`).
     #[must_use]
     pub fn create_with_paths(paths: StringVec) -> Self {
         Self {
@@ -196,6 +206,16 @@ impl FileInputState {
 }
 
 /// Callback type invoked when the file input path changes
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `FileInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type FileInputOnPathChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, FileInputState) -> Update;
 
@@ -221,6 +241,15 @@ azul_core::impl_managed_callback! {
 }
 
 impl FileInput {
+    /// Creates a `FileInput` optionally pre-populated with `path`.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Optional `OptionString` specifying path (pass `None` to use the default or omit).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FileInput` instance ready for configuration or use.
     #[must_use]
     pub fn create(path: OptionString) -> Self {
         let paths = StringVec::from_vec(path.as_ref().cloned().into_iter().collect());
@@ -233,13 +262,12 @@ impl FileInput {
         }
     }
 
-    /// The selected files (the first is `path`) - what a `multiple` input
-    /// shows after a pick of several.
+    /// Sets the selected file paths for a multi-file input (the first entry updates `path`).
     pub fn set_paths(&mut self, paths: StringVec) {
         self.file_input_state.inner = FileInputState::create_with_paths(paths);
     }
 
-    /// [`Self::set_paths`] for the builder chain.
+    /// Builder method for `set_paths`.
     #[must_use]
     pub fn with_paths(mut self, paths: StringVec) -> Self {
         self.set_paths(paths);
@@ -247,12 +275,12 @@ impl FileInput {
     }
 
     /// HTML `accept`: the kinds of file the dialog offers (see
-    /// [`FileInputStateWrapper::accept`]).
+    /// `FileInputStateWrapper::accept`).
     pub fn set_accept(&mut self, accept: StringVec) {
         self.file_input_state.accept = accept;
     }
 
-    /// [`Self::set_accept`] for the builder chain.
+    /// Builder method for `set_accept`.
     #[must_use]
     pub fn with_accept(mut self, accept: StringVec) -> Self {
         self.set_accept(accept);
@@ -264,13 +292,14 @@ impl FileInput {
         self.file_input_state.multiple = multiple;
     }
 
-    /// [`Self::set_multiple`] for the builder chain.
+    /// Builder method for `set_multiple`.
     #[must_use]
     pub const fn with_multiple(mut self, multiple: bool) -> Self {
         self.set_multiple(multiple);
         self
     }
 
+    /// Swaps `self` with an empty `FileInput` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -279,11 +308,13 @@ impl FileInput {
         s
     }
 
+    /// Sets placeholder label text displayed when no file path is chosen.
     #[inline]
     pub fn set_default_text(&mut self, default_text: AzString) {
         self.default_text = default_text;
     }
 
+    /// Sets empty-state placeholder label text and returns `self`.
     #[inline]
     #[must_use]
     pub fn with_default_text(mut self, default_text: AzString) -> Self {
@@ -291,6 +322,12 @@ impl FileInput {
         self
     }
 
+    /// Registers a callback notified whenever the selected file path changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `FileInputOnPathChangeCallback` invoked by `FileInput::set_on_path_change` (`FileInputOnPathChangeCallback` callback wrapper).
     #[inline]
     pub fn set_on_path_change<I: Into<FileInputOnPathChangeCallback>>(
         &mut self,
@@ -304,6 +341,16 @@ impl FileInput {
         .into();
     }
 
+    /// Attaches an `on_path_change` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `FileInputOnPathChangeCallback` invoked by `FileInput::with_on_path_change` (`FileInputOnPathChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `FileInput` with `on path change` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_path_change<I: Into<FileInputOnPathChangeCallback>>(
@@ -315,9 +362,12 @@ impl FileInput {
         self
     }
 
-    /// Renders the input as a [`Button`] in its theme. Unpinned (`theme:
-    /// None`), it follows the APP theme: the button of the theme its DOM is
-    /// built for (`themes::theme_blocks::follow_app_theme`).
+    /// Renders the file input as a `Button` using the pinned widget theme or the application
+    /// theme (`themes::theme_blocks::follow_app_theme` when `theme` is `None`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `FileInput::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

@@ -1,10 +1,6 @@
-//! A build WITHOUT the cargo feature `test-hooks` reads no test switch (ARCH28 RF38; the
-//! behavioural half of `run_mode_gate`): with every variable of a test run set in the process, the
-//! hooks are none, so `Url::open` is not skipped, the sign-in is not answered by a variable and the
-//! biometric prompt is not "unavailable".
-//!
-//! The file is a test binary of its own, so the variables are set before anything asks for the
-//! hooks. A build WITH the feature compiles this file empty; `run_mode_hooks.rs` is its twin.
+//! Verifies that builds without the `test-hooks` Cargo feature ignore test environment switches
+//! (`Url::open`, sign-in, and biometric prompts remain active; paired with `run_mode_hooks.rs`).
+//! Runs in a dedicated integration-test binary so env vars can be set without racing other tests.
 
 #![cfg(all(feature = "std", not(feature = "test-hooks")))]
 

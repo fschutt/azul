@@ -48,20 +48,13 @@ pub enum ButtonType {
     Success,
     /// Danger/destructive button - red with white text
     Danger,
-    /// Warning button - yellow with BLACK text
+    /// Warning button rendered in yellow with dark text.
     Warning,
-    /// Informational button - teal/cyan with BLACK text (white on #0dcaf0 reads
-    /// at 1.96:1, which is why Bootstrap and azul's `Badge` put dark text on it)
+    /// Informational button rendered in teal/cyan with dark text for legibility (1.96:1 white contrast on `#0dcaf0`).
     Info,
-    /// Link-style button - appears as a hyperlink, no background. Flora
-    /// draws it as its QUIET command (`.btn-quiet`): brass ink, underlined,
-    /// on the faintest paper - a note in the margin, not a control.
+    /// Link-style button rendered like a hyperlink with no background (styled in flora as `.btn-quiet` with underlined brass ink).
     Link,
-    /// The rare, emphasised command: paper set in a metal edge. Flora draws
-    /// it as `.btn-hero-primary` - the raised paper face inside a gold leaf
-    /// border, whose metal comes up on hover - and keeps it for the one
-    /// thing a view celebrates (Illuminate, Publish); flat as the standard
-    /// button in a brass edge. Appended last: the variants' C values stay.
+    /// Emphasized primary action button with a metallic border (styled in flora as `.btn-hero-primary` with a gold-leaf border, or flat with a brass edge).
     Illuminated,
 }
 
@@ -115,6 +108,7 @@ impl ButtonType {
     }
 }
 
+/// Interactive clickable button widget with optional label, image, keyboard accelerator hint, and form submit/reset role.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd)]
 pub struct Button {
@@ -122,33 +116,22 @@ pub struct Button {
     pub label: AzString,
     /// Optional image that is displayed next to the label
     pub image: OptionImageRef,
-    /// Optional leading icon name, resolved through the registered icon
-    /// provider (e.g. the builtin Material Icons pack: "`content_copy`").
-    /// An empty string means "no icon".
+    /// Optional leading icon name resolved through the registered icon provider (for example, `"content_copy"` in the built-in Material Icons pack), or empty for no icon.
     pub icon: AzString,
-    /// A ready-made DOM to use AS the leading icon, instead of resolving
-    /// [`icon`](Self::icon) into one.
+    /// Custom DOM node used as the button's leading icon instead of resolving `icon`.
     ///
-    /// The escape hatch for an icon that is not a fixed picture: a control
-    /// whose glyph depends on live state (the window control that draws
-    /// "maximize" or "restore") wraps itself in a `VirtualView` so it can
-    /// re-render in place, and hands the view here. `icon` is still read for
-    /// the ACCESSIBLE NAME, so set both: the name is what a screen reader
-    /// announces and a view cannot supply it.
+    /// Useful for dynamic glyphs wrapped in a `VirtualView` (such as maximize/restore icons). Still set `icon` when using `icon_dom` so screen readers receive an accessible name.
     pub icon_dom: OptionDom,
     /// Optional trailing icon name (e.g. "`arrow_drop_down`" for menu/split
     /// buttons). An empty string means "no trailing icon".
     pub trailing_icon: AzString,
     /// HTML `alt`: the name of a button that shows only an image
-    /// (`<input type=image>`, see [`Button::create_image`]). Announced as the
+    /// (`<input type=image>`, see `Button::create_image`). Announced as the
     /// button's accessible name; empty for every other button.
     pub alt: AzString,
-    /// Style for this button container, or `None` for "no opinion" — in which
-    /// case the style is derived from `button_type` at render time.
+    /// Style for the button container, or `None` to derive the default style from `button_type` at render time.
     ///
-    /// `None` and `Some(empty)` are different answers throughout this struct:
-    /// the first means the widget picks, the second means the caller asked for
-    /// no properties at all and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub container_style: OptionCssPropertyWithConditionsVec,
     /// Style of the label, or `None` for the widget's default.
     pub label_style: OptionCssPropertyWithConditionsVec,
@@ -160,19 +143,16 @@ pub struct Button {
     pub trailing_icon_style: OptionCssPropertyWithConditionsVec,
     /// Optional: Function to call when the button is clicked
     pub on_click: OptionButtonOnClick,
-    /// Why the command cannot run now ("Select a file to delete"); empty =
-    /// enabled. A disabled button keeps its place and its keyboard stop, is
-    /// dimmed without hover / pressed paint, never runs `on_click` (nor its
-    /// form action), is announced unavailable with this reason as its
-    /// description, and shows the reason as a tooltip on hover and on click.
+    /// Explanation shown when the command is unavailable (for example, `"Select a file to delete"`), or empty when enabled.
+    ///
+    /// A disabled button stays in layout and keyboard focus order, dims without hover/press styling, suppresses `on_click` and form actions, and exposes this reason as both accessibility description and tooltip.
     pub disabled_reason: AzString,
     /// The semantic type of this button (Primary, Success, Danger, etc.)
     /// With the other 4-byte fields at the end: no padding.
     pub button_type: ButtonType,
+    /// Optional visual theme override (`None` inherits the window theme).
     pub theme: crate::widgets::themes::OptionUiTheme,
-    /// What the button does to the [`crate::widgets::form::Form`] it sits in:
-    /// nothing, submit it or reset it (HTML `type=button|submit|reset`). It
-    /// runs in addition to [`Self::on_click`].
+    /// Form action triggered in addition to `on_click` when inside a `Form`: no form action, submit, or reset (`type="button|submit|reset"`).
     pub form_action: ButtonFormAction,
     /// `Some`: a toggle button (Bold, a mode key), announced pressed or not
     /// pressed (`aria-pressed`); `Some(true)` rests on the theme's pressed
@@ -184,7 +164,7 @@ pub struct Button {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum ButtonFormAction {
-    /// `type=button`: nothing; only `on_click` runs.
+    /// HTML `type="button"`: runs only `on_click` with no form submission or reset.
     #[default]
     None,
     /// `type=submit` (`type=image` when the button shows an image): hand the
@@ -194,6 +174,16 @@ pub enum ButtonFormAction {
     Reset,
 }
 
+/// Callback type invoked when a `Button` widget is clicked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ButtonOnClickCallbackType = extern "C" fn(RefAny, CallbackInfo) -> Update;
 impl_widget_callback!(
     ButtonOnClick,
@@ -502,15 +492,29 @@ fn build_button_label_style(declares_align: bool) -> Vec<CssPropertyWithConditio
 
 impl Button {
     /// Create a button with `ButtonType::Default` styling.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Button` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub fn create(label: AzString) -> Self {
         Self::with_type(label, ButtonType::Default)
     }
 
-    /// Create a button with a specific type (Primary, Success, Danger, etc.)
-    /// `<input type=submit>` / `<button type=submit>`: a primary button that
-    /// submits the [`crate::widgets::form::Form`] it sits in.
+    /// Creates a primary submit button (`type=submit`) for submitting an enclosing `Form`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Button` instance initialized via `create_submit` (for example `Button::create_submit(...)`).
     #[must_use]
     pub fn create_submit(label: AzString) -> Self {
         Self::with_type(label, ButtonType::Primary).with_form_action(ButtonFormAction::Submit)
@@ -518,6 +522,14 @@ impl Button {
 
     /// `<input type=reset>` / `<button type=reset>`: puts the fields of the
     /// form it sits in back to their initial values.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Button` instance initialized via `create_reset` (for example `Button::create_reset(...)`).
     #[must_use]
     pub fn create_reset(label: AzString) -> Self {
         Self::with_type(label, ButtonType::Default).with_form_action(ButtonFormAction::Reset)
@@ -525,6 +537,15 @@ impl Button {
 
     /// `<input type=image>`: a submit button that shows only `image`, named
     /// `alt` for assistive technology.
+    ///
+    /// # Arguments
+    ///
+    /// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
+    /// * `alt` - Alt string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Button` instance initialized via `create_image` (for example `Button::create_image(...)`).
     #[must_use]
     pub fn create_image(image: ImageRef, alt: AzString) -> Self {
         let mut button = Self::with_type(AzString::from_const_str(""), ButtonType::Default)
@@ -534,18 +555,28 @@ impl Button {
         button
     }
 
-    /// What the button does to its form (see [`ButtonFormAction`]).
+    /// What the button does to its form (see `ButtonFormAction`).
     pub const fn set_form_action(&mut self, action: ButtonFormAction) {
         self.form_action = action;
     }
 
-    /// [`Self::set_form_action`] for the builder chain.
+    /// Builder method for `set_form_action`.
     #[must_use]
     pub const fn with_form_action(mut self, action: ButtonFormAction) -> Self {
         self.set_form_action(action);
         self
     }
 
+    /// Create a button with a specific type (Primary, Success, Danger, etc.)
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `button_type` - Button type parameter (`ButtonType`, passed as `ButtonType`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Button` instance initialized via `with_type` (for example `Button::with_type(...)`).
     #[inline]
     #[must_use]
     pub fn with_type(label: AzString, button_type: ButtonType) -> Self {
@@ -572,7 +603,7 @@ impl Button {
     }
 
     /// Disables the button: `reason` says why the command cannot run now
-    /// (an empty reason enables it again). See [`Self::disabled_reason`].
+    /// (an empty reason enables it again). See `disabled_reason`.
     pub fn set_disabled(&mut self, reason: AzString) {
         self.disabled_reason = reason;
     }
@@ -590,7 +621,7 @@ impl Button {
         !self.disabled_reason.as_str().is_empty()
     }
 
-    /// Makes this a toggle button, on or off (see [`Self::toggled`]).
+    /// Makes this a toggle button, on or off (see `toggled`).
     pub const fn set_toggled(&mut self, toggled: bool) {
         self.toggled = OptionBool::Some(toggled);
     }
@@ -686,6 +717,7 @@ impl Button {
         self
     }
 
+    /// Replaces `self` in-place with an empty `Button` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -694,19 +726,19 @@ impl Button {
         m
     }
 
-    /// Pin the widget theme: the widget keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
+    /// Sets an icon or graphic image displayed inside the button.
     #[inline]
     pub fn set_image(&mut self, image: ImageRef) {
         self.image = Some(image).into();
@@ -740,11 +772,27 @@ impl Button {
         self
     }
 
+    /// Sets the callback invoked when the button is clicked or activated via keyboard.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `Button::set_on_click` (`ButtonOnClickCallback` callback wrapper).
     #[inline]
     pub fn set_on_click<C: Into<ButtonOnClickCallback>>(&mut self, data: RefAny, on_click: C) {
         self.on_click = Some(ButtonOnClick::create(data, on_click)).into();
     }
 
+    /// Attaches an `on_click` callback and returns the updated `Button`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `Button::with_on_click` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Button` with `on click` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_click<C: Into<ButtonOnClickCallback>>(
@@ -756,6 +804,11 @@ impl Button {
         self
     }
 
+    /// Builds and returns the styled `Dom` subtree representing this `Button`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Button::dom`.
     #[inline]
     #[must_use]
     pub fn dom(mut self) -> Dom {

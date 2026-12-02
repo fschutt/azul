@@ -14,9 +14,7 @@ use azul_core::{
     id::NodeId,
 };
 
-// =========================================================================
-// GET NODE TEXT CONTENT
-// =========================================================================
+// get_node_text_content
 
 #[test]
 fn get_text_content_from_text_node() {
@@ -36,9 +34,7 @@ fn get_text_content_from_empty_text() {
     assert_eq!(get_node_text_content(&node), Some(""));
 }
 
-// =========================================================================
-// TEXT CHANGE DETECTION
-// =========================================================================
+// Text change detection
 
 #[test]
 fn detect_text_change_via_compute() {
@@ -56,9 +52,7 @@ fn no_text_change_same_content() {
     assert!(!cs.contains(NodeChangeSet::TEXT_CONTENT));
 }
 
-// =========================================================================
-// TEXT CHANGE IN ACCUMULATOR
-// =========================================================================
+// Text change in ChangeAccumulator
 
 #[test]
 fn accumulator_records_text_change() {
@@ -84,9 +78,7 @@ fn accumulator_text_change_preserves_unicode() {
     assert_eq!(tc.new_text, "Wörld 🌎");
 }
 
-// =========================================================================
-// CURSOR RECONCILIATION: reconcile_cursor_position
-// =========================================================================
+// Cursor reconciliation (reconcile_cursor_position)
 
 #[test]
 fn cursor_no_change() {
@@ -175,11 +167,8 @@ fn cursor_after_middle_insertion() {
 
 #[test]
 fn cursor_beyond_text_length_clamped() {
-    // Invalid cursor position (beyond text length)
-    // Note: reconcile_cursor_position may panic on overflow
-    // if cursor_pos > old_text.len(). This is expected behavior
-    // since the caller should validate input.
-    // We test with a valid out-of-prefix position instead.
+    // Caller must validate cursor_pos <= old_text.len() (out-of-bounds may overflow);
+    // test a valid out-of-prefix position instead.
     let pos = reconcile_cursor_position("Hi", "Hello", 2);
     // Cursor at end of "Hi" → should stay at 2 (in prefix)
     assert!(pos <= 5, "cursor should not exceed new text length");
@@ -205,9 +194,7 @@ fn cursor_single_char_insertion() {
     assert_eq!(pos, 1, "cursor at prefix boundary should stay");
 }
 
-// =========================================================================
-// EDGE CASES
-// =========================================================================
+// Edge cases
 
 #[test]
 fn cursor_very_long_text() {

@@ -49,8 +49,7 @@ struct TestState {
     /// callback path executed at least once (sanity check against a silent
     /// regression in lifecycle dispatch).
     mount_fires: Arc<AtomicU32>,
-    /// Frame counter — drives the `layout_cb` through a DOM transition so
-    /// reconciliation produces a Mount event on frame 0→1.
+    /// Frame counter driving the DOM transition that triggers `Mount` on frame 0 -> 1.
     frame: Arc<AtomicU32>,
 }
 
@@ -89,8 +88,7 @@ extern "C" fn layout_cb(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         None => return Dom::create_body(),
     };
 
-    // Frame 0 is empty → frame 1 mounts the child. Reconciliation against
-    // the empty frame-0 DOM is what produces the AfterMount event.
+    // Frame 0 is empty -> frame 1 mounts the child, producing AfterMount.
     let frame = state.frame.fetch_add(1, Ordering::SeqCst);
     if frame == 0 {
         return Dom::create_body();
@@ -140,18 +138,11 @@ fn override_node_css_properties_lands_in_user_overridden_cache() {
     let state = TestState::new();
     let mut window = make_window(state.clone());
 
-    // Frame 0 → build initial DOM. reconciliation vs. empty previous DOM
-    // treats every node as newly-mounted, so AfterMount fires for the
-    // text child, which pushes the OverrideNodeCssProperties change.
-    // The event loop drains that transaction before regenerate_layout
-    // returns.
+    // Frame 0 builds the initial DOM and runs AfterMount, applying the override.
     window
         .regenerate_layout()
         .expect("frame 0 regenerate_layout");
-    // Frame 1 → no DOM change (layout_cb is deterministic), so the
-    // AfterMount fire count should stay at exactly one. More importantly,
-    // we re-run regenerate_layout so the override survives a second
-    // restyle / layout pass.
+    // Frame 1 re-runs layout with no DOM change to verify the override persists.
     window
         .regenerate_layout()
         .expect("frame 1 regenerate_layout");
@@ -163,8 +154,7 @@ fn override_node_css_properties_lands_in_user_overridden_cache() {
         mount_fires,
     );
 
-    // Inspect the cache directly — confirms the writer actually ran and
-    // that the override survived across the second regenerate_layout call.
+    // Verify in cache that the writer ran and the override survived relayout.
     let layout_window = window
         .common
         .layout_window

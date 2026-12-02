@@ -1,20 +1,8 @@
-//! Lowering: the parsed CSS model -> [`ir`](super::ir) expressions.
+//! Lowers the parsed CSS model into [`ir`](super::ir) expressions.
 //!
-//! Written ONCE for every language. The exhaustive per-type part (one match
-//! arm per `CssProperty` variant, one `impl Lower` per api.json struct / enum /
-//! Vec) is generated into [`super::lower_types`] from api.json by
-//! `css/tools/gen_codegen_lowering.py`; this file holds the hand-written
-//! special cases and the module builders:
-//!
-//! * [`lower_styles`] - a `Css` as named styles: one
-//!   `CssPropertyWithConditionsVec` per base selector (`.btn`, `.btn:hover`
-//!   and `@media (..) { .btn {..} }` all merge into `style_btn`), with the
-//!   pseudo-state / `@media` / `@os` / `@theme` conditions as `apply_if`
-//!   conditions - how the widgets build their styles.
-//! * [`lower_stylesheet`] - the exact `Css` value (rules, selectors,
-//!   priorities, conditions, `@keyframes`).
-//! * [`lower_property_list`] - an existing `&[CssPropertyWithConditions]`
-//!   (a widget's inline style) as one named style.
+//! Per-type lowerings live in generated [`super::lower_types`]; this module holds
+//! hand-written special cases and module builders ([`lower_styles`],
+//! [`lower_stylesheet`], [`lower_property_list`]).
 
 use alloc::{
     format,
@@ -99,14 +87,8 @@ impl Lower for AzString {
 
 // ------------------------------------------------------- fixed-point numbers
 
-/// The shortest decimal text `t` for which `FloatValue::new(t as f32)`
-/// stores exactly `number` again.
-///
-/// `FloatValue` keeps `value * 1000` rounded to an `isize` (it used to cut
-/// the fourth decimal off, and then `number / 1000` did not always give
-/// `number` back). This tries the short roundings first, then the exact
-/// decimal, then a value half a unit further out, verifying each with the
-/// real `FloatValue::new`.
+/// Returns the shortest decimal text `t` such that `FloatValue::new(t as f32)`
+/// round-trips to `number`, testing short roundings before half-unit adjustments.
 #[must_use]
 pub fn fixed_point_text(number: isize) -> String {
     let ok = |t: &str| {
@@ -208,16 +190,9 @@ fn fixed_point_of(text: &str) -> isize {
     text.parse::<f32>().map_or(0, |v| FloatValue::new(v).number)
 }
 
-/// The pure-data form of `e`.
-///
-/// Every api.json constructor call the lowering emits is replaced by the value
-/// it builds - `CssProperty::width(x)` by
-/// `CssProperty::Width(LayoutWidthValue::Exact(x))`, `CssProperty::auto(T)` by
-/// `CssProperty::T(<alias>::Auto)`, `PixelValue::px(1.5)` /
-/// `FloatValue::create(..)` by their structs (`FloatValue { number: 1500 }`).
-/// `CssPropertyWithConditions::*` calls stay (their `apply_if` is a Vec). For
-/// bindings that expose the Rust data types natively but not the constructor
-/// functions (Haskell's `Azul.Types`).
+/// Expands constructor calls (`CssProperty::width`, `PixelValue::px`, `FloatValue::create`)
+/// into raw struct/variant IR nodes for bindings without constructor functions (e.g. Haskell).
+/// `CssPropertyWithConditions::*` calls are kept because their `apply_if` field is a `Vec`.
 #[must_use]
 pub fn desugar_calls(e: &Expr) -> Expr {
     match e {
@@ -574,11 +549,9 @@ pub fn lower_styles(css: &Css) -> Module {
     }
     let mut groups: Vec<Group> = Vec::new();
 
-    // A flat property list has no cascade to carry a custom property: a
-    // `var()` in it takes the value the stylesheet's OWN definitions give it
-    // (all of them, in order, conditions ignored - what the parser used to
-    // substitute before variables moved into the cascade), else its
-    // fallback, and the definitions themselves are not properties.
+    // Flat property lists have no cascade, so `var()` resolves against the
+    // stylesheet's own definitions (ignoring conditions) or its fallback;
+    // the definitions themselves are omitted.
     let own_defs: Vec<(&str, &str)> = css
         .rules
         .as_slice()

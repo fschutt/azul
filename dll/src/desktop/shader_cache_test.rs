@@ -1,5 +1,4 @@
-//! Tests of the shader disk cache's directory rules: where an Android app keeps it, what is refused, what is capped, and
-//! that a failed write is one diagnostic.
+//! Tests for shader disk cache directory validation, Android cache path selection, eviction caps, and single-shot write error reporting.
 
 use std::path::{Path, PathBuf};
 
@@ -37,8 +36,7 @@ fn a_directory_the_platform_hands_over_must_be_absolute_and_plain() {
     assert!(validate_base_dir(Path::new(&long)).unwrap_err().contains("1024"));
 }
 
-/// The cache lives in the app's `cache` directory beside its `files` directory (the system empties it when storage
-/// runs low, which is what a cache wants); its own directory in `files` is the second choice.
+/// Prefers the app's `cache` directory (system-purgeable) over `files/azul-shaders`.
 #[test]
 fn an_android_app_keeps_the_programs_in_its_cache_directory_first() {
     let files = Path::new("/data/user/0/com.azul.AzWidgets/files");
@@ -56,8 +54,7 @@ fn an_android_app_keeps_the_programs_in_its_cache_directory_first() {
     );
 }
 
-/// The directory an app really gets: the first candidate whose app directory exists. `cache` is made by the system for every app, so
-/// it is the first; an app directory with no `cache` (a device that has none) gets `files/azul-shaders`; no app directory, no cache.
+/// Selects the first candidate directory whose parent app directory exists, or `None` if neither exists.
 #[test]
 fn the_cache_directory_is_the_first_candidate_whose_app_directory_exists() {
     let files = Path::new("/data/user/0/com.azul.AzWidgets/files");
@@ -105,7 +102,7 @@ fn a_relative_directory_is_refused_with_the_reason() {
 #[test]
 fn a_directory_that_cannot_be_made_is_a_reason_and_not_a_crash() {
     let base = scratch("blocked");
-    // A FILE where the directory should be.
+    // Place a regular file where the cache directory should be created.
     let file = base.join("not-a-directory");
     std::fs::write(&file, b"x").expect("a file");
     let err = open_in(&file.join("shaders"), "r", "v")
@@ -115,8 +112,7 @@ fn a_directory_that_cannot_be_made_is_a_reason_and_not_a_crash() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// A directory with more programs than the cap holds is not the cache of this driver any more: it is emptied once, at
-/// the open, and the cache fills up again.
+/// Empties a driver cache directory on open if it exceeds `MAX_CACHED_PROGRAMS`.
 #[test]
 fn a_directory_over_the_cap_is_emptied_when_it_is_opened() {
     let base = scratch("over-cap");

@@ -1,10 +1,7 @@
-//! ONE table maps an XML attribute to what it sets on a node
-//! (`azul_core::xml::attributes`). The XML → DOM builders apply every
-//! attribute through it; the code generator writes the builder call from the
-//! same entry (core/tests/codegen_attributes.rs), so the two cannot disagree.
+//! Parsing tests for the unified XML attribute table (`azul_core::xml::attributes`).
 //!
-//! These are the PARSING half: markup → the node's `NodeData`, one test per
-//! attribute family, and an attribute an app registers.
+//! Verifies that markup attributes (standard, custom, and app-registered) map to the expected
+//! `NodeData` fields, flags, and inline styles.
 
 use azul_core::{
     dom::{AttributeNameValue, AttributeType, Dom, NodeData, TabIndex},
@@ -38,7 +35,7 @@ fn txt(s: &str) -> XmlNodeChild {
     XmlNodeChild::Text(AzString::from(s))
 }
 
-/// The `NodeData` the XML → DOM builder makes of `<body><{tag} ..></body>`.
+/// Parses `<body><{tag} ..></body>` via `str_to_dom_unstyled` and returns the inner element's `NodeData`.
 fn parsed(tag: &str, attrs: &[(&str, &str)], children: Vec<XmlNodeChild>) -> NodeData {
     let body = node("body", &[], vec![XmlNodeChild::Element(node(tag, attrs, children))]);
     let map = ComponentMap::with_builtin();
@@ -107,9 +104,7 @@ fn tabindex_and_focusable_set_the_keyboard_focus() {
 #[test]
 fn contenteditable_true_makes_the_node_editable_and_false_walls_it_off() {
     assert!(parsed("div", &[("contenteditable", "true")], vec![]).is_contenteditable());
-    // An explicit false is NOT "no attribute": it walls the subtree off inside
-    // an editable host. The two XML loaders used to disagree here (this one
-    // dropped it); the table has one answer.
+    // Explicit false must emit AttributeType::ContentEditable(false) to wall off editable ancestors.
     let off = parsed("div", &[("contenteditable", "false")], vec![]);
     assert!(!off.is_contenteditable());
     assert!(
@@ -204,13 +199,7 @@ fn an_attribute_an_app_registers_is_applied_by_the_builders() {
     );
 }
 
-// ---- presentational attributes (TABLE_A) ----
-//
-// HTML's rendering section maps the legacy attributes of table elements to
-// CSS ("presentational hints"). The table KEEPS them on the node, verbatim
-// (an app reads `<td width>` like any attribute), and the cascade maps them
-// to declarations (`presentational_css`) that precede the element's own
-// `style` attribute.
+// Presentational table attributes stay on the node and also map to CSS hints ahead of inline `style`.
 
 fn custom(name: &str, value: &str) -> AttributeType {
     AttributeType::Custom(AttributeNameValue {

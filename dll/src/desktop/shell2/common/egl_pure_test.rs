@@ -45,7 +45,7 @@ fn a_display_says_what_it_can_do_in_its_extension_string() {
     );
     assert_eq!(both.swap_with_damage_symbol(), Some("eglSwapBuffersWithDamageKHR"));
 
-    // Nothing, or an extension whose name only CONTAINS one of ours, gives nothing.
+    // Empty input or substring-only extension matches yield defaults.
     assert_eq!(EglCaps::from_extensions(""), EglCaps::default());
     assert_eq!(
         EglCaps::from_extensions("EGL_KHR_surfaceless_context_not EGL_EXT_buffer_age_x"),
@@ -83,7 +83,7 @@ fn the_config_request_is_rgba8_es3_and_asks_the_surface_type_given() {
 
 #[test]
 fn the_cheapest_config_is_tried_first() {
-    // WebRender draws the default framebuffer without depth: colour only is the first wish, and the wishes get larger.
+    // WebRender draws the default framebuffer without depth: color-only is tried first, then larger formats.
     assert_eq!(CONFIG_WISHES[0], ConfigWish { depth: 0, stencil: 0 });
     let sizes: Vec<EglInt> = CONFIG_WISHES.iter().map(|w| w.depth + w.stencil).collect();
     assert!(sizes.windows(2).all(|w| w[0] < w[1]), "{sizes:?}");

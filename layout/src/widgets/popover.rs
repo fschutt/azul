@@ -92,7 +92,17 @@ static CONTENT_BORDER_COLOR: ColorU = ColorU {
 };
 
 /// Callback function type invoked when a popover opens or closes. The
-/// [`PopoverState`] carries the *new* open/closed value.
+/// `PopoverState` carries the *new* open/closed value.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `PopoverState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type PopoverOnToggleCallbackType = extern "C" fn(RefAny, CallbackInfo, PopoverState) -> Update;
 impl_widget_callback!(
     PopoverOnToggle,
@@ -115,7 +125,7 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: PopoverState ],
 }
 
-/// A click-triggered floating panel anchored to an arbitrary [`Dom`].
+/// A click-triggered floating panel anchored to an arbitrary `Dom`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Popover {
@@ -125,21 +135,13 @@ pub struct Popover {
     pub anchor: Dom,
     /// The content shown inside the floating panel.
     pub content: Dom,
-    /// Style for the positioning wrapper around the anchor, or `None` for
-    /// "no opinion" — in which case the widget's default applies.
+    /// Style for the positioning wrapper around the anchor, or `None` to use the widget default.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub wrapper_style: OptionCssPropertyWithConditionsVec,
-    /// Style for the floating panel, or `None` for "no opinion" — in which
-    /// case the widget's default panel applies. The panel is a window of its
-    /// own, so it carries no `display` toggle: open and closed are the
-    /// window's.
+    /// Style for the floating panel window, or `None` to use the widget default (open/closed state is managed via the window itself rather than a CSS `display` toggle).
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub content_style: OptionCssPropertyWithConditionsVec,
     /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
     /// theme is a DOM-level choice: it picks the skin the panel is built
@@ -147,6 +149,7 @@ pub struct Popover {
     pub theme: OptionUiTheme,
 }
 
+/// Retained FFI state wrapper tracking open/closed `Popover` state and callbacks.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct PopoverStateWrapper {
@@ -156,7 +159,7 @@ pub struct PopoverStateWrapper {
     pub on_toggle: OptionPopoverOnToggle,
 }
 
-/// The open/closed state of a [`Popover`].
+/// The open/closed state of a `Popover`.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct PopoverState {
@@ -289,8 +292,17 @@ pub(crate) fn build_panel_style() -> CssPropertyWithConditionsVec {
 }
 
 impl Popover {
-    /// Creates a popover whose `anchor`, when clicked, shows a panel holding
+    /// Creates a popover whose `anchor`, when clicked, toggles a panel holding
     /// `content`. The panel starts closed.
+    ///
+    /// # Arguments
+    ///
+    /// * `anchor` - Anchor parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Popover` instance ready for configuration or use.
     #[must_use]
     pub fn new(anchor: Dom, content: Dom) -> Self {
         Self {
@@ -303,14 +315,14 @@ impl Popover {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the popover follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the popover renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -344,16 +356,13 @@ impl Popover {
         })
     }
 
-    /// Declares the panel open (the HTML `open` state). A CHANGE of it
-    /// shows or hides the panel; while it stays `true`, a panel the user
-    /// closed stays closed until it goes `false` and `true` again. A popover
-    /// the app leaves at `false` is opened and closed by its anchor alone.
+    /// Controls the panel's HTML `open` state: transitioning this flag opens or hides the panel, whereas a user-dismissed panel remains closed while `open` stays `true` until toggled `false` then `true` again; leaving `open` as `false` lets the anchor manage toggling.
     #[inline]
     pub const fn set_open(&mut self, open: bool) {
         self.popover_state.inner.open = open;
     }
 
-    /// Builder-style setter for the declared open state.
+    /// Builder-style setter for the initial open state.
     #[inline]
     #[must_use]
     pub const fn with_open(mut self, open: bool) -> Self {
@@ -363,6 +372,11 @@ impl Popover {
 
     /// Sets the toggle callback (invoked with the new state whenever the
     /// popover opens or closes by the user's hand).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_toggle` - Callback of type `PopoverOnToggleCallback` invoked by `Popover::set_on_toggle` (`PopoverOnToggleCallback` callback wrapper).
     #[inline]
     pub fn set_on_toggle<C: Into<PopoverOnToggleCallback>>(&mut self, data: RefAny, on_toggle: C) {
         self.popover_state.on_toggle = Some(PopoverOnToggle {
@@ -373,6 +387,15 @@ impl Popover {
     }
 
     /// Builder-style setter for the toggle callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_toggle` - Callback of type `PopoverOnToggleCallback` invoked by `Popover::with_on_toggle` (`PopoverOnToggleCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Popover` with `on toggle` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_toggle<C: Into<PopoverOnToggleCallback>>(
@@ -393,14 +416,12 @@ impl Popover {
         s
     }
 
-    /// Renders the popover: the `__azul-native-popover` wrapper holding the
-    /// clickable anchor (`__azul-native-popover-trigger`) and the panel's
-    /// `<transient-window>` (the panel is `__azul-native-popover-content`).
+    /// Renders the popover into a `Dom` subtree with the `__azul-native-popover`
+    /// class.
     ///
-    /// Rendering goes through the theme modules (as `Button::dom` does):
-    /// each hands [`Self::build`] its skin. Unpinned (`theme: None`), the
-    /// popover follows the APP theme: built in the look of the theme its DOM
-    /// is built for.
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Popover::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

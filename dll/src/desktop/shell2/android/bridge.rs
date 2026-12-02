@@ -1,17 +1,10 @@
-//! The Java UI thread's side of the shell: the object Java holds, and every JNI entry point.
+//! Java UI-thread JNI entry points for the Android shell.
 //!
-//! NativeActivity runs `android_main` on a thread of its own, and every callback of the Java glue (the
-//! `InputConnection`, the insets listener, the gesture detectors, the selection toolbar, TalkBack's
-//! provider) arrives on the UI thread. Nothing here touches the `AndroidWindow`: a callback pushes an
-//! event onto [`UiQueues`], sets a flag, or reads what the loop published, and wakes the loop. The loop
-//! applies the events with the window it owns (`apply_ui_event` in `mod.rs`). See
-//! `android_core::ui_bridge` for why, and for what the shell did before (`&mut AndroidWindow` formed on
-//! the UI thread from the address of a local of `android_main`).
-//!
-//! The cookie Java passes back on every call is the address of a [`UiBridge`] that is leaked on
-//! purpose: it lives as long as the process, so a callback that arrives after `android_main` returned
-//! (a late `getTextBeforeCursor`, TalkBack's last `createAccessibilityNodeInfo`) finds a CLOSED bridge
-//! and answers its default instead of reading freed stack.
+//! UI callbacks (`InputConnection`, insets, gestures, selection toolbar, TalkBack)
+//! arrive on the Android UI thread and never mutate `AndroidWindow` directly; they
+//! enqueue events onto [`UiQueues`], read published mirrors, and wake the event loop.
+//! The [`UiBridge`] pointer cookie passed to Java is intentionally leaked for the
+//! process lifetime so late callbacks after `android_main` exits see a closed bridge.
 
 use std::sync::{
     atomic::{AtomicI64, Ordering},
@@ -25,8 +18,7 @@ use crate::desktop::shell2::android_core::{
     ui_bridge::{RawGesture, UiEvent, UiQueues},
 };
 
-/// Everything the UI thread may touch. `Send + Sync` by construction: locks and atomics, and nothing of
-/// the window.
+/// UI-thread-safe state (`Send + Sync` via locks and atomics; contains no window handle).
 pub struct UiBridge {
     /// The events and the IME mirror.
     pub queues: UiQueues,
@@ -51,7 +43,7 @@ impl core::fmt::Debug for UiBridge {
 }
 
 impl UiBridge {
-    /// An open bridge with nothing queued and no waker.
+    /// Creates an open bridge with empty queues and no waker.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -124,9 +116,7 @@ pub(super) fn cookie() -> i64 {
     ANDROID_UI_BRIDGE.load(Ordering::SeqCst)
 }
 
-// ---------------------------------------------------------------------------
 // AzulActivity
-// ---------------------------------------------------------------------------
 
 /// `AzulActivity.nativeGetWindowPointer()`: the cookie of the bridge, 0 until `android_main` has
 /// published it (the Java side asks again).
@@ -153,9 +143,7 @@ pub unsafe extern "system" fn Java_com_azul_app_AzulActivity_nativeOnUiModeChang
     }
 }
 
-/// `AzulActivity.nativeOnTrimMemory(cookie, level)`: `Activity.onTrimMemory`. NativeActivity forwards only
-/// `onLowMemory` to native code; the levels (`am send-trim-memory RUNNING_CRITICAL`, the UI going hidden)
-/// come through here.
+/// `AzulActivity.nativeOnTrimMemory(cookie, level)`: forwards `Activity.onTrimMemory` levels (which `NativeActivity` omits except `onLowMemory`).
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_app_AzulActivity_nativeOnTrimMemory(
     _env: *mut core::ffi::c_void,
@@ -183,9 +171,7 @@ pub unsafe extern "system" fn Java_com_azul_app_AzulActivity_nativeOnBack(
     }
 }
 
-// ---------------------------------------------------------------------------
-// NativeGestureBridge: positions arrive in PHYSICAL pixels (View coordinates); the loop converts.
-// ---------------------------------------------------------------------------
+// NativeGestureBridge: positions arrive in physical pixels (View coordinates); the loop converts.
 
 fn gesture(native_ptr: i64, gesture: RawGesture) {
     // SAFETY: see `from_cookie`.
@@ -275,12 +261,8 @@ pub unsafe extern "system" fn Java_com_azul_gesture_NativeGestureBridge_nativeOn
     );
 }
 
-// ---------------------------------------------------------------------------
-// NativeTextBridge: Android does not hand a NativeActivity keystrokes for text. The soft keyboard
-// talks to an `InputConnection`, a Java object native code cannot implement, so the Java side owns a
-// `BaseInputConnection` on the activity's view and forwards each edit down here. An IME composing
-// Japanese produces no `KeyEvent` whatsoever.
-// ---------------------------------------------------------------------------
+// NativeTextBridge: forwards edits from Java's `BaseInputConnection`
+// (NativeActivity does not deliver IME composition as KeyEvents).
 
 /// Read a Java `String` argument.
 unsafe fn jstring_to_string(env: *mut jni::sys::JNIEnv, s: jni::sys::jstring) -> String {
@@ -308,8 +290,7 @@ unsafe fn new_jstring(env: *mut jni::sys::JNIEnv, s: &str) -> jni::sys::jstring 
     }
 }
 
-/// The focused control's IME hints, packed into one int: `purpose | (multiline << 8)`. `0` (plain text,
-/// single line) when nothing is focused.
+/// Returns packed IME hints (`purpose | (multiline << 8)`), or `0` (single-line plain text) when unfocused.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetInputHints(
     _env: *mut jni::sys::JNIEnv,
@@ -319,9 +300,7 @@ pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetInput
     from_cookie(native_ptr).map_or(0, |b| b.queues.read_mirror().hints)
 }
 
-/// `InputConnection.getTextBeforeCursor`: up to `n` UTF-16 units before the caret, from the mirror the
-/// loop published (an IME asks for this on every focus and after every commit: autocorrect, the
-/// suggestion strip, swipe typing and double-space-inserts-a-period all work from it).
+/// `InputConnection.getTextBeforeCursor`: returns up to `n` UTF-16 units before the caret from the published mirror.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetTextBeforeCursor(
     env: *mut jni::sys::JNIEnv,
@@ -345,8 +324,7 @@ pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetTextA
     new_jstring(env, &text)
 }
 
-/// `InputConnection.getSelectedText`: null when there is no selection, which is what the IME expects
-/// (an empty string means "a selection that happens to be empty" and changes its behaviour).
+/// `InputConnection.getSelectedText`: returns `null` when unselected (an empty string signals an empty selection to the IME).
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetSelectedText(
     env: *mut jni::sys::JNIEnv,
@@ -359,8 +337,7 @@ pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetSelec
     }
 }
 
-/// The selection bounds in PHYSICAL pixels for Android's floating toolbar, packed into one `jlong`
-/// (`android_core::ime::pack_rect`); 0 when nothing is selected.
+/// Returns selection bounds in physical pixels packed into a `jlong` (`android_core::ime::pack_rect`), or `0` if unselected.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeGetSelectionRect(
     _env: *mut jni::sys::JNIEnv,
@@ -455,10 +432,7 @@ pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeDeleteSu
     }
 }
 
-/// `View.onApplyWindowInsets` - system bars, display cutout and the IME - in PHYSICAL pixels (Android
-/// insets always are). The IME inset stays apart from the bars: the navigation bar is fixed for the
-/// life of the window while the keyboard appears, animates and leaves. It arrives once per frame of the
-/// keyboard's animation, so only the latest matters to the loop.
+/// `View.onApplyWindowInsets`: queues system bar, display cutout, and IME insets in physical pixels (latest wins for IME animations).
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeOnWindowInsets(
     _env: *mut core::ffi::c_void,
@@ -481,9 +455,7 @@ pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeOnWindow
     }
 }
 
-/// The display features of the window (cutouts, rounded corners, the system bars, the fingerprint sensor) as the flat int array
-/// of `NativeTextBridge.featuresArray` (`android_core::display` says what is in it), PHYSICAL px. It comes with every
-/// insets dispatch; only the latest matters to the loop.
+/// Queues window display features (cutouts, rounded corners, system bars, fingerprint sensor) in physical pixels (`NativeTextBridge.featuresArray`).
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeOnDisplayFeatures(
     env: *mut jni::sys::JNIEnv,
@@ -544,10 +516,7 @@ pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeOnRawMot
     }
 }
 
-/// A key the IME and the native input queue passed by (`AzulActivity.dispatchKeyEvent`): the character
-/// its own layout types (`KeyEvent.getUnicodeChar()`, a virtual keyboard's included: `adb shell input
-/// text`) and its meta state. A hardware keyboard's letters become text here, committed as an IME's
-/// commit is (`android_core::keys`).
+/// `AzulActivity.dispatchKeyEvent`: converts key character/meta state (`KeyEvent.getUnicodeChar()`) into committed text events (`android_core::keys`).
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeOnKeyText(
     _env: *mut core::ffi::c_void,

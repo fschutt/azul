@@ -10,9 +10,7 @@ mod autotest_generated {
 
     use super::*;
 
-    // ---------------------------------------------------------------
-    // helpers
-    // ---------------------------------------------------------------
+    // Helpers
 
     /// A fix with every optional field *present* (no NaN anywhere), so a
     /// test can knock out exactly one field and watch only that getter flip.
@@ -29,7 +27,7 @@ mod autotest_generated {
         }
     }
 
-    /// The "platform reported nothing but lat/lon" fix the module docs describe.
+    /// Returns a `LocationFix` with only lat/lon/accuracy/timestamp set and optional fields as `NaN`.
     const fn fix_all_absent() -> LocationFix {
         LocationFix {
             latitude_deg: 0.0,
@@ -88,8 +86,7 @@ mod autotest_generated {
             && a.timestamp_ms == b.timestamp_ms
     }
 
-    /// FNV-1a — a `no_std`-safe, deterministic stand-in for `DefaultHasher`
-    /// (this crate is `no_std` without the `std` feature).
+    /// FNV-1a hasher used as a `no_std`-compatible deterministic stand-in for `DefaultHasher`.
     struct Fnv1a(u64);
 
     impl Fnv1a {
@@ -137,15 +134,10 @@ mod autotest_generated {
         0x7fff_ffff, // NaN, all-ones payload
     ];
 
-    // ---------------------------------------------------------------
-    // LocationFix getters — the documented contract is
-    // "NaN (and only NaN) means the platform did not report the field"
-    // ---------------------------------------------------------------
+    // LocationFix getters: NaN (and only NaN) indicates an unreported field
 
-    /// The core invariant, swept over every float class: a getter returns
-    /// `None` **iff** its backing field is NaN, and otherwise hands back the
-    /// value bit-for-bit — including infinities, subnormals and `-0.0`, which
-    /// are all "reported" values and must NOT be swallowed like NaN is.
+    /// Verifies getters return `None` iff their backing field is NaN, preserving infinities,
+    /// subnormals, and `-0.0` bit-for-bit.
     #[test]
     fn getter_is_none_exactly_when_field_is_nan() {
         for bits in F32_PATTERNS {
@@ -197,7 +189,7 @@ mod autotest_generated {
 
     /// `-0.0` is a legitimate reported value (a stationary device at sea level,
     /// a southbound heading rounded to zero). It must survive the getter with
-    /// its sign bit intact rather than being normalised to `+0.0`.
+    /// its sign bit intact rather than being normalized to `+0.0`.
     #[test]
     fn getters_preserve_negative_zero() {
         let mut fix = fix_all_present();
@@ -218,8 +210,7 @@ mod autotest_generated {
         }
     }
 
-    /// Infinities are not NaN, so per the documented contract they are handed
-    /// through as `Some(inf)` — the getters must not "helpfully" filter them.
+    /// Infinities are not NaN, so getters return them unchanged as `Some(inf)`.
     #[test]
     fn getters_pass_infinities_through() {
         let mut fix = fix_all_absent();
@@ -234,9 +225,8 @@ mod autotest_generated {
         assert_eq!(fix.speed(), Some(f32::NEG_INFINITY));
     }
 
-    /// The "platform reported nothing" fix, plus a saturated timestamp and
-    /// out-of-range WGS-84 coordinates: nothing here may panic, and every
-    /// optional getter must report absence.
+    /// Verifies an all-absent `LocationFix` with saturated coordinates and timestamp never panics
+    /// and returns `None` from all optional getters.
     #[test]
     fn getters_on_extreme_and_all_absent_fix() {
         let mut fix = fix_all_absent();
@@ -271,8 +261,7 @@ mod autotest_generated {
         assert_eq!(zeroed.speed(), Some(0.0));
     }
 
-    /// The getters are declared `const fn`; that is part of the public API, so
-    /// pin it — a non-const rewrite would be a silent breaking change.
+    /// Pins that `LocationFix` getters remain `const fn` as part of the public API.
     #[test]
     fn getters_are_const_evaluable() {
         const PRESENT: LocationFix = fix_all_present();
@@ -317,9 +306,7 @@ mod autotest_generated {
         assert!(!same_fix(&neg_zero, &pos_zero));
     }
 
-    // ---------------------------------------------------------------
-    // OptionLocationFix — the FFI wrapper: encode == decode
-    // ---------------------------------------------------------------
+    // OptionLocationFix FFI wrapper round-trips
 
     /// Round-trip `Option<LocationFix>` -> `OptionLocationFix` -> back, for both
     /// variants, plus the full wrapper surface (`replace` must return the
@@ -352,7 +339,7 @@ mod autotest_generated {
         assert_eq!(wrapped.map(|f| f.timestamp_ms), Some(1_234));
         assert_eq!(wrapped.and_then(|f| f.altitude()), Some(171.0));
 
-        // `replace` has mem::replace semantics: it yields the OLD value.
+        // `replace` has mem::replace semantics and yields the previous value.
         let mut slot = OptionLocationFix::None;
         assert!(slot.replace(fix).is_none());
         assert_eq!(slot.as_option(), Some(&fix));
@@ -376,10 +363,8 @@ mod autotest_generated {
         assert_eq!(slot.as_option().expect("still Some").timestamp_ms, u64::MAX);
     }
 
-    /// The wrapper must survive the exact payload the platform layer produces
-    /// most often: a fix whose optional fields are all NaN. `PartialEq` on the
-    /// payload is useless here (NaN != NaN), so the round-trip is checked
-    /// field-wise — this is the case a naive `assert_eq!` would hide.
+    /// Verifies `OptionLocationFix` round-trips an all-NaN fix field-wise where `PartialEq`
+    /// reports inequality.
     #[test]
     fn option_location_fix_roundtrip_survives_absent_fields() {
         let mut fix = fix_all_absent();
@@ -404,9 +389,8 @@ mod autotest_generated {
         assert!(OptionLocationFix::None == OptionLocationFix::None);
     }
 
-    /// `#[repr(C, u8)]` means the wrapper is tag + payload with no niche
-    /// packing — it must be strictly larger than the payload, or the C ABI
-    /// header generated for it would be wrong.
+    /// Verifies `#[repr(C, u8)]` keeps an explicit discriminant tag without niche packing so C ABI
+    /// headers match.
     #[test]
     fn option_location_fix_is_tagged_not_niche_packed() {
         use core::mem::{align_of, size_of};
@@ -418,9 +402,7 @@ mod autotest_generated {
         assert!(size_of::<LocationFix>() >= 2 * size_of::<f64>() + 5 * size_of::<f32>());
     }
 
-    // ---------------------------------------------------------------
-    // GeolocationProbeConfig — Default / Ord / Hash
-    // ---------------------------------------------------------------
+    // GeolocationProbeConfig Default / Ord / Hash
 
     /// The documented default: no high accuracy, no background, no accuracy
     /// filter (`0` = "deliver every sample"), no throttle.
@@ -468,10 +450,8 @@ mod autotest_generated {
         );
     }
 
-    /// The ordering is over `to_bits`, NOT over numeric value: sign-magnitude
-    /// bits mean every negative accuracy sorts *above* every positive one, and
-    /// NaN sorts above +inf. Pinned because it is load-bearing (`NodeType`
-    /// dedup/sort) and because it is exactly the trap a reader assumes away.
+    /// Verifies `Ord` compares `to_bits` rather than numeric value (negative floats and NaN sort
+    /// above positives) for deterministic `NodeType` dedup.
     #[test]
     fn probe_config_ord_is_bitwise_not_numeric() {
         let neg = cfg(false, false, -1.0, 0);
@@ -533,11 +513,7 @@ mod autotest_generated {
         }
     }
 
-    /// `PartialOrd` must agree with `Ord`, and — for the ordinary (finite,
-    /// non-negative) configs a user actually writes — `==`, `cmp == Equal` and
-    /// equal hashes must all coincide. This is the Eq/Ord/Hash contract holding
-    /// on the reachable domain; the two regression tests below pin the -0.0/+0.0
-    /// and NaN corners where a naive derived `PartialEq` would break it.
+    /// Verifies `PartialOrd`, `Ord`, `Eq`, and `Hash` agree across finite non-negative configs.
     #[test]
     fn probe_config_eq_ord_hash_agree_on_ordinary_configs() {
         let configs = [
@@ -572,10 +548,8 @@ mod autotest_generated {
         }
     }
 
-    /// Hashing must be a pure function of the four fields, must survive NaN
-    /// (`to_bits` cannot panic), and must actually distinguish configs that
-    /// differ only in a late field — otherwise `NodeType` dedup collapses
-    /// distinct probes.
+    /// Verifies `Hash` depends on all four fields and handles NaN without panicking so `NodeType`
+    /// dedup does not collide.
     #[test]
     fn probe_config_hash_is_stable_and_discriminating() {
         let a = cfg(true, false, 12.5, 250);
@@ -599,19 +573,9 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Regression guards for Eq/Ord/Hash consistency of the f32 config field
-    // (canonicalized bits: -0.0 == +0.0, NaN == NaN). The derived PartialEq used
-    // to disagree with the hand-written Ord/Hash.
-    // ---------------------------------------------------------------
+    // Eq/Ord/Hash consistency guards for canonicalized f32 bits (-0.0 == +0.0, NaN == NaN).
 
-    /// `impl Eq` + `impl Hash` promise: `a == b` implies `hash(a) == hash(b)`
-    /// and `a.cmp(&b) == Equal`. A derived `PartialEq` would compare
-    /// `max_accuracy_m` numerically (`-0.0 == 0.0`) while `Hash`/`Ord` compared
-    /// raw `to_bits` (where they differ), so a `HashMap`/`BTreeMap` keyed on a
-    /// `NodeType` carrying this config could fail to find an entry that compares
-    /// equal. The hand-written `PartialEq`/`Ord`/`Hash` all route through
-    /// `canon_bits`, keeping them consistent — this pins that.
+    /// Pins that `-0.0` and `+0.0` compare equal, hash equal, and order `Equal` via canonicalized bits.
     #[test]
     fn probe_config_eq_implies_equal_hash_and_ordering() {
         let pos = cfg(false, false, 0.0, 0);
@@ -622,11 +586,7 @@ mod autotest_generated {
         assert_eq!(pos.cmp(&neg), Ordering::Equal, "Eq/Ord contract");
     }
 
-    /// `impl Eq for GeolocationProbeConfig {}` asserts reflexivity. A derived
-    /// `PartialEq` comparing `max_accuracy_m` with float `==` would make a
-    /// config with a NaN accuracy unequal to itself — while `Ord` (via
-    /// `canon_bits`) reports `Equal` for the very same pair. The hand-written
-    /// `PartialEq` uses `canon_bits` too, so both agree; this pins it.
+    /// Pins that `PartialEq` is reflexive for NaN via canonicalized bits so `Eq` and `Ord` agree.
     #[test]
     #[allow(clippy::eq_op)]
     fn probe_config_eq_is_reflexive_with_nan() {

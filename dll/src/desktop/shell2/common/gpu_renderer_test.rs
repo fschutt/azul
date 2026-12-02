@@ -1,4 +1,4 @@
-//! Tests of the parts of `gpu_renderer` that need no GL: which text WebRender draws for each setting of the app.
+//! Unit tests for WebRender text antialiasing mode resolution (`webrender_text_aa`).
 
 use azul_core::resources::TextAntialiasMode as Mode;
 use azul_layout::cpurender::{TextAa, TEXT_AA_DEFAULT};

@@ -1,11 +1,8 @@
-//! What the Android manifest and the APK build say, pinned in source (an APK cannot be installed where the tests run;
-//! `aapt2 link` of the resources is run on the build). Ledger rows AN-19 and E46 of the 2026-11-28 audit.
+//! Source contract checks for Android manifest attributes and APK resource packaging.
 //!
-//! * the activity has a THEME whose window is the colour of the engine's default window per night mode: with none, the
-//!   platform's dark default window sat for a second between the system's starting window and the first frame (E46);
-//! * the hardware a permission goes with is declared NOT required, and a fine location comes with the coarse one (AN-19).
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_manifest_contract.rs -o /tmp/t && /tmp/t
+//! Verifies that `AzulTheme` matches the engine's light/dark window background
+//! colors (including Android 12+ splash background) and that hardware features for
+//! camera/mic/location/Wi-Fi permissions are optional with coarse location paired.
 
 use std::{fs, path::Path};
 
@@ -27,11 +24,7 @@ fn xml_code(rel: &str) -> String {
     text
 }
 
-/// The activity's window before the first frame is the engine's own default colour per night mode: the starting
-/// window (the icon on the colour) is followed by the same colour, not by the platform's dark default. The Android 12+
-/// starting window gets the same background through its own attribute, which an older platform does not have.
-///
-/// Mutation: `android:theme` removed from `<application>` (the state of 6ce827b284: 1.03 s of flat dark at a cold start).
+/// Activity `windowBackground` and Android 12+ splash background match the engine's light/dark defaults.
 #[test]
 fn the_activity_window_is_the_engines_colour_in_both_modes() {
     let manifest = xml_code("scripts/android/AndroidManifest.xml");
@@ -74,7 +67,7 @@ fn the_activity_window_is_the_engines_colour_in_both_modes() {
             "{file}: the Android 12+ starting window's background"
         );
     }
-    // the colours are the engine's: the same values as css/src/system.rs
+    // Colors must match css/src/system.rs.
     let system = read("css/src/system.rs");
     let light = &system[system.find("pub fn android_material_light()").unwrap()..];
     assert!(
@@ -88,11 +81,7 @@ fn the_activity_window_is_the_engines_colour_in_both_modes() {
     );
 }
 
-/// The resources go into EVERY APK (not only into one with a generated launcher icon): the theme is compiled and
-/// linked whatever the icon script does.
-///
-/// Mutation: `aapt2 compile` back inside the `if` of the icon (an APK without the icon script had no theme resource and
-/// `aapt2 link` failed on `@style/AzulTheme`).
+/// Theme resources are compiled and linked into every APK, even without a generated icon.
 #[test]
 fn the_theme_is_compiled_into_every_apk() {
     let script = read("scripts/build-android.sh");
@@ -114,12 +103,7 @@ fn the_theme_is_compiled_into_every_apk() {
     );
 }
 
-/// A permission that goes with hardware does not make the hardware REQUIRED (a store filters an app out of every
-/// device without a required feature), and a FINE location is declared with the COARSE one (the request is made for
-/// both: a permission that is not declared is refused unasked).
-///
-/// Mutation: the `uses-feature` loop removed (the state of 6ce827b284: AzMeet was offered to no device without an
-/// autofocus camera).
+/// Hardware features implied by permissions must have `required="false"`, and fine location pairs with coarse.
 #[test]
 fn hardware_is_optional_and_fine_location_comes_with_coarse() {
     let script = read("scripts/build-android.sh");

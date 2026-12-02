@@ -1,20 +1,9 @@
-//! Transpiler trait and stub implementation.
+//! Transpiler trait and stub fallback for the x86-64 -> WASM lifting pipeline.
 //!
-//! The `Transpiler` trait abstracts over the x86-64 → WASM lifting pipeline.
-//! The trait is the *only* surface this module exposes — callers feed in
-//! `(fn_name, fn_addr, fn_size)` and get back `WasmModule` bytes, which
-//! keeps the lift step decoupled from windowing, the event loop, and the
-//! `run_web` orchestrator. That isolation is what lets the web.md flow
-//! choose *when* lifting runs (build-time, first-request, lazy-per-callback)
-//! without touching this file.
-//!
-//! Implementations:
-//! - [`StubTranspiler`] — always available pure-Rust fallback. Returns `TranspileError` from both
-//!   lift methods so the web backend falls back to server-side callback execution (POST → run
-//!   natively → return HTML).
-//! - [`RemillTranspiler`] — opt-in via the `web-transpiler` Cargo feature (pulls in the
-//!   `third_party/remill-rs` submodule). Lifts x86-64 → LLVM IR → WASM. Lives in a sibling file
-//!   (`transpiler_remill.rs`) so the remill toolchain only links when the feature is on.
+//! Callers pass `(fn_name, fn_addr, fn_size)` and receive [`WasmModule`] bytes, keeping lifting
+//! decoupled from the web event loop and orchestrator:
+//! - [`StubTranspiler`]: default pure-Rust fallback; returns errors so callbacks execute server-side.
+//! - `RemillTranspiler` (`transpiler_remill.rs`, behind `web-transpiler`): lifts x86-64 -> LLVM IR -> WASM.
 
 use super::lift_settings::WebLiftSettings;
 
@@ -42,31 +31,24 @@ pub struct WasmModule {
     pub exports: Vec<String>,
     /// Functions imported from azul-mini.wasm.
     pub imports_from_mini: Vec<String>,
-    /// M10-D: canonical addresses of every [`FnClass::BoundaryImport`]
-    /// the lift's BFS surfaced as a dependency. Empty in legacy
-    /// bundled mode (when api.json `Framework` symbols classify as
-    /// `Recursable`). The web-orchestrator unions these across every
-    /// per-cb / per-layout / mini lift, then runs a second pass to
-    /// lift each boundary into its own per-fn wasm shard.
+    /// Canonical addresses of [`FnClass::BoundaryImport`] dependencies surfaced during lifting.
+    ///
+    /// Empty in bundled mode; otherwise unioned by the web orchestrator to lift boundary shards.
     pub used_boundaries: Vec<usize>,
 }
 
 /// Trait for transpiling native functions to WASM.
 ///
-/// Implementations:
-/// - `StubTranspiler`: Phase 0 — returns errors, callbacks run server-side
-/// - (future): Real transpiler using remill to lift x86-64 → LLVM IR → WASM
+/// Implemented by `StubTranspiler` (returns errors for server-side fallback) and `RemillTranspiler`
+/// (lifts x86-64 -> LLVM IR -> WASM).
 pub trait Transpiler {
     /// Lift a single function from the running binary into a WASM module.
     ///
-    /// # Arguments
-    /// - `fn_name`: The symbol name (e.g., "on_click", "AzDom_addChild")
-    /// - `fn_addr`: The function's address in the running process
-    /// - `fn_size`: Estimated size in bytes (from dladdr or DWARF)
-    /// - `kind`: Callback-typedef tag from api.json (e.g. `"Callback"`, `"LayoutCallback"`,
-    ///   `"CheckBoxOnToggleCallback"`). Drives wrapper signature synthesis via the implementation's
-    ///   per-kind PCS table — picks how args land in registers and whether the return uses a hidden
-    ///   destination buffer (X8 PCS for `>16B` aggregate returns like `LayoutCallback`'s `AzDom`).
+    /// - `fn_name`: symbol name (e.g., `"on_click"`, `"AzDom_addChild"`)
+    /// - `fn_addr`: address in the running process
+    /// - `fn_size`: estimated byte size (from `dladdr` or DWARF)
+    /// - `kind`: callback-typedef tag from `api.json` driving wrapper PCS synthesis (including
+    ///   X8 hidden destination buffers for `>16B` aggregate returns like `AzDom`)
     fn lift_function(
         &self,
         fn_name: &str,
@@ -75,25 +57,14 @@ pub trait Transpiler {
         kind: &str,
     ) -> Result<WasmModule, TranspileError>;
 
-    /// Lift multiple framework functions and link them into a single module.
-    ///
-    /// This produces azul-mini.wasm — the framework core for the browser.
+    /// Lift multiple framework functions and link them into `azul-mini.wasm`.
     fn lift_and_link_framework(
         &self,
         functions: &[(String, usize, usize)], // (name, addr, size)
     ) -> Result<WasmModule, TranspileError>;
 
-    /// Lift the eventloop's `AzStartup_*` functions from libazul and link
-    /// the resulting wasm32 objects into a single `azul-mini.wasm`.
-    ///
-    /// Each `(name, addr, size)` tuple selects a function whose body
-    /// gets lifted; the per-symbol wrapper signature is resolved via
-    /// `signature_for_eventloop_fn(name)` in the remill implementation.
-    /// The final module exports every `name` so the browser-side
-    /// loader can call them directly.
-    ///
-    /// Stub transpiler returns `Err`; remill transpiler runs the full
-    /// M6/M7 pipeline per symbol and one final wasm-ld link.
+    /// Lift the eventloop's `AzStartup_*` functions from libazul and link them into `azul-mini.wasm`,
+    /// exporting every `name` with its per-symbol wrapper signature.
     fn lift_and_link_eventloop(
         &self,
         symbols: &[(String, usize, usize)], // (name, addr, size)
@@ -106,10 +77,7 @@ pub trait Transpiler {
     fn name(&self) -> &str;
 }
 
-/// Phase 0 stub transpiler. Returns errors for all operations.
-///
-/// When this transpiler is active, the web backend falls back to
-/// server-side callback execution (POST → run natively → return HTML).
+/// Stub transpiler that returns errors so callbacks execute server-side (POST -> native -> HTML).
 pub struct StubTranspiler;
 
 impl Transpiler for StubTranspiler {
@@ -156,11 +124,7 @@ impl Transpiler for StubTranspiler {
     }
 }
 
-/// Get the default transpiler for the current build.
-///
-/// With the `web-transpiler` feature ON, returns [`RemillTranspiler`] holding `settings` (the
-/// environment of the lift, read once by `run_web`). Otherwise returns the pure-Rust
-/// [`StubTranspiler`] fallback.
+/// Returns the default transpiler: `RemillTranspiler` when `web-transpiler` is enabled, or [`StubTranspiler`].
 pub fn default_transpiler(settings: &WebLiftSettings) -> Box<dyn Transpiler> {
     #[cfg(feature = "web-transpiler")]
     {

@@ -1,5 +1,4 @@
-//! What a `<webview>` keeps, what it reports, and what a sign-in callback
-//! reads off the URL it is asked about.
+//! Tests for `<webview>` storage configuration, URL query parsing, and lifecycle events.
 
 use azul_css::{AzString, OptionString};
 

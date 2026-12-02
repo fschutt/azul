@@ -1,5 +1,5 @@
-//! The engine's local-network discovery: what the config chooses, what a refused start leaves, a
-//! dial by endpoint id alone through a lookup that knows the address, and (by hand) the real mDNS.
+//! Tests for engine local-network discovery: config selection, startup error handling,
+//! dialing by endpoint ID via lookup, and manual multicast mDNS tests.
 
 use std::{
     sync::{atomic::AtomicU64, Arc, Mutex},
@@ -16,9 +16,7 @@ use super::*;
 
 const ALPN: &str = "azul/iroh-discovery-test/1";
 
-/// A config without relays, so nothing leaves this computer; discovery as the default has it.
-/// A config with local discovery ON (it is off by default: an app opts in where the user starts a
-/// local-network feature); the tests of what discovery does start from it.
+/// Returns a test config with relays disabled (local-only) and local discovery enabled.
 fn config() -> IrohConfig {
     IrohConfig::create(AzString::from_const_str(ALPN))
         .with_relay_mode(IrohRelayMode::Disabled)
@@ -137,7 +135,7 @@ fn the_config_chooses_whether_discovery_starts_and_whether_it_announces() {
         engine.local_discovery_status()
     );
 
-    // no UDP socket, nothing to find: never started, even though the flag is on
+    // Without a UDP socket, discovery never starts even when enabled.
     let recording = Recording::default();
     let relay_only = IrohConfig::create(AzString::from_const_str(ALPN))
         .with_relay_url(AzString::from_const_str("http://127.0.0.1:9"))
@@ -246,7 +244,7 @@ fn an_endpoint_that_accepted_only_listed_peers_accepts_everybody_again_once_clea
     );
 }
 
-// ----- the endpoints of the local network, and what an endpoint says about itself -----
+// Local network peer discovery and advertisement
 
 fn neighbour_id(seed: u8) -> iroh::EndpointId {
     SecretKey::from_bytes(&[seed; 32]).public()
@@ -470,7 +468,7 @@ fn the_advertised_text_is_what_the_local_lookups_are_given_and_it_can_change() {
     engine.set_advertised("azreview/1;p=ab12;n=Linux box");
     wait_for_text(&published, Some("azreview/1;p=ab12;n=Linux box"));
 
-    // an empty text advertises nothing again
+    // Clearing the text stops advertising.
     engine.set_advertised("");
     wait_for_text(&published, None);
 
@@ -515,7 +513,7 @@ fn hostile_datagrams() -> usize {
         vec![0xff; 12],
         vec![0; 1472],
         (0..1472u32).map(|n| (n * 7 + 3) as u8).collect(),
-        // a header that claims 65535 of everything and carries nothing
+        // Header claiming 65535 records in every section with an empty payload
         [
             &[
                 0u8, 0, 0x84, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -552,9 +550,8 @@ fn hostile_datagrams() -> usize {
     sent
 }
 
-/// BY HAND: two endpoints of this process find each other by id over the real mDNS of this
-/// computer's network, with garbage on the multicast group meanwhile. A CI runner's network does
-/// not carry multicast between the endpoints of one process reliably, so no job runs it.
+/// Manual test: two endpoints in this process discover each other over real mDNS while
+/// discarding multicast garbage (ignored in CI because runners lack reliable local multicast).
 #[test]
 #[ignore = "X-EDGE-C-2: needs a network that carries multicast (a CI runner's does not): run by hand with cargo test -p azul-dll --lib --features iroh -- --ignored --nocapture two_endpoints_find_each_other_by_id_over_real_mdns"]
 fn two_endpoints_find_each_other_by_id_over_real_mdns() {
@@ -603,9 +600,8 @@ fn two_endpoints_find_each_other_by_id_over_real_mdns() {
     );
 }
 
-/// BY HAND: two endpoints of this process list each other over the real mDNS of this computer's
-/// network with the text each advertises, hear a change of it, and hear one of them go; nothing is
-/// dialed.
+/// Manual test: two endpoints in this process list each other's advertised text, updates,
+/// and expiration over real mDNS without dialing.
 #[test]
 #[ignore = "X-EDGE-C-2: needs a network that carries multicast (a CI runner's does not): run by hand with cargo test -p azul-dll --lib --features iroh -- --ignored --nocapture two_endpoints_list_each_other_over_real_mdns"]
 fn two_endpoints_list_each_other_over_real_mdns() {

@@ -1,6 +1,6 @@
 use super::*;
 
-/// The padding byte of a codec's rows: any read of it is a bug of the layout maths.
+/// Sentinel padding byte for codec rows; any read indicates a layout math bug.
 const PAD: u8 = 0xEE;
 
 /// A tight NV12 image whose every sample is a function of where it is.
@@ -103,7 +103,7 @@ fn a_buffer_that_is_too_short_or_a_picture_that_is_empty_gives_nothing() {
     assert!(picture.to_nv12(&vec![0; need]).is_some());
     assert!(Picture::new(planes, 0, 10).to_nv12(&[0; 4096]).is_none());
     assert!(Picture::new(planes, MAX_SIDE + 1, 2).to_nv12(&[0; 4096]).is_none());
-    // Maths that would overflow is an answer, not a panic.
+    // Overflow should return None rather than panic.
     let huge = Picture {
         planes: Planes::semi_planar(usize::MAX / 2, usize::MAX / 2),
         width: 16,
@@ -184,7 +184,7 @@ fn rgb_becomes_limited_range_ycbcr_of_the_matrix() {
     assert_eq!(flat_yuv([0, 0, 0], Matrix::Bt709, false), (16, 128, 128));
     let (y, _, v) = flat_yuv([255, 0, 0], Matrix::Bt709, false);
     assert_eq!((y, v), (63, 240));
-    // BGRA is the same colour with its bytes swapped.
+    // BGRA represents the same color with swapped byte order.
     for rgb in [[255, 0, 0], [10, 200, 90], [3, 3, 250]] {
         assert_eq!(
             flat_yuv(rgb, Matrix::Bt709, true),
@@ -410,7 +410,7 @@ fn the_colour_of_a_picture_is_the_codecs_word_then_the_vuis_then_the_convention(
     // Then the VUI.
     assert_eq!(picture_colour(None, None, vui(true, 1), 240), (Matrix::Bt709, true));
     assert_eq!(picture_colour(None, None, vui(false, 6), 1080), (Matrix::Bt601, false));
-    // A VUI that says nothing of the matrix, and no VUI at all: the convention by height.
+    // Unspecified matrix in VUI or absent VUI: fall back to height-based convention.
     assert_eq!(picture_colour(None, None, vui(false, 2), 719), (Matrix::Bt601, false));
     assert_eq!(picture_colour(None, None, vui(false, 2), 720), (Matrix::Bt709, false));
     assert_eq!(picture_colour(Some(0), Some(0), None, 480), (Matrix::Bt601, false));

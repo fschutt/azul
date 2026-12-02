@@ -1,9 +1,7 @@
-//! The decisions of the iOS shell that need no UIKit, so a host test binary can run them
-//! (`shell2/ios` itself only exists for an iOS target).
+//! Pure-Rust logic helpers for the iOS shell (`shell2/ios` only builds for iOS targets).
 //!
-//! UIKit hands the shell numbers in POINTS: the safe-area insets of the render view, the
-//! keyboard's frame, the view's bounds. Everything here takes those numbers (never an object) and
-//! answers with the engine's own types.
+//! Converts UIKit point measurements (safe-area insets, keyboard frame, view bounds), UTF-16
+//! text offsets, touch-pointer phases, and UTI descriptors into engine types for host testing.
 
 use azul_core::events::ProcessEventResult;
 use azul_css::{
@@ -31,13 +29,10 @@ pub fn edge_inset(points: f64) -> OptionPixelValue {
     }
 }
 
-/// The window's safe-area insets after a `layoutSubviews` reported the four edges of the render
-/// view's `safeAreaInsets`.
+/// Builds safe-area insets after `layoutSubviews` while preserving `previous.keyboard`.
 ///
-/// The four edges are UIKit's; the KEYBOARD inset is not: it is written by the
-/// `UIKeyboardWillChangeFrameNotification` handler and has to survive every layout pass. A pass
-/// that rebuilt the whole struct (as the shell did) wiped the keyboard's inset to `None` the
-/// next time UIKit laid the view out, so an app could never see the keyboard it had raised.
+/// The keyboard inset is updated separately by `UIKeyboardWillChangeFrameNotification` and must
+/// not be overwritten by view layout passes.
 #[must_use]
 pub fn safe_area_after_layout(
     previous: &SafeAreaInsets,
@@ -55,13 +50,10 @@ pub fn safe_area_after_layout(
     }
 }
 
-/// How many points of a view the keyboard covers, from the view's bottom edge.
+/// Computes how many points of a view the keyboard overlaps from its bottom edge (clamped to `0.0..=view_height`).
 ///
-/// `view_bottom` is the bottom of the view's bounds (`bounds.origin.y + bounds.size.height`),
-/// `keyboard_top` the top of the keyboard's end frame in the SAME coordinate space,
-/// `view_height` the height of the view. A keyboard below the view (UIKit reports a dismissed
-/// keyboard as a frame under the screen, not as an empty one) covers nothing, and one taller than
-/// the view cannot cover more than the view has. Never negative, never NaN.
+/// `view_bottom` and `keyboard_top` must share a coordinate space; dismissed keyboards below the
+/// view return `0.0` (never negative or NaN).
 #[must_use]
 pub fn keyboard_cover(view_bottom: f64, keyboard_top: f64, view_height: f64) -> f64 {
     let overlap = view_bottom - keyboard_top;
@@ -71,21 +63,17 @@ pub fn keyboard_cover(view_bottom: f64, keyboard_top: f64, view_height: f64) -> 
     overlap.max(0.0).min(view_height.max(0.0))
 }
 
-/// The keyboard's inset for a cover: `None` when it covers (next to) nothing, which the field's
-/// own docs distinguish from `Some(0)`: an app laying out around a zero inset would reserve a row
-/// for a keyboard that is not there.
+/// Converts a keyboard overlap height into an inset (`None` when `<= INSET_THRESHOLD_POINTS` so a
+/// hidden keyboard does not reserve a `Some(0)` row).
 #[must_use]
 pub fn keyboard_inset(cover: f64) -> OptionPixelValue {
     edge_inset(cover)
 }
 
-/// Whether a `UIKeyboardWillChangeFrameNotification` is about THIS app's keyboard.
+/// Returns whether a `UIKeyboardWillChangeFrameNotification` applies to this app.
 ///
-/// `is_local` is the notification's `UIKeyboardIsLocalUserInfoKey`: "With Multitasking in iPadOS,
-/// the system notifies all visible apps when the keyboard appears and disappears. The value is
-/// true for the app that caused the keyboard to appear and false for the other apps." A keyboard
-/// another app raised must not inset this app's layout. A notification without the key (older
-/// systems) counts as ours.
+/// Uses `UIKeyboardIsLocalUserInfoKey` to ignore keyboards raised by sibling apps in iPadOS
+/// multitasking; missing keys (older OS versions) default to `true`.
 #[must_use]
 pub const fn keyboard_event_is_ours(is_local: Option<bool>) -> bool {
     !matches!(is_local, Some(false))
@@ -97,9 +85,8 @@ pub fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// The UTF-16 offset of the character boundary a `utf16_offset` leads to: itself when it already
-/// is one, else (it points INSIDE a surrogate pair) the end of that character when `forward`, its
-/// start when not. Past the end is the end.
+/// Snaps `utf16_offset` to a scalar boundary (moving to the character end if `forward`, or start
+/// otherwise, when inside a surrogate pair; clamped to text length).
 #[must_use]
 pub fn snap_utf16_offset(text: &str, utf16_offset: usize, forward: bool) -> usize {
     let mut units = 0usize;
@@ -113,20 +100,10 @@ pub fn snap_utf16_offset(text: &str, utf16_offset: usize, forward: bool) -> usiz
     units
 }
 
-/// `-positionFromPosition:offset:`, in UTF-16 units.
+/// Computes `-positionFromPosition:offset:` in UTF-16 code units (`UITextInput` units, vs UTF-8 bytes).
 ///
-/// UIKit measures every offset of `UITextInput` in UTF-16 code units (`offset(from:to:)`:
-/// "the number of UTF-16 characters between one text position and another"), the engine in
-/// BYTES; the shell stored bytes, so the first non-ASCII character answered every question
-/// wrongly (an umlaut is 2 bytes for 1 unit, a kana 3, an emoji 4 for 2) and a step of one
-/// character over it landed inside it and snapped back to where it started: the tokenizer, the
-/// loupe and the selection handles could never advance.
-///
-/// `None` ("nil") when the result lies before the start or past the end of the text: "Return nil
-/// if the computed text position is less than 0 or greater than the length of the backing
-/// string" - UIKit relies on it to find where the document ends. A result inside a surrogate pair
-/// moves on to the next character boundary in the direction of travel, so every step makes
-/// progress and visits every boundary once.
+/// Returns `None` (`nil`) when out of `[0, utf16_len(text)]` so UIKit can detect document bounds,
+/// and snaps offsets inside surrogate pairs in the direction of `offset`.
 #[must_use]
 pub fn position_from_offset(text: &str, base: usize, offset: i64) -> Option<usize> {
     let base = i64::try_from(base).ok()?;
@@ -137,14 +114,11 @@ pub fn position_from_offset(text: &str, base: usize, offset: i64) -> Option<usiz
     Some(snap_utf16_offset(text, target, offset >= 0))
 }
 
-/// The one character before `base` (`toward_start`) or after it in `text`, as a `(start, end)`
-/// byte range, for `characterRangeByExtendingPosition:inDirection:`.
+/// Returns the `(start, end)` UTF-8 byte range of one character before (`toward_start`) or after
+/// `base` for `characterRangeByExtendingPosition:inDirection:`.
 ///
-/// `base` arrives from UIKit, computed from positions this shell handed out earlier: after the
-/// text changed it can be past the end or inside a multi-byte character, and slicing there is a
-/// panic - inside an `extern "C"` callback, an abort. It is clamped to the text and snapped down
-/// to a character boundary first. At either end of the text the range is empty (`start == end`),
-/// never inverted.
+/// Clamps and snaps `base` to a UTF-8 char boundary first to avoid slicing panics in `extern "C"`
+/// callbacks after text edits; returns an empty range at document ends.
 #[must_use]
 pub fn one_character_around(text: &str, base: usize, toward_start: bool) -> (usize, usize) {
     let mut base = base.min(text.len());
@@ -166,13 +140,8 @@ pub fn one_character_around(text: &str, base: usize, toward_start: bool) -> (usi
     }
 }
 
-/// The name an Objective-C class is declared under on attempt `attempt`: the plain name first,
-/// then `<name>_1`, `<name>_2`, ...
-///
-/// `objc_allocateClassPair` refuses a name that is taken, which is what a second copy of this
-/// library in one process (a static libazul and a plug-in that links its own) runs into. The
-/// shell declared its classes with `.unwrap()`, and a panic in a phone app is an abort at launch;
-/// it now takes the next free name, each copy reaching only the classes it registered itself.
+/// Generates Objective-C class name candidates (`name`, `<name>_1`, `<name>_2`, ...) to avoid
+/// `objc_allocateClassPair` collisions when multiple copies of `libazul` exist in one process.
 #[must_use]
 pub fn class_name_attempt(name: &str, attempt: u32) -> String {
     if attempt == 0 {
@@ -182,9 +151,8 @@ pub fn class_name_attempt(name: &str, attempt: u32) -> String {
     }
 }
 
-/// `text` cut into pieces of at most `max_bytes` bytes each, on line ends where it can and on
-/// `char` boundaries always, so the system log (which cuts a message at about 1 KiB) keeps all of
-/// a panic message and its backtrace. Empty lines are dropped; no piece is empty.
+/// Splits `text` into non-empty chunks of at most `max_bytes` along line and `char` boundaries so
+/// unified logging (~1 KiB limit) preserves full panic messages and backtraces.
 #[must_use]
 pub fn log_pieces(text: &str, max_bytes: usize) -> Vec<&str> {
     let max_bytes = max_bytes.max(4);
@@ -224,16 +192,10 @@ pub const UTI_DATA: &str = "public.data";
 /// `public.folder`: what the directory picker opens (`UTTypeFolder`).
 pub const UTI_FOLDER: &str = "public.folder";
 
-/// The query a descriptor (`"*.png"`, `".png"`, `"png"`, `"image/png"`) stands for, or `None` for
-/// one that names nothing.
+/// Parses a file-picker filter descriptor (`"*.png"`, `".png"`, `"png"`, `"image/png"`) into a [`UtiQuery`].
 ///
-/// `UTType`'s well-known types (`png`, `pdf`, `data`, `folder`, ...) are Objective-C GLOBAL
-/// CONSTANTS (`UTTypePNG`, `UTTypeData`; `UTType.png` is only Swift's spelling), not class
-/// methods: `+[UTType png]` and `+[UTType data]` do not exist (the runtime answers "unrecognized
-/// selector", an Objective-C exception that aborts the process through Rust frames), and the
-/// picker called them with `performSelector:` through a selector built with a trailing NUL, which
-/// panics before the message is even sent. Every use of the picker died; the identifiers below
-/// are the documented values of those constants, asked for with `typeWithIdentifier:`.
+/// Predefined `UTType` constants (`UTTypePNG`, `UTTypeData`, etc.) are Objective-C globals rather
+/// than class methods, so well-known extensions map to identifiers passed to `typeWithIdentifier:`.
 #[must_use]
 pub fn uti_query_for_descriptor(descriptor: &str) -> Option<UtiQuery> {
     let trimmed = descriptor
@@ -267,16 +229,10 @@ pub fn uti_query_for_descriptor(descriptor: &str) -> Option<UtiQuery> {
     Some(UtiQuery::Identifier(identifier))
 }
 
-/// Which finger the emulated mouse follows after a `touchesBegan:`.
+/// Selects the primary pointer ID after `touchesBegan:`.
 ///
-/// The W3C pointer rule the shell documents (U2-a-iii): the FIRST finger of a group is primary, no
-/// later finger inherits that, and the next primary is born only once EVERY finger has lifted.
-/// `current` is the primary now (if any), `fingers_before` how many fingers were already down
-/// before this event, `began` the identities that just landed.
-///
-/// The shell made the first landed finger primary whenever there was no primary - which is also
-/// the case after the primary lifted while another finger stayed down: a third finger landing then
-/// took the mouse and pressed the button (a phantom drag in the middle of a two-finger gesture).
+/// Follows W3C pointer semantics: the first finger becomes primary, later fingers do not take over
+/// if it lifts while others remain down, and a new primary is picked only when all fingers lift.
 #[must_use]
 pub fn primary_after_began(current: Option<u64>, fingers_before: usize, began: &[u64]) -> Option<u64> {
     match current {
@@ -290,25 +246,18 @@ pub fn primary_after_began(current: Option<u64>, fingers_before: usize, began: &
 /// classified it (`ProcessEventResult`'s own ladder, lightest first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameStep {
-    /// Nothing changed.
+    /// No frame update required.
     Nothing,
-    /// The pixels changed (a scroll offset, a hover restyle, a new display list), the layout did
-    /// not: re-raster the frame. No app callback, no layout pass.
+    /// Pixels changed (scroll offset, hover restyle, new display list) without layout changes: re-rasterize only.
     Repaint,
-    /// A restyle or a runtime edit changed what layout sees: re-run layout on the EXISTING
-    /// `StyledDom`, then repaint. NOT a DOM rebuild - the app's `layout()` must not run, or it
-    /// rebuilds the DOM from a model that has not caught up with the edit (a committed IME string
-    /// was laid out again from the app's unchanged state and vanished).
+    /// Restyle or runtime edit changed layout inputs: re-run layout on the existing `StyledDom`
+    /// without invoking app `layout()` (preserving uncommitted edits such as IME composition).
     IncrementalRelayout,
-    /// A callback asked for a new DOM: run the app's `layout()` again.
+    /// Rebuild the DOM by calling `layout()`.
     Regenerate,
 }
 
-/// The step a pass's result calls for. The same ladder the macOS, Windows, X11, Wayland and
-/// Android shells follow: heavy reasons regenerate, light ones only repaint. The iOS shell turned
-/// EVERY result but `DoNothing` into a DOM rebuild, so a scrolling finger re-ran the app's
-/// `layout()` at the touch rate (Android measured 121-443 ms per escalated scroll frame against
-/// ~6 ms honoured), and an IME commit was overwritten by the app's unchanged model.
+/// Maps `ProcessEventResult` to the minimal frame step matching desktop/Android shells (avoiding DOM rebuilds on scroll or IME edits).
 #[must_use]
 pub const fn frame_step(result: ProcessEventResult) -> FrameStep {
     match result {
@@ -322,21 +271,15 @@ pub const fn frame_step(result: ProcessEventResult) -> FrameStep {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// What a touch phase does to the mouse the engine mirrors it with
-// ---------------------------------------------------------------------------------------------------------------
+// Touch phase to mirrored mouse plan
 
 use crate::desktop::shell2::android_core::slop::{Lift, Move};
 
-/// The numbers UIKit's own gesture recognizers and scroll views use, in ONE place (the engine's gesture detection reads
-/// them from here and from nowhere else): where UIKit exposes a constant it is that constant; where it exposes none
-/// (the pan threshold, the double-tap interval, the swipe velocity) it is ONE documented number, named as such.
+/// UIKit gesture recognizer and scroll view thresholds (points/milliseconds) used by the shell.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UiKitGestures {
-    /// How far a finger moves before a pan begins, points: the touch slop of the shell. The engine's logical pixel IS
-    /// the point on iOS (the frame factor `dpi / 96` is the screen scale), so positions are compared with it as they
-    /// are. UIKit exposes NO constant for it (`UIPanGestureRecognizer` keeps its threshold private); about ten points
-    /// is what its recognizers do.
+    /// Touch-slop movement threshold in points before a pan begins (~10 pt in `UIPanGestureRecognizer`,
+    /// which keeps its exact constant private; 1 iOS point == 1 Azul logical pixel).
     pub pan_threshold_points: f32,
     /// `UILongPressGestureRecognizer.minimumPressDuration`'s default, milliseconds (0.5 s). The user's Touch
     /// Accommodations "Hold Duration" (Settings > Accessibility) is not readable through any public API.
@@ -402,7 +345,7 @@ pub enum CursorPlan {
     Follow,
     /// Where it is: a finger that is not the primary moved, or the primary is still inside the touch slop.
     Stay,
-    /// To this point: where a tap LANDED, whatever the jitter of the finger before it lifted.
+    /// Tap landing point (ignoring finger jitter before lift).
     At((f32, f32)),
     /// Out of the window at its last position: the gesture ended without a click.
     Leave,
@@ -431,17 +374,10 @@ pub struct MousePlan {
     pub hit: HitPlan,
 }
 
-/// The mouse's part of one touch phase. `primary_in_set`: this event carries the primary finger (the one the
-/// mouse mirrors); a second finger's phases are nothing to the mouse. `slop_move` is the answer of
-/// [`TapSlop::moved`](crate::desktop::shell2::android_core::slop::TapSlop::moved) for a move of the primary, `lift`
-/// that of [`TapSlop::up`](crate::desktop::shell2::android_core::slop::TapSlop::up) for its lift.
+/// Computes the mirrored mouse update for a touch phase on the primary finger (`primary_in_set`).
 ///
-/// The rule is the one every touch toolkit has and the Android shell follows (`android_core::slop`,
-/// `android_core::touch`): a finger that went down is a tap candidate until it has moved more than the slop from where
-/// it landed, a lift inside the slop is a click at the landing point, the lift of a pan clicks nothing, and a
-/// cancelled gesture releases the button over nothing. This shell moved the pointer and scrolled by any move above a
-/// hundredth of a point (a real finger jitters by a few points: a plain tap scrolled the page, and the click was
-/// lost whenever the node under the finger changed) and treated a cancelled touch as an ended one (a click).
+/// Uses `TapSlop` decisions (`slop_move`, `lift`) so small finger jitter stays a tap at the
+/// landing point, pans do not trigger clicks, and cancelled touches leave the window cleanly.
 #[must_use]
 pub fn mouse_plan(
     phase: TouchPhase,
@@ -496,13 +432,10 @@ pub fn mouse_plan(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// The system UI font (San Francisco)
-// ---------------------------------------------------------------------------------------------------------------
+// System UI font (San Francisco)
 
-/// The family the `system-ui` chain of an iOS app starts with. The font scan of an iOS app is CoreText's list of
-/// AvailableFonts, which does not hold the system UI font (its faces are the hidden `.SFUI-*` names): no scan knows
-/// this family, every launch warned that it was NOT found, and the UI text fell back to the next family of the chain.
+/// Leading `system-ui` family name for iOS (resolved via system font paths since CoreText's
+/// `AvailableFonts` omits hidden `.SFUI-*` faces).
 pub const SYSTEM_FONT_FAMILY: &str = "System Font";
 
 /// Where the system UI font's file has been, when CoreText does not name it: an iPhone's own font directory and the

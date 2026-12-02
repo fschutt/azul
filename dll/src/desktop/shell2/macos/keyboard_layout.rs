@@ -1,16 +1,9 @@
-//! What the user's keyboard layout prints on a key.
+//! Resolves physical macOS `NSEvent::keyCode` values to printed characters via HIToolbox
+//! `UCKeyTranslate` (main thread only; falls back to positional keys if unavailable).
 //!
-//! macOS reports a key by its place on the keyboard (`NSEvent::keyCode`): the
-//! same number on a US, a German and a French keyboard. A shortcut names what
-//! the key prints, so the shell asks the layout, the way AppKit matches menu
-//! key equivalents: the active layout first, and where it prints no ASCII on
-//! a key (Russian, Greek) the ASCII-capable layout the user has. The answer
-//! goes through `common::event::macos_keycode_in_layout`.
-//!
-//! Text Input Sources and `UCKeyTranslate` live in HIToolbox, loaded at
-//! runtime like the global-hotkey backend loads it. They are main-thread
-//! APIs; off the main thread (or without HIToolbox) there is no answer and
-//! every key keeps its place.
+//! Queries the active keyboard layout first and falls back to the user's ASCII-capable layout
+//! for non-Latin layouts (matching AppKit menu key equivalents), feeding
+//! `common::event::macos_keycode_in_layout`.
 
 use core::ffi::{c_ulong, c_void};
 use std::sync::OnceLock;
@@ -19,8 +12,7 @@ use std::sync::OnceLock;
 /// after a dead key.
 const KEY_ACTION_DISPLAY: u16 = 3;
 
-/// `kUCKeyTranslateNoDeadKeysMask`: a dead key (´ on many layouts) answers
-/// its own character instead of starting a composition.
+/// `kUCKeyTranslateNoDeadKeysMask`: returns a dead key's standalone character instead of starting composition.
 const NO_DEAD_KEYS: u32 = 1;
 
 /// The HIToolbox and CoreFoundation entry points, resolved once. The
@@ -89,14 +81,11 @@ fn tis() -> Option<&'static Tis> {
     .as_ref()
 }
 
-/// The character the active keyboard layout prints on `keycode` without
-/// modifiers, or `None` when it cannot say (off the main thread, no
-/// HIToolbox, a key that prints nothing).
+/// Returns the unshifted character printed for `keycode` in the active layout, or `None` off the
+/// main thread, without HIToolbox, or for non-printing keys.
 ///
-/// A layout that prints no ASCII on the key is asked again through the
-/// ASCII-capable layout, so Cmd+Я on a Russian keyboard is Cmd+Z as AppKit
-/// has it. A character that stays outside ASCII (QWERTZ's ö) is answered as
-/// it is; `macos_keycode_in_layout` then keeps the key's place.
+/// Falls back to the ASCII-capable layout when the active layout prints non-ASCII (e.g., Cyrillic
+/// Cmd+Ya maps to Cmd+Z like AppKit), while Latin non-ASCII characters (e.g., German umlauts) are preserved.
 #[must_use]
 pub fn layout_char_for_keycode(keycode: u16) -> Option<char> {
     objc2::MainThreadMarker::new()?;
@@ -183,10 +172,8 @@ unsafe fn release(tis: &Tis, source: *const c_void) {
     }
 }
 
-/// What the installed layout `id` (`com.apple.keylayout.French`) prints on
-/// `keycode`, for the tests: a French keyboard need not be the active one.
-/// Looking a source up by id works off the main thread, where the test
-/// harness runs.
+/// Queries what the installed layout `id` (e.g., `com.apple.keylayout.French`) prints on
+/// `keycode` for tests (lookup by ID works off the main thread).
 #[cfg(test)]
 pub(crate) fn char_in_layout(id: &str, keycode: u16) -> Option<char> {
     type CreateList = unsafe extern "C" fn(*const c_void, bool) -> *const c_void;

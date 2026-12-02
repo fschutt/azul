@@ -1,21 +1,7 @@
-//! Generic HID — the escape hatch for devices azul does not model.
+//! Generic HID device and raw input report types (`HidDevice`, `HidReport`, `HidManager`).
 //!
-//! `GamepadState` assumes an Xbox-shaped controller: two sticks, two triggers,
-//! a d-pad, a fixed button set. Plenty of real input hardware is not that
-//! shape — flight sticks with dozens of axes, racing wheels with pedal
-//! clusters and force feedback, 6-DOF `SpaceMice`, foot pedals, Stream Decks,
-//! MIDI controllers, barcode wedges. SDL keeps *joystick* events (arbitrary
-//! axes, hats, balls) separate from *gamepad* events for exactly this reason.
-//!
-//! Rather than grow a taxonomy that can never be complete, this exposes the
-//! raw report and lets the app decode it. That is the same trade the web made
-//! with `WebHID`, and it is the right one here: azul cannot know what a
-//! particular device's bytes mean, but the app that chose to support that
-//! device does.
-//!
-//! This is deliberately NOT a filter family of its own — a HID report is
-//! window-scoped like raw pointer motion, because it has no position and no
-//! node it belongs to.
+//! Exposes unmodeled hardware (flight sticks, racing wheels, 6-DOF controllers, pedals)
+//! as window-scoped raw reports for the application to decode.
 
 use alloc::vec::Vec;
 
@@ -24,13 +10,9 @@ use azul_css::{
     AzString,
 };
 
-/// Identity of one HID device.
+/// Identity descriptor for a connected HID device using USB/HID descriptor identifiers.
 ///
-/// The four numbers are the HID descriptor's own vocabulary, not azul's:
-/// `usage_page` + `usage` say what KIND of device it claims to be (page 0x01
-/// usage 0x04 is a joystick, 0x05 a gamepad, 0x08 a multi-axis controller),
-/// while vendor and product identify the model. An app matches on whichever
-/// pair it needs — usage for "any joystick", vid/pid for "this exact wheel".
+/// - `usage_page` and `usage` classify the device role (for example page `0x01`: usage `0x04` = joystick, `0x05` = gamepad, `0x08` = multi-axis controller), while `vendor_id` and `product_id` identify the specific hardware model.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct HidDevice {
@@ -44,18 +26,12 @@ pub struct HidDevice {
     pub usage: u16,
     /// Human-readable product string, empty when the device reports none.
     pub name: AzString,
-    /// The device's SERIAL NUMBER as it reports it (USB `iSerial`; a
-    /// `DualSense` reports its Bluetooth address), empty when it reports none
-    /// or the platform does not expose it (Windows, see the backend).
+    /// Device-reported serial string (USB `iSerial`, or Bluetooth address for DualSense), or empty if absent or unexposed by the OS (such as on Windows).
     pub serial: AzString,
-    /// PER-INSTANCE identity (8f-i-a-i, user ruling: two identical pads must
-    /// stay distinct for multiplayer). Stable for the device's connected
-    /// lifetime and never `0` for a real device. Derived from vendor,
-    /// product and serial when a serial is reported - so it survives a
-    /// reconnect - and from the platform's own handle for the device
-    /// otherwise, which is unique among the devices present but may change
-    /// when the device is re-plugged. Reports carry it, so an app keyed on
-    /// this field reads each pad's stream apart from its twin's.
+    /// Non-zero per-instance identifier distinguishing identical controllers connected simultaneously.
+    ///
+    /// - Remains stable for the device's connected lifetime and is carried by every `HidReport`.
+    /// - Derived from `vendor_id`, `product_id`, and `serial` when a serial is available (surviving reconnects), or from the OS device handle otherwise (unique while connected, may change on replug).
     pub instance: u64,
 }
 
@@ -104,11 +80,7 @@ impl HidDevice {
     }
 }
 
-/// One input report from a HID device.
-///
-/// Bytes exactly as the device sent them. Decoding is the app's job: the
-/// report descriptor that explains the layout is device-specific, and a
-/// framework guessing at it would be wrong more often than useful.
+/// Raw input report payload from a HID device; bytes are passed verbatim because report layout depends on the device-specific HID descriptor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct HidReport {
@@ -120,10 +92,7 @@ pub struct HidReport {
     pub bytes: azul_css::U8Vec,
 }
 
-// FFI collection types. `CallbackInfo::get_hid_devices`/`get_hid_reports` hand
-// these to bindings, and a borrowed `&[T]` is not C-compatible - a slice is a
-// fat pointer whose layout C has no name for. Same treatment `TouchPointVec`
-// and `MonitorVec` already get.
+// FFI-compatible owned vecs returned by `CallbackInfo::get_hid_devices`/`get_hid_reports`.
 impl_option!(
     HidDevice,
     OptionHidDevice,
@@ -160,11 +129,7 @@ impl_vec_debug!(HidReport, HidReportVec);
 impl_vec_clone!(HidReport, HidReportVec, HidReportVecDestructor);
 impl_vec_partialeq!(HidReport, HidReportVec);
 
-/// Collects HID reports from the platform backends.
-///
-/// Poll-and-drain like the sensor and gamepad managers, for the same reason:
-/// a device can report faster than the frame rate, and a callback per report
-/// would swamp an app that only wants this frame's state.
+/// Collects HID reports from platform backends via frame-rate poll-and-drain batching.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HidManager {
     devices: Vec<HidDevice>,
@@ -207,8 +172,7 @@ impl HidManager {
         self.pending.push(report);
     }
 
-    /// Read the queued reports without consuming them — what a callback does
-    /// while the event is being dispatched.
+    /// Read queued reports without consuming them (used during event dispatch).
     #[must_use]
     pub fn reports(&self) -> &[HidReport] {
         &self.pending
@@ -224,8 +188,7 @@ impl HidManager {
 mod instance_tests {
     use super::*;
 
-    /// A manager listens for nothing until the relayout walk says a node does, and is told again at every walk (a node
-    /// that stopped listening ends it); the listener flag is no part of what the manager holds of devices and reports.
+    /// Verifies that the manager tracks listener interest across relayout walks without discarding devices or reports.
     #[test]
     fn a_manager_listens_for_what_the_relayout_walk_says() {
         let mut m = HidManager::new();

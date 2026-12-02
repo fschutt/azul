@@ -1,21 +1,9 @@
-//! The FFI `MapWidget::dom()` must route through the function that wires the
-//! tile-fetch worker.
+//! Verifies `api.json` binds `MapWidget::dom()` to `unified::map::map_widget_dom` rather than
+//! `azul_layout::widgets::map::MapWidget::dom()`'s placeholder.
 //!
-//! `azul_layout::widgets::map::MapWidget::dom()` is a PLACEHOLDER: its own doc
-//! says "No tile-fetch worker is wired - tiles render as placeholders". The
-//! worker cannot live in azul-layout, because it pulls the MVT/Mercator tree
-//! (mvt-reader, geo-types, proj4rs, geojson) that the mobile builds must not
-//! carry. So the widget lives in layout, the worker lives here, and
-//! `unified::map::map_widget_dom` is what marries them.
-//!
-//! api.json bound `MapWidget.dom` to `object.dom()` — the placeholder — so every
-//! desktop build panned a map that could never paint a tile, while
-//! `map_widget_dom` sat there with zero callers documenting itself as "the
-//! single entry point the FFI MapWidget::dom() shims to".
-//!
-//! Nothing about that was visible from either side: the layout method is real
-//! and compiles, the wiring function is real and compiles, and only the string
-//! in api.json decides which one ships. This test is that decision, asserted.
+//! Because the MVT/Mercator dependencies (`mvt-reader`, `geo-types`, `proj4rs`, `geojson`) live
+//! in `azul-dll` to avoid bloating mobile/layout builds, the FFI binding must route through
+//! `azul-dll` so tiles actually fetch and render.
 
 const API_JSON: &str = include_str!("../../api.json");
 
@@ -63,10 +51,8 @@ fn ffi_map_dom_is_wired_to_the_tile_fetch_worker() {
 
 #[test]
 fn the_wiring_function_still_exists_under_the_name_api_json_calls() {
-    // A rename on the Rust side with api.json left pointing at the old path
-    // fails the build, not this test — but if someone "fixes" that by pointing
-    // api.json back at object.dom(), the test above catches it. This one pins
-    // the module path so the two stay legible together.
+    // A Rust rename with a stale api.json fails the build; this pins the unified module path
+    // so changing api.json back to object.dom() is caught.
     let body = map_widget_dom_fn_body();
     assert!(
         body.contains("unified::map::map_widget_dom"),
@@ -74,18 +60,11 @@ fn the_wiring_function_still_exists_under_the_name_api_json_calls() {
     );
 }
 
-/// Every dll-side `*_widget_dom` wiring function must actually be reachable.
+/// Ensures `*_widget_dom` wiring functions in `azul-dll` (`map_widget_dom`, `video_widget_dom`)
+/// remain bound in `api.json` rather than bypassed via `object.dom()`.
 ///
-/// The audit that produced this: exactly two widgets keep their worker in
-/// azul-dll rather than azul-layout, because the worker drags a dependency tree
-/// the mobile builds must not carry — `map_widget_dom` (MVT/Mercator) and
-/// `video_widget_dom` (MP4 demux + hardware decode). BOTH were bound to the
-/// layout placeholder in api.json, so the map never painted a tile and the
-/// video never showed anything but its built-in test pattern.
-///
-/// camera / screencapture / microphone are deliberately NOT in this list: they
-/// have no dll-side wiring function, they build their state and start their
-/// workers inside azul-layout, so `object.dom()` is correct for them.
+/// `camera`, `screencapture`, and `microphone` start their workers inside `azul-layout`, so
+/// `object.dom()` is intentional for them.
 #[test]
 fn every_dll_side_wiring_function_is_reachable_from_api_json() {
     // (widget type in api.json, the wiring fn its `dom` must route through)

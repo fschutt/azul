@@ -1,6 +1,5 @@
-//! The Java half of the display features (cutouts, rounded corners, system bars, fingerprint sensor), pinned in source: the
-//! array `NativeTextBridge.featuresArray` builds is the one `android_core/display.rs` reads (that module's tests read
-//! an array of the same layout), and the platform's public API only is used.
+//! Contract test pinning the `NativeTextBridge.featuresArray` integer layout against `android_core/display.rs`
+//! and ensuring only public Android APIs are used.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_display_features_contract.rs -o /tmp/t && /tmp/t
 
@@ -40,11 +39,8 @@ fn body<'a>(src: &'a str, signature: &str) -> &'a str {
     panic!("unbalanced braces after `{signature}`");
 }
 
-/// The array is the layout `android_core/display.rs` documents (version 1): the version and the cutout count, the cutouts' rects,
-/// the four corner radii in the order top left, top right, bottom right, bottom left, the status bar, the navigation bar, the
-/// fingerprint sensor; its length is the sum of those parts.
-///
-/// Mutation: the corners in another order (a Pixel's rounded top right drawn on the bottom left).
+/// Verifies `featuresArray` uses version 1 layout (`[version, count, cutouts..., 4 corners TL/TR/BR/BL,
+/// status bar, nav bar, fingerprint]`) and forwards updates on every insets dispatch.
 #[test]
 fn the_array_of_the_java_bridge_is_the_layout_the_rust_decoder_reads() {
     let java = java_code("scripts/android/NativeTextBridge.java");
@@ -84,10 +80,7 @@ fn the_array_of_the_java_bridge_is_the_layout_the_rust_decoder_reads() {
     assert!(remember.contains("nativeOnDisplayFeatures(target, features);"), "and forwarded to the engine's bridge when it has one");
 }
 
-/// The fingerprint sensor's kind and place are hidden API: no reflection and no `FingerprintSensorProperties` here, only whether
-/// the device has the feature; a platform that refuses one call leaves the app with its insets.
-///
-/// Mutation: `getDeclaredMethod` to read the sensor's location (a hack the engine's rule forbids).
+/// Verifies fingerprint presence uses `PackageManager.FEATURE_FINGERPRINT` without reflection or hidden APIs.
 #[test]
 fn the_fingerprint_sensor_is_told_by_the_public_api_only() {
     let java = java_code("scripts/android/NativeTextBridge.java");

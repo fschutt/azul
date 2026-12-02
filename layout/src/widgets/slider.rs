@@ -48,6 +48,16 @@ static SLIDER_THUMB_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 ))];
 
 /// Callback function type invoked when the slider value changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `SliderState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type SliderOnValueChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, SliderState) -> Update;
 impl_widget_callback!(
@@ -75,39 +85,25 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct Slider {
+    /// Optional `UiTheme` override (`None` follows the window/app theme).
     pub theme: crate::widgets::themes::OptionUiTheme,
+    /// Wrapped slider range, current value, and change callback.
     pub slider_state: SliderStateWrapper,
-    /// Style for the slider track (the horizontal rail).
-    /// Style for the track, or `None` for "no opinion" — in which case the
-    /// widget's default applies.
+    /// Style for the horizontal slider track, or `None` to use the widget default.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub track_style: OptionCssPropertyWithConditionsVec,
-    /// Style for the draggable thumb.
-    /// Style for the thumb, or `None` for "no opinion" — in which case the
-    /// geometry (including the `margin-left` that positions it) is derived from
-    /// the current value at render time.
+    /// Style for the draggable thumb, or `None` to derive default styling and value-based `margin-left` positioning at render time.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub thumb_style: OptionCssPropertyWithConditionsVec,
-    /// What this slider is CALLED, for assistive technology.
+    /// Accessible name announced for this slider by assistive technology.
     ///
-    /// The widget carries it rather than the caller patching the finished
-    /// `Dom`, so the slider knows at BUILD time whether it was named and can
-    /// say so if it was not. A `Dom`-level override cannot give that: by the
-    /// time it runs, the widget has already finished and a build-time warning
-    /// would have fired on every correctly-named slider.
-    ///
-    /// A slider has no text of its own — it is a track and a thumb — so
-    /// without this a screen reader announces "slider" and the position, and
-    /// never which slider.
+    /// Stored directly on the widget rather than patched onto the resulting `Dom` so build-time validation can check that a name was provided (a slider otherwise has no text content for screen readers to announce).
     pub accessibility_name: azul_css::OptionString,
 }
 
+/// Retained FFI state wrapper holding numeric `SliderState` bounds, value, and change callback.
 #[derive(Debug, Default, Clone, PartialEq)]
 #[repr(C)]
 pub struct SliderStateWrapper {
@@ -116,19 +112,19 @@ pub struct SliderStateWrapper {
     /// The value/range of this Slider.
     pub inner: SliderState,
     /// `true` while a pointer-drag is in flight (mirrors `map::MapTileCache::drag_anchor`).
-    /// Transient; not part of the user-visible [`SliderState`].
+    /// Transient; not part of the user-visible `SliderState`.
     pub dragging: bool,
 }
 
-/// State of a [`Slider`]: the current value and the allowed `[min, max]` range.
+/// State of a `Slider`: the current value and the allowed `[min, max]` range.
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct SliderState {
     /// The current value (always within `[min, max]`).
     pub value: f32,
-    /// Minimum allowed value (inclusive) — thumb at the far left.
+    /// Minimum allowed value (inclusive) - thumb at the far left.
     pub min: f32,
-    /// Maximum allowed value (inclusive) — thumb at the far right.
+    /// Maximum allowed value (inclusive) - thumb at the far right.
     pub max: f32,
 }
 
@@ -274,23 +270,24 @@ fn clamp_to_range(value: f32, min: f32, max: f32) -> f32 {
 }
 
 impl Slider {
-    /// Creates a slider with the given current value and `[min, max]` range.
-    /// Name this slider for assistive technology.
-    ///
-    /// ```ignore
-    /// Slider::create(vol, 0.0, 100.0).with_accessibility_name("Volume").dom()
-    /// ```
-    ///
-    /// Prefer this over patching the finished `Dom`: the widget forwards it
-    /// into the accessibility declaration it builds anyway, alongside the role
-    /// and the live value, and knowing the name at build time is what lets the
-    /// widget tell you when it is missing without crying wolf.
+    /// Sets the accessible name for the slider.
     #[must_use]
     pub fn with_accessibility_name<S: Into<AzString>>(mut self, name: S) -> Self {
         self.accessibility_name = Some(name.into()).into();
         self
     }
 
+    /// Creates a slider with the given current value and `[min, max]` range.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value value as `f32` (for example `1.0`).
+    /// * `min` - Min value as `f32` (for example `1.0`).
+    /// * `max` - Max value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Slider` instance ready for configuration or use.
     #[must_use]
     pub fn create(value: f32, min: f32, max: f32) -> Self {
         let value = clamp_to_range(value, min, max);
@@ -337,8 +334,7 @@ impl Slider {
         })
     }
 
-    /// Pick the widget theme. Unset (`None`), the widget follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
@@ -362,6 +358,7 @@ impl Slider {
         self
     }
 
+    /// Swaps `self` with a default `0..=100` slider and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -370,6 +367,12 @@ impl Slider {
         s
     }
 
+    /// Registers a callback fired as the slider thumb moves.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_value_change` - Callback of type `SliderOnValueChangeCallback` invoked by `Slider::set_on_value_change` (`SliderOnValueChangeCallback` callback wrapper).
     #[inline]
     pub fn set_on_value_change<C: Into<SliderOnValueChangeCallback>>(
         &mut self,
@@ -383,6 +386,16 @@ impl Slider {
         .into();
     }
 
+    /// Attaches an `on_value_change` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_value_change` - Callback of type `SliderOnValueChangeCallback` invoked by `Slider::with_on_value_change` (`SliderOnValueChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Slider` with `on value change` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_value_change<C: Into<SliderOnValueChangeCallback>>(
@@ -394,6 +407,7 @@ impl Slider {
         self
     }
 
+    /// Sets a visual `UiTheme` override on this `Slider` and returns the updated widget.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
@@ -401,10 +415,11 @@ impl Slider {
         self
     }
 
-    /// Renders the slider. Unpinned (`theme: None`, the default), it follows
-    /// the APP theme: built in the structure of the theme its DOM is built
-    /// for, every node carrying flat's and flora's blocks
-    /// (`themes::theme_blocks::follow_app_theme`).
+    /// Renders the slider; when unpinned (`theme: None`, the default), follows the application theme via `themes::theme_blocks::follow_app_theme` with both `flat` and `flora` blocks.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Slider::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};

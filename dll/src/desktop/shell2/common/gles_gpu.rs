@@ -1,30 +1,16 @@
-//! The GPU path of a phone window that draws with OpenGL ES over EGL (Android), and of its host test (Linux, Mesa): the
-//! executor of the lifecycle reducer the iOS shell follows too (`gpu_lifecycle`). An EGL surface on the window, an
-//! OpenGL ES 3 context, and the engine's WebRender on it, exactly as the desktop GL shells use it.
+//! OpenGL ES over EGL GPU path for Android windows and offscreen Linux Mesa tests (`gpu_lifecycle`).
 //!
-//! # Who owns what
+//! Each window owns one [`GlesGpu`] holding the lifecycle reducer, EGL session, GL function table,
+//! and partial-present damage state; the WebRender renderer, API, and document live in
+//! `CommonWindowState` (`gpu_renderer::install`). Every call runs on the window's event-loop
+//! thread (never the Java UI thread).
 //!
-//! The window owns one [`GlesGpu`]. It owns the reducer, the EGL session (display, config, context, window surface), the
-//! GL function table and the cell WebRender reports the damage of a frame to; the renderer, its API and the document
-//! stay where every GL window keeps them, in `CommonWindowState` (`gpu_renderer::install`). Nothing is global. Every call
-//! is made on the thread that runs the window's loop: an EGL context is current on one thread at a time (on Android the
-//! `android_main` thread, never the Java UI thread).
-//!
-//! # The loop
-//!
-//! The shell turns what Android says into events and hands them to [`GlesGpu::feed`] (or one of its named wrappers); the
-//! reducer answers with actions, which [`GlesGpu::perform`] performs in order. A failed action is reported back as
-//! `Event::ActionFailed`; the reducer answers with the teardown and `FallBackToCpu`, which ends the GPU path with ONE
-//! diagnostic line. The window surface is destroyed before the native window is let go and before the CPU path may lock
-//! the window (an `ANativeWindow` has one producer at a time).
-//!
-//! - `InitWindow` is `Event::SurfaceCreated`, before any CPU frame: a window the CPU path locked can never get an EGL
-//!   surface.
-//! - `TerminateWindow` is `Event::SurfaceDestroyed`: the EGL surface goes, the CONTEXT AND THE RENDERER STAY (current with
-//!   no surface, `EGL_KHR_surfaceless_context`, or on a 1 x 1 pbuffer): a rotation or a home press costs one new window
-//!   surface, not the glyph atlas and the compiled programs.
-//! - `onTrimMemory` and `onLowMemory` are `Event::TrimMemory`.
-//! - The destroying actions make the context current themselves: an answer that tears down holds no `MakeCurrent`.
+//! Shell lifecycle callbacks feed [`GlesGpu::feed`], executing reducer actions in [`GlesGpu::perform`]:
+//! - `InitWindow` (`SurfaceCreated`): must run before any CPU frame locks the `ANativeWindow`.
+//! - `TerminateWindow` (`SurfaceDestroyed`): destroys the window surface while keeping the EGL
+//!   context and WebRender renderer alive (`EGL_KHR_surfaceless_context` or 1x1 pbuffer).
+//! - `onTrimMemory`/`onLowMemory` (`TrimMemory`), action failures (`ActionFailed`), and fallback
+//!   (`FallBackToCpu`) tear down safely with context current for destruction.
 
 use std::{
     cell::Cell,
@@ -142,12 +128,9 @@ pub fn request_for(
     GpuRequest::resolve(shell.backend.as_deref(), hw_accel)
 }
 
-/// What the GPU path does for an Android `onTrimMemory` level (`ComponentCallbacks2`): nothing below
-/// `TRIM_MEMORY_RUNNING_LOW` (10: `RUNNING_MODERATE` is 5), the renderer's caches from there (`RUNNING_LOW` 10,
-/// `RUNNING_CRITICAL` 15, and `UI_HIDDEN` 20: the home button, the process is not yet on the LRU list and the user may be back in a
-/// second: the compiled programs and the context stay), and from `TRIM_MEMORY_BACKGROUND` (40: the process is on the LRU list;
-/// `MODERATE` 60, `COMPLETE` 80) the renderer and the context too when no surface needs them (the reducer makes a heavy trim with
-/// a surface a light one).
+/// Maps Android `ComponentCallbacks2::onTrimMemory` levels to [`TrimLevel`]: ignores levels below
+/// `TRIM_MEMORY_RUNNING_LOW` (10), lightly trims caches at 10..39 (`RUNNING_LOW`, `RUNNING_CRITICAL`,
+/// `UI_HIDDEN`), and heavily trims at >= 40 (`TRIM_MEMORY_BACKGROUND` and above, when no surface is attached).
 #[must_use]
 pub const fn trim_level_for_android(level: i32) -> Option<TrimLevel> {
     if level >= 40 {
@@ -170,7 +153,7 @@ pub struct GpuCtx<'a> {
 /// What a call did to the choice of renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// The GPU path runs (or nothing changed about it).
+    /// The GPU path remains active.
     Gpu,
     /// The GPU path ended in this call: the CPU renderer draws from now on, and why. The window's surface is destroyed;
     /// the shell re-arms its CPU present path and asks for a full frame.
@@ -202,8 +185,8 @@ pub struct GlesGpu {
     mark: Option<Marker>,
     /// Set by WebRender's notifier (on its backend thread) when it has built a frame; the loop presents when it finds it set.
     frame_ready: Arc<(Mutex<bool>, Condvar)>,
-    /// The current renderer has built at least one frame (what [`Self::has_frame`] says): a present before that would swap an
-    /// empty buffer (WebRender renders nothing when it holds no document), a black flash before the first picture.
+    /// Whether the current renderer has produced at least one frame (preventing swaps of an empty
+    /// buffer before WebRender finishes its first frame).
     frame_seen: Cell<bool>,
     session: Option<EglSession>,
     functions: Option<GlesFunctions>,
@@ -221,8 +204,8 @@ pub struct GlesGpu {
     first_frame_pending: bool,
     /// A swap that found the surface gone was reported for the current surface (one line, not one per frame).
     swap_loss_reported: bool,
-    /// The window's new surface has shown nothing yet: it is cleared to the window's colour and swapped once (`prime_surface`), so that
-    /// the window is not black for the seconds WebRender needs to compile its programs on a cold start.
+    /// Whether a newly created window surface still needs an initial clear-and-swap so the window
+    /// displays its background color instead of black while WebRender compiles shaders.
     prime_owed: bool,
     /// How many frames the current renderer presented (the first few are described in the log: what WebRender drew and what the
     /// framebuffer held before the swap).
@@ -231,8 +214,7 @@ pub struct GlesGpu {
     present_reason: &'static str,
     /// What the window decided about its renderer.
     decision: Option<Decision>,
-    /// The frames this path presents, measured inside the engine: one `[render] frames n=..` line a second while they come
-    /// one after another (`common::frame_stats`), which is how the phone QA tells the frame times of the two renderers.
+    /// Per-second frame cadence counter logged as `[render] frames n=..` via `common::frame_stats`.
     frame_stats: FrameStats,
     /// The clock of `frame_stats`: microseconds since the path was made.
     clock: Instant,
@@ -253,10 +235,9 @@ fn fallback_of_egl(failure: &EglFailure, default: GpuStage) -> GpuFallback {
 }
 
 impl GlesGpu {
-    /// The GPU path of a window that asked for `request` (never [`GpuRequest::Cpu`]: the shell makes none then).
-    /// `plan` is what a test run made fail on purpose (`AZ_GPU_FAIL`), empty in a shipped app. `options` are the window's
-    /// creation options (the renderer's clear colour and debug flags come from them). `shader_cache_dir` is where the
-    /// compiled programs are kept between runs. `wake` wakes the loop from WebRender's backend thread.
+    /// Creates a GPU lifecycle controller for a window requesting `request` (never `GpuRequest::Cpu`),
+    /// with optional test failure injection `plan`, window `options` (clear color/debug flags),
+    /// `shader_cache_dir`, and WebRender backend thread `wake` callback.
     #[must_use]
     pub fn new(
         config: GlesGpuConfig,
@@ -307,8 +288,8 @@ impl GlesGpu {
         self.shader_cache_dir = dir;
     }
 
-    /// How WebRender draws text: what the app's `AppConfig::text_antialiasing` asks for, decided as the CPU renderer decides it
-    /// (`gpu_renderer::webrender_text_aa`). Takes effect when the next renderer is made, so it is called before the first surface.
+    /// Sets WebRender text antialiasing from `AppConfig::text_antialiasing`; must be called before
+    /// the first surface is created.
     pub fn set_text_antialiasing(&mut self, mode: azul_core::resources::TextAntialiasMode) {
         self.text = gpu_renderer::webrender_text_aa(mode, gpu_renderer::PHONE);
     }
@@ -331,9 +312,8 @@ impl GlesGpu {
         self.device.as_ref()
     }
 
-    /// Whether WebRender has built a frame since the last call, and clears the flag. WebRender builds a frame on its own
-    /// thread after a transaction (`submit_full_frame`) and wakes the loop when it is done: the loop presents then, not
-    /// at once (a render right after the transaction draws the frame before it).
+    /// Returns and clears the frame-ready flag set by WebRender's backend notifier thread so the
+    /// loop presents only after a new frame finishes building.
     #[must_use]
     pub fn take_frame_ready(&self) -> bool {
         let ready = match self.frame_ready.0.lock() {
@@ -346,8 +326,7 @@ impl GlesGpu {
         ready
     }
 
-    /// Whether the current renderer has built a frame (and so has something to show): the shell presents a surface's content
-    /// again (`RedrawNeeded`, a new surface) only then, and the first picture is the frame WebRender announces.
+    /// Returns `true` if the current renderer has produced at least one frame safe to re-present.
     #[must_use]
     pub fn has_frame(&self) -> bool {
         self.frame_seen.get()
@@ -420,7 +399,7 @@ impl GlesGpu {
         outcome
     }
 
-    /// The window's surface is going: `TerminateWindow`. Call it BEFORE the native window is released.
+    /// Destroys the EGL surface (`TerminateWindow`); must be called before releasing the native window.
     pub fn surface_destroyed(&mut self, ctx: &mut GpuCtx<'_>) -> Outcome {
         self.feed(ctx, Event::SurfaceDestroyed)
     }
@@ -493,7 +472,7 @@ impl GlesGpu {
             }
             Action::ResizeSurface(surface) => {
                 self.size_px = (surface.width, surface.height);
-                // The old damage says nothing about a surface of another size.
+                // Previous-size damage rects do not apply after a resize.
                 self.full_swap_owed = true;
                 let _ = self.damage.take();
                 Ok(Performed::Done)
@@ -638,9 +617,8 @@ impl GlesGpu {
         Ok(())
     }
 
-    /// A window surface that has shown nothing yet is cleared to the window's colour and swapped once: the window shows its own background
-    /// while WebRender compiles its programs (black until then otherwise: the system has nothing of the app to show), and the log says
-    /// whether a swap reaches the screen at all. Once per surface; nothing without a window surface and a function table.
+    /// Clears a newly created window surface to its background color and swaps once so the screen
+    /// is not black during initial WebRender shader compilation (no-op for offscreen surfaces).
     fn prime_surface(&mut self, ctx: &mut GpuCtx<'_>) {
         if !self.prime_owed || self.config.offscreen {
             return;
@@ -658,7 +636,7 @@ impl GlesGpu {
             .clear_color(unit(colour.r), unit(colour.g), unit(colour.b), unit(colour.a));
         functions.context.clear(azul_core::glconst::COLOR_BUFFER_BIT);
         let size = session.surface_size().unwrap_or(self.size_px);
-        // What the clear left, read back before the swap: the window's framebuffer must hold the colour it was cleared to.
+        // Read back the center pixel before swapping to confirm the clear color took effect.
         functions.context.bind_framebuffer(azul_core::glconst::FRAMEBUFFER, 0);
         functions.context.finish();
         let held = gles_trace::read_pixel(&functions.context, size.0 / 2, size.1 / 2);
@@ -732,8 +710,8 @@ impl GlesGpu {
         let device = gpu_renderer::install(ctx.common, parts);
         self.renderers_made += 1;
 
-        // The decision, with what the context says about itself: OpenGL ES 3 whatever was asked, and `auto` does not take
-        // a software renderer. A veto takes the renderer back before it reports, so the teardown has nothing left of it.
+        // Validate the live GLES 3 device against policy (`auto` rejects software renderers); on
+        // veto, release the renderer before returning so teardown leaves no dangling resources.
         let decision = decide(self.request, Some(Ok(device.device_info())));
         if decision.ran == Ran::Cpu {
             gpu_renderer::release(ctx.common);
@@ -796,8 +774,8 @@ impl GlesGpu {
         let size = session.surface_size().unwrap_or(self.size_px);
         let age = session.buffer_age();
         if self.first_frame_pending {
-            // The loop's thread is inside this frame until WebRender has compiled the programs it needs: a phone's GPU takes a
-            // fraction of a second, a software GL (the emulator's) a minute or two, and the window stays empty until then.
+            // The first frame blocks while WebRender lazily compiles shaders (sub-second on device
+            // GPUs, 1-2 minutes on software emulator GL).
             log_info!(
                 LogCategory::Rendering,
                 "[render] drawing the first frame at {}x{} px: WebRender compiles the programs it needs in it",
@@ -806,8 +784,8 @@ impl GlesGpu {
             );
             self.note("first_gpu_frame_started", &format!("{}x{}", size.0, size.1));
         }
-        // WebRender takes the framebuffer that is bound when it begins a frame as its default (`Device::begin_frame`): the window's, and
-        // nothing may be bound for pixel reads.
+        // Unbind pixel-pack buffers and bind framebuffer 0 so WebRender treats the window surface as
+        // its default framebuffer in `Device::begin_frame`.
         if let Some(functions) = self.functions.as_ref() {
             functions.context.bind_buffer(azul_core::glconst::PIXEL_PACK_BUFFER, 0);
             functions.context.bind_framebuffer(azul_core::glconst::FRAMEBUFFER, 0);
@@ -858,9 +836,8 @@ impl GlesGpu {
             Ok(()) => {
                 self.full_swap_owed = false;
                 gpu_renderer::finish_frame(ctx.common);
-                // The frame report (the e2e assertions read it) and the timings an app reads (`get_frame_timings`), as the macOS GPU
-                // path records a frame: WebRender composited the whole framebuffer (this path gives it no partial-present budget) and the
-                // swap presents the whole surface.
+                // Publish frame timings and full-surface damage to the frame report for E2E and
+                // `get_frame_timings` consumers (no partial-present budget is configured here).
                 if let Some(layout_window) = ctx.common.layout_window.as_mut() {
                     crate::desktop::wr_translate2::publish_gpu_frame(
                         layout_window,
@@ -915,9 +892,8 @@ impl GlesGpu {
     fn destroy_renderer(&mut self, ctx: &mut GpuCtx<'_>) {
         if let Some(session) = self.session.as_mut() {
             if let Err(e) = session.bind() {
-                // A context that cannot be made current (a config with no pbuffer and no surfaceless support, after the
-                // window's surface went) cannot run the renderer's deletions: they are not attempted, what the renderer holds
-                // goes with the context.
+                // If the context cannot be made current (no pbuffer/surfaceless support after surface
+                // loss), skip GL object deletion and let context destruction reclaim them.
                 log_warn!(
                     LogCategory::Rendering,
                     "[render] the renderer cannot be released in a current context ({}): left to the context's destruction",
@@ -947,7 +923,7 @@ impl GlesGpu {
         self.device = None;
     }
 
-    /// The context is lost, or GL is not allowed: nothing is deleted with a GL command; what cannot be released is leaked.
+    /// Drops GL state without issuing GL commands when the context is lost or unavailable.
     fn abandon(&mut self, ctx: &mut GpuCtx<'_>) {
         self.abandon_renderer(ctx);
         // The EGL objects of a lost context are destroyed with EGL calls, which a lost context allows; the table of
@@ -959,7 +935,7 @@ impl GlesGpu {
     /// The GPU path ended: what is still there goes, the one diagnostic is written, and the CPU renderer takes over.
     fn ended(&mut self, ctx: &mut GpuCtx<'_>, fallback: &GpuFallback) {
         if ctx.common.renderer.is_some() {
-            // The reducer's teardown released it; a renderer still here is released now so that nothing outlives the path.
+            // Release any remaining renderer so no GPU state outlives fallback.
             self.destroy_renderer(ctx);
         }
         let decision = decide(self.request, Some(Err(fallback.clone())));

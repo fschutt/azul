@@ -1,37 +1,14 @@
-//! Windows global hotkeys: `RegisterHotKey` + `WM_HOTKEY`.
+//! Windows global hotkeys via `RegisterHotKey` + `WM_HOTKEY`.
 //!
-//! # Which window, which thread
+//! Each backend lazily creates a hidden message-only window (`HWND_MESSAGE`) on the event-loop
+//! thread because null-`HWND` thread-queue `WM_HOTKEY` messages cannot be routed by `DispatchMessageW`.
+//! Unlike tray windows, hotkeys receive no broadcasts, and posting to the loop queue wakes
+//! `WaitMessage` without polling.
 //!
-//! `RegisterHotKey` posts `WM_HOTKEY` to the THREAD that registered it - to
-//! the window named in the call, or, with a null `HWND`, to the thread queue
-//! with no window at all. A null-window message is retrieved by the run
-//! loop's thread-queue drain and then handed to `DispatchMessageW`, which
-//! has nowhere to send it; so each backend gets a window of its own: a
-//! MESSAGE-ONLY window (`HWND_MESSAGE` parent), created lazily on the
-//! event-loop thread at the first grab. Its window procedure parks the press
-//! in the backend's [`HotkeySink`]; the run loop's hotkey pump runs the
-//! callback. Every grab happens on the event-loop thread (the manager syncs
-//! there), which is the thread `WM_HOTKEY` must come back to.
-//!
-//! Message-only is right here, unlike for the tray: it receives no
-//! broadcasts, and hotkeys are not broadcasts. It also never appears
-//! anywhere.
-//!
-//! Since the message is posted to the loop's own queue, `WaitMessage` wakes
-//! for it - no polling.
-//!
-//! # Ids
-//!
-//! Win32 hotkey ids must be `0x0000..=0xBFFF` and unique per window; the
-//! manager's ids are not bounded, so the smallest free Win32 id is allocated
-//! per grab and mapped both ways.
-//!
-//! `MOD_NOREPEAT` suppresses the auto-repeat of a held combination, so one
-//! press is one callback. A combination another process holds fails with
-//! `ERROR_HOTKEY_ALREADY_REGISTERED`: that is `TakenByAnotherApp`.
-//!
-//! user32 / kernel32 are loaded with `libloading` so this file needs no
-//! `windows`-crate feature and no change to the shared Win32 dlopen table.
+//! Win32 hotkey IDs (`0x0000..=0xBFFF`, unique per window) are allocated and bidirectionally mapped
+//! from unbounded manager IDs. `MOD_NOREPEAT` suppresses key-hold auto-repeat, and
+//! `ERROR_HOTKEY_ALREADY_REGISTERED` maps to `TakenByAnotherApp`. `user32` / `kernel32` are loaded via
+//! `libloading` to avoid adding `windows` crate features or altering the shared Win32 dlopen table.
 
 use std::{
     collections::BTreeMap,

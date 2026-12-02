@@ -154,7 +154,7 @@ mod autotest_generated {
         sorted.len() == hashes.len()
     }
 
-    // ---- Menu::create ---------------------------------------------------
+    // Menu::create
 
     #[test]
     fn menu_create_defaults_and_extreme_inputs() {
@@ -212,7 +212,7 @@ mod autotest_generated {
             .is_empty());
     }
 
-    // ---- Menu::with_position --------------------------------------------
+    // Menu::with_position
 
     #[test]
     fn menu_with_position_sets_field_and_keeps_items() {
@@ -234,7 +234,7 @@ mod autotest_generated {
         assert_eq!(menu.position, MenuPopupPosition::AutoHitRect);
     }
 
-    // ---- Menu::get_hash --------------------------------------------------
+    // Menu::get_hash
 
     #[test]
     fn menu_get_hash_is_deterministic() {
@@ -417,15 +417,8 @@ mod autotest_generated {
         assert_eq!(menu.get_hash(), cloned.get_hash());
     }
 
-    /// FIXED (was: "KNOWN HAZARD — pinned, not weakened"). `RefAny::clone()` still mints a
-    /// fresh `instance_id`, but `instance_id` is no longer part of `RefAny`'s `Hash`/`Eq` —
-    /// those now key on `sharing_info` alone (see the comment on `RefAny` in
-    /// `core/src/refany.rs`). A menu carrying a callback is therefore equal to its own
-    /// clone, and `get_hash()` — whose documented job is change detection for caching — no
-    /// longer reports "changed" for a structurally identical menu.
-    ///
-    /// The old test asserted the broken behaviour on purpose, "so that fixing `RefAny`
-    /// flips it loudly instead of silently". It did exactly that; this is the flip.
+    /// `RefAny::clone()` creates a new `instance_id`, but `Hash`/`Eq` key on `sharing_info`
+    /// alone, so cloned callback menus remain equal and `get_hash()` stays stable for caching.
     #[test]
     fn menu_get_hash_is_stable_across_clone_with_callback() {
         let menu = Menu::create(MenuItemVec::from_item(MenuItem::String(
@@ -439,7 +432,7 @@ mod autotest_generated {
         assert_eq!(menu.get_hash(), cloned.get_hash());
     }
 
-    // ---- StringMenuItem::create ------------------------------------------
+    // StringMenuItem::create
 
     #[test]
     fn string_menu_item_create_defaults() {
@@ -474,7 +467,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- StringMenuItem::with_children -----------------------------------
+    // StringMenuItem::with_children
 
     #[test]
     fn with_children_sets_replaces_and_clears() {
@@ -510,7 +503,7 @@ mod autotest_generated {
         assert_eq!(it.children.get(5_000), None, "index at len must be None");
     }
 
-    // ---- StringMenuItem::with_child --------------------------------------
+    // StringMenuItem::with_child
 
     #[test]
     fn with_child_copies_out_of_the_static_backing() {
@@ -568,7 +561,7 @@ mod autotest_generated {
         assert_eq!(it.label.as_str(), "root");
     }
 
-    // ---- StringMenuItem::with_callback -----------------------------------
+    // StringMenuItem::with_callback
 
     #[test]
     fn with_callback_stores_pointer_value_and_data() {

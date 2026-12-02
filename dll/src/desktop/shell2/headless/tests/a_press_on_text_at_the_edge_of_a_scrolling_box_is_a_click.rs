@@ -1,15 +1,8 @@
-//! A press on selectable text near the edge of a scrolling box is a click (E41).
+//! Verifies that a press on selectable text near a scroll container edge triggers a click (E41).
 //!
-//! A pointer that JUMPS to a point and presses there in one pass - a script's `mouse_down` with no `mouse_move`
-//! before it, a touchpad tap, a remote desktop - has a move in the pass of its press. The press latched the anchor
-//! of a text-selection drag (selectable text is under it), the move of that same pass read as a drag from the
-//! anchor to the point it stands on, and that drag started the autoscroll timer; the pointer sat in the band at
-//! the edge of the box, the box scrolled under it between the press and the release, and the release landed on
-//! another node: no click (AzCompanion, the key 'Try it without a Mac' at the bottom of its column: no click 3 and
-//! 7 px from the edge, a click from 17 px; the same press on the blank of the key, or after a hover, a click).
-//!
-//! A drag of the selection scrolls the box only once the pointer has left the point it pressed at by the drag
-//! threshold; a press that did not move, or only jittered, is a click.
+//! A pointer jumping directly to a press point (`mouse_down` without prior `mouse_move`) or
+//! jittering below the drag threshold must not arm edge autoscroll and drift off the target
+//! before release.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -83,7 +76,7 @@ extern "C" fn page_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
 /// One frame of the test clock, in ms: longer than a tick of the 60 Hz autoscroll timer.
 const FRAME_MS: u64 = 17;
 
-/// The laid-out page on a FROZEN test clock, with its state.
+/// Builds and settles the test window on a frozen test clock.
 fn settled_window() -> (Arc<RefCell<RefAny>>, HeadlessWindow) {
     azul_core::task::reset_test_clock();
     azul_core::task::freeze_test_clock();
@@ -95,10 +88,7 @@ fn settled_window() -> (Arc<RefCell<RefAny>>, HeadlessWindow) {
     (state, window)
 }
 
-/// A script's pointer op (the debug server's `mouse_down` / `mouse_up` / `mouse_move`): the pointer is put at
-/// (x, y) and the button takes `down` IN ONE state change, the pass hit-tests at the pointer, and the gesture
-/// session records the press, the move or the release. A `mouse_down` with no `mouse_move` before it is a pointer
-/// that jumps to its press.
+/// Simulates a debug-server pointer state update (`mouse_down`/`mouse_up`/`mouse_move`) at `(x, y)` in one step.
 fn scripted_pointer(window: &mut HeadlessWindow, x: f32, y: f32, down: bool) {
     window.snapshot_window_state_baseline("headless.test.scripted_pointer");
     let at = LogicalPosition { x, y };
@@ -150,9 +140,7 @@ fn clicks_of(state: &Arc<RefCell<RefAny>>) -> usize {
         .map_or(0, |page| page.clicks.load(Ordering::SeqCst))
 }
 
-/// The frames that follow a press, before anything is held against the autoscroll: the pass paints, and the layout
-/// that follows performs the reveal the press asked for (a press on text opens a caret, and a caret is shown). That
-/// is the press's own business, not the timer's: the box is measured for the autoscroll after it.
+/// Runs the post-press frame and pending caret reveal before measuring scroll offsets.
 fn settle(window: &mut HeadlessWindow) {
     window.relayout_only().expect("the frame after the press");
     window.common.display_list_dirty = false;
@@ -161,11 +149,9 @@ fn settle(window: &mut HeadlessWindow) {
     }
 }
 
-/// THE REPORT: a press at the key's centre 3 px from the edge with the pointer jumping to it, the release at the
-/// same point a moment later. The press starts no autoscroll, the timers move nothing, and the key is clicked.
+/// Verifies a press-and-release 3 px from the box edge clicks without arming autoscroll.
 ///
-/// Mutation: the move in the pass of the press taken for a drag (the state before): the timer is armed by the
-/// press, the box scrolls ~40 px in four frames, the release lands below the key and there is no click.
+/// Mutation: treating the press pass's jump as a drag arms autoscroll and scrolls past the target.
 #[test]
 fn a_press_that_jumps_to_selectable_text_at_the_edge_of_a_scrolling_box_is_a_click() {
     let (state, mut window) = settled_window();
@@ -203,11 +189,9 @@ fn a_press_that_jumps_to_selectable_text_at_the_edge_of_a_scrolling_box_is_a_cli
     assert_eq!(clicks, 1, "a press and a release at one point are a click ({facts})");
 }
 
-/// A hand is not still: a press that moves 2 px before it lets go, under the drag threshold, is a click too. The
-/// move is a drag of the selection (the highlight follows it), but not one that scrolls the box.
+/// Verifies a 2 px sub-threshold jitter before release still clicks without scrolling.
 ///
-/// Mutation: the autoscroll tick without the drag threshold (the state before): the tick scrolls the box from
-/// the first move.
+/// Mutation: starting autoscroll before exceeding the drag threshold scrolls the box.
 #[test]
 fn a_press_that_only_jitters_at_the_edge_of_a_scrolling_box_is_a_click() {
     let (state, mut window) = settled_window();
@@ -235,9 +219,7 @@ fn a_press_that_only_jitters_at_the_edge_of_a_scrolling_box_is_a_click() {
     assert_eq!(clicks, 1, "a press that jittered is still a click ({facts})");
 }
 
-/// The other half: a selection drag that has left its press point still scrolls the box when the pointer is at
-/// its edge. Pressed on the key at the edge and dragged 100 px sideways (the pointer stays in the band), the
-/// box scrolls.
+/// Verifies a real selection drag (100 px) at the box edge still scrolls.
 #[test]
 fn a_selection_drag_that_left_its_press_point_still_scrolls_the_box_at_its_edge() {
     let (_state, mut window) = settled_window();

@@ -10,7 +10,7 @@ mod autotest_generated {
 
     use super::*;
 
-    // ---------------------------------------------------------------- helpers
+    // helpers
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
@@ -53,7 +53,7 @@ mod autotest_generated {
         }
     }
 
-    // ======================================================= char_at (numeric)
+    // char_at (numeric)
 
     #[test]
     fn char_at_zero_and_ascii() {
@@ -113,7 +113,7 @@ mod autotest_generated {
         assert_eq!(char_at(b"AB", 0), 'A');
     }
 
-    // ============================================ SvgPathParseError (serializer)
+    // SvgPathParseError (serializer)
 
     #[test]
     fn error_display_is_non_empty_for_every_variant() {
@@ -151,7 +151,7 @@ mod autotest_generated {
         assert!(!format!("{}", SvgPathParseError::InvalidArcFlag { pos: usize::MAX }).is_empty());
     }
 
-    // ================================================= PathParser::new / getters
+    // PathParser::new / getters
 
     #[test]
     fn parser_new_invariants_hold() {
@@ -195,7 +195,7 @@ mod autotest_generated {
         assert!(!p.has_number());
     }
 
-    // ============================================================ skip_* (other)
+    // skip_* (other)
 
     #[test]
     fn skip_whitespace_and_commas_consumes_all_separators() {
@@ -236,13 +236,13 @@ mod autotest_generated {
         let mut p = PathParser::new("😀".as_bytes());
         p.skip_whitespace_and_commas();
         assert_eq!(p.pos, 0);
-        // Form feed / vertical tab are NOT SVG wsp; the parser must leave them.
+        // Form feed / vertical tab are not SVG wsp; the parser must leave them.
         let mut p = PathParser::new(b"\x0c\x0b1");
         p.skip_whitespace();
         assert_eq!(p.pos, 0);
     }
 
-    // ======================================================= has_number (predicate)
+    // has_number (predicate)
 
     #[test]
     fn has_number_true_for_number_starters() {
@@ -265,7 +265,7 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================= parse_number (parser)
+    // parse_number (parser)
 
     fn num(s: &str) -> Result<f32, SvgPathParseError> {
         PathParser::new(s.as_bytes()).parse_number()
@@ -407,7 +407,7 @@ mod autotest_generated {
         }
     }
 
-    // =========================================================== parse_flag (parser)
+    // parse_flag (parser)
 
     fn flag(s: &str) -> Result<bool, SvgPathParseError> {
         PathParser::new(s.as_bytes()).parse_flag()
@@ -467,7 +467,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================ parse_coordinate_pair (parser)
+    // parse_coordinate_pair (parser)
 
     fn pair(s: &str) -> Result<(f32, f32), SvgPathParseError> {
         PathParser::new(s.as_bytes()).parse_coordinate_pair()
@@ -522,7 +522,7 @@ mod autotest_generated {
         assert!(x.is_infinite() && y.is_infinite());
     }
 
-    // ======================================================= make_absolute (numeric)
+    // make_absolute (numeric)
 
     #[test]
     fn make_absolute_zero_and_absolute_mode_is_identity() {
@@ -593,7 +593,7 @@ mod autotest_generated {
         assert!(r.y.is_infinite());
     }
 
-    // ============================================================ handle_* (other)
+    // handle_* (other)
 
     /// Drive one handler over `input` starting from `current`, returning the
     /// pushed elements plus the parser's post-state.
@@ -823,7 +823,7 @@ mod autotest_generated {
         );
     }
 
-    // ===================================================== parse_svg_path_d (parser)
+    // parse_svg_path_d (parser)
 
     #[test]
     fn parse_path_empty_and_whitespace_only_is_empty_path_err() {
@@ -1063,8 +1063,7 @@ mod autotest_generated {
         assert_eq!(parse_svg_path_d(&d).unwrap().rings.as_ref().len(), 5_000);
     }
 
-    /// A long run of adversarial fragments: every one must *return* (Ok or Err)
-    /// and never spin. The `Z`-followed-by-a-digit case used to loop forever.
+    /// Adversarial fragments must all return (`Ok` or `Err`) without spinning (e.g., `Z` followed by a digit).
     #[test]
     fn parse_path_adversarial_fragments_all_terminate() {
         let fragments = [
@@ -1141,7 +1140,7 @@ mod autotest_generated {
         }
     }
 
-    // ======================================================= arc_to_cubics (numeric)
+    // arc_to_cubics (numeric)
 
     #[test]
     fn arc_to_cubics_coincident_endpoints_emit_nothing() {
@@ -1260,7 +1259,7 @@ mod autotest_generated {
         assert!(out.len() <= 4);
     }
 
-    // ======================================================= angle_between (numeric)
+    // angle_between (numeric)
 
     #[test]
     fn angle_between_known_angles() {
@@ -1334,7 +1333,7 @@ mod autotest_generated {
         assert!(angle_between(f32::INFINITY, 0.0, 1.0, 0.0).is_nan());
     }
 
-    // ================================================ arc_segment_to_cubic (numeric)
+    // arc_segment_to_cubic (numeric)
 
     #[test]
     fn arc_segment_to_cubic_quarter_circle() {
@@ -1405,7 +1404,7 @@ mod autotest_generated {
         assert!(!c1.x.is_nan() || c1.x.is_nan(), "must not panic");
     }
 
-    // =================================================== svg_circle_to_paths (numeric)
+    // svg_circle_to_paths (numeric)
 
     #[test]
     fn circle_has_four_cubics_and_closes_on_itself() {
@@ -1471,7 +1470,7 @@ mod autotest_generated {
         assert!(all_points(&p).iter().any(|pt| pt.x.is_infinite()));
     }
 
-    // ==================================================== svg_rect_to_path (numeric)
+    // svg_rect_to_path (numeric)
 
     #[test]
     fn rect_sharp_corners_are_four_lines() {

@@ -1523,31 +1523,25 @@ static CSS_MATCH_11510695043643111367_PROPERTIES: &[CssPropertyWithConditions] =
 pub(crate) const CSS_MATCH_11510695043643111367: CssPropertyWithConditionsVec =
     CssPropertyWithConditionsVec::from_const_slice(CSS_MATCH_11510695043643111367_PROPERTIES);
 
-/// The shape of a tab bar's tabs ([`TabHeader::with_style`]).
+/// The shape of a tab bar's tabs (`TabHeader::with_style`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TabStyle {
-    /// The theme's buttons floating on the leather strip, in every theme: [`Self::Pills`] on a
-    /// desktop and [`Self::TouchPills`] on a phone.
+    /// The theme's buttons floating on the leather strip, in every theme: `Pills` on a
+    /// desktop and `TouchPills` on a phone.
     #[default]
     Auto,
     /// Classic square tabs, the selected one open onto the panel below.
     Rectangular,
-    /// The theme's buttons ("Buttons" in a settings UI) floating on the leather strip: the
-    /// selected tab is the submit button, the others the plain button, 22px tall at the house
-    /// radius (slightly rounded corners, no capsule ends) in a 28px row (a title bar's) on a
-    /// leather strip that closes on a 2px golden line. A row longer than its box scrolls inside
-    /// it (the wheel, the arrow keys, a drag; no scrollbar), the selected button comes into view
-    /// by itself, and a fade in the leather's colour lies over each end of the row (a bar with a
-    /// reveal keeps a row that does not scroll).
+    /// Theme buttons floating on a leather strip with a 2 px gold bottom border.
+    ///
+    /// - Selected tab renders as a submit button and inactive tabs as plain buttons, 22 px tall at house corner radius in a 28 px row.
+    /// - Rows wider than their container scroll via wheel, arrow keys, or drag (no scrollbar) with strip-colored edge fades and auto-scroll to keep the selected tab visible (non-scrolling when `reveal` is set).
     Pills,
-    /// The same buttons for a finger, the look `Auto` takes on a phone: the selected tab is the
-    /// submit button, the others the plain button, 32 px tall at the house radius in a 48 px
-    /// row, floating on the leather strip, each with a hit area of the whole row (the target is
-    /// padded, not the picture). The row is longer than the window: it scrolls sideways under a
-    /// finger (momentum), the wheel and the keys, without a scrollbar, and the selected button
-    /// comes into view by itself. In the status bar's band (`TabHeader::with_status_bar`) it
-    /// slides around the cutouts of the display.
+    /// Touch-sized theme buttons on a leather strip (`Auto` selection on phones).
+    ///
+    /// - Selected tab renders as a submit button and inactive tabs as plain buttons, 32 px tall at house corner radius inside a 48 px row with full-row hit targets.
+    /// - Scrolls horizontally via touch momentum, wheel, or keys (no scrollbar) and auto-scrolls the selected tab into view; slides around display cutouts when placed in `TabHeader::with_status_bar`.
     TouchPills,
 }
 
@@ -1590,29 +1584,22 @@ pub(crate) fn phone_build() -> bool {
         && azul_core::callbacks::build_window_width_less_than(PHONE_MAX_WIDTH).unwrap_or(false)
 }
 
-/// What a tab pill shows on a PHONE (`TabHeader::with_labels`, `Ribbon::with_labels`): ONE ICON,
-/// the rule, or its text.
+/// Content displayed inside phone tab pills (`TabHeader::with_labels`, `Ribbon::with_labels`).
 ///
-/// On a phone every tab header is one icon, every pill the same SQUARE, so that the lanes around
-/// the camera hole split the pills evenly and nothing has to scroll where they fit; the tab's
-/// label stays its accessible name. Only the touch pills ([`TabStyle::TouchPills`], what `Auto` is
-/// on a phone) take part: a desktop's pills always show their text, whatever this says. Each tab
-/// names its icon (the names `Dom::create_icon` takes: `TabHeader::with_icons`,
-/// `RibbonTab::with_icon`, `RibbonAppButton::with_icon`).
+/// - Applies only to `TabStyle::TouchPills` (including `Auto` on phones); desktop pills always show text.
+/// - On phones, icon pills render as uniform squares so lanes around camera cutouts split evenly without scrolling when they fit, keeping the tab label as the accessible name.
+/// - Icon names match `Dom::create_icon` via `TabHeader::with_icons`, `RibbonTab::with_icon`, and `RibbonAppButton::with_icon`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TabLabels {
-    /// The rule, and the default: a phone's strip is icon squares where EVERY tab names an icon,
-    /// and text otherwise (a strip with ONE tab missing its icon stays on text altogether: pills
-    /// of one size are the point, and a text pill among squares would break it); a desktop's is
-    /// text.
+    /// Default mode: uniform square icon pills on phones when every tab specifies an icon, and text otherwise (also text on desktop).
     #[default]
     Auto,
     /// The text of every tab, on a phone too (an app whose tabs have no icons, or that wants
     /// the words).
     Text,
     /// Icon squares on a phone, whether every tab names an icon or not: a tab without one gets
-    /// the placeholder icon [`FALLBACK_TAB_ICON`], so the strip never falls back to text unseen.
+    /// the placeholder icon `FALLBACK_TAB_ICON`, so the strip never falls back to text unseen.
     Icons,
 }
 
@@ -1699,14 +1686,11 @@ pub(crate) fn resolve_icon_pills(
 pub struct TabHeader {
     /// Optional callback invoked when a tab is clicked.
     pub on_click: OptionTabOnClick,
-    /// The strip in the status bar's band (`with_status_bar`): it takes the place of the clock
-    /// and the battery icons and slides around the cutouts of the display. `None` (the default)
-    /// keeps it a row of the layout.
+    /// Optional status-bar band placement (`with_status_bar`) replacing clock/battery icons and routing around display cutouts; `None` (default) keeps the bar as an ordinary layout row.
     pub status_bar: crate::widgets::tab_strip::OptionStatusBarBand,
     /// Labels for each tab.
     pub tabs: StringVec,
-    /// The icon of each tab, in the order of `tabs` (`with_icons`); read only where `labels` asks
-    /// for icons. APPENDED for ABI stability.
+    /// Per-tab icon names in `tabs` order (`with_icons`), read when `labels` selects icon mode.
     pub icons: StringVec,
     /// How the panel opens and closes (`with_reveal`), kept by the app
     /// between rebuilds; `None` keeps the active tab's panel always shown.
@@ -1714,21 +1698,17 @@ pub struct TabHeader {
     /// Zero-based index of the currently active tab. An index past the last
     /// tab selects none: no tab is drawn selected.
     pub active_tab: usize,
-    /// The widget theme this tab bar is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// The shape of the tabs (`with_style`); `Auto` is the theme's buttons on the leather.
     pub style: TabStyle,
-    /// Whether a vertical swipe on the panel of this bar flips to the previous / next tab
-    /// (`with_flip`, then `TabContent::with_flip_of`): `AtEdges` (the default) flips with a finger
-    /// that pulls past the end of the content, never with a wheel.
+    /// Whether vertical swipes on the panel switch to the previous or next tab (`with_flip`, linked via `TabContent::with_flip_of`).
+    ///
+    /// - Default: `AtEdges` (touch overscroll past content ends triggers a flip; mouse wheel does not).
     pub flip: crate::widgets::tab_flip::TabFlip,
-    /// What a pill shows on a phone (`with_labels`): one icon each (`with_icons`), the rule, or the
-    /// text. APPENDED for ABI stability.
+    /// Label mode for phone tab pills (`with_labels`): icon squares, `Auto`, or text.
     pub labels: TabLabels,
-    /// Whether this bar draws the window's chevron at the left end of its row (`with_content_toggle`).
-    /// APPENDED for ABI stability.
+    /// Whether this bar draws the window's content-fold chevron at the left end of its row (`with_content_toggle`).
     pub content_toggle: bool,
 }
 
@@ -1759,6 +1739,16 @@ pub struct TabHeaderState {
 }
 
 /// Signature for the tab-click callback function.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `TabHeaderState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TabOnClickCallbackType = extern "C" fn(RefAny, CallbackInfo, TabHeaderState) -> Update;
 impl_widget_callback!(
     TabOnClick,
@@ -1782,6 +1772,15 @@ azul_core::impl_managed_callback! {
 }
 
 impl TabHeader {
+    /// Creates a tab strip header containing the ordered tab `tabs`.
+    ///
+    /// # Arguments
+    ///
+    /// * `tabs` - Tabs parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TabHeader` instance ready for configuration or use.
     #[must_use]
     pub fn create(tabs: StringVec) -> Self {
         Self {
@@ -1799,9 +1798,7 @@ impl TabHeader {
         }
     }
 
-    /// What a pill shows on a PHONE: one icon each, every pill the same square (`Auto`, the
-    /// default, where every tab names an icon, `with_icons`; `Icons` always), or the text
-    /// (`Text`). A desktop's pills always show their text. See [`TabLabels`].
+    /// Sets what phone tab pills display (`Auto` uses uniform icon squares when every tab has an icon via `with_icons`, `Icons` always uses icons, `Text` shows text); desktop pills always show text. See [`TabLabels`].
     pub const fn set_labels(&mut self, labels: TabLabels) {
         self.labels = labels;
     }
@@ -1826,12 +1823,10 @@ impl TabHeader {
         self
     }
 
-    /// Draw the window's ONE chevron at the left end of this bar's row: `^` while the content of the
-    /// tabs shows, `v` while it is folded away, a click (or Enter, or Space) folds or shows it. The state
-    /// is the window's (`WindowFlags::tab_content_hidden`): every `TabContent` with `with_content_toggle`
-    /// and every ribbon with it shows nothing while it is folded, and the list under the bar gets the room.
-    /// A window has exactly one chevron: when more than one bar asks for it, the first one built has it
-    /// and the others draw none.
+    /// Enables or disables the window's fold chevron (`^` expanded, `v` collapsed) at the left end of this bar.
+    ///
+    /// - Clicking or pressing Enter/Space toggles `WindowFlags::tab_content_hidden`, hiding all `TabContent` and ribbon panels opted into `with_content_toggle` so underlying content expands.
+    /// - Only the first bar built with this enabled renders the chevron; subsequent bars omit it.
     pub const fn set_content_toggle(&mut self, content_toggle: bool) {
         self.content_toggle = content_toggle;
     }
@@ -1843,11 +1838,9 @@ impl TabHeader {
         self
     }
 
-    /// Whether a vertical swipe on the panel flips to the previous / next tab: `Off`, `AtEdges`
-    /// (a finger that pulls past the end of the content; the default) or `Always` (a wheel
-    /// that keeps pushing against the end flips too). The panel follows the bar:
-    /// `TabContent::with_flip_of(&bar)`. The pills stay the explicit way to choose a tab and the
-    /// one assistive technology uses: a flip is a shortcut, never the only path.
+    /// Sets vertical-swipe tab switching (`Off`, `AtEdges` default for touch overscroll, or `Always` including mouse wheel at scroll bounds).
+    ///
+    /// - Panels follow via `TabContent::with_flip_of(&bar)`; tab pills remain the explicit and assistive-technology control.
     pub const fn set_flip(&mut self, flip: crate::widgets::tab_flip::TabFlip) {
         self.flip = flip;
     }
@@ -1859,15 +1852,10 @@ impl TabHeader {
         self
     }
 
-    /// Put the strip in the status bar's band: the tab bar takes the place of the clock and the
-    /// battery icons, in the band of `band` (`StatusBarBand::from_display`, made from
-    /// `LayoutCallbackInfo::get_display_features`), and its pills slide around the cutouts of the
-    /// display: the strip is the lanes either side of the camera, what lies under it is covered,
-    /// and the selected pill always stands whole inside a lane. The window must draw into the
-    /// band (`WindowFlags::extend_into_safe_area`, `system_bars.status` hidden): the strip is the
-    /// first thing in the window, at its top edge. A window with no status bar and no cutout has
-    /// no band, and the strip is an ordinary row. Only the touch pills (`TabStyle::TouchPills`,
-    /// what `Auto` is on a phone) take a band.
+    /// Places the touch-pill strip inside the status-bar band (`StatusBarBand::from_display` via `LayoutCallbackInfo::get_display_features`).
+    ///
+    /// - Splits lanes around display cutouts and keeps the selected pill intact inside a lane while covering underlying content.
+    /// - Requires the bar at the top edge of a window with `WindowFlags::extend_into_safe_area` and `system_bars.status` hidden; falls back to an ordinary row when no band exists or outside `TabStyle::TouchPills`.
     pub fn set_status_bar(&mut self, band: crate::widgets::tab_strip::StatusBarBand) {
         self.status_bar = crate::widgets::tab_strip::OptionStatusBarBand::Some(band);
     }
@@ -1879,31 +1867,24 @@ impl TabHeader {
         self
     }
 
-    /// How the panel opens and closes: the app makes `reveal` once
-    /// (`TabReveal::create`, with its `TabClickBehaviour`), hands the same
-    /// one to every build of this bar and of its `TabContent`, and builds
-    /// the panel for the tab `on_click` reports. The bar feeds it the
-    /// pointer, the clicks and Enter / Space (Shift+Enter, or a double
-    /// Enter, locks), and draws no tab selected while the panel is closed.
+    /// Connects this tab header to a shared `TabReveal` handle controlling panel open/close and pin behavior alongside `TabContent`.
     pub fn set_reveal(&mut self, reveal: crate::widgets::tab_reveal::TabReveal) {
         self.reveal = crate::widgets::tab_reveal::OptionTabReveal::Some(reveal);
     }
 
-    /// [`Self::set_reveal`] for the builder chain.
+    /// Builder method for `set_reveal`.
     #[must_use]
     pub fn with_reveal(mut self, reveal: crate::widgets::tab_reveal::TabReveal) -> Self {
         self.set_reveal(reveal);
         self
     }
 
-    /// The shape of the tabs: the theme's buttons floating on the leather (`Auto`, `Pills`,
-    /// `TouchPills`) or square tabs (`Rectangular`).
-    /// `Auto` (the default) is the buttons in every theme, at touch sizes on a phone.
+    /// Sets the tab shape (`Auto` default selects `Pills` on desktop and `TouchPills` on phones; `Rectangular` uses square tabs).
     pub const fn set_style(&mut self, style: TabStyle) {
         self.style = style;
     }
 
-    /// [`Self::set_style`] for the builder chain.
+    /// Builder method for `set_style`.
     #[must_use]
     pub const fn with_style(mut self, style: TabStyle) -> Self {
         self.set_style(style);
@@ -1916,13 +1897,14 @@ impl TabHeader {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
+    /// Swaps `self` with an empty `TabHeader` and returns the previous instance.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut default = Self::default();
@@ -1930,16 +1912,24 @@ impl TabHeader {
         default
     }
 
+    /// Sets the zero-based active tab index in-place.
     pub const fn set_active_tab(&mut self, active_tab: usize) {
         self.active_tab = active_tab;
     }
 
+    /// Sets the zero-based active tab index and returns `self`.
     #[must_use]
     pub const fn with_active_tab(mut self, active_tab: usize) -> Self {
         self.set_active_tab(active_tab);
         self
     }
 
+    /// Registers a callback fired when any tab header item is clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `TabOnClickCallback` invoked by `TabHeader::set_on_click` (`TabOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<TabOnClickCallback>>(&mut self, refany: RefAny, on_click: C) {
         self.on_click = Some(TabOnClick {
             refany,
@@ -1948,6 +1938,16 @@ impl TabHeader {
         .into();
     }
 
+    /// Attaches a tab click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `TabOnClickCallback` invoked by `TabHeader::with_on_click` (`TabOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TabHeader` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<TabOnClickCallback>>(
         mut self,
@@ -1958,6 +1958,11 @@ impl TabHeader {
         self
     }
 
+    /// Builds and returns the styled `Dom` subtree for the tab header bar.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TabHeader::dom`.
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
     #[must_use]
     pub fn dom(self) -> Dom {
@@ -3840,7 +3845,7 @@ impl TabContentLook {
 }
 
 /// Which way a tab panel's content moves in when its tab bar switched tabs
-/// ([`TabContent::with_switch`]).
+/// (`TabContent::with_switch`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TabSlide {
@@ -3866,30 +3871,22 @@ pub struct TabContent {
     /// The reveal its `TabHeader` was built with (`with_reveal`): the panel
     /// is the other half of its hover area, and it closes to no height.
     pub reveal: crate::widgets::tab_reveal::OptionTabReveal,
-    /// The tab the content belongs to, set with `slide`: it keys the content
-    /// group, so a switch to another tab replaces the group (the old one
-    /// fades out, the new one slides in) while a rebuild for the same tab
-    /// keeps it still.
+    /// Active tab index (`with_slide`), keying the content group so tab switches fade out the old group and slide in the new one while same-tab rebuilds stay stationary.
     pub tab: usize,
     /// The tab the panel shows, set with `flip`.
     pub flip_tab: usize,
-    /// The widget theme this panel is PINNED to (`with_theme`), or `None` to
-    /// follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// How the content came in with the last tab switch (`with_switch`).
     /// Anything but `None` gives the content group its slide and fade.
     pub slide: TabSlide,
-    /// What a vertical swipe on the panel does (`with_flip_of`): `Off` until the panel is told the
-    /// bar it belongs to. APPENDED for ABI stability.
+    /// Vertical-swipe tab-flipping mode (`with_flip_of`), defaulting to `Off` until linked to a `TabHeader`.
     pub flip: crate::widgets::tab_flip::TabFlip,
-    /// The room the panel leaves at its left, px (`with_content_inset`): the tab row stays the whole width.
-    /// APPENDED for ABI stability.
+    /// Left inset in px reserved beside the panel (`with_content_inset`) while the tab row spans full width.
     pub content_inset: f32,
     /// Whether the content area includes default padding.
     pub has_padding: bool,
-    /// Whether the panel folds away with the window's chevron (`with_content_toggle`).
-    /// APPENDED for ABI stability.
+    /// Whether this panel folds away with the window's chevron (`with_content_toggle`).
     pub content_toggle: bool,
 }
 
@@ -4038,6 +4035,15 @@ pub(crate) fn switch_motion(
 }
 
 impl TabContent {
+    /// Creates a `TabContent` panel wrapping `content`.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TabContent` instance ready for configuration or use.
     #[must_use]
     pub const fn new(content: Dom) -> Self {
         Self {
@@ -4056,9 +4062,7 @@ impl TabContent {
         }
     }
 
-    /// Fold the panel away with the window's chevron (`TabHeader::with_content_toggle`,
-    /// `WindowFlags::tab_content_hidden`): while the content is folded the panel shows nothing, and
-    /// whatever lies under it gets the room.
+    /// Controls whether this panel hides when the window's fold chevron (`TabHeader::with_content_toggle`, `WindowFlags::tab_content_hidden`) is collapsed, freeing vertical space for underlying content.
     pub const fn set_content_toggle(&mut self, content_toggle: bool) {
         self.content_toggle = content_toggle;
     }
@@ -4070,8 +4074,7 @@ impl TabContent {
         self
     }
 
-    /// Leave `px` of room at the panel's left (a rail beside the content, under the tab row): the panel's
-    /// box starts that far in while the tab row stays the whole width. Default `0`.
+    /// Reserves `px` of horizontal space at the panel's left edge (for a rail under the full-width tab row); default `0`.
     pub const fn set_content_inset(&mut self, px: f32) {
         self.content_inset = px;
     }
@@ -4083,18 +4086,10 @@ impl TabContent {
         self
     }
 
-    /// Let a vertical swipe on the panel flip to the previous / next tab, as `header` says: its
-    /// `flip` (`TabHeader::with_flip`), its tabs (the hint names the one a pull goes to), its
-    /// active tab and its `on_click`, which is told of every flip exactly as of a tap on a pill.
+    /// Enables vertical-swipe tab switching driven by `header`'s `flip` mode, tab list, active tab, and `on_click` callback.
     ///
-    /// The rules: content that can scroll scrolls first, and a pull that starts at its end
-    /// flips; content that does not scroll flips on a swipe; a finger that carries on flips one
-    /// tab per 56 px of travel, a fast lift carries over up to four more tabs in a slowing
-    /// rhythm, a long page flips once per gesture; never while the finger went down on a nested
-    /// scrollable or on a node of the class `__azul-claims-gesture` (a slider, a map, a canvas),
-    /// never for a gesture that is more sideways than vertical, never after a cancel (the system
-    /// took the finger); the first tab has no previous and the last no next. A tab bar without an
-    /// `on_click` has nobody to tell: the panel does not flip.
+    /// - Scrollable content scrolls first before an edge pull flips; non-scrollable content flips directly (1 tab per 56 px of drag, up to 4 extra tabs on fast flicks; long pages flip once per gesture).
+    /// - Ignores nested scrollables, `__azul-claims-gesture` nodes, predominantly horizontal gestures, cancelled touches, and tabs past first/last bounds or headers without `on_click`.
     pub fn set_flip_of(&mut self, header: &TabHeader) {
         self.flip = header.flip;
         self.flip_tabs = header.tabs.clone();
@@ -4115,19 +4110,14 @@ impl TabContent {
         self.reveal = crate::widgets::tab_reveal::OptionTabReveal::Some(reveal);
     }
 
-    /// [`Self::set_reveal`] for the builder chain.
+    /// Builder method for `set_reveal`.
     #[must_use]
     pub fn with_reveal(mut self, reveal: crate::widgets::tab_reveal::TabReveal) -> Self {
         self.set_reveal(reveal);
         self
     }
 
-    /// The tab bar switched from tab `from` to tab `to` and this panel now
-    /// shows `to`: its content slides in from the side the switch leaves -
-    /// right into place for a tab on the right, left for one on the left -
-    /// as it fades in, and the content it replaces fades out. Keep passing
-    /// the last switch on every rebuild: the same switch again keeps the
-    /// content still; `from == to` is no switch.
+    /// Triggers a directional slide/fade transition when switching from tab `from` to `to` (pass the last switch consistently on rebuilds; `from == to` disables transition).
     pub const fn set_switch(&mut self, from: usize, to: usize) {
         self.slide = if to > from {
             TabSlide::Right
@@ -4139,7 +4129,7 @@ impl TabContent {
         self.tab = to;
     }
 
-    /// [`Self::set_switch`] for the builder chain.
+    /// Builder method for `set_switch`.
     #[must_use]
     pub const fn with_switch(mut self, from: usize, to: usize) -> Self {
         self.set_switch(from, to);
@@ -4152,13 +4142,14 @@ impl TabContent {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
+    /// Swaps `self` with an empty `TabContent` panel and returns the previous instance.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut default = Self::default();
@@ -4166,16 +4157,23 @@ impl TabContent {
         default
     }
 
+    /// Enables or disables default inner content padding and returns `self`.
     #[must_use]
     pub const fn with_padding(mut self, padding: bool) -> Self {
         self.set_padding(padding);
         self
     }
 
+    /// Enables or disables default inner content padding in-place.
     pub const fn set_padding(&mut self, padding: bool) {
         self.has_padding = padding;
     }
 
+    /// Builds and returns the styled `Dom` subtree wrapping the tab panel body.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TabContent::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         const IDS_AND_CLASSES_2989815829020816222: &[IdOrClass] = &[Class(

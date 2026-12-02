@@ -1,19 +1,7 @@
-//! Cascade-level custom properties: `--name` definitions are inheritable,
-//! conditional declarations stored on nodes, and `var(--name, fallback)` is
-//! resolved by the cascade under the window's live context.
+//! Integration tests for cascade-level CSS custom properties (`--name`) and `var(--name, fallback)`.
 //!
-//! Design: `scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md`
-//! §7.3 ("the one hard precondition") and §7.4 step 1. Before this, `var()`
-//! was substituted at PARSE time, per stylesheet string and blind to
-//! conditions: a `:root { --x }` in one stylesheet never reached a `var(--x)`
-//! in another stylesheet or in a node's inline declarations, and
-//! `@theme(dark) { :root { --bg } }` next to a light definition collapsed to
-//! whichever came last.
-//!
-//! The painted values are read from the compact cache (the layout / paint
-//! fast path) and, for pseudo-states, through `CssPropertyCache::get_property`
-//! (the slow path the painter uses for a hovered node) - both cascades must
-//! agree.
+//! Verifies live selector-context resolution, multi-sheet inheritance, conditional rules,
+//! invalidation flags, and agreement between the compact cache and `CssPropertyCache::get_property`.
 
 use azul_core::{
     diff::compute_node_changes,
@@ -26,7 +14,7 @@ use azul_css::{
     props::property::{parse_css_property, CssProperty, CssPropertyType},
 };
 
-// ------------------------------------------------------------------ helpers
+// Helpers
 
 fn ctx(theme: azul_css::system::DarkLightMode) -> DynamicSelectorContext {
     DynamicSelectorContext {
@@ -35,9 +23,8 @@ fn ctx(theme: azul_css::system::DarkLightMode) -> DynamicSelectorContext {
     }
 }
 
-/// Several stylesheet strings as the ONE `Css` the cascade receives, in
-/// order - an app sheet plus a theme sheet plus a rice, each parsed on its
-/// own (so nothing can be substituted across them at parse time).
+/// Parses each stylesheet independently and concatenates their rules into a single `Css`
+/// so no parse-time variable substitution occurs across sheets.
 fn sheets(sources: &[&str]) -> Css {
     let mut rules = Vec::new();
     for s in sources {
@@ -55,12 +42,12 @@ fn styled(mut dom: Dom, css: Css, theme: azul_css::system::DarkLightMode) -> Sty
     StyledDom::create_with_context(&mut dom, css, Some(ctx(theme)))
 }
 
-/// `0xRRGGBBAA`, the compact cache's colour encoding.
+/// `0xRRGGBBAA` color encoding used by the compact cache.
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     (r << 24) | (g << 16) | (b << 8) | 0xFF
 }
 
-/// The node's resolved text colour on the layout / paint fast path.
+/// Returns the node's resolved text color from the layout/paint fast path.
 fn color(sd: &StyledDom, node: usize) -> u32 {
     sd.get_css_property_cache()
         .compact_cache
@@ -97,12 +84,10 @@ fn parsed(ty: CssPropertyType, value: &str) -> CssProperty {
     parse_css_property(ty, value).unwrap_or_else(|e| panic!("{value:?}: {e:?}"))
 }
 
-// ------------------------------------------------------------ §7.4 step 1
+// Dynamic context restyling
 
-/// The design's step-1 test: ONE DOM, the consumer in a node's INLINE
-/// declarations, the definitions in two stylesheets under `@theme(dark)` and
-/// `@theme(light)`. The value follows the context through the restyle path
-/// (`set_dynamic_selector_context`), with no DOM rebuild.
+/// Verifies an inline `var()` consumer follows `@theme(dark)`/`@theme(light)` definitions
+/// across stylesheets on `set_dynamic_selector_context` without a DOM rebuild.
 #[test]
 fn an_inline_var_follows_the_mode_across_two_stylesheets_without_a_dom_rebuild() {
     let dom = Dom::create_body().with_child(inline("color: var(--fg, #ff0000);"));
@@ -124,8 +109,7 @@ fn an_inline_var_follows_the_mode_across_two_stylesheets_without_a_dom_rebuild()
     assert_eq!(color(&sd, 1), rgb(0, 0, 0), "and back, on the same DOM");
 }
 
-/// The same, with the consumer in a STYLESHEET rule instead: both channels
-/// (author rules and a node's own declarations) read one environment.
+/// Verifies a stylesheet-rule `var()` consumer also updates on `set_dynamic_selector_context`.
 #[test]
 fn a_stylesheet_var_follows_the_mode_too() {
     let dom = Dom::create_body().with_child(Dom::create_div().with_class("label".into()));
@@ -139,7 +123,7 @@ fn a_stylesheet_var_follows_the_mode_too() {
     assert_eq!(color(&sd, 1), rgb(0, 0, 0));
 }
 
-// ------------------------------------------------------------ across sheets
+// Across stylesheets
 
 #[test]
 fn a_root_definition_in_one_stylesheet_reaches_a_consumer_in_another() {
@@ -191,10 +175,9 @@ fn an_inline_definition_reaches_a_descendant_consumer_in_a_stylesheet() {
     assert_eq!(color(&sd, 2), rgb(0, 0, 255));
 }
 
-// -------------------------------------------------------------- inheritance
+// Inheritance
 
-/// §9.1 pitfall 1: the NEAREST definition wins down the tree, and a sibling
-/// subtree is untouched by a definition that is not its ancestor's.
+/// Verifies the nearest ancestor `--name` definition wins and sibling subtrees remain unaffected.
 ///
 /// body (:root, --fg red)
 /// |- .panel (--fg blue)
@@ -232,7 +215,7 @@ fn a_panel_definition_beats_root_and_a_sibling_subtree_still_sees_root() {
     );
 }
 
-// ---------------------------------------------------------------- fallbacks
+// Fallbacks
 
 #[test]
 fn an_undefined_variable_takes_the_declared_fallback() {
@@ -305,12 +288,10 @@ fn a_cycle_without_a_fallback_resolves_to_the_initial_value() {
     assert_eq!(color(&with_var, 1), color(&initial, 1));
 }
 
-// --------------------------------------------------------------- conditions
+// Pseudo-state and context conditions
 
-/// A definition carries a pseudo-state condition like any declaration, and
-/// a consumer declared for the resting state reads it while the node is in
-/// that state (`.btn:hover { --bg: .. }` + `.btn { background: var(--bg) }`,
-/// the most common variable pattern on the web).
+/// Verifies that pseudo-state `--name` definitions (such as `.btn:hover`) resolve for
+/// resting consumers while hovered.
 #[test]
 fn a_hover_definition_recolours_a_resting_consumer_while_hovered() {
     let dom = Dom::create_body().with_child(Dom::create_div().with_class("b".into()));
@@ -333,8 +314,8 @@ fn a_hover_definition_recolours_a_resting_consumer_while_hovered() {
     );
 }
 
-/// The design's own example: a `background` reads a variable with a
-/// `system:` fallback; both its longhands, the layers and the colour, read it.
+/// Verifies a `background` `var()` with a `system:` fallback propagates to both its
+/// `BackgroundContent` and `BackgroundColor` longhands.
 #[test]
 fn a_background_var_with_a_system_fallback_follows_the_mode() {
     let dom = Dom::create_body().with_child(inline(
@@ -367,7 +348,7 @@ fn a_background_var_with_a_system_fallback_follows_the_mode() {
         Css::empty(),
         azul_css::system::DarkLightMode::Dark,
     );
-    // The fallback is a colour: the colour longhand takes it, the layers have
+    // The fallback is a color: the color longhand takes it, and the layers have
     // no image.
     let bg = CssPropertyType::BackgroundColor;
     assert_eq!(
@@ -387,10 +368,8 @@ fn a_background_var_with_a_system_fallback_follows_the_mode() {
     );
 }
 
-/// Definitions in a node's OWN style carry their conditions too, and the
-/// window's context change re-resolves them even when there is no author
-/// stylesheet at all (the restyle path must not be skipped for an empty
-/// sheet when variables depend on the context).
+/// Verifies inline conditional definitions re-resolve on context changes even when
+/// the author stylesheet is empty.
 #[test]
 fn an_inline_conditional_definition_follows_the_mode_with_an_empty_stylesheet() {
     let dom = inline("--fg: #000000; @theme(dark) { --fg: #ffffff; }")
@@ -405,8 +384,8 @@ fn an_inline_conditional_definition_follows_the_mode_with_an_empty_stylesheet() 
     assert_eq!(color(&sd, 2), rgb(255, 255, 255));
 }
 
-/// A universal rule reading a variable resolves PER NODE: `*` rules are
-/// normally applied once for every node, which cannot hold a per-node value.
+/// Verifies a universal (`*`) rule reading a variable resolves per node rather than
+/// sharing a single value.
 #[test]
 fn a_var_consumer_in_a_star_rule_resolves_per_node() {
     let dom = Dom::create_body()
@@ -425,12 +404,10 @@ fn a_var_consumer_in_a_star_rule_resolves_per_node() {
     assert_eq!(color(&sd, 3), rgb(255, 0, 0), "outside it");
 }
 
-// ----------------------------------------------------- invalidation (pit. 11)
+// Invalidation
 
-/// §9.1 pitfall 11, the reconcile half: a node whose only change is a
-/// custom-property DEFINITION is dirty - its descendants read it, so a DL
-/// patch that thought nothing changed would splice their stale items ("a
-/// rice edit repaints half the window").
+/// Verifies that changing a custom-property definition marks the node dirty for layout/repaint
+/// even when no other property changed.
 #[test]
 fn a_changed_definition_marks_its_node_dirty() {
     let old = NodeData::create_div().with_css("--fg: #ff0000");
@@ -446,8 +423,7 @@ fn a_changed_definition_marks_its_node_dirty() {
     assert!(compute_node_changes(&old, &same, None, None).is_empty());
 }
 
-/// A changed `var()` CONSUMER (here: its fallback) is a change of the node's
-/// own property.
+/// Verifies that changing a `var()` consumer's fallback marks the node dirty for paint.
 #[test]
 fn a_changed_consumer_marks_its_node_dirty() {
     let old = NodeData::create_div().with_css("color: var(--fg, #ff0000)");

@@ -1,13 +1,9 @@
-//! What the Android cold start shows, the Java half of it, pinned in source (a phone cannot run where the tests run; the lab that measures it is
-//! `scripts/ci/android_startup_lab.sh`, its numbers are in the engine ledger rows E46 / E47 / E60): no black between the system's
-//! starting window and the first picture, no picture that is the wrong colour or in the wrong place and moves a moment later.
+//! Source-level contract tests for the Java side of Android cold startup (`AzulActivity.java`,
+//! `NativeTextBridge.java`), complementing `dll/tests/android_startup_engine_contract.rs`.
 //!
-//! The mechanism behind all of it: a NativeActivity's window is a surface the engine draws on itself (`Window.takeSurface`), the view
-//! system never draws it, so the system takes its starting window away as soon as the window has "drawn" (at once), before the
-//! surface has a single buffer. What the engine knows that late (the insets, the night mode) is known late; what it posts first is
-//! posted late.
-//!
-//! The engine's half is `dll/tests/android_startup_engine_contract.rs`.
+//! Because a `NativeActivity` takes the surface itself, the system hides the starting window
+//! immediately unless first draw is held until the engine renders its first frame and insets
+//! are captured during the initial traversal.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_startup_contract.rs -o /tmp/t && /tmp/t
 
@@ -60,16 +56,9 @@ fn body<'a>(src: &'a str, signature: &str) -> &'a str {
 }
 
 
-/// The surface of a NativeActivity has no buffer until the engine's first layout is done, and the system's starting window (the icon on
-/// the window colour) is taken away as soon as the window has drawn, which for such a window is at once: the screen showed the empty
-/// window, black, for as long as the layout took (QA's flicker audit, ledger E46: 0.4 s for the smallest app, 1.1 s for the widget
-/// gallery, and no shorter with the hold that stood here). That hold ended the starting window with `SplashScreen.setOnExitAnimationListener`,
-/// which hands the app a COPY of the window, a view in a window nobody draws: it held nothing. The window's FIRST DRAW is held instead,
-/// the way the AndroidX splash screen library holds it: a pre-draw listener that cancels the draw until the engine says its first picture is
-/// posted; the system keeps the starting window for as long as the window has not drawn. With a limit: it must never trap the app behind it.
-///
-/// Mutation: the listener answering `true` (no hold: the black is back); the deadline removed (an engine that never posts a picture left the
-/// app behind its starting window for ever); `setOnExitAnimationListener` back (a hold that holds a view nobody draws).
+/// Verify `AzulActivity` holds the first frame via `OnPreDrawListener` (with `FIRST_DRAW_HOLD_MS`
+/// timeout) until the engine signals `firstFramePresented`, avoiding `setOnExitAnimationListener`
+/// splash-hold regressions and black frames while the initial layout runs.
 #[test]
 fn the_windows_first_draw_is_held_until_the_first_picture_and_never_trapped() {
     let java = java_code("scripts/android/AzulActivity.java");
@@ -89,7 +78,7 @@ fn the_windows_first_draw_is_held_until_the_first_picture_and_never_trapped() {
     assert!(listener.contains("the engine never said so"), "a draw let through at the limit says so in the log");
     assert!(java.contains("private static final long FIRST_DRAW_HOLD_MS = 4000;"), "the limit: the window must never stay away for good");
 
-    // The flag is the ACTIVITY's, not a process static: no activity inherits what an earlier one saw.
+    // Activity-scoped flag so a second activity never skips the first-draw hold.
     assert!(java.contains("private boolean firstFrameShown;"), "the flag is a field of the activity");
     assert!(!java.contains("static boolean firstFrameShown"), "not a field of the process: a second activity of a process would not be held");
     assert!(!hold.contains("if (firstFrameShown) {"), "no activity is let through because an earlier one showed its picture");
@@ -115,13 +104,9 @@ fn the_windows_first_draw_is_held_until_the_first_picture_and_never_trapped() {
     );
 }
 
-/// The window's insets (the status bar, the navigation bar, the cutout) are dispatched in its FIRST traversal, before its surface exists. A
-/// listener installed at the first window focus, where it used to be installed, missed that dispatch: the engine laid its first picture out under the
-/// status bar, got the insets after the picture, laid everything out AGAIN (the "Resize" pass of the startup timeline, 0.3 s on the widget
-/// gallery) and moved the page down by the height of the bar. The Java side installs its listener in onCreate and keeps what it sees; the engine can ask
-/// for it (`insetsSnapshot`) whenever it likes.
-///
-/// Mutation: the early listener not installed (the state of 98d415cb4e); the snapshot answering zeros before the first dispatch.
+/// Verify `NativeTextBridge.installEarlyInsetsListener` runs in `onCreate` before the first
+/// traversal so initial window insets (status/nav bars, cutouts) are captured and available
+/// via `insetsSnapshot()` before first layout.
 #[test]
 fn the_windows_first_insets_are_kept_by_a_listener_installed_in_on_create() {
     let java = java_code("scripts/android/AzulActivity.java");
@@ -143,11 +128,8 @@ fn the_windows_first_insets_are_kept_by_a_listener_installed_in_on_create() {
     assert!(late.contains("insetsTarget = nativePtr;") && late.contains("nativeOnWindowInsets(nativePtr, insets[0]"), "a late attach forwards what was kept");
 }
 
-/// A window made again gets its OWN insets: what the window before it was given, and the engine it was forwarded to, are the previous activity's
-/// (the process ends with its activity, `AzulActivity.onDestroy`, so this is defensive). The engine of the new window asks for a snapshot at its
-/// surface and must get its window's dispatch or none, not an old one.
-///
-/// Mutation: the early listener keeping the previous window's insets, features and target (a re-made window laid out under the old insets).
+/// Verify `installEarlyInsetsListener` clears stale `lastInsets`, `lastFeatures`, and
+/// `insetsTarget` before attaching a listener for a recreated activity window.
 #[test]
 fn a_window_made_again_starts_with_no_insets_of_the_one_before() {
     let bridge = java_code("scripts/android/NativeTextBridge.java");
@@ -159,14 +141,8 @@ fn a_window_made_again_starts_with_no_insets_of_the_one_before() {
     }
 }
 
-/// When the window has drawn, the system takes the starting window away with an exit animation of its own: the icon dims and the window fades out
-/// over the page. In the night mode the starting window is black and the page nearly so, and the fade passes through a window with no icon and no
-/// page: 3 and 2.5 frames median, 4 and 6 worst, of the lab's control at 10 starts per row on Android 14 and 15 (none in the light mode). With an exit
-/// listener that removes the copy of the window the system hands over AT ONCE, the page replaces the starting window in one frame: 0 of 20 night
-/// starts and 0 of 20 light ones show black, a launcher, a light picture or a page that moved. The listener must hold NOTHING: the first draw is
-/// what is held (`holdFirstDraw`); a listener that keeps the copy for later is the E60 hold again, which held a view in a window nobody draws.
-///
-/// Mutation: the listener keeping the view (the state of 98d415cb4e); no listener (the system's fade through black in the night mode).
+/// Verify Android 12+ (`Splash31`) installs a non-delayed exit listener that immediately
+/// removes the starting window copy so night-mode launches transition in a single frame.
 #[test]
 fn the_starting_window_goes_in_one_frame_when_the_window_draws() {
     let java = java_code("scripts/android/AzulActivity.java");

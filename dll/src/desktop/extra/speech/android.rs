@@ -1,18 +1,9 @@
-//! Android: the system's TextToSpeech and SpeechRecognizer, through the Java helper
-//! `com.azul.speech.AzulSpeech` (scripts/android/AzulSpeech.java; the same Rust / Java split as
-//! the geolocation and the file picker).
+//! Android TTS and speech recognition via `com.azul.speech.AzulSpeech` (`scripts/android/AzulSpeech.java`).
 //!
-//! Saying hands the text to the helper, which keeps what is said before the engine service is
-//! bound and says it once it is. Hearing asks the helper to listen on the main thread (where
-//! Android wants its recognizer) and waits here, on the caller's worker thread, for the one
-//! answer `nativeOnHeard` brings - or for the time and a grace period, after which the answer
-//! is a failure (a recognizer that never answered).
-//!
-//! The microphone permission (`RECORD_AUDIO`, opt-in in the manifest through
-//! `AZ_ANDROID_PERMISSIONS`) is asked for ONCE, when the app first listens (`listen` waits, on its worker
-//! thread, for the dialog to be answered); a refusal answers `Denied` and is not asked again. The helper itself
-//! never asks: it used to answer `Denied` for a permission nobody had requested. Without the helper in the
-//! APK (`AZ_ANDROID_NO_JAVA=1`) everything answers `Unavailable`.
+//! `say` delegates to the helper, which queues utterances until the TTS service binds. `listen`
+//! requests `RECORD_AUDIO` permission once on first use, starts recognition on the UI thread, and
+//! waits on the caller's thread for `nativeOnHeard` (or timeout + `ANSWER_GRACE`). Returns
+//! `Unavailable` if the Java helper is absent (`AZ_ANDROID_NO_JAVA=1`).
 
 use std::{
     collections::HashMap,

@@ -39,8 +39,7 @@ mod audit_tests {
         );
     }
 
-    // A `rem` value reads the root (index 0) via the `.first()` guard without
-    // panicking (previously indexed `tier2_dims[0]` directly).
+    // A `rem` value reads the root (index 0) via `.first()` without panicking on empty slices.
     #[test]
     fn resolve_font_size_rem_reads_root() {
         let mut dims = vec![CompactNodeProps::default(); 2];
@@ -93,9 +92,7 @@ mod autotest_generated {
     use super::*;
     use crate::{dom::NodeType, styled_dom::NodeHierarchyItem};
 
-    // -------------------------------------------------------------------------
     // Fixtures
-    // -------------------------------------------------------------------------
 
     /// The four compact output slots + the font reverse-map, as one value, so a
     /// test can snapshot "everything the writer could have touched".
@@ -183,9 +180,7 @@ mod autotest_generated {
         })
     }
 
-    // -------------------------------------------------------------------------
     // encode_grid_line
-    // -------------------------------------------------------------------------
 
     #[test]
     fn grid_line_auto_and_named_map_to_their_sentinels() {
@@ -215,7 +210,7 @@ mod autotest_generated {
     fn grid_line_span_boundaries_and_nonsense_spans() {
         assert_eq!(encode_grid_line(&GridLine::Span(1)), -1);
         assert_eq!(encode_grid_line(&GridLine::Span(32_000)), -32_000);
-        // `span 0` / negative spans are not representable -> sentinel, NOT 0 (which
+        // `span 0` / negative spans are not representable -> sentinel, not 0 (which
         // would silently mean "grid line 0").
         assert_eq!(encode_grid_line(&GridLine::Span(0)), I16_SENTINEL);
         assert_eq!(encode_grid_line(&GridLine::Span(-1)), I16_SENTINEL);
@@ -245,9 +240,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------------------------------------
     // encode_layout_width / encode_layout_height
-    // -------------------------------------------------------------------------
 
     #[test]
     fn layout_width_keywords_map_to_distinct_sentinels() {
@@ -362,9 +355,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------------------------------------
     // encode_pixel_prop
-    // -------------------------------------------------------------------------
 
     #[test]
     fn pixel_prop_keywords_map_to_distinct_sentinels() {
@@ -413,9 +404,9 @@ mod autotest_generated {
 
     #[test]
     fn pixel_prop_exact_value_never_aliases_a_semantic_sentinel() {
-        // INVARIANT: an `Exact` length may overflow to U32_SENTINEL (= "slow path"),
-        // but must never collide with a sentinel that means something *else*
-        // (auto / none / inherit / initial / min-content / max-content) — that turns
+        // Invariant: an `Exact` length may overflow to U32_SENTINEL (= "slow path"),
+        // but must never collide with a sentinel that means a keyword
+        // (auto / none / inherit / initial / min-content / max-content) -- that turns
         // a length into a different keyword with no way to tell.
         //
         // `encode_pixel_value_u32` packs `value << 4 | metric`. For the raw
@@ -435,9 +426,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------------------------------------
     // encode_css_pixel_as_i16 / encode_margin_i16
-    // -------------------------------------------------------------------------
 
     #[test]
     fn css_pixel_i16_scales_by_ten() {
@@ -450,7 +439,7 @@ mod autotest_generated {
     fn css_pixel_i16_boundaries() {
         // 3276.3px is the largest representable value (one below the sentinel band)
         assert_eq!(encode_css_pixel_as_i16(&padding(3276.3)), 32_763);
-        // one tick further must saturate, NOT alias I16_INITIAL (32764)
+        // one tick further must saturate, not alias I16_INITIAL (32764)
         assert_eq!(encode_css_pixel_as_i16(&padding(3276.4)), I16_SENTINEL);
         // and the negative end
         assert_eq!(encode_css_pixel_as_i16(&padding(-3276.8)), -32_768);
@@ -528,9 +517,8 @@ mod autotest_generated {
         }
     }
 
-    /// A3-core-12: a box length is kept in thousandths of a pixel, the number the declared
-    /// value has (`10.04px` is 10040, not the 100 of tenths), and a length beyond the old
-    /// +-3276 px fits. Another unit and the keywords are sentinels, as before.
+    /// Box lengths are stored in thousandths of a pixel (`10.04px` -> `10040`), fitting
+    /// values beyond +/-3276 px while encoding other units and keywords as sentinels.
     #[test]
     fn a_box_length_slot_holds_the_declared_thousandths() {
         assert_eq!(encode_css_pixel_as_px_slot(&padding(0.0)), 0);
@@ -538,7 +526,7 @@ mod autotest_generated {
         assert_eq!(encode_css_pixel_as_px_slot(&padding(10.05)), 10_050);
         assert_eq!(encode_css_pixel_as_px_slot(&padding(-10.5)), -10_500);
         assert_eq!(encode_css_pixel_as_px_slot(&padding(123.456)), 123_456);
-        // Past the old range of the i16 slot (3276.3 px).
+        // Beyond the +/-3276.3 px i16 range.
         assert_eq!(encode_css_pixel_as_px_slot(&padding(3276.4)), 3_276_400);
         assert_eq!(encode_css_pixel_as_px_slot(&padding(5000.25)), 5_000_250);
         // What it holds is read back as the declared length.
@@ -574,9 +562,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------------------------------------
     // encode_flex_basis
-    // -------------------------------------------------------------------------
 
     #[test]
     fn flex_basis_all_variants() {
@@ -614,9 +600,7 @@ mod autotest_generated {
         );
     }
 
-    // -------------------------------------------------------------------------
     // update_dom_declared_flags
-    // -------------------------------------------------------------------------
 
     fn text_indent_prop() -> CssProperty {
         CssProperty::TextIndent(CssPropertyValue::Exact(StyleTextIndent::default()))
@@ -670,7 +654,7 @@ mod autotest_generated {
     #[test]
     fn dom_flags_are_not_set_for_a_valueless_property() {
         // `line-height: initial` / `text-indent: auto` carry no Exact payload, so the
-        // "declared" fast-path bit must stay clear (the slow walk would find nothing).
+        // "declared" fast-path bit stays clear to avoid unnecessary cascade walks.
         let mut flags = 0u64;
         update_dom_declared_flags(
             &CssProperty::LineHeight(CssPropertyValue::Initial),
@@ -698,9 +682,7 @@ mod autotest_generated {
         assert_eq!(flags, 0);
     }
 
-    // -------------------------------------------------------------------------
-    // apply_css_property_to_compact — tier 1 bitfield
-    // -------------------------------------------------------------------------
+    // apply_css_property_to_compact -- tier 1 bitfield
 
     #[test]
     fn apply_tier1_fields_do_not_bleed_into_each_other() {
@@ -743,7 +725,7 @@ mod autotest_generated {
     #[test]
     fn apply_tier1_overwrite_clears_only_its_own_field() {
         // Hostile starting state: every bit set. The clear-then-set in `set_tier1!`
-        // must wipe exactly the display field and leave every neighbour intact.
+        // must wipe exactly the display field and leave every neighbor intact.
         let mut s = Sink::new();
         s.tier1 = u64::MAX;
         s.apply(&CssProperty::Display(CssPropertyValue::Exact(
@@ -771,9 +753,7 @@ mod autotest_generated {
         );
     }
 
-    // -------------------------------------------------------------------------
-    // apply_css_property_to_compact — tier 2 dims
-    // -------------------------------------------------------------------------
+    // apply_css_property_to_compact -- tier 2 dims
 
     #[test]
     fn apply_width_round_trips_and_touches_nothing_else() {
@@ -838,10 +818,8 @@ mod autotest_generated {
         assert_eq!(nan.dims.flex_shrink, 0);
     }
 
-    /// A3-core-18: letter spacing, word spacing and text indent are kept in
-    /// thousandths of a pixel (`PxSlot`), the declared number: as tenths a
-    /// `letter-spacing: 0.25px` was 0.3 px at rest and 0.25 px in any other
-    /// state.
+    /// Letter spacing, word spacing, and text indent are stored in thousandths of a pixel
+    /// (`PxSlot`) so fractional values like `0.25px` do not round to `0.3px`.
     #[test]
     fn a_letter_spacing_is_kept_to_the_thousandth() {
         use azul_css::props::style::text::{StyleLetterSpacing, StyleWordSpacing};
@@ -864,17 +842,12 @@ mod autotest_generated {
         })));
         assert_eq!(em.text.letter_spacing, PX_SLOT_SENTINEL);
         assert_eq!(decode_px_slot(em.text.letter_spacing), None);
-        // Nothing declared: no spacing.
+        // Undeclared spacing defaults to zero.
         assert_eq!(decode_px_slot(Sink::new().text.letter_spacing), Some(0.0));
     }
 
-    /// A3-core-24: `tab-size: 4` is kept by the parser as `4em`; encoded as a
-    /// px length it was the sentinel, which the reader takes for the default
-    /// 8. And a `border-spacing` in another unit than px left its slot at
-    /// 0, which the reader takes for 0 px. The slot holds the tab size's
-    /// number, and the sentinel ("read the cascade") for such a spacing. A
-    /// LENGTH (`tab-size: 20px`) is the distance between the stops, not a count of
-    /// spaces: the slot cannot hold it, it is the `auto` code and the reader asks the cascade.
+    /// `tab-size: 4` (parsed as `4em`) encodes its numeric count, whereas pixel `tab-size`
+    /// lengths and non-px `border-spacing` values encode as sentinels to defer to the cascade.
     #[test]
     fn a_declared_tab_size_and_a_relative_border_spacing_are_not_the_default() {
         use azul_css::props::{layout::table::LayoutBorderSpacing, style::text::StyleTabSize};
@@ -928,9 +901,7 @@ mod autotest_generated {
         assert_eq!(em.dims.column_gap, PX_SLOT_SENTINEL);
     }
 
-    // -------------------------------------------------------------------------
-    // apply_css_property_to_compact — tier 2 cold
-    // -------------------------------------------------------------------------
+    // apply_css_property_to_compact -- tier 2 cold
 
     #[test]
     fn apply_z_index_auto_and_in_range_values() {
@@ -963,7 +934,7 @@ mod autotest_generated {
 
     #[test]
     fn apply_z_index_large_negative_must_not_wrap_positive() {
-        // The encoder range-checks only the UPPER bound:
+        // The encoder range-checks only the upper bound:
         //     if *z >= I16_SENTINEL_THRESHOLD { I16_SENTINEL } else { *z as i16 }
         // so a large negative z-index truncates instead of saturating, e.g.
         //     z-index: -40000  ->  -40000 as i16  ==  +25536
@@ -1002,7 +973,7 @@ mod autotest_generated {
             "the top-style nibble leaked into the other three sides"
         );
 
-        // Re-applying must REPLACE the nibble, not OR into it: Solid(1) | Double(2)
+        // Re-applying must replace the nibble, not OR into it: Solid(1) | Double(2)
         // would be Dotted(3), a different border style entirely.
         s.apply(&CssProperty::BorderTopStyle(CssPropertyValue::Exact(
             StyleBorderTopStyle {
@@ -1082,7 +1053,7 @@ mod autotest_generated {
             "scrollbar-gutter cleared the has-text-decoration bit"
         );
 
-        // ...and replacing the gutter value must clear the old bits, not OR into them
+        // Replacing the gutter value must clear previous bits rather than ORing into them
         s.apply(&CssProperty::ScrollbarGutter(CssPropertyValue::Exact(
             StyleScrollbarGutter::Auto,
         )));
@@ -1098,18 +1069,14 @@ mod autotest_generated {
 
     #[test]
     fn apply_valueless_property_does_not_set_a_has_flag() {
-        // The has-* bits exist so the getter can skip the cascade walk. A property
-        // with no Exact payload must leave them clear, or every node pays for a walk
-        // that would find nothing.
+        // Non-Exact payloads must leave `has-*` bits clear so the getter skips empty cascade walks.
         let mut s = Sink::new();
         s.apply(&CssProperty::TextDecoration(CssPropertyValue::Initial));
         s.apply(&CssProperty::ScrollbarGutter(CssPropertyValue::Unset));
         assert_eq!(s.cold.hot_flags, 0);
     }
 
-    // -------------------------------------------------------------------------
-    // apply_css_property_to_compact — tier 2b text
-    // -------------------------------------------------------------------------
+    // apply_css_property_to_compact -- tier 2b text
 
     #[test]
     fn apply_text_color_packs_rgba_big_endian() {
@@ -1152,9 +1119,7 @@ mod autotest_generated {
             CompactLineHeight::Factor(1.2)
         );
 
-        // An absolute length as -px x 100: to the hundredth of a pixel (the
-        // old tenths pitched `line-height: 14pt` lines 18.7px apart), and far
-        // past the old x1000 scale's 32.76px.
+        // Absolute lengths encode as `-px * 100` (hundredths of a pixel, supporting values past 32.76px).
         let mut px48 = Sink::new();
         px48.apply(&line_height_of(StyleLineHeight::Length(PixelValue::px(48.0))));
         assert_eq!(px48.text.line_height, -4800, "48px stores as -px x 100");
@@ -1220,9 +1185,7 @@ mod autotest_generated {
         assert_ne!(other.text.font_family_hash, h);
     }
 
-    // -------------------------------------------------------------------------
     // apply_ua_css_to_compact
-    // -------------------------------------------------------------------------
 
     #[test]
     fn ua_css_is_idempotent_for_every_representative_node_type() {
@@ -1277,9 +1240,7 @@ mod autotest_generated {
         );
     }
 
-    // -------------------------------------------------------------------------
     // build_compact_cache
-    // -------------------------------------------------------------------------
 
     #[test]
     fn build_compact_cache_handles_zero_nodes() {
@@ -1335,9 +1296,7 @@ mod autotest_generated {
         );
     }
 
-    // -------------------------------------------------------------------------
     // build_compact_cache_with_inheritance{,_debug}
-    // -------------------------------------------------------------------------
 
     #[test]
     fn build_with_inheritance_handles_zero_nodes() {
@@ -1370,11 +1329,11 @@ mod autotest_generated {
         let nodes = div_nodes(n);
         let hierarchy = linear_hierarchy(n);
 
-        // Empty prev_font_hashes == first build for this DOM -> force ALL nodes dirty.
+        // Empty prev_font_hashes == first build for this DOM -> force all nodes dirty.
         let first = cache.build_compact_cache_with_inheritance(&nodes, &hierarchy, &[], &[]);
         assert_eq!(first.font_dirty_nodes, vec![0, 1, 2]);
 
-        // Second build with the previous hashes -> nothing changed, nothing dirty.
+        // Second build with the previous hashes -> unchanged, no dirty nodes.
         let second =
             cache.build_compact_cache_with_inheritance(&nodes, &hierarchy, &[], &first.prev_font_hashes);
         assert!(second.font_dirty_nodes.is_empty());
@@ -1382,7 +1341,7 @@ mod autotest_generated {
 
     #[test]
     fn build_with_inheritance_global_star_rules_skip_text_nodes() {
-        // Per CSS, `*` matches ELEMENTS. A text node is not an element — it may only
+        // Per CSS, `*` matches elements. A text node is not an element -- it may only
         // inherit from its parent, otherwise `* { padding: 5px }` would overwrite the
         // value a text node inherited from `<p>`.
         let mut cache = CssPropertyCache::empty(2);
@@ -1425,9 +1384,7 @@ mod autotest_generated {
         assert!(off.is_none(), "a None sink must stay None");
     }
 
-    // -------------------------------------------------------------------------
     // resolve_font_size_to_px
-    // -------------------------------------------------------------------------
 
     #[test]
     fn resolve_font_size_percent_uses_the_parent() {
@@ -1524,7 +1481,7 @@ mod autotest_generated {
 
     #[test]
     fn resolve_font_size_root_rem_uses_the_16px_initial_value() {
-        // For the ROOT node, `tier2_dims.first()` IS the node itself — and at this
+        // For the root node, `tier2_dims.first()` is the node itself -- and at this
         // point its font-size is still the *unresolved* rem value. The Rem arm then
         // multiplies the rem factor by itself:
         //     html { font-size: 2rem }  ->  2 * 2 = 4px   (should be 2 * 16 = 32px)
@@ -1543,7 +1500,7 @@ mod autotest_generated {
 }
 
 /// The tier-1 inheritance mask must agree with `CssPropertyType::is_inheritable`
-/// SLOT BY SLOT.
+/// slot by slot.
 #[cfg(test)]
 mod inheritance_mask_tests {
     use azul_css::{compact_cache::*, props::property::CssPropertyType};
@@ -1618,17 +1575,9 @@ mod inheritance_mask_tests {
             BORDER_COLLAPSE_SHIFT,
             BORDER_COLLAPSE_MASK,
         ),
-        // `cursor` is inheritable, but it is NOT a tier-1 slot: the word is
-        // full, and the bits it was given belonged to `align-self`. It lives
-        // in `CompactNodePropsCold::cursor`, and
-        // `an_inherited_cursor_does_not_disturb_align_self` covers it.
-        //
-        // These four are declared in a second constant block further down in
-        // compact_cache.rs, and this table used to stop above them. That is
-        // why `the_tier1_slots_do_not_overlap` stayed green while `cursor`
-        // sat on top of `align_self`: the table never named the field being
-        // corrupted. A slot missing from here is not checked by ANY test in
-        // this module.
+        // `cursor` is stored in `CompactNodePropsCold::cursor` (tier-1 is full and those bits
+        // belong to `align-self`). Include all tier-1 slots from both constant blocks in
+        // `compact_cache.rs` so overlap checks cover every field.
         (
             CssPropertyType::AlignSelf,
             ALIGN_SELF_SHIFT,
@@ -1651,14 +1600,8 @@ mod inheritance_mask_tests {
         ),
     ];
 
-    /// A property that CSS inherits must be in the mask, and one it does not
-    /// must not be.
-    ///
-    /// `writing-mode` failed this: inheritable, with a tier-1 slot since the
-    /// cache was written, and never copied from the parent — so
-    /// `writing-mode: vertical-rl` on a container laid its children out
-    /// horizontally in the compact path while `get_property_slow` inherited it
-    /// correctly. Two cascade paths, two answers, no error anywhere.
+    /// Every tier-1 property in the inheritance mask must match `CssPropertyType::is_inheritable`
+    /// (guarding inheritable properties such as `writing-mode`).
     #[test]
     fn every_inheritable_tier1_property_is_actually_inherited() {
         let mut wrong = Vec::new();
@@ -1693,7 +1636,7 @@ mod inheritance_mask_tests {
                 0,
                 "{ty:?} overlaps TIER1_POPULATED_BIT",
             );
-            // OverflowX/Y legitimately share a MASK constant but not a shift;
+            // OverflowX/Y share a mask constant but not a shift;
             // the overlap check is on the shifted bits, which are distinct.
             assert_eq!(used & bits, 0, "{ty:?} overlaps an earlier tier-1 slot");
             used |= bits;
@@ -1701,8 +1644,7 @@ mod inheritance_mask_tests {
     }
 }
 
-/// A CSS-wide keyword that stands for the initial value puts the property's compact slots back
-/// to what a node that declares nothing holds.
+/// CSS-wide initial keywords reset a property's compact slots back to the undeclared state.
 #[cfg(test)]
 mod css_wide_reset_tests {
     use azul_css::{

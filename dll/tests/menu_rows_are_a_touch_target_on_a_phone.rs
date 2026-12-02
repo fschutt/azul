@@ -1,9 +1,5 @@
-//! A row of a popup menu is a touch target on a phone: 48 dp on Android and 44 pt on iOS.
-//!
-//! A drop-down's choices and a context menu are popup menus (`menu_renderer`), and their rows were as tall as a
-//! desktop's (about 28 px): choosing a language in the settings of an app with a finger was a matter of luck. The
-//! content box of an item grows so that its border box is the touch target; a separator and the frame keep their
-//! desktop padding, and a desktop's menu is as it was.
+//! Verifies popup menu row heights meet mobile touch targets (48 dp on Android, 44 pt on iOS)
+//! while preserving separator, frame padding, and desktop menu metrics.
 
 use azul::desktop::menu_renderer::MenuMetrics;
 use azul_css::system::defaults;

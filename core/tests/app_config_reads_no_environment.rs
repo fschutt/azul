@@ -1,11 +1,6 @@
-//! `AppConfig::create` of azul-core reads no environment (env pass 2026-11-23): with the
-//! variables that used to change it set in the process, the config is the default one.
-//!
-//! What the environment asks for is `TextAntialiasing::from_lookup`'s business, and the dll's
-//! `AppConfig::create` (the C API's, `azul_dll::env::app_config_create`) puts it on the config.
-//!
-//! The file is a test binary of its own with ONE test, so the variables are set before anything
-//! reads them and no other test thread races them.
+//! Verifies that `azul_core::app::AppConfig::create` ignores process environment variables
+//! (environment reads live in `TextAntialiasing::from_lookup` and `azul_dll::env`).
+//! Runs in a dedicated integration-test binary so env vars can be set without racing other tests.
 
 #![cfg(feature = "std")]
 

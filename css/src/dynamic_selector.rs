@@ -14,14 +14,8 @@ use crate::{
 /// State flags for pseudo-classes (used in `DynamicSelectorContext`)
 /// Note: This is a CSS-only version. See `azul_core::styled_dom::StyledNodeState` for the main
 /// type.
-//
-// TODO(superplan g8 item 3): unify with `azul_core::styled_dom::StyledNodeState`
-// (core/src/styled_dom.rs:190). The two structs now carry the *identical* 10 fields
-// (hover/active/focused/disabled/checked/focus_within/visited/backdrop/dragging/
-// drag_over) and core already bridges them via `StyledNodeState::from_pseudo_state_flags`.
-// `azul_css` cannot depend on `azul_core`, so the merge must land core-side (e.g. move
-// the shared struct into `azul_css` and re-export from core, or delete one type). This is
-// a cross-crate change touching core/, left as a TODO per group ownership.
+// TODO: unify with `azul_core::styled_dom::StyledNodeState` once a cross-crate
+// refactor can move the shared 10-field struct into `azul_css`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct PseudoStateFlags {
@@ -40,18 +34,11 @@ pub struct PseudoStateFlags {
     pub dragging: bool,
     /// A dragged element is over this drop target (:drag-over)
     pub drag_over: bool,
-    /// The PROMPT of an empty editable is being styled (`::placeholder`).
-    ///
-    /// A pseudo-ELEMENT, not a state of the node: it is never set on a real
-    /// node during the cascade. The engine turns it on for the one resolve
-    /// that produces the prompt's own style, which is why it rides here -
-    /// the whole `::placeholder` rule set then flows through the SAME
-    /// bucketing, inheritance and lookup path as `:hover` and `:focus`,
-    /// with no parallel storage to keep in sync.
+    /// Pseudo-element flag enabled transiently while resolving `::placeholder`
+    /// styles on empty editable nodes so rules flow through the same cascade lookup.
     pub placeholder: bool,
-    /// The focus of a focused node should be SEEN (`:focus-visible`): it came
-    /// from the keyboard or assistive technology, not from a click. Raised
-    /// only together with `focused`.
+    /// Whether keyboard or assistive-technology focus should display (`:focus-visible`);
+    /// set only alongside `focused`.
     pub focus_visible: bool,
 }
 
@@ -79,8 +66,7 @@ impl PseudoStateFlags {
     }
 }
 
-/// Dynamic selector that is evaluated at runtime
-/// C-compatible: Tagged union with single field
+/// Dynamic selector for runtime CSS evaluation based on OS, media, container, theme, and pseudo-state
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum DynamicSelector {
@@ -100,7 +86,7 @@ pub enum DynamicSelector {
     ContainerHeight(MinMaxRange) = 6,
     /// Container name (for named @container queries)
     ContainerName(AzString) = 7,
-    /// App theme by name (`@theme(flora)`); dark / light is [`Self::Mode`]
+    /// App theme by name (`@theme(flora)`); dark / light is `Mode`
     Theme(ThemeCondition) = 8,
     /// Aspect Ratio (min/max for @media and @container)
     AspectRatio(MinMaxRange) = 9,
@@ -115,7 +101,7 @@ pub enum DynamicSelector {
     /// Language/Locale (for @lang("de-DE"))
     /// Matches BCP 47 language tags (e.g., "de", "de-DE", "en-US")
     Language(LanguageCondition) = 14,
-    /// Dark or light MODE (`@theme(dark)`, `prefers-color-scheme: dark`)
+    /// Dark or light appearance mode (`@theme(dark)`, `prefers-color-scheme: dark`).
     Mode(ModeCondition) = 15,
 }
 
@@ -167,12 +153,9 @@ impl DynamicSelector {
     }
 }
 
-// `DynamicSelector` carries `f32` ranges (`MinMaxRange`), so `Eq`/`Ord`/`Hash`
-// cannot be derived. They are implemented by hand here: every non-float payload
-// already provides them, and the float ranges are compared/hashed by their bit
-// pattern so the resulting order is *total* and consistent with `Hash`. (Bit
-// comparison means NaN sentinels sort deterministically instead of being
-// incomparable.)
+// `DynamicSelector` contains `f32` ranges (`MinMaxRange`), so `Eq`/`Ord`/`Hash`
+// compare floats by bit pattern (`to_bits`) for a deterministic total order
+// where `f32::NAN` sentinels compare equal.
 impl Eq for DynamicSelector {}
 
 impl PartialOrd for DynamicSelector {
@@ -247,7 +230,7 @@ impl core::hash::Hash for DynamicSelector {
     }
 }
 
-/// Min/Max Range for numeric conditions (C-compatible)
+/// Min/Max range for numeric conditions (NaN = no limit)
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MinMaxRange {
@@ -257,14 +240,9 @@ pub struct MinMaxRange {
     pub max: f32,
 }
 
-// The f32 fields use NaN as the "no bound" sentinel, so equality and order compare by
-// BIT PATTERN (via to_bits), NOT raw float `==`/`<`. Deriving them used raw float, under
-// which a NaN-bounded range — i.e. EVERY single-sided `(min-width: …)` / `(max-width: …)`
-// selector — was not equal to itself, breaking the `Eq` contract that `DynamicSelector`
-// asserts, and disagreeing with `DynamicSelector::cmp` (which already orders these fields
-// via to_bits). PartialEq and PartialOrd must move together: a to_bits PartialEq with a
-// raw-float PartialOrd would itself be inconsistent (NaN == NaN true, partial_cmp None).
-// The sentinel is always the canonical `f32::NAN`, so all sentinels share one bit pattern.
+// Compare `f32` bounds by bit pattern (`to_bits`) rather than raw float `==`/`<`
+// so the canonical `f32::NAN` "no bound" sentinel is reflexive (`Eq`) and agrees
+// with `DynamicSelector::cmp`.
 impl PartialEq for MinMaxRange {
     fn eq(&self, other: &Self) -> bool {
         self.min.to_bits() == other.min.to_bits() && self.max.to_bits() == other.max.to_bits()
@@ -273,12 +251,8 @@ impl PartialEq for MinMaxRange {
 
 impl Eq for MinMaxRange {}
 
-// NB: deliberately NO `impl Ord` — `Ord::min`/`Ord::max` take `self` by value and would
-// shadow the inherent `min(&self)`/`max(&self)` getters in method resolution (the by-value
-// receiver is tried before autoref to `&self`), breaking every `range.min()` call.
-// `PartialOrd` is fine (it adds no `min`/`max` method) and gives a total, to_bits-based
-// order consistent with `PartialEq`. `DynamicSelector::cmp` orders these fields directly,
-// so it never needed `MinMaxRange: Ord` anyway.
+// Deliberately omits `impl Ord`: `Ord::min`/`Ord::max` take `self` by value and
+// would shadow the inherent `min(&self)`/`max(&self)` getters.
 impl PartialOrd for MinMaxRange {
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(
@@ -341,12 +315,14 @@ impl MinMaxRange {
     }
 }
 
-/// Boolean condition (C-compatible)
+/// Boolean condition for accessibility preferences
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
 pub enum BoolCondition {
+    /// Matches boolean dynamic selector condition value `false`.
     #[default]
     False,
+    /// Matches boolean dynamic selector condition value `true`.
     True,
 }
 
@@ -366,17 +342,25 @@ impl From<BoolCondition> for bool {
     }
 }
 
-/// Operating system condition for `@os` CSS selectors
+/// Operating system condition for OS-specific styling
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OsCondition {
+    /// Matches when running on `Any` operating systems.
     Any,
+    /// Matches when running on `Apple` operating systems.
     Apple, // macOS + iOS
+    /// Matches when running on `MacOS` operating systems.
     MacOS,
+    /// Matches when running on `IOS` operating systems.
     IOS,
+    /// Matches when running on `Linux` operating systems.
     Linux,
+    /// Matches when running on `Windows` operating systems.
     Windows,
+    /// Matches when running on `Android` operating systems.
     Android,
+    /// Matches when running on `Web` operating systems.
     Web, // WASM
 }
 
@@ -402,6 +386,7 @@ impl OsCondition {
     }
 }
 
+/// OS version condition for version-specific styling
 #[repr(C, u8)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OsVersionCondition {
@@ -428,7 +413,9 @@ pub enum OsVersionCondition {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DesktopEnvVersion {
+    /// Matched Linux desktop environment.
     pub env: LinuxDesktopEnv,
+    /// Major version number or identifier string for the desktop environment.
     pub version_id: u32,
 }
 
@@ -502,16 +489,19 @@ impl OsVersion {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OsFamily {
+    /// `Windows` operating system family.
     Windows,
+    /// `MacOS` operating system family.
     MacOS,
+    /// `IOS` operating system family.
     IOS,
+    /// `Linux` operating system family.
     Linux,
+    /// `Android` operating system family.
     Android,
 }
 
-// ============================================================================
 // Windows Version IDs (chronological order)
-// ============================================================================
 
 /// Windows version constants - use these in CSS like `@os(windows >= win-xp)`
 impl OsVersion {
@@ -769,9 +759,7 @@ fn parse_linux_version(s: &str) -> Option<OsVersion> {
     let major = parts.next()?.parse::<u32>().ok()?;
     let minor = parts.next().map_or(Some(0), |p| p.parse::<u32>().ok())?;
     let patch = parts.next().map_or(Some(0), |p| p.parse::<u32>().ok())?;
-    // Checked: this string comes straight from CSS text via parse_os_at_rule_content
-    // (`@os(linux >= 5000000)` parses fine), and there is no digit-count precondition.
-    // Unchecked `major * 1000 + minor * 10 + patch` overflowed u32 and panicked.
+    // Checked arithmetic prevents overflow from large CSS version numbers (`@os(linux >= 5000000)`).
     let encoded = major
         .checked_mul(1000)?
         .checked_add(minor.checked_mul(10)?)?
@@ -781,13 +769,13 @@ fn parse_linux_version(s: &str) -> Option<OsVersion> {
 
 /// Linux desktop environment for `@os(linux:<de>)` CSS selectors.
 ///
-/// Note: `from_system_desktop_env` currently only maps Gnome, KDE, and Other.
-/// XFCE, Unity, Cinnamon, and MATE can be matched via CSS parsing (`@os(linux:xfce)`)
-/// but will not be auto-detected from the system — they map to `Other` at runtime.
+/// - `from_system_desktop_env` currently auto-detects `Gnome`, `KDE`, and `Other`. Xfce, Unity, Cinnamon, and MATE parse from CSS (`@os(linux:xfce)`) but map to `Other` at runtime.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum LinuxDesktopEnv {
+    /// `Gnome` desktop environment.
     Gnome,
+    /// `KDE` desktop environment.
     KDE,
     /// CSS-parse-only: not auto-detected from system (maps to `Other` at runtime)
     XFCE,
@@ -797,6 +785,7 @@ pub enum LinuxDesktopEnv {
     Cinnamon,
     /// CSS-parse-only: not auto-detected from system (maps to `Other` at runtime)
     MATE,
+    /// `Other` desktop environment.
     Other,
 }
 
@@ -817,30 +806,29 @@ impl LinuxDesktopEnv {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MediaType {
+    /// CSS `@media screen` media query target.
     Screen,
+    /// CSS `@media print` media query target.
     Print,
+    /// CSS `@media all` media query target.
     All,
 }
+/// Theme condition for light/dark mode styling
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ThemeCondition {
-    /// An APP THEME by name (`@theme(flora)`): `flat`, `flora`, later
-    /// `native` and user themes (`AppConfig::with_theme`). Live iff the name
-    /// is in the context's [`DynamicSelectorContext::theme_chain`] by prefix
-    /// (and, for a compiled-in theme, is the chain's floor): [`app_theme_rank`].
-    /// Never compared with the mode. Case-sensitive, like other CSS custom
-    /// idents; `light` / `dark` are reserved for the mode ([`ModeCondition`]).
+    /// Application theme selector by case-sensitive name (e.g. `@theme(flora)` for `"flat"`, `"flora"`, or user themes via `AppConfig::with_theme`).
+    ///
+    /// - Matches when present in `DynamicSelectorContext::theme_chain` by prefix (subject to `app_theme_rank` for built-in themes); `light` and `dark` are reserved for `ModeCondition`.
     Custom(AzString),
 }
 
-/// The dark / light MODE a rule applies in (`@theme(dark)`,
-/// `@media (prefers-color-scheme: dark)`).
+/// Dark or light mode condition matched against `DynamicSelectorContext::mode` (`@theme(dark)`, `@media (prefers-color-scheme: dark)`).
 ///
-/// Matched against [`DynamicSelectorContext::mode`]. A mode, not a theme: every
-/// app theme (`ThemeCondition`) comes in both modes.
+/// - Independent of app themes (`ThemeCondition`), each of which supports both modes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModeCondition {
@@ -864,24 +852,14 @@ impl ModeCondition {
     }
 }
 
-/// The app theme an app that chose none runs in (`AppConfig::theme`): the
-/// look every widget had before themes were selectable.
-///
-/// THE one spelling of the default. When the `native` theme exists it becomes
-/// the default here (`scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md`
-/// §4.5), and nothing else has to change.
+/// Default application theme used when none is selected (`AppConfig::theme`).
 pub const DEFAULT_APP_THEME: &str = "flat";
 
-/// The COMPILED-IN app themes: the looks the application ships and every
-/// widget carries a COMPLETE `@theme(<name>)` block for (§7.3 "the
-/// application ships the hard-coded base themes"). THE one list.
+/// Built-in application themes shipped with widget `@theme(<name>)` blocks.
 ///
-/// They are exclusive FLOORS of the theme chain: only the first of them in a
-/// chain is live ([`structural_app_theme`]). Two complete looks never mix -
-/// under `[flora, flat]` (flora, with the default as the chain's implicit
-/// last entry) flat's blocks would otherwise fill every gap of flora's look
-/// (flora draws no `border` and would inherit flat's). User and rice themes
-/// are not in here: they layer on top of the floor at their rank.
+/// Built-in themes act as exclusive chain floors: only the first built-in theme
+/// in a chain is live ([`structural_app_theme`]) so incomplete styles from two
+/// base themes do not mix; user/rice themes layer on top by rank.
 pub static COMPILED_IN_APP_THEMES: &[&str] = &["flat", "flora", "native"];
 
 /// Is `name` one of the [`COMPILED_IN_APP_THEMES`]?
@@ -890,8 +868,7 @@ pub fn is_compiled_in_app_theme(name: &str) -> bool {
     COMPILED_IN_APP_THEMES.contains(&name)
 }
 
-/// The rank of a declaration outside every app-theme block: LAST, below
-/// every live theme's (see [`cascade_rank`]).
+/// Cascade rank for declarations outside any app-theme block (lowest priority; see [`cascade_rank`]).
 pub const UNTHEMED_RANK: usize = usize::MAX;
 
 /// The theme a spin-off extends: `xyz` for `xyz:pink`, `None` for a base.
@@ -908,11 +885,8 @@ fn extends_or_is(entry: &str, name: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
 }
 
-/// Every app theme `chain` makes live, in RANK order (most specific first):
-/// each entry followed by the themes it extends (`xyz:pink`, then `xyz`),
-/// every name at its first position only. On a chain whose spin-offs are
-/// already expanded (`[xyz:pink, xyz, flat]`) that is the chain itself, and
-/// a name's position is its index.
+/// Yields every active theme name in `chain` in specificity order (most specific
+/// first, deduplicated by first occurrence), expanding `:` spin-off prefixes.
 fn chain_names<S: AsRef<str>>(chain: &[S]) -> impl Iterator<Item = &str> + '_ {
     chain.iter().enumerate().flat_map(move |(i, entry)| {
         core::iter::successors(Some(entry.as_ref()), |&n| parent_app_theme(n)).filter(
@@ -925,34 +899,21 @@ fn chain_names<S: AsRef<str>>(chain: &[S]) -> impl Iterator<Item = &str> + '_ {
     })
 }
 
-/// The STRUCTURAL theme of `chain`: its first compiled-in theme, spin-offs
-/// counted (`flora` for `[flora:abc, flat]`).
+/// Returns the first built-in theme in `chain` (accounting for spin-off prefixes,
+/// e.g., `"flora"` for `["flora:abc", "flat"]`), or `None` if none is present.
 ///
-/// The one compiled-in theme whose blocks are live, and the one a widget builds
-/// its DOM shape for (§7.1: "the DOM shape comes from the highest-ranked
-/// compiled-in theme in the chain"). `None` for a chain naming no compiled-in
-/// theme.
+/// Widgets select their DOM structure and active built-in `@theme(...)` floor from
+/// this theme.
 #[must_use]
 pub fn structural_app_theme<S: AsRef<str>>(chain: &[S]) -> Option<&str> {
     chain_names(chain).find(|name| is_compiled_in_app_theme(name))
 }
 
-/// THE app-theme matcher: `Some(rank)` iff `@theme(<name>)` is live under
-/// `chain`, `None` when it is dead.
+/// Returns `Some(rank)` if `@theme(<name>)` is active under `chain`, or `None` otherwise.
 ///
-/// - Live iff `name` is in the chain BY PREFIX: an entry is `name` or a
-///   spin-off of it (`xyz` under `[xyz:pink]`), by whole `:` segments.
-/// - A compiled-in theme is live only as the chain's
-///   [`structural_app_theme`]: the first compiled-in theme is the floor, the
-///   others are dead.
-/// - The rank is `name`'s position in the chain, each entry followed by the
-///   themes it extends (`xyz:pink`, then `xyz`) - 0 is the most specific. Rank
-///   decides between two live blocks declaring the same property, before
-///   selector specificity ([`cascade_rank`]).
-///
-/// Every evaluation of `@theme(<name>)` comes here: the window's context
-/// ([`DynamicSelectorContext::app_theme_rank`]) and the context-less
-/// cascade. Names compare exactly (case-sensitive, like CSS custom idents).
+/// - Active if `name` matches an entry in `chain` by `:`-delimited prefix (`xyz` matches `[xyz:pink]`).
+/// - Built-in themes are active only when equal to [`structural_app_theme`].
+/// - Rank is the 0-based position in the expanded chain (lower ranks win before specificity).
 #[must_use]
 pub fn app_theme_rank<S: AsRef<str>>(chain: &[S], name: &str) -> Option<usize> {
     if is_compiled_in_app_theme(name) && structural_app_theme(chain) != Some(name) {
@@ -961,15 +922,11 @@ pub fn app_theme_rank<S: AsRef<str>>(chain: &[S], name: &str) -> Option<usize> {
     chain_names(chain).position(|live| live == name)
 }
 
-/// THE cascade rank of a declaration (or a rule) with `conditions` under
-/// `chain`: the rank of its most specific app-theme condition
-/// ([`app_theme_rank`]), [`UNTHEMED_RANK`] when it is in no theme block.
+/// Returns the cascade rank for `conditions` under `chain` (the lowest matching
+/// [`app_theme_rank`], or [`UNTHEMED_RANK`] if no app-theme condition matches).
 ///
-/// The cascade orders by `(priority, rank, selector specificity, source
-/// order)`: a LOWER rank wins, before specificity - CSS `@layer` semantics,
-/// so a spin-off's `.btn { }` beats its base's `.btn.primary { }`, and a
-/// theme block beats a declaration outside every block. Only meaningful
-/// for a declaration that applies (a dead theme answers `UNTHEMED_RANK`).
+/// The cascade sorts by `(priority, rank, selector specificity, source order)` so
+/// lower-ranked theme layers override base layers before selector specificity.
 #[must_use]
 pub fn cascade_rank<S: AsRef<str>>(chain: &[S], conditions: &[DynamicSelector]) -> usize {
     conditions
@@ -984,31 +941,15 @@ pub fn cascade_rank<S: AsRef<str>>(chain: &[S], conditions: &[DynamicSelector]) 
         .unwrap_or(UNTHEMED_RANK)
 }
 
-/// The theme chain the app theme `name` activates, most specific first: the
-/// list `@theme(<name>)` blocks are matched against
-/// ([`DynamicSelectorContext::theme_chain`]).
-///
-/// THE place a context's chain comes from: [`DynamicSelectorContext::with_app_theme`],
-/// the default context and every window's (`LayoutWindow::dynamic_selector_context`)
-/// all call this. It is built by the one chain builder ([`expand_app_theme_chain`],
-/// the §7.1 design): `xyz:pink` -> `[xyz:pink, xyz, flat]`, `flora` -> `[flora, flat]`,
-/// the default theme always last, a mode word or a malformed name dropped.
-/// Which blocks of two themes in one chain apply, and which wins, is the
-/// matcher's decision (the rank, a compiled-in theme below another being
-/// inert), not the chain's.
+/// Returns the expanded theme chain for `name`, ordered most-specific-first
+/// with [`DEFAULT_APP_THEME`] last ([`DynamicSelectorContext::theme_chain`]).
 #[must_use]
 pub fn app_theme_chain(name: &str) -> StringVec {
     StringVec::from_vec(expand_app_theme_chain(name).names)
 }
 
-/// [`app_theme_chain`] with the warnings building it produced (a mode word or a
-/// malformed name, a `fallback:` cycle).
-///
-/// It serves the one place a theme choice is reported
-/// (`azul_core::app_theme::set_app_theme`). A theme's `fallback:` list comes
-/// from the installed rice's file headers
-/// ([`crate::rice::installed_fallback_of`], memoized there): nothing without
-/// rice, so headless and test contexts expand to the prefixes plus the default.
+/// Expands `name` into a theme chain and any warnings (invalid names, mode words,
+/// or `fallback:` cycles), reading installed rice headers via [`crate::rice::installed_fallback_of`].
 #[must_use]
 pub fn expand_app_theme_chain(name: &str) -> crate::theme_chain::ThemeChain {
     #[cfg(feature = "parser")]
@@ -1018,24 +959,9 @@ pub fn expand_app_theme_chain(name: &str) -> crate::theme_chain::ThemeChain {
     crate::theme_chain::expand_chain(name, &fallback_of, DEFAULT_APP_THEME)
 }
 
-/// The conditions of an app theme's block as a `&'static` slice, for the
-/// CONST STATICS a widget carries its theme blocks in:
-///
-/// ```ignore
-/// static FACE: &[CssPropertyWithConditions] = &[
-///     P::with_single_condition(bg(FLAT_FACE), theme_conditions!("flat")),
-///     P::with_single_condition(bg(FLORA_FACE), theme_conditions!("flora")),
-///     // the flora block's dark sub-mode, and a state inside it:
-///     P::with_single_condition(bg(FLORA_NIGHT), theme_conditions!("flora", DynamicSelector::Mode(ModeCondition::Dark))),
-///     P::with_single_condition(bg(FLORA_HOT), theme_conditions!("flora", DynamicSelector::PseudoState(PseudoStateType::Hover))),
-/// ];
-/// ```
-///
-/// The theme name comes first, then the given conditions (all conjoin). A
-/// macro because a theme NAME is an `AzString`, which has a destructor: an
-/// `&[..]` holding one is never promoted to `'static` inside an argument list
-/// (the dark twins' `&[Theme(Dark)]` is), so the slice must be a `const` item
-/// of its own - which this writes. `$name` must be a `&'static str` constant.
+/// Builds a `&'static [DynamicSelector]` condition slice for `const`/`static` widget
+/// declarations with the app-theme name first (required because `AzString` cannot be
+/// lifetime-promoted inline inside slice arguments; `$name` must be `&'static str`).
 #[macro_export]
 macro_rules! theme_conditions {
     ($name:expr $(, $condition:expr)* $(,)?) => {{
@@ -1058,38 +984,17 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, Hash]
 );
 
-/// The MODE the environment pins, if any: `AZ_MODE=light|dark`, for
-/// deterministic rendering (screenshots, reftests, CI). `None` when unset,
-/// `system`, or unrecognised.
+/// Returns the light/dark mode pinned by `AZ_MODE=light|dark` (or deprecated
+/// `AZ_THEME=light|dark`), or `None` when unset, `system`, or unrecognized.
 ///
-/// The deprecated `AZ_THEME=light|dark` still pins it for one release
-/// (`AZ_MODE` wins when both are set); `AZ_THEME` otherwise names the app
-/// theme ([`crate::theme_chain::theme_env`] reads both, once per process).
-///
-/// THE one reader of the pin: every caller that asks "does the environment
-/// pin light / dark?" goes through here. Public because the pin has to
-/// outrank EVERY other source of the mode - the system style and the
-/// window's own theme alike - or a screenshot run that set it would still
-/// come out in whatever mode the machine happened to be in.
-/// `from_system_style` applies it; a caller layering a window's mode on top
-/// of that context must check it too.
+/// Outranks system and window modes so screenshot and CI runs render deterministically.
 #[must_use]
 pub fn mode_pinned_by_env() -> Option<DarkLightMode> {
     crate::theme_chain::theme_env().mode
 }
 
-/// `color` with a `system:` keyword token replaced by the colour the keyword
-/// stands for under `ctx`; any other colour comes back unchanged.
-///
-/// The token is the one
-/// [`crate::props::basic::color::SystemColorRef::to_color_token`] makes.
-///
-/// THE resolution primitive for the colour properties whose value is a bare
-/// `ColorU` (`color`, `border-*-color`, `caret-color`, ...); readers reach it
-/// through [`ResolveSystemColors`], called with the cascade's own context, so a
-/// keyword follows the theme the cascade evaluated. Without a context (no
-/// window yet) the keyword takes its light default, which is what the
-/// no-context cascade assumes for everything else.
+/// Replaces a `system:` color token ([`crate::props::basic::color::SystemColorRef::to_color_token`])
+/// with its resolved color under `ctx` (defaulting to light mode when `ctx` is `None`).
 #[must_use]
 pub fn resolve_system_color_token(
     color: crate::props::basic::color::ColorU,
@@ -1103,9 +1008,7 @@ pub fn resolve_system_color_token(
     resolve_system_color_ref(r, ctx)
 }
 
-/// The colour the `system:` keyword `r` names under `ctx`. Without a
-/// context (no window yet) the keyword takes its light default, exactly as
-/// in [`resolve_system_color_token`].
+/// Resolves a `system:` color keyword under `ctx` (falling back to light mode defaults when `None`).
 #[must_use]
 pub fn resolve_system_color_ref(
     r: crate::props::basic::color::SystemColorRef,
@@ -1117,28 +1020,10 @@ pub fn resolve_system_color_ref(
     )
 }
 
-/// A computed value whose `system:` colour keywords can be resolved against
-/// the context a cascade evaluated.
-///
-/// A keyword reaches a computed value in one of two shapes: as the
-/// [`crate::props::basic::color::SystemColorRef::to_color_token`] of a
-/// property whose value is a bare `ColorU` (`color`, `border-*-color`,
-/// `caret-color`, the selection colours, `scrollbar-color`, the shadows,
-/// `flood()`, `column-rule-color`), or as an unresolved reference where the
-/// type can carry one (`ColorOrSystem` in a gradient stop,
-/// `StyleBackgroundContent::SystemColor` in a background or a
-/// `-azul-scrollbar-*` part). Either way the value is not a colour yet: a
-/// reader that paints it unresolved paints the transparent token, or
-/// nothing.
-///
-/// The value type of EVERY colour-valued property implements this, so a
-/// reader resolves any of them with the same one call - the layout getters
-/// call it with the cascade's own `dynamic_context`, which is what keeps a
-/// keyword in the theme the rest of the cascade evaluated.
+/// Trait for computed property values that resolve embedded `system:` color tokens
+/// or references against the cascade's [`DynamicSelectorContext`].
 pub trait ResolveSystemColors: Sized {
-    /// `self` with every `system:` keyword replaced by the colour it names
-    /// under `ctx` (see [`resolve_system_color_ref`] for `ctx == None`).
-    /// Every other colour comes back unchanged.
+    /// Returns `self` with every `system:` color replaced under `ctx` (see [`resolve_system_color_ref`]).
     #[must_use]
     fn resolve_system_colors(self, ctx: Option<&DynamicSelectorContext>) -> Self;
 }
@@ -1173,7 +1058,7 @@ impl<T: ResolveSystemColors> ResolveSystemColors for crate::css::CssPropertyValu
     }
 }
 
-/// The colour properties whose value is a `{ inner: ColorU }` newtype.
+/// Color properties whose value is a `{ inner: ColorU }` newtype.
 macro_rules! impl_resolve_system_colors_for_color_newtype {
     ($($ty:ty),* $(,)?) => {
         $(
@@ -1208,7 +1093,7 @@ impl ResolveSystemColors for crate::props::style::box_shadow::StyleBoxShadow {
     }
 }
 
-/// `flood()` and `drop-shadow()`; no other filter function carries a colour.
+/// `flood()` and `drop-shadow()`; no other filter function carries a color.
 impl ResolveSystemColors for crate::props::style::filter::StyleFilter {
     fn resolve_system_colors(self, ctx: Option<&DynamicSelectorContext>) -> Self {
         match self {
@@ -1252,10 +1137,8 @@ impl ResolveSystemColors for crate::props::style::scrollbar::StyleScrollbarColor
     }
 }
 
-/// A background layer (`background`, `background-color`, `background-image`,
-/// SVG `fill`) and a `-azul-scrollbar-*` part: a `SystemColor` layer becomes
-/// the colour it names, a colour token its colour, and a gradient's
-/// `system:` stops concrete stops.
+/// Resolves `SystemColor` layers, color tokens, and `system:` gradient stops on
+/// background layers and `-azul-scrollbar-*` parts.
 impl ResolveSystemColors for crate::props::style::background::StyleBackgroundContent {
     fn resolve_system_colors(self, ctx: Option<&DynamicSelectorContext>) -> Self {
         use crate::props::{
@@ -1342,12 +1225,8 @@ impl<T: ResolveSystemColors + Clone> ResolveSystemColors for crate::css::BoxOrSt
     }
 }
 
-/// A whole declaration: the colour-valued properties resolve their value,
-/// every other property comes back unchanged.
-///
-/// For the readers that walk declarations rather than asking a typed
-/// getter (the HTML export writes each declaration back out as CSS, where a
-/// token would be a transparent colour and `system:` no colour at all).
+/// Resolves `system:` color keywords inside color-valued declarations for readers
+/// walking declarations directly (such as CSS serialization), leaving others unchanged.
 impl ResolveSystemColors for CssProperty {
     fn resolve_system_colors(self, ctx: Option<&DynamicSelectorContext>) -> Self {
         let r = ctx;
@@ -1384,15 +1263,9 @@ impl ResolveSystemColors for CssProperty {
 }
 
 impl DynamicSelector {
-    /// What the name of a `@theme <name>` / `@theme(<name>)` block stands
-    /// for (parentheses and quotes already stripped): `light` / `dark` (any
-    /// case) are the MODE ([`Self::Mode`]), any other name is an APP THEME
-    /// ([`ThemeCondition::Custom`], kept as written). `None` for an empty or
-    /// malformed name - such a block gets no condition from it.
-    ///
-    /// The one decision both the stylesheet parser and the inline
-    /// declaration parser make. Name characters: ASCII letters, digits, `-`,
-    /// `_`, and `:` (the §7 spin-off separator, `xyz:pink`).
+    /// Classifies an unquoted `@theme` block name into [`Self::Mode`] (`light`/`dark`,
+    /// case-insensitive) or [`ThemeCondition::Custom`] (ASCII alphanumeric, `-`, `_`, `:`),
+    /// returning `None` if empty or invalid.
     #[must_use]
     pub fn from_theme_block_name(name: &str) -> Option<Self> {
         let name = name.trim();
@@ -1411,7 +1284,9 @@ impl DynamicSelector {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OrientationType {
+    /// Viewport aspect orientation is `portrait`.
     Portrait,
+    /// Viewport aspect orientation is `landscape`.
     Landscape,
 }
 
@@ -1437,11 +1312,7 @@ impl LanguageCondition {
                 if language.len() < prefix_str.len() {
                     return false;
                 }
-                // Check if language starts with prefix (case-insensitive).
-                // `get` (not a raw index): the byte-LENGTH guard above says nothing
-                // about char boundaries, so a multi-byte language tag -- which `:lang()`
-                // accepts, it is arbitrary UTF-8 -- would slice mid-character and panic.
-                // A split inside a character is never a prefix match anyway.
+                // Use `.get()` so multi-byte UTF-8 language tags cannot slice mid-codepoint.
                 let Some(lang_prefix) = language.get(..prefix_str.len()) else {
                     return false;
                 };
@@ -1456,6 +1327,7 @@ impl LanguageCondition {
     }
 }
 
+/// Pseudo-state type for element state conditions
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PseudoStateType {
@@ -1485,8 +1357,7 @@ pub enum PseudoStateType {
     Dragging,
     /// A dragged element is over this drop target (:drag-over)
     DragOver,
-    /// The prompt of an empty editable (`::placeholder`) - a pseudo-ELEMENT
-    /// carried through the pseudo-state machinery. See `PseudoStateFlags`.
+    /// Placeholder text of an empty editable element (`::placeholder`), tracked as a pseudo-element through `PseudoStateFlags`.
     Placeholder,
     /// Element has focus that should be indicated (:focus-visible): keyboard
     /// or assistive focus, not a click. A focus ring belongs here.
@@ -1504,18 +1375,11 @@ pub const DEFAULT_VIEWPORT_WIDTH: f32 = 800.0;
 /// Default viewport height used when actual window size is not yet known.
 pub const DEFAULT_VIEWPORT_HEIGHT: f32 = 600.0;
 
-/// Context for evaluating dynamic selectors
+/// Context for evaluating dynamic selectors.
 ///
-/// `PartialEq` is IMPLEMENTED MANUALLY (not derived): `container_width`
-/// / `container_height` use `f32::NAN` as the "no container" sentinel,
-/// and derived float equality makes NaN != NaN — so two identical
-/// contexts never compared equal, `set_dynamic_selector_context`'s
-/// early return never fired, and EVERY context set paid a full author
-/// restyle (~2-4 ms at document scale, measured by the
-/// `media_restyle_cost` workbench). The manual impl compares the f32
-/// fields by bit pattern, which treats the NaN sentinel as equal to
-/// itself and is exactly the "did anything change" question this
-/// equality exists to answer.
+/// `PartialEq` compares float fields (`container_width`, `container_height`,
+/// `safe_area_*`, `titlebar_area_*`) by bit pattern so `f32::NAN` sentinels compare
+/// equal instead of triggering full author restyles on unchanged contexts.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DynamicSelectorContext {
@@ -1523,10 +1387,8 @@ pub struct DynamicSelectorContext {
     pub os: OsCondition,
     pub os_version: OsVersion,
     pub desktop_env: OptionLinuxDesktopEnv,
-    /// Numeric version of the active desktop environment (0 = unknown).
-    /// Used by `@os(linux:gnome > 40)` style selectors. A value of 0 never
-    /// satisfies any DE-version constraint, so detection can be wired up
-    /// later without breaking parsed rules.
+    /// Numeric version of the active desktop environment (0 = unknown, never matches
+    /// `@os(... > ...)` version constraints).
     pub de_version: u32,
 
     /// The dark / light mode ([`ModeCondition`] matches against it)
@@ -1560,16 +1422,8 @@ pub struct DynamicSelectorContext {
     /// When false, :backdrop styles should be applied
     pub window_focused: bool,
 
-    /// The safe-area insets `env(safe-area-inset-*)` resolves against, in
-    /// logical px. `NaN` = the platform reported NO inset for that edge, so
-    /// an `env()` on it takes its fallback (or `0px` without one) - the same
-    /// "absent" sentinel `container_width` uses, compared by bit pattern in
-    /// `PartialEq` below so an unchanged context still short-circuits the
-    /// restyle. Fed from `LayoutWindow::safe_area_insets` (the shells'
-    /// single authority) via [`Self::with_safe_area`]; a rotation or a
-    /// keyboard changes these, the context stops comparing equal, and the
-    /// author cascade re-runs - which is how every `env()` value follows
-    /// the live inset without any per-property invalidation.
+    /// Safe-area insets in logical px for `env(safe-area-inset-*)` (`f32::NAN` when
+    /// absent, compared by bit pattern in `PartialEq` so updates trigger restyling).
     pub safe_area_top: f32,
     pub safe_area_right: f32,
     pub safe_area_bottom: f32,
@@ -1578,36 +1432,14 @@ pub struct DynamicSelectorContext {
     /// keyboard covers from the bottom (`SafeAreaInsets::keyboard`). `NaN`
     /// when no keyboard is up.
     pub keyboard_inset_height: f32,
-    /// The palette the `system:` colour keywords resolve against: the
-    /// desktop's colours for THIS context's `theme`
-    /// ([`crate::system::SystemStyle::colors_for_theme`]), so a keyword can
-    /// never paint the other theme's colour than the rest of the cascade.
-    ///
-    /// Part of the context - and of its equality - on purpose: a new palette
-    /// (an accent change, a light/dark switch) is a new context, which bumps
-    /// the cascade epoch every style memo and the display-list cache key on,
-    /// exactly like a theme flip does. APPENDED for ABI stability.
+    /// Desktop system color palette for `self.theme`, included in equality so
+    /// accent or theme changes invalidate style caches.
     pub system_colors: crate::system::SystemColors,
-    /// The live APP THEMES, most specific first: `@theme(<name>)` blocks
-    /// ([`ThemeCondition::Custom`]) are live iff their name is in here by
-    /// prefix, and rank by its position ([`app_theme_rank`]; of the
-    /// compiled-in themes only the first is live).
-    /// Separate from [`Self::theme`], the colour scheme: `@theme(dark)`
-    /// keeps matching light / dark under any app theme.
-    ///
-    /// Built by [`app_theme_chain`] from the window's app theme
-    /// ([`Self::with_app_theme`]); `[DEFAULT_APP_THEME]` until a window says
-    /// otherwise. A chain rather than one name because that is the shape the
-    /// fuller design needs: the app theme, its `:` prefixes and `fallback:`
-    /// themes, the default theme last as the floor. Part of the equality, like the
-    /// palette: another app theme is another context. APPENDED for ABI
-    /// stability.
+    /// Active application theme chain, most-specific-first (`[DEFAULT_APP_THEME]` by
+    /// default), independent of the light/dark [`Self::mode`].
     pub theme_chain: StringVec,
-    /// The window's title bar area `env(titlebar-area-*)` resolves against
-    /// ([`crate::system::TitlebarArea`]), in logical px. `NaN` while the
-    /// window has none - its title bar does not lie over its content - so an
-    /// `env()` on it takes its fallback, as for a missing safe-area inset.
-    /// Fed from the window's state through [`Self::with_titlebar_area`].
+    /// Window title bar overlay area in logical px for `env(titlebar-area-*)`
+    /// (`f32::NAN` when the window has no overlay title bar).
     pub titlebar_area_x: f32,
     pub titlebar_area_y: f32,
     pub titlebar_area_width: f32,
@@ -1702,15 +1534,9 @@ impl DynamicSelectorContext {
         } else {
             OptionLinuxDesktopEnv::None
         };
-        // `AZ_MODE=light|dark` pins the mode. Everything that has to render
-        // the SAME pixels on every machine needs this: the frontpage
-        // screenshots took whatever mode the Mac they ran on happened to be
-        // in, so a widget with `@theme dark` rules came out dark on the site
-        // while every other widget stayed light. Unset (the normal case) keeps
-        // the OS mode.
+        // Apply `AZ_MODE` / `AZ_THEME` override for deterministic screenshots/CI, else OS mode.
         let mode = mode_pinned_by_env().unwrap_or(system_style.mode);
-        // The palette of the mode this context EVALUATES, which the pin can
-        // make differ from the desktop's.
+        // Resolve system palette for the effective mode rather than the raw OS mode.
         let system_colors = system_style.colors_for_theme(mode);
 
         Self {
@@ -1753,9 +1579,7 @@ impl DynamicSelectorContext {
         }
     }
 
-    /// This context under the app theme `name` (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`): its [`Self::theme_chain`] becomes the chain
-    /// [`app_theme_chain`] expands `name` to. The colour scheme is untouched.
+    /// Returns a copy of this context with [`Self::theme_chain`] expanded from `name` (leaving color scheme unchanged).
     #[must_use]
     pub fn with_app_theme(&self, name: &str) -> Self {
         let mut ctx = self.clone();
@@ -1796,9 +1620,7 @@ impl DynamicSelectorContext {
         cascade_rank(self.theme_chain.as_slice(), conditions)
     }
 
-    /// The colour the `system:` keyword `r` stands for under this context:
-    /// the palette's slot, or the keyword's own default for this context's
-    /// theme when the desktop left the slot empty.
+    /// Resolves a `system:` color keyword from the palette or its default for this context's mode.
     #[must_use]
     pub fn system_color(
         &self,
@@ -1807,12 +1629,8 @@ impl DynamicSelectorContext {
         r.resolve_for_theme(&self.system_colors, self.mode == DarkLightMode::Dark)
     }
 
-    /// Carry the window's live safe-area insets, so `env(safe-area-inset-*)`
-    /// and `env(keyboard-inset-height)` resolve against them.
-    ///
-    /// Each edge becomes its absolute pixel value; an edge the platform did
-    /// not report (`None`) - or one carrying a relative unit, which no shell
-    /// writes - becomes the `NaN` "absent" sentinel, so `env()` falls back.
+    /// Sets window safe-area insets in logical px (missing or relative values become
+    /// `f32::NAN` so `env()` uses its fallback).
     #[must_use]
     pub fn with_safe_area(&self, insets: &crate::system::SafeAreaInsets) -> Self {
         use crate::props::basic::pixel::OptionPixelValue;
@@ -1849,14 +1667,8 @@ impl DynamicSelectorContext {
         ctx
     }
 
-    /// A hash of every length `env()` and the `system:` lengths resolve to
-    /// under this context: two contexts with the same one give every such
-    /// declaration the same value, so a window whose fingerprint did not move
-    /// lays out none of the boxes that read them again.
-    ///
-    /// `with_viewport_values`: whether the values that follow the viewport's
-    /// size count (`env(titlebar-area-width)`), which a resize moves - only
-    /// for a document that reads one.
+    /// Hashes all `env()` and `system:` lengths resolved by this context so unchanged
+    /// environments can skip re-layout (`with_viewport_values` includes viewport-dependent keys).
     #[must_use]
     pub fn env_fingerprint(&self, with_viewport_values: bool) -> u64 {
         use core::hash::{Hash, Hasher};
@@ -1870,27 +1682,8 @@ impl DynamicSelectorContext {
         h.finish()
     }
 
-    /// The facets of this context that change what a display list PAINTS
-    /// without changing what the cascade RESOLVES.
-    ///
-    /// The UA's colour defaults — the inherited text colour, `<hr>`'s rule,
-    /// the native button's border — are answered at query time from the
-    /// context's theme and never enter a node's resolved style, so two
-    /// cascades of the same DOM under different themes hash identically. A
-    /// display-list cache keyed on resolved style alone therefore served the
-    /// OTHER theme's list after a switch: dark window, black text. This is
-    /// the key component that tells them apart.
-    ///
-    /// Since 2026-09-12 the UA colour defaults ARE cascaded (they live in
-    /// the resolved style and every theme flip bumps
-    /// `CssPropertyCache::cascade_epoch`, which the display-list key also
-    /// carries), so this component is redundant. Kept: it is one hash of one
-    /// enum, and it keys the list on the theme even for a path that forgets
-    /// to bump the epoch.
-    ///
-    /// The `system:` palette is folded in for the same reason: a keyword is
-    /// resolved against it when the list is BUILT, so two palettes must
-    /// never share one cached list.
+    /// Hashes context facets (`mode` and `system_colors`) that affect display-list
+    /// painting so cached display lists do not reuse outputs across theme or palette changes.
     #[must_use]
     pub fn paint_defaults_fingerprint(&self) -> u64 {
         use core::hash::{Hash, Hasher};
@@ -1961,19 +1754,7 @@ impl DynamicSelectorContext {
     }
 }
 
-/// A CSS `env()` variable name the engine can supply a value for.
-///
-/// `env()` is the value-side twin of the dynamic selectors: a selector asks
-/// "does this rule apply under the window's context?", an `env()` asks "what
-/// is this length under the window's context?". Both read
-/// [`DynamicSelectorContext`], both are (re)resolved in the author cascade
-/// whenever the context changes, and neither needs its own invalidation.
-///
-/// Parsed by `parser2` into a `CssDeclaration::Dynamic` whose `dynamic_id`
-/// is `"env:<name>"` (see [`ENV_DYNAMIC_ID_PREFIX`]) and whose
-/// `default_value` is the parsed fallback; `CssDeclaration::resolve_in_cascade`
-/// turns that into a concrete property against the live context. Not a
-/// C-ABI type: it never leaves the css/core crates.
+/// CSS `env()` variable name resolved against [`DynamicSelectorContext`] during the author cascade.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum EnvVariable {
     SafeAreaInsetTop,
@@ -1992,19 +1773,11 @@ pub enum EnvVariable {
     TitlebarAreaWidth,
     /// `env(titlebar-area-height)`: the title bar's height.
     TitlebarAreaHeight,
-    /// A `system:` length written as a whole value
-    /// (`margin-left: system:titlebar-button-width`). It has no `env()` name
-    /// and no fallback (zero when the metric is unknown); its dynamic id is
-    /// `"env:system:<metric>"`.
+    /// Whole-value `system:` length (`"env:system:<metric>"`, resolves to 0 when unknown).
     System(SystemMetricRef),
 }
 
-/// `dynamic_id` prefix that marks a `CssDeclaration::Dynamic` as an `env()`
-/// reference rather than a `var()` one. A custom property name can never
-/// contain `:`, so the two namespaces cannot collide.
-///
-/// After the prefix comes the variable's name, or - for a value with `env()`
-/// calls inside its `calc()` - the value as written.
+/// `dynamic_id` prefix distinguishing `env()` declarations from `var()` declarations.
 pub const ENV_DYNAMIC_ID_PREFIX: &str = "env:";
 
 /// How a `system:` length is spelled, before its metric's name.
@@ -2069,7 +1842,7 @@ impl EnvVariable {
     }
 
     /// The `system:` length a whole value spells (`system:titlebar-height`);
-    /// `None` for anything else, a `system:` colour included.
+    /// `None` for anything else, a `system:` color included.
     #[must_use]
     pub fn from_system_length(value: &str) -> Option<Self> {
         value
@@ -2094,16 +1867,13 @@ impl EnvVariable {
         Self::from_system_length(name).or_else(|| Self::from_css_name(name))
     }
 
-    /// Whether the value follows the viewport's size, so a resize can move it
-    /// while nothing else changes.
+    /// Whether this variable depends on viewport dimensions.
     #[must_use]
     pub const fn follows_viewport(&self) -> bool {
         matches!(self, Self::TitlebarAreaWidth)
     }
 
-    /// The variable's value under `ctx`, in logical px; `None` when the
-    /// platform reported nothing for it (the context's `NaN` sentinel), in
-    /// which case the `env()` fallback applies.
+    /// Resolves this variable under `ctx` in logical px, or `None` if unset (`NaN`).
     #[must_use]
     pub fn resolve(&self, ctx: &DynamicSelectorContext) -> Option<f32> {
         let v = match self {
@@ -2121,11 +1891,7 @@ impl EnvVariable {
         v.is_finite().then_some(v)
     }
 
-    /// A `system:` length under `ctx`. The ones that describe the window -
-    /// its title bar's height, its safe area - are the `env()` values of the
-    /// same name, read the same way. The title bar's controls and padding are
-    /// the desktop's metrics, there for the content only while the window has
-    /// a title bar area; the button metrics are the desktop's.
+    /// Resolves a `system:` length metric against `ctx` (window insets/titlebar or desktop metrics).
     fn resolve_system_length(
         metric: SystemMetricRef,
         ctx: &DynamicSelectorContext,
@@ -2161,15 +1927,8 @@ impl EnvVariable {
 }
 
 impl DynamicSelector {
-    /// Whether this condition holds for a `StyledDom` no window has adopted
-    /// yet (no [`DynamicSelectorContext`]: headless styling, PDF export, a
-    /// test), built for the app theme `app_theme`: only that theme's
-    /// `@theme(<name>)` does. A widget that follows the app theme carries
-    /// every theme's block, so without this rule it lost its whole themed
-    /// look outside a window (a menubar's `display: flex` sits in its
-    /// `@theme(flat)` block). Every other condition needs the window -
-    /// viewport, OS, mode, container - and does not hold, as before contexts
-    /// were wired through.
+    /// Evaluates this selector without a window context for `app_theme` (matches only
+    /// matching `@theme(<name>)` conditions; window-dependent selectors return `false`).
     #[must_use]
     pub fn matches_without_context(&self, app_theme: &str) -> bool {
         // The chain matcher on the one-entry chain `[app_theme]`: prefix
@@ -2196,8 +1955,7 @@ impl DynamicSelector {
                 !ctx.container_height.is_nan() && range.matches(ctx.container_height)
             }
             Self::ContainerName(name) => ctx.container_name.as_ref() == Some(name),
-            // An app theme NAME is matched against the theme chain, never
-            // against the colour-scheme slot.
+            // Match custom theme names against the theme chain, not the color-scheme slot.
             Self::Theme(ThemeCondition::Custom(name)) => ctx.has_app_theme(name.as_str()),
             Self::Mode(mode) => mode.matches(ctx.mode),
             Self::AspectRatio(range) => {
@@ -2269,9 +2027,7 @@ impl DynamicSelector {
             PseudoStateType::CheckedFalse => !node_state.checked,
             PseudoStateType::FocusWithin => node_state.focus_within,
             PseudoStateType::Visited => node_state.visited,
-            // A property of the WINDOW (GTK's `:backdrop`: the toplevel is
-            // not focused), so the context's window flag decides; the node
-            // flag is kept as an explicit per-node override.
+            // `:backdrop` reflects unfocused window state, with per-node `backdrop` as an override.
             PseudoStateType::Backdrop => node_state.backdrop || !ctx.window_focused,
             PseudoStateType::Dragging => node_state.dragging,
             PseudoStateType::DragOver => node_state.drag_over,
@@ -2279,23 +2035,14 @@ impl DynamicSelector {
     }
 }
 
-/// Parse the content of an `@os(...)` at-rule into a list of dynamic-selector conditions.
+/// Parses the content of an `@os(...)` at-rule into [`DynamicSelector`] conditions
+/// (compiled unconditionally for icon `apply-if` rules).
 ///
-/// Accepts both bare-identifier and parenthesized forms:
-///
-/// - `linux`                       → `[Os(Linux)]`
-/// - `(linux)`                     → `[Os(Linux)]`
-/// - `(linux:gnome)`               → `[Os(Linux), OsVersion(DesktopEnvironment(Gnome))]`
-/// - `(windows >= win-11)`         → `[Os(Windows), OsVersion(Min(WIN_11))]`
-/// - `(linux:gnome > 40)`          → `[Os(Linux), OsVersion(DesktopEnvMin{ env: Gnome, version_id:
-///   40 })]`
-/// - `(any)` / `(*)` / `(all)`     → `[]` (always-match, no conditions emitted)
-///
-/// Returns `None` only when the content is a parse error.
-/// `Some(vec![])` means "always match" (the rule applies unconditionally).
-///
-/// Not behind `parser`: azul-core reads icon rules' `apply-if` conditions
-/// with it.
+/// - `linux` / `(linux)` -> `[Os(Linux)]`
+/// - `(linux:gnome)` -> `[Os(Linux), OsVersion(DesktopEnvironment(Gnome))]`
+/// - `(windows >= win-11)` -> `[Os(Windows), OsVersion(Min(WIN_11))]`
+/// - `(linux:gnome > 40)` -> `[Os(Linux), OsVersion(DesktopEnvMin { env: Gnome, version_id: 40 })]`
+/// - `(any)` / `(*)` / `(all)` -> `Some(vec![])` (unconditional match); `None` on parse error.
 #[must_use]
 pub fn parse_os_at_rule_content(content: &str) -> Option<Vec<DynamicSelector>> {
     let trimmed = content.trim();
@@ -2442,15 +2189,9 @@ fn parse_de_token(s: &str) -> LinuxDesktopEnv {
     }
 }
 
-// ============================================================================
-// CssPropertyWithConditions - Replacement for NodeDataInlineCssProperty
-// ============================================================================
+// CssPropertyWithConditions
 
-/// A CSS property with optional conditions for when it should be applied.
-/// This replaces `NodeDataInlineCssProperty` with a more flexible system.
-///
-/// If `apply_if` is empty, the property always applies.
-/// If `apply_if` contains conditions, ALL conditions must be satisfied for the property to apply.
+/// CSS property paired with optional conditions (`apply_if`) that must all hold for the property to apply (always applies when `apply_if` is empty).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CssPropertyWithConditions {
@@ -2470,16 +2211,8 @@ impl_option!(
 
 impl Eq for CssPropertyWithConditions {}
 
-/// Collect the viewport-size thresholds at which this set can flip.
-///
-/// The thresholds (logical px) are the width/height bounds of
-/// `ViewportWidth` / `ViewportHeight` selectors (NaN "no bound" ends are
-/// skipped). The engine's resize decision regenerates the DOM when the
-/// window crosses one of these, so the set of HARVESTED thresholds — not a
-/// hardcoded guess list — defines where a resize must re-run the cascade.
-/// Whether a condition's answer can change with the viewport's shape alone,
-/// without crossing a width or height threshold: an aspect ratio, an
-/// orientation, a container's size.
+/// Returns `true` if any condition in `conds` depends on viewport aspect ratio,
+/// orientation, or container dimensions (independent of width/height thresholds).
 #[must_use]
 pub fn depends_on_viewport_shape(conds: &[DynamicSelector]) -> bool {
     conds.iter().any(|c| {
@@ -2539,11 +2272,7 @@ impl PartialOrd for CssPropertyWithConditions {
 
 impl Ord for CssPropertyWithConditions {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        // Order by the property first, then lexicographically by the full list of
-        // conditions. This is consistent with the derived `PartialEq` (which compares
-        // both fields) and with `Hash` below, so the type is sound to use as a
-        // `BTreeMap`/`BTreeSet` key or to dedup after sorting. (The previous impl
-        // compared the condition *count* only, which violated the Eq/Ord agreement.)
+        // Order by property then conditions lexicographically to stay consistent with Eq and Hash.
         self.property
             .cmp(&other.property)
             .then_with(|| self.apply_if.as_slice().cmp(other.apply_if.as_slice()))
@@ -2674,15 +2403,8 @@ impl CssPropertyWithConditions {
         self
     }
 
-    /// A property that applies only while hovered AND the theme is dark.
-    ///
-    /// Conditions conjoin (`matches` requires all of them), so this is the
-    /// dark-mode twin of [`Self::on_hover`]. It exists because the plain
-    /// `on_hover` colour is a LIGHT-mode value: a widget that declares only
-    /// `on_hover` keeps painting that light highlight on a dark surface, which
-    /// is how every interactive state in this toolkit came to be light-only —
-    /// the states are declared where the theme is not in scope, so nothing
-    /// prompts for the other half.
+    /// Creates a declaration active only when hovered in dark mode (counterpart to
+    /// [`Self::on_hover`] for light mode).
     #[must_use]
     pub const fn dark_on_hover(property: CssProperty) -> Self {
         Self::with_single_condition(
@@ -2720,8 +2442,7 @@ impl CssPropertyWithConditions {
         )
     }
 
-    /// Style the PROMPT the engine paints for an empty editable
-    /// (`::placeholder`), not the element itself.
+    /// Styles the placeholder text of an empty editable element (`::placeholder`).
     #[must_use]
     pub const fn on_placeholder(property: CssProperty) -> Self {
         Self::with_single_condition(
@@ -2757,21 +2478,8 @@ impl CssPropertyWithConditions {
         Self::with_single_condition(property, &[DynamicSelector::Mode(ModeCondition::Light)])
     }
 
-    /// A light value TOGETHER with its dark twin, in the only order that
-    /// works: `[simple(light), dark_theme(dark)]`.
-    ///
-    /// Inline declarations resolve last-match-wins, so a `dark_theme(X)`
-    /// pushed BEFORE an unconditional `X` of the same property is dead under
-    /// the dark theme, and a `dark_theme(X)` with no light `X` at all leaves
-    /// the light window with the UA default. Both were shipped by hand more
-    /// than once (theme-chain analysis 2026-09-12, R6 / I8): the widgets
-    /// declare their light face in one place and the theme module appends
-    /// twins in another, and nothing checked the pair. Building the pair
-    /// here makes half of one unrepresentable; the widget lint
-    /// (`widgets::theme_pairs`) catches the hand-rolled remainder.
-    ///
-    /// Both halves must be the same property type — that is what makes them
-    /// a pair — and a mismatch is a programming error, checked in debug.
+    /// Pairs a light property with its dark-mode override in cascade order
+    /// (`[simple(light), dark_theme(dark)]`), asserting matching property types in debug builds.
     #[must_use]
     pub fn themed(light: CssProperty, dark: CssProperty) -> [Self; 2] {
         debug_assert_eq!(
@@ -2815,8 +2523,7 @@ impl CssPropertyWithConditions {
         [Self::on_focus(light), Self::dark_on_focus(dark)]
     }
 
-    /// Whether this declaration is a DARK twin: carries a
-    /// `Theme(Dark)` condition (possibly alongside pseudo-state ones).
+    /// Returns `true` if this declaration carries a `Theme(Dark)` condition.
     #[must_use]
     pub fn is_dark_twin(&self) -> bool {
         self.apply_if
@@ -2825,8 +2532,7 @@ impl CssPropertyWithConditions {
             .any(|c| matches!(c, DynamicSelector::Mode(ModeCondition::Dark)))
     }
 
-    /// The pseudo-state conditions of this declaration, in order — what a
-    /// dark twin and its light counterpart must share.
+    /// Returns the pseudo-state conditions of this declaration in order.
     #[must_use]
     pub fn pseudo_state_conditions(&self) -> Vec<PseudoStateType> {
         self.apply_if
@@ -2839,12 +2545,8 @@ impl CssPropertyWithConditions {
             .collect()
     }
 
-    /// Whether this declaration can be the LIGHT half of a pair: no
-    /// `Theme(Dark)` condition, and no condition other than pseudo-states,
-    /// an explicit `Theme(Light)` and app-theme names (`@theme(flora)`: a
-    /// theme block's resting value is the light half of that block's dark
-    /// twin - pair them by [`Self::theme_names`] as well as by
-    /// [`Self::pseudo_state_conditions`]).
+    /// Returns `true` if this declaration can act as the light half of a pair
+    /// (no `Theme(Dark)` condition; only pseudo-states, `Theme(Light)`, and app themes).
     #[must_use]
     pub fn is_light_half(&self) -> bool {
         self.apply_if.as_slice().iter().all(|c| {
@@ -2857,11 +2559,8 @@ impl CssPropertyWithConditions {
         })
     }
 
-    /// This declaration inside the app theme `name`'s block: the runtime
-    /// form of `@theme(<name>) { ... }` for declarations a widget builds at
-    /// DOM-build time (const statics use [`crate::theme_conditions!`]). The
-    /// theme name goes FIRST; the colour scheme and pseudo-states it already
-    /// had stay (conditions conjoin).
+    /// Wraps this declaration in `@theme(<name>)`, prepending the theme condition while
+    /// preserving existing color scheme and pseudo-state conditions.
     #[must_use]
     pub fn in_theme(self, name: &str) -> Self {
         let mut conditions = Vec::with_capacity(self.apply_if.as_slice().len() + 1);
@@ -2890,10 +2589,8 @@ impl CssPropertyWithConditions {
             .collect()
     }
 
-    /// This declaration without its app-theme names: live whatever the app
-    /// theme is, colour scheme and pseudo-states kept. What a widget PINNED
-    /// to one theme (`with_theme`) does with that theme's block, so the pin
-    /// holds under any app theme.
+    /// Strips app-theme conditions while keeping color scheme and pseudo-state conditions
+    /// (used when pinning a widget to one theme via `with_theme`).
     #[must_use]
     pub fn without_theme_names(&self) -> Self {
         Self {
@@ -2959,11 +2656,7 @@ impl CssPropertyWithConditions {
                 .all(|c| matches!(c, DynamicSelector::PseudoState(_)))
     }
 
-    /// Check if this property affects layout (width, height, margin, etc.)
-    ///
-    /// Returns `true` for layout-affecting properties like width, height, margin, padding,
-    /// font-size, etc. Returns `false` for paint-only properties like color, background,
-    /// box-shadow, opacity, transform, etc.
+    /// Returns whether this property affects layout geometry (width, height, margin, etc.).
     #[must_use]
     pub const fn is_layout_affecting(&self) -> bool {
         self.property.get_type().can_trigger_relayout()
@@ -2991,11 +2684,7 @@ impl_option!(
     CssPropertyWithConditionsVec,
     OptionCssPropertyWithConditionsVec,
     copy = false,
-    // `PartialOrd` and `Ord` keep parity with the wrapped vec (which has both,
-    // via `impl_vec_partialord!` and the manual `Ord` below). Widgets holding a
-    // style field derive comparison — `Button` derives `PartialOrd`, `NodeData`
-    // needs `Ord` — and the widget theme migration made those fields optional,
-    // so the wrapper has to be as comparable as what it wraps.
+    // Keep `PartialOrd`/`Ord` parity with the wrapped `CssPropertyWithConditionsVec`.
     [Debug, Clone, PartialEq, Eq, PartialOrd, Ord]
 );
 
@@ -3004,8 +2693,7 @@ impl Eq for CssPropertyWithConditionsVec {}
 
 impl Ord for CssPropertyWithConditionsVec {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        // Lexicographic, matching the `impl_vec_partialord!` PartialOrd above and the
-        // element `Ord`; previously this compared length only (inconsistent with Eq).
+        // Lexicographic ordering matching `PartialOrd` and `Eq`.
         self.as_slice().cmp(other.as_slice())
     }
 }
@@ -3271,7 +2959,7 @@ impl CssPropertyWithConditionsVec {
             }
         }
 
-        // @theme dark / @theme(dark) - the colour scheme; any other name,
+        // @theme dark / @theme(dark) - the color scheme; any other name,
         // @theme flora / @theme(flora), is an app theme.
         let theme_body = rule_content
             .strip_prefix("theme")
@@ -3424,11 +3112,8 @@ impl CssPropertyWithConditionsVec {
                 let key = key.trim();
                 let value = value.trim();
 
-                // Reject only NaN, not infinity. NaN collides with MinMaxRange's NaN
-                // "no bound" sentinel — `(min-width: NaN)` would silently match every
-                // viewport. Infinity is a valid, meaningful bound: `(min-width: inf)`
-                // creates a range no finite viewport satisfies (matches nothing), which
-                // is the correct outcome, so it must be KEPT.
+                // Reject NaN (collides with `MinMaxRange` "no bound" sentinel); keep `inf`
+                // since no finite viewport satisfies it.
                 let px_value = value
                     .strip_suffix("px")
                     .and_then(|v| v.trim().parse::<f32>().ok())
@@ -3561,7 +3246,7 @@ impl CssPropertyWithConditionsVec {
         };
 
         // A shorthand first, as the stylesheet parser reads it: `background`
-        // names a longhand too, but only the shorthand also sets the colour.
+        // names a longhand too, but only the shorthand also sets the color.
         if let Some(combined_type) = CombinedCssPropertyType::from_str(key, key_map) {
             if let Ok(expanded_props) = parse_combined_css_property(combined_type, value) {
                 for prop in expanded_props {
@@ -3675,9 +3360,7 @@ mod autotest_generated {
     use super::*;
     use crate::props::property::CssPropertyType;
 
-    // ---------------------------------------------------------------
     // helpers
-    // ---------------------------------------------------------------
 
     fn hash_of<T: Hash>(t: &T) -> u64 {
         let mut h = DefaultHasher::new();
@@ -3767,9 +3450,7 @@ mod autotest_generated {
         ]
     }
 
-    // ---------------------------------------------------------------
     // 1. PseudoStateFlags::has_state  (predicate)
-    // ---------------------------------------------------------------
 
     #[test]
     fn has_state_default_flags_only_normal_and_checked_false() {
@@ -3836,9 +3517,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------
     // 2. DynamicSelector::variant_tag  (getter)
-    // ---------------------------------------------------------------
 
     #[test]
     fn variant_tag_matches_declared_repr_discriminants() {
@@ -3896,12 +3575,7 @@ mod autotest_generated {
         assert_eq!(hash_of(&a), hash_of(&b));
     }
 
-    // RED (genuine bug): `MinMaxRange` derives `PartialEq` over raw `f32`s, but the type
-    // uses NaN as the "no limit" sentinel. NaN != NaN, so a selector built by
-    // `MinMaxRange::with_min`/`with_max` (i.e. every `@media (min-width: ...)` selector)
-    // is not even equal to itself. `impl Eq for DynamicSelector` is therefore unsound,
-    // and `Ord` (which compares bit patterns) reports `Equal` where `PartialEq` reports
-    // `false` — breaking the Ord/Eq contract for BTreeMap/BTreeSet/dedup.
+    // Regression: `MinMaxRange` must compare NaN sentinels equal so `Eq` is reflexive.
     #[test]
     fn nan_sentinel_range_selector_is_reflexive_under_partial_eq() {
         let a = DynamicSelector::ViewportWidth(MinMaxRange::with_min(800.0));
@@ -3912,7 +3586,7 @@ mod autotest_generated {
         );
     }
 
-    // RED (same root cause, stated as the Ord/Eq contract it violates).
+    // Regression: `cmp() == Equal` must imply `==` for NaN-bounded ranges.
     #[test]
     fn ord_equal_implies_partial_eq_for_range_selectors() {
         let a = DynamicSelector::ViewportHeight(MinMaxRange::with_max(600.0));
@@ -3924,9 +3598,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------
     // 3-7. MinMaxRange constructors + getters
-    // ---------------------------------------------------------------
 
     #[test]
     fn min_max_range_new_roundtrips_finite_values() {
@@ -3946,7 +3618,7 @@ mod autotest_generated {
 
     #[test]
     fn min_max_range_new_nan_argument_is_indistinguishable_from_none() {
-        // Documented sentinel behaviour: NaN *is* "no limit", so a caller passing
+        // Documented sentinel behavior: NaN *is* "no limit", so a caller passing
         // `Some(NAN)` gets `None` back. Assert it rather than letting it surprise.
         let r = MinMaxRange::new(Some(f32::NAN), Some(f32::NAN));
         assert_eq!(r.min(), None);
@@ -3984,9 +3656,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------
     // 8. MinMaxRange::matches  (numeric)
-    // ---------------------------------------------------------------
 
     #[test]
     fn matches_zero_boundary_is_inclusive() {
@@ -4060,9 +3730,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------
     // 9. OsCondition::from_system_platform  (constructor)
-    // ---------------------------------------------------------------
 
     #[test]
     fn os_condition_from_system_platform_covers_every_platform() {
@@ -4100,9 +3768,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------
     // 10-15. OsVersion constructor / compare / predicates / unknown
-    // ---------------------------------------------------------------
 
     #[test]
     fn os_version_new_stores_fields_verbatim_at_boundaries() {
@@ -4195,9 +3861,7 @@ mod autotest_generated {
         assert!(!OsVersion::unknown().is_at_least(&OsVersion::LINUX_6_0));
     }
 
-    // ---------------------------------------------------------------
     // 16-22. OS version parsers
-    // ---------------------------------------------------------------
 
     #[test]
     fn parse_os_version_valid_minimal_positive_controls() {
@@ -4498,9 +4162,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_linux_version_ignores_everything_past_the_patch_component() {
-        // Only major/minor/patch are consumed by `split('.')`; anything after the third
-        // component is silently dropped — including outright garbage. Pinning the
-        // behaviour so a future tightening is a deliberate change, not a surprise.
+        // Pin current behavior: components past major.minor.patch are ignored by `split('.')`.
         assert_eq!(
             parse_linux_version("6.1.2"),
             Some(OsVersion::new(OsFamily::Linux, 6012))
@@ -4516,10 +4178,7 @@ mod autotest_generated {
         );
     }
 
-    // RED (genuine bug): `major * 1000 + minor * 10 + patch` is unchecked u32 arithmetic.
-    // A major >= 4_294_968 overflows and panics in any debug/overflow-checks build, and
-    // wraps silently in release. The input is attacker-reachable from CSS via
-    // `@os(linux >= 5000000)`, so a stylesheet can crash the app.
+    // Regression: reject huge kernel major versions instead of overflowing u32.
     #[test]
     fn parse_linux_version_huge_major_does_not_overflow() {
         assert_eq!(
@@ -4529,7 +4188,7 @@ mod autotest_generated {
         );
     }
 
-    // RED (same root cause, via the minor component: `minor * 10` overflows).
+    // Regression: reject huge minor versions instead of overflowing u32.
     #[test]
     fn parse_linux_version_huge_minor_does_not_overflow() {
         assert_eq!(
@@ -4545,9 +4204,7 @@ mod autotest_generated {
         assert_eq!(parse_linux_version("4294967296"), None);
     }
 
-    // ---------------------------------------------------------------
     // 23-24. LinuxDesktopEnv / ThemeCondition converters
-    // ---------------------------------------------------------------
 
     #[test]
     fn linux_desktop_env_from_system_maps_unknown_des_to_other() {
@@ -4571,9 +4228,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------
     // 25. LanguageCondition::matches
-    // ---------------------------------------------------------------
 
     #[test]
     fn language_exact_is_case_insensitive_and_strict() {
@@ -4601,11 +4256,7 @@ mod autotest_generated {
 
     #[test]
     fn language_empty_prefix_matches_only_the_empty_tag() {
-        // An empty prefix is NOT a wildcard. `matches` is a subtag/dash-boundary
-        // prefix matcher, and CSS agrees: for `[att^=val]`, "if val is the empty
-        // string then the selector does not represent anything"
-        // (Selectors Level 3 §6.3.2). Both `@lang()` parsers refuse to build
-        // `Prefix("")` anyway, so this value is unreachable in practice.
+        // Empty prefix matches only empty tags per subtag boundary matching (unreachable from `@lang()` parsers).
         let cond = LanguageCondition::Prefix(AzString::from_const_str(""));
         assert!(cond.matches(""));
         assert!(!cond.matches("en-US"));
@@ -4627,11 +4278,7 @@ mod autotest_generated {
         assert!(!cond_exact.matches(&huge));
     }
 
-    // RED (genuine bug, PANIC): `LanguageCondition::Prefix` slices the language tag with
-    // `&language[..prefix_str.len()]` — a *byte* index. When the runtime language tag is
-    // non-ASCII (or merely multibyte), that index can land inside a UTF-8 code point and
-    // `str` indexing panics. `@lang("de")` + a system locale reported as e.g. "日本語"
-    // aborts style resolution.
+    // Regression: prefix matching on multibyte UTF-8 language tags must not slice mid-codepoint.
     #[test]
     fn language_prefix_does_not_panic_on_multibyte_language_tag() {
         let cond = LanguageCondition::Prefix(AzString::from_const_str("de"));
@@ -4639,16 +4286,14 @@ mod autotest_generated {
         assert!(!cond.matches("日本語"));
     }
 
-    // RED (same root cause, 1-byte prefix into a 2-byte char).
+    // Regression: 1-byte prefix against a 2-byte UTF-8 language tag.
     #[test]
     fn language_prefix_does_not_panic_on_two_byte_language_tag() {
         let cond = LanguageCondition::Prefix(AzString::from_const_str("d"));
         assert!(!cond.matches("é"));
     }
 
-    // ---------------------------------------------------------------
     // 26-30. DynamicSelectorContext
-    // ---------------------------------------------------------------
 
     #[test]
     fn context_from_system_style_default_is_coherent() {
@@ -4807,7 +4452,7 @@ mod autotest_generated {
         assert!(!a.viewport_breakpoint_changed(&b, &[]));
         // NaN breakpoints: `>=` is false on both sides -> no crossing, no panic.
         assert!(!a.viewport_breakpoint_changed(&b, &[f32::NAN]));
-        // Infinite breakpoints: nothing is >= +inf, everything is >= -inf.
+        // Infinite breakpoints: no finite value is >= +inf, and every finite value is >= -inf.
         assert!(!a.viewport_breakpoint_changed(&b, &[f32::INFINITY]));
         assert!(!a.viewport_breakpoint_changed(&b, &[f32::NEG_INFINITY]));
         // A NaN viewport is never "above" any breakpoint.
@@ -4824,9 +4469,7 @@ mod autotest_generated {
         assert!(a.viewport_breakpoint_changed(&b, &bps));
     }
 
-    // ---------------------------------------------------------------
     // 31-35. DynamicSelector matching
-    // ---------------------------------------------------------------
 
     #[test]
     fn match_os_any_matches_everything() {
@@ -5038,11 +4681,7 @@ mod autotest_generated {
         ));
     }
 
-    // RED (genuine bug, low severity): the invariant documented directly above
-    // `match_os_version` is "de_version == 0 means the runtime hasn't reported a version,
-    // so any DE-version constraint fails". `DesktopEnvMin`/`DesktopEnvMax` guard on
-    // `de_version != 0`, but `DesktopEnvExact` does not — so `@os(linux:gnome = 0)`
-    // matches every GNOME session while DE-version detection is still unwired.
+    // Regression: `de_version == 0` (unknown) must fail `DesktopEnvExact` just like Min/Max.
     #[test]
     fn match_os_version_desktop_env_exact_zero_fails_when_de_version_is_unknown() {
         let dev = DesktopEnvVersion {
@@ -5091,10 +4730,7 @@ mod autotest_generated {
         assert_eq!(DynamicSelector::from_theme_block_name(""), None);
     }
 
-    /// A theme NAME (`@theme(flora)`) is matched against the app theme
-    /// chain, never against the colour-scheme slot: `ctx.mode` holds light
-    /// or dark, and keeps answering `@theme(light)` / `@theme(dark)` under
-    /// any app theme.
+    /// Verifies `@theme(flora)` matches the app theme chain while `@theme(light)`/`@theme(dark)` use `ctx.mode`.
     #[test]
     fn a_theme_name_matches_the_app_theme_chain_not_the_colour_scheme_slot() {
         let flora =
@@ -5201,11 +4837,7 @@ mod autotest_generated {
         ));
     }
 
-    /// `:backdrop` is a property of the WINDOW (GTK: the toplevel is not
-    /// focused), not of a node: nothing sets a node's `backdrop` flag, so a
-    /// matcher that reads only the node state can never match, and the
-    /// titlebar's inactive dimming (`TitleBar::background_inactive`) never
-    /// applied on any platform.
+    /// Verifies `:backdrop` matches when the window is unfocused even without a per-node `backdrop` flag.
     #[test]
     fn backdrop_matches_when_the_window_is_unfocused() {
         let backdrop = DynamicSelector::PseudoState(PseudoStateType::Backdrop);
@@ -5329,9 +4961,7 @@ mod autotest_generated {
         assert!(bool::from(BoolCondition::True));
     }
 
-    // ---------------------------------------------------------------
     // 40-57. CssPropertyWithConditions
-    // ---------------------------------------------------------------
 
     #[test]
     fn simple_property_is_unconditional_and_always_matches() {
@@ -5530,8 +5160,7 @@ mod autotest_generated {
         assert_eq!(hash_of(&a), hash_of(&b));
         assert_eq!(a.cmp(&b), Ordering::Equal);
 
-        // Same property, different condition sets must not collide on the hash and
-        // must not compare Equal (the old impl keyed on condition *count* only).
+        // Distinct condition sets with the same property must not hash or compare equal.
         let c = CssPropertyWithConditions::on_focus(paint_prop());
         assert_ne!(a, c);
         assert_ne!(a.cmp(&c), Ordering::Equal);
@@ -5553,9 +5182,7 @@ mod autotest_generated {
         assert_eq!(long.cmp(&short), Ordering::Greater);
     }
 
-    // ---------------------------------------------------------------
     // 36-39. @os at-rule parsing (parser feature)
-    // ---------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     #[test]
@@ -5752,8 +5379,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn split_op_and_version_does_not_split_inside_a_multibyte_char() {
-        // Operators are ASCII, so the byte offsets returned by `find` are always char
-        // boundaries — but assert it, because slicing here would panic otherwise.
+        // Operators are ASCII, so `find` offsets sit on UTF-8 char boundaries.
         let (subject, op) = split_op_and_version("日本語 >= 6.0");
         assert_eq!(subject, "日本語 ");
         assert_eq!(op.expect("op").1, "6.0");
@@ -5816,9 +5442,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------
     // 58-65. CssPropertyWithConditionsVec parsing (parser feature)
-    // ---------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     fn parse_len(style: &str) -> usize {
@@ -5938,10 +5562,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_moderately_deep_nesting_terminates() {
-        // NOTE: `parse_block_segment` recurses once per nesting level with no depth cap,
-        // so a pathologically nested stylesheet (~10k levels) would abort the process on
-        // a stack overflow. Kept at a depth that is safe to run in-process; the missing
-        // depth limit is reported separately.
+        // Keep depth safe for in-process testing since `parse_block_segment` recurses without a depth cap.
         const DEPTH: usize = 50;
         let style = format!(
             "{}color: red;{}",
@@ -6269,11 +5890,7 @@ mod autotest_generated {
         );
     }
 
-    // RED (genuine bug, low severity): `value.parse::<f32>()` accepts "NaN"/"nan", and
-    // `MinMaxRange` uses NaN as the "no limit" sentinel. So `(min-width: NaNpx)` — an
-    // invalid media feature — silently becomes an *unconditional* viewport-width match
-    // instead of being rejected. Per CSS, an unparseable feature value makes the query
-    // invalid (never matches); it must certainly not make it always match.
+    // Regression: reject NaN media lengths so they do not become the NaN "no bound" sentinel.
     #[cfg(feature = "parser")]
     #[test]
     fn parse_media_query_nan_pixel_value_is_rejected() {
@@ -6287,8 +5904,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_media_query_infinite_pixel_value_never_matches() {
-        // "inf" also parses as f32 — unlike NaN it degrades safely (matches nothing),
-        // so assert that rather than a rejection.
+        // `inf` parses and forms an unsatisfiable `min-width` range rather than matching.
         let q = CssPropertyWithConditionsVec::parse_media_query("(min-width: infpx)")
             .expect("infpx currently parses");
         let ctx = DynamicSelectorContext::default().with_viewport(1e30, 1000.0);
@@ -6459,7 +6075,7 @@ mod autotest_generated {
         assert_eq!(props.len(), 1);
         assert_eq!(props[0].apply_if.as_slice(), inherited.as_slice());
 
-        // Empty input with inherited conditions still yields nothing.
+        // Empty input with inherited conditions produces an empty list.
         let none = CssPropertyWithConditionsVec::parse_with_conditions("   ", &inherited)
             .into_library_owned_vec();
         assert!(none.is_empty());
@@ -6529,10 +6145,7 @@ mod safe_area_context_tests {
         assert_eq!(EnvVariable::SafeAreaInsetBottom.resolve(&ctx), None);
     }
 
-    /// The whole invalidation story for `env()` rests on this: an inset
-    /// change must make the context compare UNEQUAL (so the restyle runs),
-    /// and an unchanged all-NaN context must still compare EQUAL (so the
-    /// per-frame context offer keeps short-circuiting).
+    /// Verifies inset changes affect context equality while unchanged `NaN` sentinels compare equal.
     #[test]
     fn inset_changes_are_visible_to_context_equality_and_nan_is_stable() {
         let base = DynamicSelectorContext::default();
@@ -6657,7 +6270,7 @@ mod titlebar_area_context_tests {
 
 #[cfg(test)]
 mod themed_pairs {
-    //! Item 7 of the theme-chain analysis (2026-09-12): the pair builder.
+    //! Tests for the light/dark property pair builder (`CssPropertyWithConditions::themed`).
     use super::*;
     use crate::props::{basic::color::ColorU, style::StyleTextColor};
 
