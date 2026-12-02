@@ -215,13 +215,13 @@ fn share_one(ctx: &mut Ctx<'_>) -> Step {
     };
     // the type is the app's: the table has no entry for this extension, and the receiver must be told what the app said
     let item = ShareItem::file(path.as_str()).with_mime("application/vnd.azul.selftest");
-    let request = ShareRequest::new().with_item(item).with_title("AzSelfTest: one file");
+    let request = ShareRequest::create().with_item(item).with_title("AzSelfTest: one file");
     let status = ctx.info.share(request);
     Step::Done(verdict_of(&status, "one file"))
 }
 
 fn share_many(ctx: &mut Ctx<'_>) -> Step {
-    let mut request = ShareRequest::new().with_title("AzSelfTest: several files");
+    let mut request = ShareRequest::create().with_title("AzSelfTest: several files");
     for (sub, second) in [("a", false), ("b", true)] {
         match write(sub, "a.md", &share_many_bytes(second)) {
             Ok(path) => request = request.with_item(ShareItem::file(path.as_str())),

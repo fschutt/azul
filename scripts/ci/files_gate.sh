@@ -15,6 +15,7 @@
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests
 #   jni_check  every framework call of the Android Rust code exists in the SDK's android.jar with that descriptor (javap -s)
 #   selftest_check  AzSelfTest against the bindings of this api.json: cargo check (its lib, binary and tests)
+#   selftest_tests  the host tests of AzSelfTest, linked against the real library (a debug build of azul-dll)
 #   contracts  the dll/tests source contracts of the work (they read the Java and Rust sources as text; cargo builds the crate first)
 #   python     scripts/test_documents_manifest.py (the filters and the plist generated from the app declarations) and the demo manifest checks
 # The workspace tests of css / core / layout / webrender in full (the gate before a push) and the Android / iOS compile checks
@@ -190,12 +191,31 @@ jni_check() {
 run jni_check jni_check
 
 selftest_check() {
-  # the self-test app (its files.* rows) against the bindings generated from THIS api.json: its host tests, and its code as it compiles
+  # the self-test app (its files.* rows) against the bindings generated from THIS api.json: does its code compile
   cargo run -r -p azul-doc -- codegen all || return 1
-  # `cargo check` only: the app links the azul library dynamically, which a test run would need built
-  cargo check -p AzSelfTest --lib --bins --tests
+  # `cargo check` links nothing: azul-dll's build script only wants to find a file named like the library, and not in target/debug
+  # (it refuses to build the app's link into the folder that holds the library: that would overwrite it)
+  local stub
+  stub="$(mktemp -d)"
+  : > "$stub/libazul.so"
+  AZ_LINK_PATH="$stub/libazul.so" cargo check -p AzSelfTest --lib --bins --tests
 }
 run selftest_check selftest_check
+
+selftest_tests() {
+  # the same app's host tests (the bytes its rows write, the lines its handler logs), which link the real library
+  cargo run -r -p azul-doc -- codegen all || return 1
+  cargo build -p azul-dll --features build-dll || return 1
+  local cabi code=0
+  cabi="$(mktemp -d)"
+  cp target/debug/libazul.so "$cabi/"
+  export AZ_LINK_PATH="$cabi"
+  export LD_LIBRARY_PATH="$cabi:${LD_LIBRARY_PATH:-}"
+  cargo test -p AzSelfTest --lib --no-fail-fast 2>&1 | tee selftest-tests.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
+}
+run selftest_tests selftest_tests
 
 contracts() {
   cargo run -r -p azul-doc -- codegen all || return 1
