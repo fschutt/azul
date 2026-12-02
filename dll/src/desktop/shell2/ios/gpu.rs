@@ -775,7 +775,7 @@ impl IOSWindow {
         renderer.update();
         let update_ms = update_started.elapsed().as_millis();
         if update_ms >= 100 {
-            log_info!(LogCategory::Rendering, "[iOS GPU] the renderer took in what WebRender built in {} ms", update_ms);
+            log_info!(LogCategory::Rendering, "[iOS GPU] Renderer::update (it takes in what WebRender built) took {} ms", update_ms);
         }
         drawable.bind();
         let (width, height) = drawable.size();
