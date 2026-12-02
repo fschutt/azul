@@ -354,6 +354,8 @@ mod ui_sheet;
 mod ui_status;
 /// The navigation pane's two pies (the sync, the drive's space) and their popover.
 mod ui_pies;
+/// The quick-access strip of the collapsed rail: Search, Undo, Paste, New folder.
+mod ui_quick;
 /// Windows 8's ribbon and its File menu.
 mod ui_ribbon;
 /// The location tabs in the window: the keys' commands, the tab overview.

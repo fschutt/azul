@@ -888,6 +888,10 @@ pub(crate) fn sidebar(s: &DriveState, app: &RefAny, frame_width: f32) -> Sidebar
     for status in crate::ui_pies::statuses(s, app) {
         sidebar = sidebar.with_status(status);
     }
+    // The rail's quick-access strip: the commands worth a thumb's reach (it is left out of the open list).
+    for button in crate::ui_quick::buttons(s) {
+        sidebar = sidebar.with_quick_action(button);
+    }
     // Cash by post: the orders waiting for their letters (or why one ended).
     if let Some(area) = crate::cash::waiting_area(s, app) {
         sidebar = sidebar.with_header(area);
@@ -970,11 +974,10 @@ fn side_event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: 
                 _ => s.dragging = None,
             }
         }
-        // The rows carry no pie or collaboration icon and the rail no quick-access button; a
-        // right click is answered apart.
+        SidebarEventKind::QuickAction => crate::ui_quick::run(info, app, s, event.tag),
+        // The rows carry no pie or collaboration icon; a right click is answered apart.
         SidebarEventKind::RowStatusClicked
         | SidebarEventKind::RowCollabToggled
-        | SidebarEventKind::QuickAction
         | SidebarEventKind::RowMenuRequested => {}
     }
 }
