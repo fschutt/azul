@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# font_scan_profile_ios.sh [<rust-fontconfig ref>]: where the time of a font scan goes in the iOS Simulator.
+#
+# Builds the `scan_profile` example of rust-fontconfig for aarch64-apple-ios-sim, boots a Simulator (the newest runtime, a modern
+# iPhone, as ios_smoke.sh picks them) and runs the binary in it with `xcrun simctl spawn`: the scout lists the fonts through
+# CoreText there, as it does in an app. A cold scan (the first after the boot), a sweep of the builder threads, the slowest
+# files, the manifest and a look at every font file.
+#
+#   scripts/remote.sh run <sha> macos-15 'bash scripts/ci/font_scan_profile_ios.sh feat/scan-stats' --artifacts 'out/scan-*.txt'
+set +e
+ref="${1:-feat/scan-stats}"
+mkdir -p out
+echo "=== runner: $(uname -a)"
+echo "=== cpu: $(sysctl -n machdep.cpu.brand_string), cores $(sysctl -n hw.ncpu), vmm $(sysctl -n kern.hv_vmm_present 2>&1), memory $(sysctl -n hw.memsize)"
+rustup target add aarch64-apple-ios-sim
+dir="${RUNNER_TEMP:-/tmp}/rfc-scan-profile"
+rm -rf "$dir"
+git clone -q --depth 1 --branch "$ref" https://github.com/fschutt/rust-fontconfig "$dir" || { echo "cannot clone $ref"; exit 3; }
+( cd "$dir" && echo "=== rust-fontconfig at $(git rev-parse --short HEAD) ($ref)" \
+  && cargo build --release --target aarch64-apple-ios-sim --features "async-registry cache" --example scan_profile 2>&1 | tail -15 )
+bin="$dir/target/aarch64-apple-ios-sim/release/examples/scan_profile"
+[ -x "$bin" ] || { echo "the example did not build"; exit 3; }
+
+pick="$(python3 - <<'PY'
+import json, re, subprocess
+def sh(*a): return json.loads(subprocess.check_output(a))
+runtimes = [r for r in sh("xcrun", "simctl", "list", "runtimes", "-j")["runtimes"]
+            if r.get("isAvailable", True) and r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS")]
+if not runtimes:
+    raise SystemExit("no iOS simulator runtime is installed")
+runtimes.sort(key=lambda r: [int(x) for x in r["version"].split(".")])
+rt = runtimes[-1]
+supported = {d["identifier"] for d in rt.get("supportedDeviceTypes", [])}
+types = [d for d in sh("xcrun", "simctl", "list", "devicetypes", "-j")["devicetypes"]
+         if d["name"].startswith("iPhone") and (not supported or d["identifier"] in supported)]
+def rank(d):
+    m = re.search(r"iPhone (\d+)", d["name"])
+    plain = not re.search(r"(Pro|Plus|Max|mini|SE|e\b)", d["name"])
+    return (int(m.group(1)) if m else 0, plain)
+types.sort(key=rank)
+print(rt["identifier"], types[-1]["identifier"])
+PY
+)" || { echo "$pick"; exit 2; }
+read -r runtime devtype <<<"$pick"
+echo "simulator: $runtime / $devtype"
+udid="$(xcrun simctl create azul-scan "$devtype" "$runtime")" || exit 2
+trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1; xcrun simctl delete "$udid" >/dev/null 2>&1' EXIT
+boot_start=$(date +%s)
+xcrun simctl boot "$udid" || exit 2
+xcrun simctl bootstatus "$udid" -b >out/boot.log 2>&1 || { tail -n 20 out/boot.log; exit 2; }
+echo "simulator booted in $(( $(date +%s) - boot_start )) s: $udid"
+sleep 15
+
+echo "##### iOS Simulator: the first scan after the boot"
+xcrun simctl spawn "$udid" "$bin" --top 15 2>&1 | tee out/scan-ios-cold.txt
+echo "##### iOS Simulator: a sweep of the builder threads, two scans each"
+xcrun simctl spawn "$udid" "$bin" --threads 1 --threads 2 --threads 3 --repeat 2 --top 4 2>&1 | tee out/scan-ios-sweep.txt
