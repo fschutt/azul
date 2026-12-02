@@ -1,0 +1,196 @@
+[
+  {
+    "name": "azcontacts_phone_a_tap_on_a_tab_pill_shows_its_band",
+    "description": "A tap on each of the four icon pills of the tab row shows its tab: File, Home, Share, View. (The pills have no text: they are addressed by their class and place in the row.)",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-tabs-icon-pill"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-tabs-icon-pill:first-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 0
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The first pill, File: the location"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(2)"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT The second pill, Home"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(3)"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 2
+      },
+      {
+        "op": "print",
+        "text": "SHOT The third pill, Share"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(4)"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 3
+      },
+      {
+        "op": "print",
+        "text": "SHOT The fourth pill, View"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

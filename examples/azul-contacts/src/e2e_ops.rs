@@ -86,11 +86,11 @@ static OPS: [Op; 5] = [
     Op {
         name: STATE,
         summary: "what the window holds: the book, the list, the selection, the screen, the sidebar, the sheet",
-        description: "Answers one JSON object: contacts, listed, shown, group, query, sort, selected (the shown name), \
-                      selected_row (the place among the list's rows, letters included), reading (card, edit, import \
-                      or merge), preview, sidebar, sheet, tab, notice, confirm_delete, import_rows, import_problems, \
-                      merge_pairs, settings, phone. A scenario reads one with assert_response and a path such as \
-                      result.reading.",
+        description: "Answers one JSON object: contacts, favourites, duplicates, listed, shown, group, query, sort, \
+                      selected (the shown name), selected_row (the place among the list's rows, letters included), \
+                      reading (card, edit, import or merge), preview, preview_open, sidebar, sheet, tab, notice, \
+                      confirm_delete, import_rows, import_problems, merge_pairs, settings, phone. A scenario reads one \
+                      with assert_response and a path such as result.reading.",
         args: "[]",
     },
 ];
@@ -164,6 +164,8 @@ pub(crate) fn snapshot_of(s: &ContactsApp) -> Snapshot {
     Snapshot {
         phone: s.phone,
         contacts: s.book.len(),
+        favourites: s.book.iter().filter(|c| c.favorite).count(),
+        duplicates: s.duplicates().len(),
         listed: list.view.len(),
         shown,
         group,
@@ -178,6 +180,7 @@ pub(crate) fn snapshot_of(s: &ContactsApp) -> Snapshot {
             Reading::Merge(_) => "merge",
         },
         preview: crate::ui_preview::shows(matches!(s.reading, Reading::Card), s.loaded, !s.book.is_empty()),
+        preview_open: s.preview_open,
         sidebar: sidebar_word(s.sidebar),
         sheet: match (&s.sheet, s.confirm_delete) {
             (_, true) if s.phone => "question",

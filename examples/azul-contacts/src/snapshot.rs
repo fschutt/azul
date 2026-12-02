@@ -14,6 +14,10 @@ pub(crate) struct Snapshot {
     pub phone: bool,
     /// The contacts of the book.
     pub contacts: usize,
+    /// How many of them are favourites.
+    pub favourites: usize,
+    /// The possible duplicates the finder sees (pairs).
+    pub duplicates: usize,
     /// The contacts the list has rows for (the search, the group and the cap taken into account).
     pub listed: usize,
     /// What the list shows: `all`, `favourites`, `recent` or `group`.
@@ -33,6 +37,8 @@ pub(crate) struct Snapshot {
     pub reading: &'static str,
     /// The window has a Preview.
     pub preview: bool,
+    /// The Preview is shown open (View > Preview).
+    pub preview_open: bool,
     /// `expanded`, `rail` or `handle`.
     pub sidebar: &'static str,
     /// A phone's sheet: `none`, `contact`, `file` or `question`.
@@ -83,6 +89,8 @@ impl Snapshot {
             "\"success\":true".to_string(),
             format!("\"phone\":{}", self.phone),
             format!("\"contacts\":{}", self.contacts),
+            format!("\"favourites\":{}", self.favourites),
+            format!("\"duplicates\":{}", self.duplicates),
             format!("\"listed\":{}", self.listed),
             format!("\"shown\":{}", quoted(self.shown)),
             format!("\"group\":{}", quoted(&self.group)),
@@ -92,6 +100,7 @@ impl Snapshot {
             format!("\"selected_row\":{row}"),
             format!("\"reading\":{}", quoted(self.reading)),
             format!("\"preview\":{}", self.preview),
+            format!("\"preview_open\":{}", self.preview_open),
             format!("\"sidebar\":{}", quoted(self.sidebar)),
             format!("\"sheet\":{}", quoted(self.sheet)),
             format!("\"tab\":{}", self.tab),

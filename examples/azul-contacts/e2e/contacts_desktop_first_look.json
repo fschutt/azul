@@ -1,0 +1,336 @@
+[
+  {
+    "name": "azcontacts_desktop_the_list_is_the_main_view_the_sidebar_holds_the_address_books_and_the_preview_the_card",
+    "description": "AzContacts on a desktop (1280 x 800, flora) with the 300 sample contacts: the sidebar holds the address books (All contacts, Favourites, Possible duplicates, Recently added, each with its count) and the groups; the ribbon runs over the main view with Home open; the main view is the list (search, order, the name and count of what is shown, the contacts in letter sections, the A-Z bar) with the Preview docked at its right showing the first contact's card; the status line at the foot counts the contacts and the possible duplicates.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-app-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_ribbon"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contacts-status"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contacts-search"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contacts-sort"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contacts-heading"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contacts-list"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contacts-jump"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-right"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contact-card"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_card-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_card-fields"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-app-frame-phone"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Address books"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "All contacts"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Favourites"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Possible duplicates"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Recently added"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Groups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Family"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Book club"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 300
+      },
+      {
+        "op": "assert_response",
+        "path": "result.listed",
+        "equals": 300
+      },
+      {
+        "op": "assert_response",
+        "path": "result.shown",
+        "equals": "all"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "card"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.preview",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.preview_open",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sidebar",
+        "equals": "expanded"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected_row",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.favourites",
+        "equals": 12
+      },
+      {
+        "op": "assert_response",
+        "path": "result.duplicates",
+        "equals": 3
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected",
+        "equals": "Amelie Becker"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Desktop, light, flora: the sidebar with the address books and the groups, the ribbon on Home, the list of 300 contacts, the Preview with the first contact's card, the status line at the foot"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The same window in dark"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flat"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The flat theme"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      }
+    ]
+  }
+]

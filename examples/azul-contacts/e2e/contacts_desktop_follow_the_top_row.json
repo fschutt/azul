@@ -1,0 +1,303 @@
+[
+  {
+    "name": "azcontacts_desktop_the_selection_and_the_preview_follow_the_contact_at_the_top_edge_of_the_list",
+    "description": "When the list is scrolled (the wheel) and its scroll settles, the selection - and so the Preview - moves to the contact at the TOP EDGE of the list; scrolled back to the top it is the first contact again. The arrow keys step from contact to contact.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected_row",
+        "equals": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT At rest: the first contact of the list is selected, its card is in the Preview"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "wheel",
+        "x": 500,
+        "y": 450,
+        "delta_x": 0,
+        "delta_y": -1200
+      },
+      {
+        "op": "tick_ms",
+        "ms": 1000
+      },
+      {
+        "op": "wait",
+        "ms": 400,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected_row",
+        "at_least": 10
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected_row",
+        "at_most": 80
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "card"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The list scrolled down by a wheel: the contact at the top edge is the selected one and its card is in the Preview"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "wheel",
+        "x": 500,
+        "y": 450,
+        "delta_x": 0,
+        "delta_y": -1200
+      },
+      {
+        "op": "tick_ms",
+        "ms": 1000
+      },
+      {
+        "op": "wait",
+        "ms": 400,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected_row",
+        "at_least": 30
+      },
+      {
+        "op": "print",
+        "text": "SHOT Scrolled on: the Preview followed again"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "wheel",
+        "x": 500,
+        "y": 450,
+        "delta_x": 0,
+        "delta_y": 6000
+      },
+      {
+        "op": "tick_ms",
+        "ms": 1500
+      },
+      {
+        "op": "wait",
+        "ms": 400,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected_row",
+        "equals": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT Scrolled back to the top: the first contact again"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Down"
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected_row",
+        "at_least": 2
+      },
+      {
+        "op": "key_down",
+        "key": "Down"
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Up"
+      },
+      {
+        "op": "key_up",
+        "key": "Up"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected_row",
+        "at_least": 2
+      },
+      {
+        "op": "print",
+        "text": "SHOT The arrow keys step from contact to contact: the selection holds where the key put it"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

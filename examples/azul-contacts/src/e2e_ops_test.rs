@@ -67,6 +67,9 @@ fn the_state_of_the_sample_book_names_what_is_selected_and_where_it_stands() {
     app.select(Some(app.book[first].uid.clone()));
     let state = snapshot_of(&app);
     assert_eq!((state.contacts, state.listed), (300, 300));
+    assert_eq!(state.favourites, 12, "the sample has twelve favourites");
+    assert!(state.duplicates >= 3, "and three pairs of possible duplicates");
+    assert!(state.preview_open);
     assert_eq!(state.selected, ui::shown_name(&app.book[first]));
     // the list starts with a letter's header: the first contact is the second row
     assert_eq!(state.selected_row, Some(1));

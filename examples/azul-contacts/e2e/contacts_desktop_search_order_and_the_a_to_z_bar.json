@@ -1,0 +1,324 @@
+[
+  {
+    "name": "azcontacts_desktop_a_search_narrows_the_list_the_order_changes_it_and_a_letter_jumps",
+    "description": "The search field narrows the list while typing (krug finds Ben Krüger only; a click selects him); emptying it brings the 300 back; the order (first or last name) re-sorts the list and its letters; a letter of the A-Z bar scrolls to its section.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_contacts-search"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "krug"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.query",
+        "equals": "krug"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.listed",
+        "equals": 1
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Ben Krüger"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The search krug: Ben Krüger is the only contact, the heading counts one"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Ben Krüger"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected",
+        "equals": "Ben Krüger"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected_row",
+        "equals": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT A click on the row selects it: his card is in the Preview"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_contacts-search"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.query",
+        "equals": ""
+      },
+      {
+        "op": "assert_response",
+        "path": "result.listed",
+        "equals": 300
+      },
+      {
+        "op": "click",
+        "text": "Last name"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sort",
+        "equals": "last"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.listed",
+        "equals": 300
+      },
+      {
+        "op": "print",
+        "text": "SHOT Ordered by last name: the letters are the family names' letters"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "First name"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sort",
+        "equals": "first"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_jump-K"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_section-K"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The letter K of the A-Z bar: the list scrolled to the section K"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

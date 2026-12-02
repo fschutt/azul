@@ -1,0 +1,203 @@
+[
+  {
+    "name": "azcontacts_desktop_a_csv_file_is_mapped_by_its_headers_and_each_picker_fits_the_pane",
+    "description": "A CSV file as Outlook writes it arrives: the preview maps its five columns by their headers (a picker each, the choice on one line, no sideways scroll), lists the two people, and Import adds them (302 contacts).",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_arrive_file",
+        "name": "outlook.csv"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "import"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.import_rows",
+        "equals": 2
+      },
+      {
+        "op": "assert_response",
+        "path": "result.import_problems",
+        "equals": 0
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_import-columns"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_import-column-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_import-column-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_import-column-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_import-column-3"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_import-column-4"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Csv Firstperson"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Csv Secondperson"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "2 new"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "get_scrollbar_info",
+        "selector": "#__azcontacts_contact-import",
+        "orientation": "horizontal"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azcontacts_import-column-3",
+        "property": "height",
+        "expected": 24,
+        "tolerance": 10
+      },
+      {
+        "op": "print",
+        "text": "SHOT The CSV preview: five columns mapped by their headers, each picker on one line, the two people below"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_import-run"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "card"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 302
+      },
+      {
+        "op": "print",
+        "text": "SHOT Imported: the two people from the file"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

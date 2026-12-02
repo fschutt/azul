@@ -7,6 +7,8 @@ fn full() -> Snapshot {
     Snapshot {
         phone: true,
         contacts: 300,
+        favourites: 12,
+        duplicates: 3,
         listed: 12,
         shown: "group",
         group: "Book club".to_string(),
@@ -16,6 +18,7 @@ fn full() -> Snapshot {
         selected_row: Some(3),
         reading: "import",
         preview: true,
+        preview_open: false,
         sidebar: "rail",
         sheet: "contact",
         tab: 2,
@@ -43,6 +46,8 @@ fn every_field_is_named_once_with_its_value() {
     for part in [
         "\"phone\":true",
         "\"contacts\":300",
+        "\"favourites\":12",
+        "\"duplicates\":3",
         "\"listed\":12",
         "\"shown\":\"group\"",
         "\"group\":\"Book club\"",
@@ -52,6 +57,7 @@ fn every_field_is_named_once_with_its_value() {
         "\"selected_row\":3",
         "\"reading\":\"import\"",
         "\"preview\":true",
+        "\"preview_open\":false",
         "\"sidebar\":\"rail\"",
         "\"sheet\":\"contact\"",
         "\"tab\":2",

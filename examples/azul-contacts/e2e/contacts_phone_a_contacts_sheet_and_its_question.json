@@ -1,0 +1,381 @@
+[
+  {
+    "name": "azcontacts_phone_the_sheet_of_a_contact_runs_its_rows_and_delete_asks_first",
+    "description": "A contact's quick-action sheet (opened by the debug op that a long press stands in for): Call, Mail, Favourite, Edit and, last and in red, Delete. Delete asks in a sheet of its own (Delete in red, Keep); Keep leaves the contact; Edit opens the form; Delete deletes.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_open_sheet",
+        "index": 2
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-action-sheet-panel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-action-sheet-danger"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "contact"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 300
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Edit"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Delete"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A contact's quick-action sheet: Call, Mail, Favourite, Edit and, last and in red, Delete"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-action-sheet-danger"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "question"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.confirm_delete",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 300
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-action-sheet-panel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-action-sheet-danger"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Keep"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Delete asks: the question in a sheet of its own, Delete in red and Keep"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Keep"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.confirm_delete",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 300
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-action-sheet-panel"
+      },
+      {
+        "op": "azcontacts_open_sheet",
+        "index": 0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "text": "Edit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "edit"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contact-edit"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Edit from the sheet: the form of that contact, in one column"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "card"
+      },
+      {
+        "op": "azcontacts_open_sheet",
+        "index": 1
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-action-sheet-danger"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-action-sheet-danger"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 299
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "contains": "Deleted"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Deleted from the sheet: one contact fewer, the status line says who"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

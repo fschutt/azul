@@ -1,0 +1,410 @@
+[
+  {
+    "name": "azcontacts_desktop_the_preview_is_the_card_and_the_question_mark_buttons_hold_the_rest",
+    "description": "The Preview shows the CARD of the selected contact: the initials or the photo, the name, the line under it, each phone number and address with the button that calls or writes. The addresses, the more fields, the groups, the notes and the file are behind small buttons in its header; the pen edits. View > Preview hides it and shows it again.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_contacts-search"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "robin"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.query",
+        "equals": "robin"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.listed",
+        "equals": 1
+      },
+      {
+        "op": "click",
+        "text": "Robin Weber"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected",
+        "equals": "Robin Weber"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contact-card"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_card-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_card-fields"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_card-call-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_card-call-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_card-mail-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_card-edit"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-help"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "+49 151 0000 0001"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "+49 30 0000 0002"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "robin@example.org"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Robin Weber's card in the Preview: the name, the line under it, two phone numbers and an address with their call and mail buttons, the pen and the (?) buttons in the header"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-preview-help"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-popover"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Musterweg 1"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The first (?) opened its popover: the address"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-preview-popover"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_card-edit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "edit"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contact-edit"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The pen: the contact's form"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "card"
+      },
+      {
+        "op": "click",
+        "text": "View"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "text": "Preview"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.preview_open",
+        "equals": false
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-preview-pane"
+      },
+      {
+        "op": "print",
+        "text": "SHOT View > Preview off: the list has the whole width"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Preview"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.preview_open",
+        "equals": true
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-preview-pane"
+      },
+      {
+        "op": "print",
+        "text": "SHOT View > Preview on again: the card is back"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

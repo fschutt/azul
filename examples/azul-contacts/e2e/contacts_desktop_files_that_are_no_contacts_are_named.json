@@ -1,0 +1,192 @@
+[
+  {
+    "name": "azcontacts_desktop_a_picture_with_a_contacts_name_and_a_text_file_are_refused_with_their_reason",
+    "description": "Every file that arrives is answered: a picture named picture.vcf opens the import preview with the kit's words (not a text file) and no rows; a text file that is no contacts file is named in the status line and changes nothing.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_arrive_file",
+        "name": "picture.vcf"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "import"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.import_rows",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.import_problems",
+        "at_least": 1
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "picture.vcf is not a text file"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT picture.vcf is a picture: the preview says it is not a text file and lists nobody"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcontacts_arrive_file",
+        "name": "notes.txt"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "import"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "contains": "notes.txt is not a contacts file"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "notes.txt is not a contacts file"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT notes.txt is no contacts file: the status line names it, the preview stays"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_import-cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "card"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 300
+      },
+      {
+        "op": "print",
+        "text": "SHOT Cancel: back to the list, nothing was imported"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
