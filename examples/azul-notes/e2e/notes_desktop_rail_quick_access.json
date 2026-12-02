@@ -1,0 +1,167 @@
+[
+  {
+    "name": "aznotes_desktop_the_rail_holds_the_quick_access_at_its_bottom_and_new_page_makes_a_page",
+    "description": "Collapsed by its toggle the sidebar is the 18 px rail: the library and the top notebooks' icons at the top, the quick-access buttons (undo, heading, checklist, list, bold, search and, LAST, nearest the thumb, New page) at the bottom, the save state's pie and the toggle under them. New page makes a page and opens it.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-rail"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-sidebar-expanded"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-sidebar-rail",
+        "property": "width",
+        "expected": 18,
+        "tolerance": 0.6
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-quick"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-quick-button"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-status"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The rail: navigation icons at the top, seven quick-access buttons anchored at the bottom (New page last), the save pie and the toggle"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-quick-button:last-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Untitled"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT New page: a blank page opened, the placeholder says where to write"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-quick-button:nth-child(5)"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Bold, the quick-access button above New page, pressed on the blank page (the caret now types bold)"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

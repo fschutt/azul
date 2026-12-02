@@ -1,0 +1,180 @@
+[
+  {
+    "name": "aznotes_desktop_a_notebook_lists_its_pages_in_the_sidebar_and_the_page_is_the_location",
+    "description": "Choosing a section in the sidebar's tree lists ITS pages in the pages section (the page in the main view follows: the first page opens when the open one is not in the section); the first tab shows the page's notebooks over its title with the (?) buttons and the ... for File's old items.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "text": "Meetings"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Pages in"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Standup notes"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-sidebar-selected"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The section Meetings is chosen: the pages section lists its page, the page opened in the main view"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "File"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-more"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-detail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-crumb"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-location-pen"
+      },
+      {
+        "op": "print",
+        "text": "SHOT File, the first tab, is the location: the notebooks as the trail, the page title big and bold, three (?) for the page info, its tags and its links, and the ... for File's old items"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Home"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_ribbon"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Home: the page's commands, undo, the formats, the styles and the lists in one band as tall as File's"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -197,29 +197,43 @@ run layout layout
 
 # the scenario files of the three apps on the desktop QA builds: each file is ONE test (a file plays all its tests in one process)
 scenarios() {
+  # WPB_APPS names the apps whose scenario files run (default all three); WPB_FILES narrows to files whose name holds one of its words
   local code=0 out=demo-out/wp-b/scenarios
   mkdir -p "$out"
-  bash scripts/ci/desktop_e2e_build.sh linux AzNotes AzContacts AzTasks || return 1
+  local apps_wanted="${WPB_APPS:-AzNotes AzContacts AzTasks}"
+  bash scripts/ci/desktop_e2e_build.sh linux $apps_wanted || return 1
   local pair app dir
   for pair in AzNotes:azul-notes AzContacts:azul-contacts AzTasks:azul-tasks; do
     app="${pair%%:*}"
+    case " $apps_wanted " in *" $app "*) ;; *) continue ;; esac
     dir="examples/${pair##*:}/e2e"
     [ -d "$dir" ] || { echo "no $dir"; continue; }
     local file name data
     for file in "$dir"/*.json; do
       [ -f "$file" ] || continue
       name="$(basename "$file" .json)"
+      if [ -n "${WPB_FILES:-}" ]; then
+        local hit=0 w
+        for w in $WPB_FILES; do case "$name" in *"$w"*) hit=1 ;; esac; done
+        [ "$hit" -eq 1 ] || continue
+      fi
       mkdir -p "$out/$app/$name"
       data="$(mktemp -d)"
       # AzTasks names its data folder `--data`, the kit's apps `--data-dir`
       local dataflag=--data-dir
       [ "$app" = AzTasks ] && dataflag=--data
-      AZ_E2E="$PWD/$file" AZ_E2E_SHOT_DIR="$PWD/$out/$app/$name" AZ_BACKEND=headless AZ_LOG=off AZLIN_DATA="$data" AZLIN_CONFIG=off \
-        timeout 600 "demo-out/apps/$app-e2e-linux" --sample "$dataflag" "$data" --size 1280x800 --mode light --language en --theme flora \
+      # a file whose name holds `_phone_` is the phone's layout in a desktop window (<APP>_FORM=phone), 411 x 760 to start with
+      local size=1280x800 formvar="${app^^}_FORM" form=""
+      case "$name" in *_phone_*) form=phone; size=411x760 ;; esac
+      env ${form:+"$formvar=$form"} AZ_E2E="$PWD/$file" AZ_E2E_SHOT_DIR="$PWD/$out/$app/$name" AZ_BACKEND=headless AZ_LOG=off \
+        AZLIN_DATA="$data" AZLIN_CONFIG=off \
+        timeout 600 "demo-out/apps/$app-e2e-linux" --sample "$dataflag" "$data" --size "$size" --mode light --language en --theme flora \
         > "$out/$app/$name.txt" 2>&1
       local c=$?
       echo "=== scenario $app/$name exit $c"
       grep -E "^test |^---- |test result|step [0-9]+: " "$out/$app/$name.txt" | head -60
+      # the captions of the pictures, in the order of the files (`print` steps that start with SHOT)
+      grep -o "SHOT .*" "$out/$app/$name.txt" > "$out/$app/$name.captions.txt" || true
       [ "$c" -eq 0 ] || code=1
     done
   done
