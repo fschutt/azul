@@ -1534,6 +1534,13 @@ class TextSizeHardTests(unittest.TestCase):
         self.assertIn("settings put system font_scale 2.0", body)
         self.assertIn("settings put system font_scale 1.0", body)          # put back
 
+    def test_the_threshold_is_the_nonlinear_android_14_scale_not_2_0(self):
+        import mobile_e2e as e
+        self.assertEqual(e.TEXT_SCALE_AT_FONT_SCALE_2, 1.5)        # the WP-A11Y branch reports 1.75 at font scale 2.0
+        body = self.E2E[self.E2E.index("def s_text_size(s):"):self.E2E.index('run.step("e31-system-text-size"')]
+        self.assertNotIn(">= 1.9", body)
+        self.assertEqual(body.count("TEXT_SCALE_AT_FONT_SCALE_2"), 3)
+
     def test_the_step_is_an_android_audit_step_like_the_dark_mode_one(self):
         self.assertIn('if args.platform == "android" and args.audit_only:\n        run.step("e31-system-text-size"', self.E2E)
 

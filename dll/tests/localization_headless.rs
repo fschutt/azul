@@ -328,3 +328,216 @@ fn an_app_that_registered_no_translations_has_no_localizer_to_hand_over() {
     assert!(taken.calls.load(Ordering::SeqCst) >= 1);
     assert!(taken.localizer.lock().expect("the lock").is_none());
 }
+
+// ---- the SYSTEM's language changing under a running window (the phone's Settings) ----
+//
+// The platform's shell reports the language (`PlatformWindow::adopt_reported_language`: the Android
+// configuration, `NSLocale`, the user's locale name), or a scenario says it (`CallbackChange::
+// SetSystemLanguageOverride`, the e2e op `set_system_language`); the window follows it without a
+// restart: the laid-out text is translated again in place, or `layout()` runs again where it can
+// not be, and the app's own choice of language outranks the system's.
+
+use azul_core::callbacks::SystemStyleDependency;
+use azul_css::accessibility::AccessibilityPreferences;
+
+fn german() -> SystemLanguage {
+    SystemLanguage::new("de-DE", false)
+}
+
+/// A `layout()` that said what of the system's style it reads (the theme alone) and builds its words
+/// as `tr` keys: the language alone is nothing it has to be run again for.
+extern "C" fn declared_layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    info.depends_on_system_style(SystemStyleDependency::Theme);
+    layout_cb(data, info)
+}
+
+/// What a `layout()` that reads the locale saw.
+#[derive(Clone, Default)]
+struct Seen {
+    locale: Arc<Mutex<String>>,
+    calls: Arc<AtomicI32>,
+}
+
+/// A `layout()` that builds its words for the locale itself, as the apps' `t()` does: it asks.
+extern "C" fn locale_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    let locale = info.get_locale().as_str().to_string();
+    if let Some(seen) = data.downcast_ref::<Seen>() {
+        seen.calls.fetch_add(1, Ordering::SeqCst);
+        *seen.locale.lock().expect("the lock") = locale;
+    }
+    Dom::create_body().with_child(Dom::create_p_with_text(AzString::tr("greeting")))
+}
+
+#[test]
+fn a_layout_that_declared_nothing_is_built_again_for_the_new_system_language() {
+    // The conservative default (every app written before the declarations existed): any change of
+    // the style may be baked into the DOM, so the window asks for it to be built again - and the
+    // rebuilt DOM is in the new language.
+    let model = Model::new(3);
+    let mut window = make_window(model.clone());
+    window.regenerate_layout().expect("first layout");
+    assert!(has(&laid_out_texts(&window), "Hello"));
+    let calls = model.layout_calls.load(Ordering::SeqCst);
+
+    assert!(window.adopt_reported_language(german()), "the language moved: the style is adopted");
+    assert!(window.common.regeneration_pending(), "the DOM is to be built again");
+    window.regenerate_layout().expect("the rebuild");
+
+    let texts = laid_out_texts(&window);
+    assert!(has(&texts, "Hallo"), "got {texts:?}");
+    assert!(has(&texts, "3 neue E-Mails"), "got {texts:?}");
+    assert!(model.layout_calls.load(Ordering::SeqCst) > calls);
+}
+
+#[test]
+fn a_layout_that_reads_the_theme_only_is_translated_in_place_when_the_system_language_moves() {
+    let model = Model::new(3);
+    let mut window = make_window_with(RefAny::new(model.clone()), declared_layout);
+    window.regenerate_layout().expect("first layout");
+    assert!(has(&laid_out_texts(&window), "Hello"));
+    let calls = model.layout_calls.load(Ordering::SeqCst);
+
+    assert!(window.adopt_reported_language(german()));
+    let texts = laid_out_texts(&window);
+    assert!(has(&texts, "Hallo"), "translated in place, got {texts:?}");
+    assert!(has(&texts, "3 neue E-Mails"), "got {texts:?}");
+    assert_eq!(
+        model.layout_calls.load(Ordering::SeqCst),
+        calls,
+        "layout() must not run again for a language its DOM does not depend on"
+    );
+
+    // the same report again (every poll of a shell reports): nothing to adopt
+    assert!(!window.adopt_reported_language(german()));
+    assert_eq!(model.layout_calls.load(Ordering::SeqCst), calls);
+}
+
+#[test]
+fn a_layout_that_reads_the_locale_is_built_again_for_the_new_system_language() {
+    let seen = Seen::default();
+    let mut window = make_window_with(RefAny::new(seen.clone()), locale_layout);
+    window.regenerate_layout().expect("first layout");
+    assert_eq!(*seen.locale.lock().expect("the lock"), "en-US");
+    let calls = seen.calls.load(Ordering::SeqCst);
+
+    assert!(window.adopt_reported_language(german()));
+    assert!(window.common.regeneration_pending(), "layout() read the locale: its DOM is stale");
+    window.regenerate_layout().expect("the rebuild");
+
+    assert_eq!(*seen.locale.lock().expect("the lock"), "de-DE", "layout() ran again, for the new language");
+    assert!(seen.calls.load(Ordering::SeqCst) > calls);
+    assert!(has(&laid_out_texts(&window), "Hallo"), "got {:?}", laid_out_texts(&window));
+}
+
+#[test]
+fn the_override_of_the_systems_language_is_the_same_change_and_an_empty_one_puts_the_platforms_back() {
+    let model = Model::new(3);
+    let mut window = make_window_with(RefAny::new(model.clone()), declared_layout);
+    window.regenerate_layout().expect("first layout");
+    let calls = model.layout_calls.load(Ordering::SeqCst);
+
+    let result = window.apply_user_change(&CallbackChange::SetSystemLanguageOverride {
+        locale: "de_de.UTF-8".into(),
+    });
+    assert_ne!(result, ProcessEventResult::DoNothing, "the text changed: it must be laid out again");
+    assert_eq!(window.common.system_style.language.id.as_str(), "de-DE", "canonical, as the platforms say it");
+    assert!(has(&laid_out_texts(&window), "Hallo"), "got {:?}", laid_out_texts(&window));
+    assert_eq!(model.layout_calls.load(Ordering::SeqCst), calls, "translated in place");
+    assert_eq!(window.common.detected_language.id.as_str(), "en-US", "the platform said nothing else");
+
+    // the platform reports another language meanwhile: the override outranks it, the report is kept
+    let french = SystemLanguage::new("fr-FR", false);
+    let _ = window.adopt_reported_language(french.clone());
+    assert_eq!(window.common.system_style.language.id.as_str(), "de-DE", "the override stands");
+    assert_eq!(window.common.detected_language, french, "and the platform's report is remembered");
+
+    // the override dropped: what the platform reports now
+    let result = window.apply_user_change(&CallbackChange::SetSystemLanguageOverride { locale: "".into() });
+    assert_ne!(result, ProcessEventResult::DoNothing);
+    assert_eq!(window.common.system_style.language.id.as_str(), "fr-FR");
+
+    // the same override twice: the second changes nothing
+    let _ = window.apply_user_change(&CallbackChange::SetSystemLanguageOverride { locale: "de-DE".into() });
+    let again = window.apply_user_change(&CallbackChange::SetSystemLanguageOverride { locale: "de-DE".into() });
+    assert_eq!(again, ProcessEventResult::DoNothing);
+}
+
+#[test]
+fn the_apps_own_language_outranks_the_systems_and_a_system_change_leaves_it() {
+    let model = Model::new(3);
+    let mut window = make_window_with(RefAny::new(model), declared_layout);
+    window.regenerate_layout().expect("first layout");
+
+    // the app chose German (its Language setting)
+    let _ = window.apply_user_change(&CallbackChange::SetLocale { locale: "de-DE".into() });
+    assert!(has(&laid_out_texts(&window), "Hallo"));
+
+    // the system's language moves to English-GB and back to French: the app's choice stays
+    let _ = window.adopt_reported_language(SystemLanguage::new("en-GB", false));
+    assert!(has(&laid_out_texts(&window), "Hallo"), "got {:?}", laid_out_texts(&window));
+    let _ = window.adopt_reported_language(SystemLanguage::new("fr-FR", false));
+    assert!(has(&laid_out_texts(&window), "Hallo"), "got {:?}", laid_out_texts(&window));
+
+    // "System" in the app's setting (an empty locale): the system's language, which is French now -
+    // the app has no French resource, so the lookup falls back to English
+    let _ = window.apply_user_change(&CallbackChange::SetLocale { locale: "".into() });
+    assert!(has(&laid_out_texts(&window), "Hello"), "got {:?}", laid_out_texts(&window));
+}
+
+#[test]
+fn a_system_language_change_does_not_make_the_overridden_preferences_the_platforms_own() {
+    // A window told to take a text scale of 2.0, and the platform reporting a language meanwhile:
+    // what the platform said of the accessibility settings is still what it said (nothing), so
+    // dropping the override puts the default back instead of keeping the 2.0 for good.
+    let mut window = make_window(Model::new(1));
+    window.regenerate_layout().expect("first layout");
+
+    let mut scaled = AccessibilityPreferences::default();
+    scaled.set_from_text("text_scale", "2.0").expect("a text scale");
+    let _ = window.apply_user_change(&CallbackChange::SetAccessibilityOverride {
+        preferences: scaled,
+        reset: true,
+    });
+    assert!((window.common.system_style.preferences.effective_text_scale() - 2.0).abs() < 0.001);
+
+    let _ = window.adopt_reported_language(german());
+    assert!(
+        (window.common.system_style.preferences.effective_text_scale() - 2.0).abs() < 0.001,
+        "the override still stands"
+    );
+    assert!(
+        (window.common.detected_preferences.effective_text_scale() - 1.0).abs() < 0.001,
+        "and the platform's own report is not the overridden one"
+    );
+
+    let _ = window.apply_user_change(&CallbackChange::SetAccessibilityOverride {
+        preferences: AccessibilityPreferences::default(),
+        reset: true,
+    });
+    assert!(
+        (window.common.system_style.preferences.effective_text_scale() - 1.0).abs() < 0.001,
+        "the override dropped: what the platform reports"
+    );
+    assert_eq!(window.common.system_style.language.id.as_str(), "de-DE", "and the language is the platform's new one");
+}
+
+#[test]
+fn a_report_of_the_language_and_of_the_settings_together_is_one_change_and_one_event() {
+    let mut window = make_window(Model::new(1));
+    window.regenerate_layout().expect("first layout");
+
+    let mut reported = AccessibilityPreferences::default();
+    reported.set_from_text("text_scale", "1.5").expect("a text scale");
+    let told = window.adopt_reported_and_tell(reported, Some(german()));
+    assert!(told.is_some(), "something moved");
+    assert_eq!(window.common.system_style.language.id.as_str(), "de-DE");
+    assert!((window.common.system_style.preferences.effective_text_scale() - 1.5).abs() < 0.001);
+
+    // nothing moved: no adoption, no pass
+    assert!(window.adopt_reported_and_tell(reported, Some(german())).is_none());
+    // a report that does not look at the language leaves it where it was
+    let mut larger = reported;
+    larger.set_from_text("text_scale", "2.0").expect("a text scale");
+    assert!(window.adopt_reported_and_tell(larger, None).is_some());
+    assert_eq!(window.common.system_style.language.id.as_str(), "de-DE");
+}

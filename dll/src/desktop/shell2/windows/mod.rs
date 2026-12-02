@@ -827,6 +827,10 @@ impl Win32Window {
         }
         timing_log!("Initialize accessibility adapter", "win:a11y_initialized");
 
+        // The user's accessibility settings are read again once a second (the text size is the one
+        // Windows does not broadcast).
+        result.start_preference_poll();
+
         // Apply initial background material if not Opaque
         // This enables Mica/Acrylic effects on Windows 11
         {
@@ -1053,6 +1057,51 @@ impl Win32Window {
     /// Distinct from [`Self::THREAD_POLL_TIMER_ID`] because `SetTimer` replaces an active
     /// timer with the same ID, which would kill background-thread polling at `WM_EXITSIZEMOVE`.
     pub(crate) const MODAL_LOOP_TIMER_ID: usize = 0xFFFE;
+
+    /// Win32 timer ID of the once-a-second read of the user's accessibility settings.
+    ///
+    /// Windows broadcasts some of them (`WM_SETTINGCHANGE` with the `SPI_*` action of a high
+    /// contrast, a screen reader, the client-area animation) and none reliably of the rest (the
+    /// "Text size" slider, the transparency switch, the pointer size, the colour filters): one
+    /// poll covers every option the same way, and costs a dozen registry reads.
+    pub(crate) const PREFERENCE_POLL_TIMER_ID: usize = 0xFFFD;
+
+    /// How often the accessibility settings are read, in ms.
+    const PREFERENCE_POLL_INTERVAL_MS: u32 = 1000;
+
+    /// Start the once-a-second read of the accessibility settings (the window's own timer: it
+    /// dies with the window).
+    fn start_preference_poll(&self) {
+        unsafe {
+            (self.win32.user32.SetTimer)(
+                self.hwnd,
+                Self::PREFERENCE_POLL_TIMER_ID,
+                Self::PREFERENCE_POLL_INTERVAL_MS,
+                ptr::null(),
+            );
+        }
+    }
+
+    /// Read the accessibility settings and adopt what moved: the restyle (or the rebuild, where
+    /// `layout()` read them), and the pass that tells the window's `SystemStyleChanged`
+    /// listeners. Answers whether the window changed (the caller owes a repaint).
+    fn poll_preferences(&mut self, hwnd: HWND) -> bool {
+        use crate::desktop::shell2::common::event::PlatformWindow;
+        let Some(reported) = system_style::read_preferences() else {
+            return false;
+        };
+        // The language too: the person's list of display languages changes under a running app
+        // (Settings > Time & language), and the system broadcasts it as `WM_SETTINGCHANGE` for the
+        // regional format only. One adoption, one `SystemStyleChanged`.
+        let language = system_style::reported_language(&self.common.languages_known());
+        match self.adopt_reported_and_tell(reported, language) {
+            Some(result) => {
+                self.route_main_window_result(hwnd, result);
+                true
+            }
+            None => false,
+        }
+    }
 
     /// Arm the modal-loop timer for `WM_ENTERSIZEMOVE` ... `WM_EXITSIZEMOVE`; see
     /// [`pump_modal_loop_work`].
@@ -2944,6 +2993,8 @@ impl Win32Window {
             DWMWA_SYSTEMBACKDROP_TYPE, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
             DWM_SYSTEMBACKDROP_TYPE, MARGINS,
         };
+        // `Opaque` while the user has the transparency effects off
+        let material = self.common.effective_background_material(material);
 
         let dwmapi = match self.win32.dwmapi_funcs.as_ref() {
             Some(d) => d,
@@ -5575,6 +5626,14 @@ unsafe extern "system" fn window_proc(
         }
 
         WM_TIMER => {
+            // The window's own once-a-second read of the accessibility settings: not a user timer,
+            // nothing below applies to it.
+            if wparam == Win32Window::PREFERENCE_POLL_TIMER_ID {
+                if window.poll_preferences(hwnd) {
+                    (window.win32.user32.InvalidateRect)(hwnd, ptr::null(), 0);
+                }
+                return 0;
+            }
             // Timer fired — process_timers_and_threads() handles both user timers
             // (invoke_expired_timers) and thread polling (invoke_thread_callbacks).
             use crate::desktop::shell2::common::event::PlatformWindow;
@@ -6119,12 +6178,12 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
             window.snapshot_window_state_baseline("windows.wm_settingchange");
-            // The held language as the known list: it carries the RTL-ness the
+            // The app's known languages and the held one: they carry the RTL-ness the
             // app's known languages resolved at startup (see the macOS
             // `adopt_probed_theme`).
-            let held_language = window.common.system_style.language.clone();
+            let known_languages = window.common.languages_known();
             let new_style = std::sync::Arc::new(crate::desktop::app::discover_system_style(
-                core::slice::from_ref(&held_language),
+                &known_languages,
                 &window.common.app.settings().platform,
             ));
             let desktop_theme = new_style.mode;
@@ -6143,7 +6202,13 @@ unsafe extern "system" fn window_proc(
             window.route_main_window_result(hwnd, r);
             // Apply the new style (`RelayoutReason::ModeChange`); `adopt_system_style` is a no-op
             // if the discovered style did not change.
-            window.adopt_system_style(new_style);
+            if window.adopt_system_style(new_style) {
+                // The style changed (an accessibility option, the accent, the fonts): the pass
+                // that tells the window's `SystemStyleChanged` listeners. The adoption installs
+                // the style and raises the notice; the pass above ran before it.
+                let r = window.process_window_events(0);
+                window.route_main_window_result(hwnd, r);
+            }
             unsafe {
                 (window.win32.user32.InvalidateRect)(hwnd, ptr::null(), 0);
             }
@@ -6588,6 +6653,13 @@ impl Win32Window {
 // PlatformWindow Trait Implementation
 
 impl PlatformWindow for Win32Window {
+    /// The transparency effects were switched: the window's material is the one it asked for, or
+    /// `Opaque` (`CommonWindowState::effective_background_material`).
+    fn reapply_background_material(&mut self) {
+        let requested = self.common.current_window_state().flags.background_material;
+        self.apply_background_material(requested);
+    }
+
     /// Microsoft Edge WebView2 (`webview::WebView2Views`), made at the first
     /// call.
     fn webview_backend(
@@ -7244,6 +7316,9 @@ mod tests {
             Win32Window::THREAD_POLL_TIMER_ID,
             "the modal size/move pump and the thread poll need separate timers"
         );
+        // the accessibility poll shares neither: its read must not be taken for a user timer, nor kill one
+        assert_ne!(Win32Window::PREFERENCE_POLL_TIMER_ID, Win32Window::THREAD_POLL_TIMER_ID);
+        assert_ne!(Win32Window::PREFERENCE_POLL_TIMER_ID, Win32Window::MODAL_LOOP_TIMER_ID);
     }
 
     /// Verify `win32_xbutton_to_mouse_button` maps the high word of `WM_XBUTTON*` `wParam` to

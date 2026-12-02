@@ -330,6 +330,25 @@ pub enum CallbackChange {
     SetTheme {
         theme: AzString,
     },
+    /// Say what the system's accessibility settings are, whatever the system reports
+    /// (`CallbackInfo::set_accessibility_override`): the fields `preferences` knows replace
+    /// what the platform reported for this window (`reset` drops the earlier override first).
+    /// The test hook of the e2e op `set_system_accessibility` and of an app that wants to show
+    /// its own large-text mode.
+    SetAccessibilityOverride {
+        preferences: azul_css::accessibility::AccessibilityPreferences,
+        reset: bool,
+    },
+    /// Say what language the SYSTEM reports, whatever the platform says
+    /// (`CallbackInfo::set_system_language_override`): a language tag replaces the platform's
+    /// language for this window's style, an empty one puts back what the platform reports. The
+    /// test hook of the e2e op `set_system_language`: the window follows it exactly as it follows
+    /// the user changing the phone's language (the strings are translated again in place, or
+    /// `layout()` runs again where it read the locale). Not the app's own choice of language
+    /// (`SetLocale`), which outranks the system's.
+    SetSystemLanguageOverride {
+        locale: AzString,
+    },
 
     // Focus Management
     /// Change keyboard focus to a specific node or clear focus
@@ -2216,6 +2235,46 @@ impl CallbackInfo {
     #[must_use]
     pub fn get_theme(&self) -> AzString {
         self.get_layout_window().app_theme.clone()
+    }
+
+    /// Returns the user's accessibility and display settings (text size, bold text, contrast, reduced motion, ...) as this window lays out under them.
+    ///
+    /// An option the platform does not report is `Unknown`, which the engine treats as the default look. When the system changes one, the window is restyled and `WindowEventFilter::SystemStyleChanged` is delivered; inside `layout()` use `LayoutCallbackInfo::get_accessibility_preferences`.
+    ///
+    /// # Returns
+    ///
+    /// The typed `AccessibilityPreferences` of this window.
+    #[must_use]
+    pub fn get_accessibility_preferences(&self) -> azul_css::accessibility::AccessibilityPreferences {
+        self.get_layout_window()
+            .system_style
+            .as_deref()
+            .map_or_else(Default::default, |style| style.preferences)
+    }
+
+    /// Tells this window which accessibility settings the system reports, whatever the platform says, and restyles it at once (a text scale changes every size of text).
+    ///
+    /// Every field of `preferences` that is not `Unknown` replaces what the system reported; the others keep the system's value. A later change of an overridden setting in the system does not show until the override is dropped (`reset` with empty `preferences`). It is the hook of the `set_system_accessibility` e2e op and of an app that offers its own large-text or high-contrast mode; a text scale outside `MIN_TEXT_SCALE` and `MAX_TEXT_SCALE` (`azul_css::accessibility`) is read as the nearest end of the range.
+    ///
+    /// # Arguments
+    ///
+    /// * `preferences` - The settings to take; fields left `Unknown` are not overridden.
+    /// * `reset` - Drops the earlier override first when `true`.
+    pub fn set_accessibility_override(
+        &mut self,
+        preferences: azul_css::accessibility::AccessibilityPreferences,
+        reset: bool,
+    ) {
+        self.push_change(CallbackChange::SetAccessibilityOverride { preferences, reset });
+    }
+
+    /// Tells this window which language the system reports, whatever the platform says, so that it follows it live: the laid-out text is translated again in place, and `layout()` runs again only where it read the locale (`LayoutCallbackInfo::get_locale`). An empty `locale` puts back the platform's language, and a language the app chose with `set_locale` keeps outranking the system's.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 language tag (for example `"de-DE"`), or `""` to follow the platform again.
+    pub fn set_system_language_override(&mut self, locale: AzString) {
+        self.push_change(CallbackChange::SetSystemLanguageOverride { locale });
     }
 
     /// Returns the node focused by seat `seat_id` (the primary focus for seat `0`), or `None` when unfocused.

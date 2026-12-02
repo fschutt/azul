@@ -105,6 +105,14 @@ struct Runner {
     /// regeneration: a scale change invalidates every cached rasterisation
     /// and every shaped run measured at the old scale.
     dpi_pending: bool,
+    /// What a scenario told this window to take for the system's accessibility settings
+    /// (`set_system_accessibility`): laid over what the window's style reports, which on this
+    /// host is nothing (the runner has no platform to ask).
+    accessibility_override: azul_css::accessibility::AccessibilityPreferences,
+    /// The language a scenario told this window the system reports (`set_system_language`): laid
+    /// over the language the window's style reports, which on this host is the default style's
+    /// (the runner has no platform to ask). `None`: the platform's word.
+    system_language_override: Option<azul_css::system::SystemLanguage>,
     /// `CallbackChange`s this host could not apply faithfully (see
     /// [`Runner::unsupported`]). Non-empty ⇒ the scenario FAILS: it asked the
     /// engine to do something the headless runner cannot do, so whatever it
@@ -234,6 +242,8 @@ impl Runner {
             font_registry,
             resize_pending: false,
             dpi_pending: false,
+            accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
+            system_language_override: None,
             unsupported_changes: Vec::new(),
             tooltip: None,
             pending_redraw: false,
@@ -606,6 +616,14 @@ impl Runner {
         self.layout_window.frame_report.terminal_result = result as u8;
 
         self.run_frame(result);
+
+        // The system's style changed in this op (`set_system_accessibility`): the window's
+        // listeners (`WindowEventFilter::SystemStyleChanged`) hear it in a pass of their own,
+        // after the frame that carries the new style - what a shell does at its next turn.
+        if self.layout_window.system_style_notice.is_pending() {
+            let told = self.process_window_events(0);
+            self.run_frame(told);
+        }
 
         self.arm_tween_timer();
 
@@ -1177,6 +1195,8 @@ impl Runner {
                 &lw.media_session_manager,
                 // Media playback (11c) — the six media events fire from here.
                 &lw.media_player_manager,
+                // The system's style changed (`set_system_accessibility` and the like).
+                &lw.system_style_notice,
             ];
             azul_layout::event_determination::determine_all_events(
                 &self.window_state,
@@ -1261,6 +1281,7 @@ impl Runner {
         {
             let lw = &mut self.layout_window;
             lw.file_drop_manager.mark_events_delivered();
+            lw.system_style_notice.clear_pending_event();
             lw.sensor_manager.clear_pending_event();
             lw.gamepad_manager.clear_pending_event();
             lw.geolocation_manager.clear_pending_event();
@@ -3831,6 +3852,73 @@ impl Runner {
                     ProcessEventResult::DoNothing
                 } else {
                     self.window_state.mode = target;
+                    ProcessEventResult::ShouldIncrementalRelayout
+                }
+            }
+            CallbackChange::SetAccessibilityOverride { preferences, reset } => {
+                // One window and no platform to ask: its style is the scenario's, and the
+                // preferences it reports are the override alone. A restyle of the mounted DOM
+                // re-reads them (a text scale re-solves every size), as a shell's adoption of
+                // the changed style does.
+                self.accessibility_override = if *reset {
+                    *preferences
+                } else {
+                    self.accessibility_override.overlaid(preferences)
+                };
+                // A window that never had a style (the headless one has none until something sets
+                // it) takes the default one first, as a shell's window takes its discovered one at
+                // creation: the first style is no change, the override is.
+                if self.layout_window.system_style.is_none() {
+                    self.layout_window
+                        .set_system_style(Arc::new(SystemStyle::default()));
+                }
+                let mut style = self
+                    .layout_window
+                    .system_style
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_default();
+                if style.preferences == self.accessibility_override {
+                    ProcessEventResult::DoNothing
+                } else {
+                    style.set_preferences(self.accessibility_override);
+                    self.layout_window.set_system_style(Arc::new(style));
+                    // (The window event `SystemStyleChanged` is told by the pass `service` runs
+                    // after this op's frame, as a shell's next turn does.)
+                    ProcessEventResult::ShouldIncrementalRelayout
+                }
+            }
+            CallbackChange::SetSystemLanguageOverride { locale } => {
+                // One window and no platform to ask: the language the style reports is the
+                // override, else the default style's. What a shell does when the system's language
+                // moves, in the shape this host has: the text of the mounted DOM is translated
+                // again in place (the mounted XML has no `layout()` to run), the style is the
+                // window's new one, and the pass `service` runs after this op's frame tells
+                // `SystemStyleChanged`.
+                self.system_language_override = azul_css::system::SystemLanguage::from_platform_tag(
+                    locale.as_str(),
+                    self.layout_window.known_languages.as_ref(),
+                );
+                if self.layout_window.system_style.is_none() {
+                    self.layout_window
+                        .set_system_style(Arc::new(SystemStyle::default()));
+                }
+                let mut style = self
+                    .layout_window
+                    .system_style
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_default();
+                // (`SystemStyle` has a `Drop`: a field cannot be moved out of its default; the language's own default is the same en-US.)
+                let wanted = self.system_language_override.clone().unwrap_or_default();
+                if style.language == wanted {
+                    ProcessEventResult::DoNothing
+                } else {
+                    style.language = wanted;
+                    self.layout_window.set_system_style(Arc::new(style));
+                    // The runner's text is the mounted document's: whatever it holds that the
+                    // localizer translates is translated into the language the window now has.
+                    let _ = self.layout_window.relocalize_laid_out_text();
                     ProcessEventResult::ShouldIncrementalRelayout
                 }
             }
@@ -8382,6 +8470,16 @@ mod window_leave_tests;
 #[cfg(test)]
 #[path = "hover_keys_tests.rs"]
 mod hover_keys_tests;
+
+// ==== the system's style changing is one window event ====
+#[cfg(test)]
+#[path = "system_style_event_tests.rs"]
+mod system_style_event_tests;
+
+// ==== reduced motion: the glides of the text editor ====
+#[cfg(test)]
+#[path = "reduced_motion_tween_tests.rs"]
+mod reduced_motion_tween_tests;
 
 // ==== what a plain mouse move over the text labels of a `VirtualView` costs ====
 #[cfg(test)]
