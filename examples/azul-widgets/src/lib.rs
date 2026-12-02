@@ -41,6 +41,9 @@ struct Showcase {
     /// TextInput's, so a rebuild never depends on the engine still holding
     /// what was typed.
     textarea_text: azul::str::String,
+    /// The text of the rename dialog's field, handed back on every rebuild like the TextInput's: the dialog is part of the
+    /// page, and a rebuild (any other callback's `RefreshDom`) must not throw away what was typed into it.
+    rename_text: azul::str::String,
     checkbox_checked: bool,
     selected_radio: usize,
     selected_segment: usize,
@@ -97,6 +100,8 @@ struct Showcase {
     materials: materials::MaterialsDemo,
     /// The "Sidebar" section's state: the frame every heavy app shares (see `sidebar.rs`).
     sidebar: sidebar::SidebarDemo,
+    /// The "Display settings" section's sample check box (see `display_settings.rs`).
+    display: display_settings::DisplayDemo,
 }
 
 const CHOICES: &[&str] = &["Red", "Green", "Blue"];
@@ -985,6 +990,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             .into_option()
             .map_or_else(|| "unknown".to_string(), |scale| format!("{scale:.2}"));
         display_settings::display_settings_section(
+            &data,
+            &s.display,
             theme,
             &format!(
                 "text scale {scale}; bold text {:?}; contrast {:?}; reduced motion {:?}; reduced \
@@ -1089,7 +1096,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                 Dom::create_div()
                     .with_css("display: flex; flex-direction: column; align-items: flex-start;")
                     .with_child(
-                        Dialog::create(rename_body(theme))
+                        Dialog::create(rename_body(&data, theme, s.rename_text.clone()))
                             .with_title("Rename \u{201C}report.pdf\u{201D}")
                             .with_invoker(
                                 Button::create("Rename file\u{2026}")
@@ -1427,13 +1434,15 @@ fn dialog_body(data: &RefAny, theme: UiTheme) -> Dom {
         )
 }
 /// The body of the rename dialog: a text field and two buttons (the dialog closes by itself; nothing is renamed).
-fn rename_body(theme: UiTheme) -> Dom {
+fn rename_body(data: &RefAny, theme: UiTheme, text: azul::str::String) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
         .with_child(
             TextInput::create()
+                .with_text(text)
                 .with_placeholder("New name")
                 .with_accessibility_name("New name")
+                .with_on_text_input(data.clone(), on_rename_text_input)
                 .with_theme(theme)
                 .dom()
                 .with_id("rename-field")
@@ -1456,6 +1465,21 @@ fn rename_body(theme: UiTheme) -> Dom {
                         .dom(),
                 ),
         )
+}
+/// What was typed into the rename dialog's field is kept in the page's state (see `Showcase::rename_text`).
+extern "C" fn on_rename_text_input(
+    mut data: RefAny,
+    _: CallbackInfo,
+    state: TextInputState,
+) -> OnTextInputReturn {
+    if let Some(mut s) = data.downcast_mut::<Showcase>() {
+        s.rename_text = state.get_text().as_str().into();
+        s.interactions += 1;
+    }
+    OnTextInputReturn {
+        update: Update::DoNothing,
+        valid: TextInputValid::Yes,
+    }
 }
 extern "C" fn on_dialog_rename(_data: RefAny, info: CallbackInfo) -> Update {
     let hit = info.get_hit_node();
@@ -1536,6 +1560,7 @@ pub fn start() {
         number: 42.0,
         text: "".into(),
         textarea_text: "".into(),
+        rename_text: "".into(),
         checkbox_checked: true,
         selected_radio: 0,
         selected_segment: 1,
@@ -1590,6 +1615,7 @@ pub fn start() {
         tab_looks: tab_looks::TabLooksDemo::default(),
         materials: materials::MaterialsDemo::default(),
         sidebar: sidebar::SidebarDemo::default(),
+        display: display_settings::DisplayDemo::default(),
     });
     // `None` follows the desktop - the default, spelled out: an app that
     // starts pinned passes `OptionDarkLightMode::Some(DarkLightMode::Dark)`.
