@@ -1008,6 +1008,8 @@ mod a_slider_thumb_follows_the_width_of_its_track;
 mod an_apps_css_beats_a_widgets_layout_defaults;
 #[path = "a_time_pickers_arrows_are_touch_targets_on_a_phone.rs"]
 mod a_time_pickers_arrows_are_touch_targets_on_a_phone;
+#[path = "a_date_pickers_cells_are_touch_targets_on_a_phone.rs"]
+mod a_date_pickers_cells_are_touch_targets_on_a_phone;
 #[path = "a_touch_beside_a_small_control_presses_it.rs"]
 mod a_touch_beside_a_small_control_presses_it;
 #[path = "a_segmented_item_is_a_touch_target_on_a_phone.rs"]

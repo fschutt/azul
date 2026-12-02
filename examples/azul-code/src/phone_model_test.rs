@@ -92,3 +92,15 @@ fn the_editors_text_follows_the_system_text_size_between_the_default_and_twice_o
         assert!(EDITOR_FONT > 0.0 && EDITOR_LINE >= EDITOR_FONT);
     }
 }
+
+/// The bars of the phone are boxes of fixed px: its chrome takes the system's text size up as far as the editor does (twice the default,
+/// WCAG 1.4.4) and the window's root says so with the engine's cap, so the largest accessibility sizes of iOS (about 3.1) do not push the
+/// icons and labels out of their bars.
+#[test]
+fn the_phones_chrome_follows_the_system_text_size_as_far_as_its_editor_and_no_further() {
+    const {
+        assert!(CHROME_SCALE_MAX >= 2.0);
+        assert!(CHROME_SCALE_MAX <= EDITOR_SCALE_MAX);
+    }
+    assert_eq!(chrome_scale_css(), "--azul-text-scale-max: 2;", "the custom property the engine reads, and its value");
+}

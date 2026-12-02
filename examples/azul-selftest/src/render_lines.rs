@@ -56,7 +56,7 @@ fn after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(&line[at + key.len()..])
 }
 
-fn token<'a>(text: &'a str) -> &'a str {
+fn token(text: &str) -> &str {
     text.split_whitespace().next().unwrap_or("")
 }
 

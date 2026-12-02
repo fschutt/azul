@@ -217,6 +217,12 @@ def phone_steps(first_start, width=None, height=None, bars=None, terminal=False)
     s += click("#__azcode_key-2") + exists("#__azcode_save-button")
     s += shot()                                                        # 5 an edit: the key row typed braces, the top bar has Save
     s += click("#__azcode_save-button") + rest(900) + missing("#__azcode_save-button")   # written: the button goes
+    if first_start:
+        # On a device the soft keyboard has been up since the editor was tapped, and it covers the status bar's place: with it up the bar is not
+        # in the tree (the key row stands above the keyboard instead; the iPhone Simulator's first run clicked a bar that was not there). The
+        # drawer takes the keyboard down - a keyboard has no business over it - and Escape closes the drawer: the status bar is back.
+        s += click("#__azcode_drawer-button") + exists("#__azcode_drawer") + rest(1500)
+        s += press("escape") + missing("#__azcode_drawer") + rest(1500) + exists("#__azcode_status-bar")
     s += click("#__azcode_status-problems") + exists("#__azcode_sheet", "#__azcode_panel-tab-problems")
     s += shot()                                                        # 6 the panel as a sheet, at its detent
     if bars:
@@ -235,6 +241,10 @@ def phone_steps(first_start, width=None, height=None, bars=None, terminal=False)
     if terminal:
         s += click("#__azcode_status-terminal") + rest(2000) + exists("#__azcode_sheet", "#__azcode_terminal", "#__azcode_terminal-bar")
         s += shot()                                                    # 9 the terminal in the sheet: a shell, its tabs and buttons in a bar
+        # the system's BACK with the terminal under the finger's focus: the view leaves the Escape of a BACK to the app (it is not the shell's ESC
+        # byte), so the sheet closes on it; the sheet is opened again and closed with its button
+        s += click("#__azcode_terminal") + [op("back")] + frames(3) + missing("#__azcode_sheet")
+        s += click("#__azcode_status-terminal") + rest(1500) + exists("#__azcode_sheet", "#__azcode_terminal")
         s += click("#__azcode_panel-close") + missing("#__azcode_sheet")
     s += click("#__azcode_drawer-button") + click("#__azcode_activity-git") + exists("#__azcode_git-panel") + rest(1000)
     s += shot()                                                        # 9 (10 with the terminal) source control in the drawer
@@ -257,14 +267,15 @@ def text_scale(factor):
 
 
 def phone_text_scale_steps():
-    """The phone's window at the system's text size 1.3 and 2.0: the editor with its bars, the drawer, the panel's sheet. The code and the
+    """The phone's window at the system's text size 1.3, 2.0 and 3.0 (iOS's largest accessibility size is about 3.1; the chrome stops at 2.0, the
+    editor too): the editor with its bars, the drawer, the panel's sheet. The code and the
     terminal are grids of px boxes; what must grow is everything around them (the bars, the tabs, the rows, the sheet's header)."""
     s = [op("set_mode", mode="dark")]
     s += exists("#__azcode_top-bar", "#__azcode_welcome")
     s += click("#__azcode_open-sample") + rest(3500)
     s += click("#__azcode_drawer-button") + exists("#__azcode_drawer", SRC) + open_main()
     s += missing("#__azcode_drawer") + exists("#__azcode_editor")
-    for factor in (1.3, 2.0):
+    for factor in (1.3, 2.0, 3.0):
         s += text_scale(factor)
         s += shot()                                                    # the editor with its bars at this text size
         s += click("#__azcode_drawer-button") + exists("#__azcode_drawer") + shot()        # the drawer (explorer)
@@ -337,9 +348,9 @@ def phone_files():
     }]
     out["code_phone_text_scale.json"] = [{
         "name": "azul_code_phone_text_scale_host",
-        "description": "AzCode in a 411 x 914 window (pixel8) at the system's text size 1.3 and 2.0 (set_system_accessibility): the editor with "
+        "description": "AzCode in a 411 x 914 window (pixel8) at the system's text size 1.3, 2.0 and 3.0 (set_system_accessibility): the editor with "
                        "its bars, the drawer, the panel's sheet; the code is a grid and keeps its size, what is around it grows. Pictures, in "
-                       "order: 1-3 at 1.3 (editor, drawer, sheet), 4-6 at 2.0, 7 back at the default.",
+                       "order: 1-3 at 1.3 (editor, drawer, sheet), 4-6 at 2.0, 7-9 at 3.0 (the chrome and the editor stop at 2.0), 10 back at the default.",
         "only_on": ["linux", "macos", "windows"],
         "steps": window(411, 914, "pixel8") + phone_text_scale_steps(),
     }]

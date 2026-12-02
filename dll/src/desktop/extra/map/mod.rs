@@ -368,7 +368,7 @@ pub extern "C" fn tile_fetch_worker(
 
 /// Register the built-in tile-fetch worker once before any map mounts.
 ///
-/// Called from the per-frame layout pass and defensively from [`map_widget_dom`].
+/// Called by `App::run` with the other backends (`extra::ensure_platform_backends`) and defensively from [`map_widget_dom`].
 pub fn ensure_map_tile_fetcher() {
     #[cfg(feature = "map-tiles")]
     {

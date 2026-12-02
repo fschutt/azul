@@ -603,6 +603,64 @@
       },
       {
         "op": "click",
+        "selector": "#__azcode_terminal"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azcode_sheet"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcode_status-terminal"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcode_sheet"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcode_terminal"
+      },
+      {
+        "op": "click",
         "selector": "#__azcode_panel-close"
       },
       {
