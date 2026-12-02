@@ -14,9 +14,14 @@ decided it, written to <out>/files-proof.md, files-proof.json and <out>/pictures
                the picture.
   LINKS        `simctl openurl azselftest://...` while the app runs, and as the call that STARTS the app: the app's open handler
                (`application:openURL:options:`) logs one `AZ_SELFTEST_OPEN` line per request; the cold start's request says
-               `launched_app: true` (the link that started the app is held until the handler is installed, not lost).
-  FILES        `simctl openurl file://...md` of a file whose type the app declares (best effort: a Simulator decides by itself which
-               app opens a file; the outcome is recorded either way and is not a failure of the job).
+               `launched_app: true` (the link that started the app is held until the handler is installed, not lost). The
+               Simulator asks "Open in <app>?" before it hands a link of a custom scheme to an app (a device does not: the link
+               comes from an app, not from a tool) and that alert stays on the screen, over every later step, until a person taps
+               Open. The proof taps it with idb when idb is installed (AZ_FILES_IDB=1 makes the job install it); without idb the
+               links are NOT sent (an unanswered alert would keep the app inactive in every step after it) and the step says so.
+  FILES        `simctl openurl file://...md` of a file whose type the app declares, while the app runs and as the call that starts
+               it (no alert for a file): the request, its working copy, `launched_app` (best effort: a Simulator decides by itself
+               which app opens a file; the outcome is recorded either way and is not a failure of the job).
   DECLARATIONS what the build wrote into the app's Info.plist (CFBundleDocumentTypes, CFBundleURLTypes, imported types, in-place
                opening): `plutil` of the bundle, checked against the self-test's `[[app.documents]]` of scripts/demo_apps.toml.
 
@@ -27,6 +32,8 @@ import json
 import os
 import plistlib
 import re
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -157,11 +164,47 @@ class Proof:
         self.expect(expect_word in str(detail), f"the detail names what was shown ({expect_word!r})", str(detail))
         self.stop()
 
+    def idb_tap(self, label, seconds=20):
+        """Taps the element of the screen whose label is `label` (idb's description of the screen): the way a person answers the system's
+        alert. -> True when idb tapped it, False when there is no idb, no such element in `seconds`, or the tap failed."""
+        if not shutil.which("idb"):
+            return False
+        t0 = time.time()
+        while time.time() - t0 < seconds:
+            try:
+                p = subprocess.run(["idb", "ui", "describe-all", "--udid", self.udid, "--json"], capture_output=True, text=True, timeout=60)
+                items = json.loads(p.stdout or "[]")
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                items = []
+            for item in items if isinstance(items, list) else []:
+                text = str(item.get("AXLabel") or item.get("label") or "").strip().lower()
+                frame = item.get("frame") or {}
+                if text == label.lower() and frame:
+                    x, y = int(frame["x"] + frame["width"] / 2), int(frame["y"] + frame["height"] / 2)
+                    code, said = sim.sh(["idb", "ui", "tap", "--udid", self.udid, str(x), str(y)], timeout=60)
+                    if code != 0:
+                        self.note(f"idb could not tap {label!r}", said[-200:])
+                    return code == 0
+            time.sleep(1.0)
+        return False
+
     def link_step(self):
         self.say("3. a link while the app runs, and as the call that starts it")
+        if not shutil.which("idb"):
+            # the alert of the Simulator ("Open in <app>?") would stay on the screen and keep the app inactive in every step after this
+            # one: a link is not sent when nobody can answer it. The file steps below cover the delivery of a request to the handler
+            self.note("a Simulator asks \"Open in <app>?\" before it hands a link of a custom scheme to an app, and nothing here can tap it (no idb: "
+                      "AZ_FILES_IDB=1 installs it): the links are not sent; a device has no such alert (the link comes from an app)")
+            return
         # running: the app is up (an idle list, no row), the link arrives through application:openURL:options:
-        console, _ = self.launch("link-running", {"AZ_LOG": "info"}, seconds=10, open_url=LINK)
+        console, _ = self.launch("link-running", {"AZ_LOG": "info"}, seconds=10)
+        sim.sh(["xcrun", "simctl", "openurl", self.udid, LINK], timeout=60)
+        time.sleep(2)
+        self.shot("03-link-running-alert")
+        self.expect(self.idb_tap("Open"), "the system's alert 'Open in <app>?' was answered with Open")
+        time.sleep(5)
         self.shot("03-link-running")
+        console = (self.out / "link-running.stdout.txt").read_text(encoding="utf-8", errors="replace")
         got = open_lines(console)
         self.expect(len(got) >= 1, "the open handler heard the link of a running app", f"{len(got)} line(s)")
         if got:
@@ -172,6 +215,9 @@ class Proof:
         time.sleep(2)
         # cold: `simctl openurl` of a custom scheme starts the app; the request is held until the handler exists
         sim.sh(["xcrun", "simctl", "openurl", self.udid, LINK + "&cold=1"], timeout=60)
+        time.sleep(2)
+        self.shot("04-link-cold-start-alert")
+        self.expect(self.idb_tap("Open"), "the system's alert for the link that starts the app was answered with Open")
         time.sleep(14)
         self.shot("04-link-cold-start")
         # the app was started by the system, not by `simctl launch`: nobody captured its console. Its open handler also appends every
@@ -185,8 +231,30 @@ class Proof:
             self.expect(cold[-1].get("launched_app") is True, "and it says it is the request that started the app")
         self.stop()
 
+    def file_cold_step(self):
+        self.say("4. a file that STARTS the app (the system opens a file of a declared type with an app that is not running)")
+        self.stop()
+        time.sleep(2)
+        sample = self.out / "proof-cold.md"
+        sample.write_bytes(b"# opened cold\n\nA Markdown file that starts the app.\n")
+        sim.sh(["xcrun", "simctl", "openurl", self.udid, sample.resolve().as_uri()], timeout=60)
+        time.sleep(14)
+        self.shot("04-file-cold-start")
+        # nobody captured the console of an app the system started: the app's open handler appends every request to a file in its container
+        text = self.container_log()
+        (self.out / "cold.open.log").write_text(text, encoding="utf-8")
+        cold = [json.loads(line) for line in text.splitlines() if line.strip().startswith("{")]
+        files = [(c, i) for c in cold for i in c.get("items", []) if i.get("kind") == "File" and i.get("name") == "proof-cold.md"]
+        if files:
+            request, item = files[-1]
+            self.expect(bool(item.get("readable")), "the file that started the app reached its handler with a readable working copy", json.dumps(item)[:240])
+            self.expect(request.get("launched_app") is True, "and it says it is the request that started the app")
+        else:
+            self.note("the Simulator did not hand the file to the app (it chose another app or none)", f"{len(cold)} request(s) logged")
+        self.stop()
+
     def file_step(self):
-        self.say("5. a file of a declared type opened from outside (best effort on a Simulator)")
+        self.say("5. a file of a declared type opened from outside while the app runs (best effort on a Simulator)")
         sample = self.out / "proof-open.md"
         sample.write_bytes(b"# opened from outside\n\nA Markdown file the Simulator is asked to open.\n")
         console, _ = self.launch("file-running", {"AZ_LOG": "info"}, seconds=10, open_url=sample.resolve().as_uri())
@@ -195,6 +263,8 @@ class Proof:
         files = [i for r in got for i in (r.get("items") or []) if i.get("kind") == "File"]
         if files:
             self.expect(bool(files[0].get("readable")), "the file reached the app with a readable working copy", json.dumps(files[0])[:240])
+            self.expect(got[-1].get("launched_app") is False, "a request of a running app is not the one that started it", f"launched_app {got[-1].get('launched_app')}")
+            self.note("how the file reached the app", json.dumps(files[0])[:400])
         else:
             self.note("the Simulator did not hand the file to the app (it chose another app or none)", f"{len(got)} request(s) logged")
         self.stop()
@@ -257,6 +327,7 @@ def main(argv):
             lambda: proof.row_step(1, "share out: one file through the system's share sheet", "files.share_one", "01-share-sheet", "one file"),
             lambda: proof.row_step(2, "open with: the system's menu of the apps that can open the file", "files.open_with", "02-open-with", "open with"),
             proof.link_step,
+            proof.file_cold_step,
             proof.file_step,
         ):
             try:

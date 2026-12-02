@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -91,6 +92,47 @@ class PlistTests(unittest.TestCase):
             self.assertEqual(schemes, {"azselftest"})
             self.assertTrue(in_place)
             self.assertEqual(ios.declarations(Path(d) / "missing"), (set(), set(), False))
+
+
+class LinkStepTests(unittest.TestCase):
+    """The links step of the iOS proof: the Simulator's own alert needs a tap, so without idb the links are not sent at all."""
+
+    def proof(self, directory):
+        return ios.Proof("UDID", "com.azul.AzSelfTest", Path(directory) / "AzSelfTest.app", directory)
+
+    def test_without_idb_no_link_is_sent_and_the_step_says_why(self):
+        sent = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ios.shutil, "which", return_value=None), \
+                mock.patch.object(ios.sim, "sh", side_effect=lambda argv, **kw: sent.append(argv) or (0, "")):
+            proof = self.proof(d)
+            proof.link_step()
+            self.assertEqual(sent, [])  # not even a launch: nothing was asked of the Simulator
+            self.assertTrue(proof.ok)  # a limit of the Simulator is information, not a failure
+            self.assertTrue(any("[info]" in line and "Open in" in line for line in proof.lines))
+            self.assertFalse(proof.idb_tap("Open"))
+
+    def test_idb_taps_the_centre_of_the_element_with_the_label_and_nothing_else(self):
+        screen = json.dumps([
+            {"AXLabel": "Cancel", "frame": {"x": 40, "y": 700, "width": 100, "height": 50}},
+            {"AXLabel": "Open", "frame": {"x": 160, "y": 700, "width": 100, "height": 50}},
+        ])
+        taps = []
+
+        def fake_run(argv, **kw):
+            return mock.Mock(stdout=screen, stderr="", returncode=0)
+
+        def fake_sh(argv, **kw):
+            taps.append(argv)
+            return 0, ""
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ios.shutil, "which", return_value="/usr/bin/idb"), \
+                mock.patch.object(ios.subprocess, "run", side_effect=fake_run), mock.patch.object(ios.sim, "sh", side_effect=fake_sh):
+            proof = self.proof(d)
+            self.assertTrue(proof.idb_tap("Open", seconds=2))
+            self.assertEqual(taps, [["idb", "ui", "tap", "--udid", "UDID", "210", "725"]])
+            taps.clear()
+            self.assertFalse(proof.idb_tap("Delete", seconds=1.2))  # no such element: nothing is tapped
+            self.assertEqual(taps, [])
 
 
 if __name__ == "__main__":
