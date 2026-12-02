@@ -113,6 +113,12 @@ const EXEMPT: &[(&str, &str)] = &[
          plain-text forms; html.rs only READS a pasted DOM): no dom() of its own - the editor \
          that renders it is registered as rich_text_editor",
     ),
+    (
+        "bundled_glyphs_test",
+        "a test module (cfg(test)), not a widget: it walks the DOM of every widget of the manifest for the \
+         characters no bundled face draws (the first layout of an app with its own faces must not wait for \
+         the system's fonts); no widget type and no dom() of its own",
+    ),
 ];
 
 /// Every `pub mod x;` / `mod x;` declared in `widgets/mod.rs`.

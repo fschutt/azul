@@ -2,8 +2,8 @@
 //! side with value-clamping, plus an optional AM/PM toggle for 12-hour mode.
 //!
 //! This is the spinner cousin of [`crate::widgets::number_input`]: each spinner
-//! is a small column of an up arrow (`▲`), a value display, and a down arrow
-//! (`▼`). Clicking an arrow increments/decrements the value, **clamps** it to
+//! is a small column of an up arrow (`↑`), a value display, and a down arrow
+//! (`↓`). Clicking an arrow increments/decrements the value, **clamps** it to
 //! its range (hour `0..=23` in 24-hour mode or `1..=12` in 12-hour mode, minute
 //! `0..=59`), updates the state, retexts the display node via
 //! `info.change_node_text`, and invokes the optional `on_change(state)`.
@@ -79,8 +79,11 @@ static AMPM_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-time-picker-ampm",
 ))];
 
-const UP_ARROW: AzString = AzString::from_const_str("\u{25B2}"); // ▲
-const DOWN_ARROW: AzString = AzString::from_const_str("\u{25BC}"); // ▼
+/// The arrows (U+2191, U+2193) the bundled UI face (`EB Garamond`, `text3::ui_fonts`) has. These were the black triangles (U+25B2,
+/// U+25BC), which no bundled face has: a start without a font cache waited for the scan of every font of the machine before it
+/// could lay a time picker out, and a machine whose faces lack the triangles drew no arrow at all.
+const UP_ARROW: AzString = AzString::from_const_str("\u{2191}"); // ↑
+const DOWN_ARROW: AzString = AzString::from_const_str("\u{2193}"); // ↓
 const SEPARATOR_TEXT: AzString = AzString::from_const_str(":");
 
 /// Callback type invoked when the hour, minute, or AM/PM value changes.
@@ -350,8 +353,9 @@ pub(crate) static SPINNER_STYLE: &[CssPropertyWithConditions] = &[
 pub(crate) static ARROW_STYLE: &[CssPropertyWithConditions] = &[
     // An EXPLICIT hit box. Without it the arrow `<p>` is shrink-to-fit inside an
     // `align-items: center` column, so its target was the advance of the glyph
-    // itself (~11x17 px) — and it collapsed to ZERO WIDTH whenever U+25B2/25BC
-    // failed to shape, which is a large part of why the widget felt dead.
+    // itself (~11x17 px) — and it collapsed to ZERO WIDTH whenever the arrow's glyph
+    // failed to shape (it was U+25B2/25BC then, which no bundled face has), which is
+    // a large part of why the widget felt dead.
     CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(40))),
     CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(16))),
     CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(11))),
@@ -783,7 +787,7 @@ fn build_spinner_skinned(
             // A stepper arrow IS a button. It used to declare `ComboBox` (the
             // comment "the time field opens a chooser" belongs to a field, not
             // to an arrow) — a screen reader announced a combo box that offered
-            // nothing to choose. Its glyph (▲ / ▼) is not a name, so it says
+            // nothing to choose. Its glyph (↑ / ↓) is not a name, so it says
             // what it changes: "Increase hour".
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                 role: azul_core::a11y::AccessibilityRole::PushButton,
@@ -1206,9 +1210,9 @@ mod autotest_generated {
     // flattened nodes:
     //
     //     container
-    //       hour spinner   → [▲ <p> → text, display <p> → text, ▼ <p> → text]
+    //       hour spinner   → [↑ <p> → text, display <p> → text, ↓ <p> → text]
     //       ":" <p> → text
-    //       minute spinner → [▲ <p> → text, display <p> → text, ▼ <p> → text]
+    //       minute spinner → [↑ <p> → text, display <p> → text, ↓ <p> → text]
     //       AM/PM <p> → text   (12-hour mode only)
     //
     // so the flattened indices are constant. `flattened_layout_is_the_fixed
@@ -1252,8 +1256,8 @@ mod autotest_generated {
     const CLASS_SEPARATOR: &str = "__azul-native-time-picker-separator";
     const CLASS_AMPM: &str = "__azul-native-time-picker-ampm";
 
-    const UP_GLYPH: &str = "\u{25B2}";
-    const DOWN_GLYPH: &str = "\u{25BC}";
+    const UP_GLYPH: &str = "\u{2191}";
+    const DOWN_GLYPH: &str = "\u{2193}";
 
     // ==================================================================
     // Harness
@@ -3124,7 +3128,7 @@ mod autotest_generated {
         for value in ["", "0", "999999"] {
             let dom = build_spinner(AzString::from(value.to_string()), RefAny::new(0u8), 1, 2, 3, 4, "hour");
             assert_eq!(dom.estimated_total_children, descendants(&dom));
-            // Three cells (▲ / value / ▼), each a styled `<p>` wrapping its
+            // Three cells (↑ / value / ↓), each a styled `<p>` wrapping its
             // bare text leaf per the label convention: 6 descendants.
             assert_eq!(dom.estimated_total_children, 6);
         }
@@ -3986,7 +3990,7 @@ mod autotest_generated {
     // Accessibility of the stepper arrows
     // ==================================================================
 
-    /// The ▲ / ▼ glyphs are not names: each arrow says what it changes.
+    /// The ↑ / ↓ glyphs are not names: each arrow says what it changes.
     #[test]
     fn the_spinner_arrows_are_named_after_what_they_change() {
         let name = |dom: &Dom| -> Option<String> {

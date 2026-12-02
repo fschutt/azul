@@ -867,14 +867,19 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
 
     let children: Vec<Dom> = if let Some(header) = header { alloc::vec![header, page_dom, buttons] } else {
         // The side panel: the glyph over the steps, done / current /
-        // to come; the current one selected.
+        // to come; the current one selected. The marks are icons of the
+        // bundled icon font, not the check mark and the dots as text
+        // (U+2713, U+25CF, U+25CB): no bundled face has those characters,
+        // and a wizard drawn at the start of an app with its own faces
+        // made the first layout wait for the scan of every font of the
+        // machine.
         let mut side: Vec<Dom> = Vec::with_capacity(count + 1);
         side.extend(glyph(&look.side_icon));
         for (i, label) in steps.as_ref().iter().enumerate() {
             let mark = match i.cmp(&current_step) {
-                core::cmp::Ordering::Less => "\u{2713}",
-                core::cmp::Ordering::Equal => "\u{25CF}",
-                core::cmp::Ordering::Greater => "\u{25CB}",
+                core::cmp::Ordering::Less => "check",
+                core::cmp::Ordering::Equal => "circle",
+                core::cmp::Ordering::Greater => "radio_button_unchecked",
             };
             let base = part(WIZARD_LAYOUT_SIDE_STEP_BASE, &look.side_step);
             let css = if i == current_step {
@@ -900,7 +905,8 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
                         ..AccessibilityInfo::named(label.clone(), AccessibilityRole::ListItem)
                     })
                     .with_children(DomVec::from_vec(alloc::vec![
-                        text(AzString::from_const_str(mark), WIZARD_LAYOUT_FIXED_BASE, &[]),
+                        Dom::create_icon(AzString::from_const_str(mark))
+                            .with_css_props(part(WIZARD_LAYOUT_FIXED_BASE, &[])),
                         text(label.clone(), WIZARD_LAYOUT_GROW_LABEL_BASE, &[]),
                     ])),
             );
