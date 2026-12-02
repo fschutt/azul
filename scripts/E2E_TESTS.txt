@@ -5542,73 +5542,21 @@
 [callback/managers] call CallbackInfo::focus_previous and assert every manager's key set still matches the live DOM afterwards (X10)
 [callback/stale] call CallbackInfo::get_all_children_nodes from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_animation_momentum from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_app_env from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_app_light from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_children_count from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_coalesced_touches from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_composition_cursor from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_composition_text from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_computed_css_property from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_computed_height from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
 [callback/stale] call CallbackInfo::get_computed_width from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
-[callback/stale] call CallbackInfo::get_current_hit_test from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_cursor_position from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
-[callback/stale] call CallbackInfo::get_cursor_position_screen from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
-[callback/stale] call CallbackInfo::get_cursor_relative_to_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
-[callback/stale] call CallbackInfo::get_cursor_relative_to_viewport from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
 [callback/stale] call CallbackInfo::get_dataset from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_deepest_hovered_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_dial_state from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_display_features from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_document_caret from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_document_edit_clone from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_document_selection from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_document_text_revision from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_dom_subtree from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_drag_delta from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_drag_delta_screen from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_drag_delta_screen_incremental from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_drag_state from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_dragged_file from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_dragged_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_first_child from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_first_child_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_focusable_areas from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_focused_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_focused_node_for_seat from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_font_cache_clone from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_form_data from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_frame_timings from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_global_hotkey_event from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_global_hotkey_status from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_global_hotkeys from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_gpu_cache from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_hid_devices from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_hid_reports from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_hit_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_hit_node_layout_rect from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
-[callback/stale] call CallbackInfo::get_hit_node_rect from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
-[callback/stale] call CallbackInfo::get_hit_test_frame from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_hit_test_history from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_hovered_nodes from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_hovered_nodes_frames_ago from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_image_cache_clone from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_key_locks from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_key_modifiers from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_keyboard_inset from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_last_child from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_last_child_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_last_input_sample from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_layout_result from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_lifecycle_event from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_media_control_request from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_media_duration from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_media_position from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_media_state from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_media_volume from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_mode from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_multi_cursor_selections from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_natural_scroll from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_next_sibling from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_next_sibling_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_node_attribute from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
@@ -5617,8 +5565,6 @@
 [callback/stale] call CallbackInfo::get_node_cursor_position from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_node_hit_test_bounds from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
 [callback/stale] call CallbackInfo::get_node_id from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_node_id_by_id_attribute from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_node_id_by_marker from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_node_position from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
 [callback/stale] call CallbackInfo::get_node_rect from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
 [callback/stale] call CallbackInfo::get_node_selection_ranges from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
@@ -5626,65 +5572,22 @@
 [callback/stale] call CallbackInfo::get_node_tag_name from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_node_text_content from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_node_text_length from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_notification_event from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_parent from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_parent_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_pen_hover_distance from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_pen_tool_kind from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_physical_key from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_picked_screen_color from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_pointer_device_id from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_pointer_seat_state from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_pointer_source from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_predicted_touches from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_previous_sibling from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_previous_sibling_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_primary_cursor from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_primary_selection from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_proximity from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_raw_mouse_motion from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_redo_text from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_resolved_mode from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_scroll_input_queue from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_scroll_momentum_phase from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_scroll_node_info from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_scroll_offset from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
 [callback/stale] call CallbackInfo::get_scroll_offset_for_node from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
-[callback/stale] call CallbackInfo::get_scroll_phase from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_scroll_state from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_selection from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_selection_count from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_selection_ranges from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_session_change from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_sound_log from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_sound_route from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_spatial_navigation_container from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_styled_dom_clone from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_system_audio_change from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_system_clipboard from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_system_gesture_insets from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_system_natural_scroll from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_tablet_devices from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_tablet_pad from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_text_changeset from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_text_halo_stats from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_theme from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_transient_window_zone from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_tray_event from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_typing_formats from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_undo_text from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_unsynced_text_edits from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_validity_state from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_validity_state_of from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::get_webview_event from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_webview_title from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::get_webview_url from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::has_any_selection from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::has_focus from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::has_pending_relayout_change from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::has_selection from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::has_sufficient_history_for_gestures from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::has_system_natural_scroll from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/leak] call CallbackInfo::hide_tooltip then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
 [callback/managers] call CallbackInfo::hide_tooltip and assert every manager's key set still matches the live DOM afterwards (X10)
 [callback/leak] call CallbackInfo::inject_native_gesture then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
@@ -5712,23 +5615,11 @@
 [callback/stale] call CallbackInfo::inspect_undo_operation from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/leak] call CallbackInfo::invoke_system_dialog then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
 [callback/managers] call CallbackInfo::invoke_system_dialog and assert every manager's key set still matches the live DOM afterwards (X10)
-[callback/stale] call CallbackInfo::is_composing from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_default_prevented from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_dom_focused from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_drag_active from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_dragging from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_file_drag_active from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_key_repeat from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::is_media_muted from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::is_media_playing from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_node_drag_active from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::is_node_focused from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::is_node_focused_for_seat from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::is_node_visible from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_pen_barrel_button_pressed from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_pen_eraser from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_pen_in_contact from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
-[callback/stale] call CallbackInfo::is_system_audio_active from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/stale] call CallbackInfo::is_transient_window_open from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/leak] call CallbackInfo::keyring_delete then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
 [callback/managers] call CallbackInfo::keyring_delete and assert every manager's key set still matches the live DOM afterwards (X10)
@@ -5758,8 +5649,6 @@
 [callback/managers] call CallbackInfo::mark_document_edit_applied_with_inverse and assert every manager's key set still matches the live DOM afterwards (X10)
 [callback/leak] call CallbackInfo::mark_text_revision_synced then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
 [callback/managers] call CallbackInfo::mark_text_revision_synced and assert every manager's key set still matches the live DOM afterwards (X10)
-[callback/stale] call CallbackInfo::measure_dom from a callback that runs one frame AFTER the node it refers to was deleted, assert it returns None/zero rather than panicking or reading a stale layout entry
-[callback/stale] call CallbackInfo::measure_dom_shrink_to_fit from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/leak] call CallbackInfo::media_advance then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
 [callback/managers] call CallbackInfo::media_advance and assert every manager's key set still matches the live DOM afterwards (X10)
 [callback/leak] call CallbackInfo::media_pause then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
@@ -5999,7 +5888,6 @@
 [callback/managers] call CallbackInfo::stop_thread and assert every manager's key set still matches the live DOM afterwards (X10)
 [callback/leak] call CallbackInfo::switch_route then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
 [callback/managers] call CallbackInfo::switch_route and assert every manager's key set still matches the live DOM afterwards (X10)
-[callback/stale] call CallbackInfo::take_changes from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/leak] call CallbackInfo::take_native_screenshot_base64 100 times and assert the registered-font, parsed-font and font-chain-cache counters are back at the pre-loop snapshot exactly
 [callback/leak] call CallbackInfo::take_native_screenshot_bytes 100 times and assert the registered-font, parsed-font and font-chain-cache counters are back at the pre-loop snapshot exactly
 [callback/leak] call CallbackInfo::take_screenshot 100 times and assert the registered-font, parsed-font and font-chain-cache counters are back at the pre-loop snapshot exactly
@@ -6027,7 +5915,6 @@
 [callback/managers] call CallbackInfo::update_virtual_view and assert every manager's key set still matches the live DOM afterwards (X10)
 [callback/leak] call CallbackInfo::warn then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
 [callback/managers] call CallbackInfo::warn and assert every manager's key set still matches the live DOM afterwards (X10)
-[callback/stale] call CallbackInfo::was_double_clicked from a callback that runs one frame AFTER the node it refers to was deleted, assert it fails gracefully (None/empty) instead of panicking or returning a dangling id
 [callback/leak] call CallbackInfo::webview_go_back then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
 [callback/managers] call CallbackInfo::webview_go_back and assert every manager's key set still matches the live DOM afterwards (X10)
 [callback/leak] call CallbackInfo::webview_navigate then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
@@ -6036,13 +5923,8 @@
 [callback/managers] call CallbackInfo::webview_reload and assert every manager's key set still matches the live DOM afterwards (X10)
 [callback/leak] call CallbackInfo::withdraw_notification then undo its effect, force 3 GC frames, and assert every resource counter returns to baseline
 [callback/managers] call CallbackInfo::withdraw_notification and assert every manager's key set still matches the live DOM afterwards (X10)
-[callback/stale] call CallbackInfo::accept_drop targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::add_cursor targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::add_image_to_cache targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::add_selection_range targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::add_thread targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::add_timer targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::begin_interactive_move targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/mutation] call CallbackInfo::can_redo immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::can_undo immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/stale] call CallbackInfo::capture_pointer targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
@@ -6051,85 +5933,26 @@
 [callback/stale] call CallbackInfo::change_node_image_mask targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::change_node_image_rect targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::change_node_text targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::check_for_updates targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::clear_focus targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::clear_focus_for_seat targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::clear_frame_tap targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::clear_remote_selections targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::clear_selection_owner_color targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::commit_undo_snapshot targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::create_text_input targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::delete_backward targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::delete_forward targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::delete_node targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::execute_e2e_json targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::find_scroll_parent targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::find_scroll_target targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::focus_first targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::focus_last targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::focus_next targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::focus_previous targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/mutation] call CallbackInfo::get_all_children_nodes immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_animation_momentum immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_app_env immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_app_light immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_children_count immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_coalesced_touches immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_composition_cursor immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_composition_text immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_computed_css_property immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_current_hit_test immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_dataset immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_deepest_hovered_node immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_dial_state immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_display_features immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_document_caret immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_document_edit_clone immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_document_selection immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_document_text_revision immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_dom_subtree immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_drag_delta immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_drag_delta_screen immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_drag_delta_screen_incremental immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_drag_state immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_dragged_file immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_dragged_node immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_first_child immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_first_child_node immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_focusable_areas immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_focused_node immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_focused_node_for_seat immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_font_cache_clone immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_form_data immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_frame_timings immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_global_hotkey_event immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_global_hotkey_status immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_global_hotkeys immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_gpu_cache immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_hid_devices immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_hid_reports immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_hit_node immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_hit_test_frame immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_hit_test_history immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_hovered_nodes immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_hovered_nodes_frames_ago immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_image_cache_clone immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_key_locks immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_key_modifiers immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_keyboard_inset immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_last_child immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_last_child_node immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_last_input_sample immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_layout_result immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_lifecycle_event immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_media_control_request immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_media_duration immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_media_position immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_media_state immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_media_volume immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_mode immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_multi_cursor_selections immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_natural_scroll immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_next_sibling immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_next_sibling_node immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_node_attribute immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
@@ -6137,71 +5960,25 @@
 [callback/mutation] call CallbackInfo::get_node_classes immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_node_cursor_position immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_node_id immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_node_id_by_id_attribute immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_node_id_by_marker immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_node_selection_ranges immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_node_tag_name immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_node_text_content immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_node_text_length immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_notification_event immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_parent immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_parent_node immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_pen_hover_distance immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_pen_tool_kind immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_physical_key immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_picked_screen_color immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_pointer_device_id immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_pointer_seat_state immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_pointer_source immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_predicted_touches immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_previous_sibling immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_previous_sibling_node immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_primary_cursor immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_primary_selection immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_proximity immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_raw_mouse_motion immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_redo_text immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_resolved_mode immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_scroll_input_queue immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_scroll_momentum_phase immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_scroll_node_info immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_scroll_phase immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_scroll_state immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_selection immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_selection_count immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_selection_ranges immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_session_change immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_sound_log immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_sound_route immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_spatial_navigation_container immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_styled_dom_clone immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_system_audio_change immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_system_clipboard immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_system_gesture_insets immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_system_natural_scroll immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_tablet_devices immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_tablet_pad immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_text_changeset immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_text_halo_stats immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_theme immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_transient_window_zone immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_tray_event immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_typing_formats immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_undo_text immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_unsynced_text_edits immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_validity_state immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_validity_state_of immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::get_webview_event immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_webview_title immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::get_webview_url immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::has_any_selection immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::has_focus immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::has_pending_relayout_change immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::has_selection immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::has_sufficient_history_for_gestures immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::has_system_natural_scroll immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/stale] call CallbackInfo::hide_tooltip targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::inject_native_gesture targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::insert_child_node targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::insert_text targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/mutation] call CallbackInfo::inspect_backspace immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
@@ -6221,40 +5998,12 @@
 [callback/mutation] call CallbackInfo::inspect_redo_operation immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::inspect_select_all_changeset immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::inspect_undo_operation immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/stale] call CallbackInfo::invoke_system_dialog targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/mutation] call CallbackInfo::is_composing immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_default_prevented immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_dom_focused immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_drag_active immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_dragging immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_file_drag_active immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_key_repeat immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::is_media_muted immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::is_media_playing immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_node_drag_active immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::is_node_focused immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::is_node_focused_for_seat immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::is_node_visible immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_pen_barrel_button_pressed immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_pen_eraser immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_pen_in_contact immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/mutation] call CallbackInfo::is_system_audio_active immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/mutation] call CallbackInfo::is_transient_window_open immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/stale] call CallbackInfo::keyring_delete targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::keyring_delete_in targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::keyring_get targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::keyring_get_in targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::keyring_store targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::keyring_store_in targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::keyring_store_protected targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::keyring_store_protected_in targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::keyring_unlock targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::keyring_unlock_in targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::log targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::mark_document_edit_applied targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::mark_document_edit_applied_with_inverse targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::mark_text_revision_synced targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/mutation] call CallbackInfo::measure_dom_shrink_to_fit immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/stale] call CallbackInfo::media_advance targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::media_pause targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::media_play targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
@@ -6264,7 +6013,6 @@
 [callback/stale] call CallbackInfo::media_set_muted targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::media_set_volume targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::media_toggle targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::modify_window_state targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::move_cursor targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::move_cursor_down targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::move_cursor_left targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
@@ -6275,50 +6023,11 @@
 [callback/stale] call CallbackInfo::move_cursor_to_line_start targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::move_cursor_up targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/mutation] call CallbackInfo::node_has_selection immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/stale] call CallbackInfo::open_app_settings targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::open_menu targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::open_menu_at targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::open_menu_for_hit_node targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::open_menu_for_node targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::override_css_property targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::override_node_css_properties targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::paste_from_clipboard targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::perform_accessibility_action targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::pick_screen_color targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::play_haptic targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::play_haptic_request targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::play_system_sound targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::post_notification targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::prevent_default targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::prevent_window_close targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::process_text_selection_click targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::push_change targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::query_pagination targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::queue_window_state_sequence targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::raise_window targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::record_counter targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::record_document_edit targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::record_gauge targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::record_histogram targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::redo_app_state targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::redo_structural_edit targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::register_font targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::register_font_shared targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::release_pointer_capture targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::reload_system_fonts targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::remove_image_from_cache targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::remove_selection_by_id targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::remove_thread targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::remove_timer targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::render_screenshot targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::request_biometric_auth targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::request_hit_test_update targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::request_notification_permission targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::request_soft_keyboard targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::reset_cursor_blink targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::reset_editor_content targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::retry_global_hotkey targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::scroll_active_cursor_into_view targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::scroll_node_into_view targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::scroll_to targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::scroll_to_animated targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
@@ -6326,72 +6035,26 @@
 [callback/stale] call CallbackInfo::set_accessibility_state targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_accessibility_value targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_animation_momentum targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_app_light targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_clipboard_content targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_copy_content targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_css_property targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_cursor_visibility targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_cut_content targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_drag_data targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_drag_image targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_drop_effect targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_focus targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_focus_for_seat targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_focus_to_node targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_focus_to_path targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_frame_tap targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_icon targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_lifecycle_handler targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_locale targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_material_light targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_mode targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_node_ids_and_classes targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_node_style targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_now_playing targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_pointer_lock targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_remote_selections targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_route_param targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_select_all_range targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_selection targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_selection_owner_color targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_sounds_muted targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_system_audio_takeover targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_tab_index targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_text_changeset targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::set_theme targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_transient_window_open targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::set_transient_window_torn targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::settle_scroll_gesture targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::show_tooltip targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::show_tooltip_at targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::simulate_paste targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::spatial_navigation_search targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::start_cursor_blink_timer targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::start_http_server targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::stop_cursor_blink_timer targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::stop_e2e_json targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::stop_http_server targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::stop_immediate_propagation targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::stop_propagation targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::stop_thread targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::switch_route targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/mutation] call CallbackInfo::take_changes immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
-[callback/stale] call CallbackInfo::text_image targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::toggle_text_format targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::translate targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::trigger_all_virtual_view_rerender targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::trigger_virtual_view_rerender targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::undo_app_state targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::undo_structural_edit targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::update_all_image_callbacks targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::update_image_callback targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::update_virtual_view targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::warn targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/mutation] call CallbackInfo::was_double_clicked immediately after a preceding sibling was inserted so every following NodeId shifted, assert the value it returns refers to the same LOGICAL node as before the shift
 [callback/stale] call CallbackInfo::webview_go_back targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::webview_navigate targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/stale] call CallbackInfo::webview_reload targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
-[callback/stale] call CallbackInfo::withdraw_notification targeting a node that was deleted in the same frame, assert no panic, no dangling manager key, and the window still settles
 [callback/loop] call CallbackInfo::accept_drop unconditionally from a callback that is itself re-fired by the update it causes, and assert the engine reaches a fixpoint instead of looping forever
 [callback/loop] call CallbackInfo::add_cursor unconditionally from a callback that is itself re-fired by the update it causes, and assert the engine reaches a fixpoint instead of looping forever
 [callback/loop] call CallbackInfo::add_image_to_cache unconditionally from a callback that is itself re-fired by the update it causes, and assert the engine reaches a fixpoint instead of looping forever

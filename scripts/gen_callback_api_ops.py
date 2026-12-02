@@ -140,6 +140,8 @@ EXTRA_ENUMS = ["AccessibilityState"]
 # run. They refuse unless the run's keyring is the scripted stand-in.
 STAND_IN_ONLY = re.compile(r"^(keyring_|request_biometric_auth$)")
 
+CURSOR = '{byte, run?, affinity?: "leading"|"trailing"} or <byte>'
+
 # What the prompt shows for a field of each argument type.
 SHAPES = [
     (r"^(DomNodeId|NodeId|NodeHierarchyItemId)$", '"<selector>" or <node index>'),
@@ -152,10 +154,12 @@ SHAPES = [
     (r"^LogicalSize$", "{width, height}"),
     (r"^(LogicalRect|LayoutRect)$", "{x, y, width, height}"),
     (r"^OptionLogicalRect$", "{x, y, width, height} or null"),
-    (r"^TextCursor$", '{byte, run?, affinity?: "leading"|"trailing"} or <byte>'),
-    (r"^SelectionRange$", "{start: <cursor>, end: <cursor>}"),
-    (r"^Selection$", "<cursor> or {start, end}"),
-    (r"^SelectionVec$", "[<cursor> or {start, end}, ...]"),
+    (r"^TextCursor$", CURSOR),
+    # a cursor is spelled out wherever one appears: a model left to guess
+    # wrote affinity "Leading" and "downstream"
+    (r"^SelectionRange$", '{start: <cursor>, end: <cursor>}, a cursor being ' + CURSOR),
+    (r"^Selection$", '<cursor> or {start: <cursor>, end: <cursor>}, a cursor being ' + CURSOR),
+    (r"^SelectionVec$", '[<cursor> or {start, end}, ...], a cursor being ' + CURSOR),
     (r"^(SelectionId|TimerId|GamepadId)$", "<integer id>"),
     (r"^ColorU$", '"<css color>"'),
     (r"^CssProperty$", '"<property>: <value>"'),

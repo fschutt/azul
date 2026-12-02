@@ -237,6 +237,23 @@ def managers():
 
 
 CALLBACK_FNS = callback_api_functions()
+
+
+def node_taking_functions():
+    """CallbackInfo fns with a node among their arguments. Only those can be
+    called on a node that was deleted or renumbered."""
+    src = read(CALLBACKS_RS)
+    out = set()
+    for m in re.finditer(r"\n    pub (?:const )?fn ([a-z_0-9]+)(?:<[^>]*>)?\(([^)]*)\)", src):
+        if re.search(r"\b(NodeId|DomNodeId|NodeHierarchyItemId)\b", m.group(2)):
+            out.add(m.group(1))
+    assert out, "gen_e2e_cases: no CallbackInfo fn takes a node (signature scan broke)"
+    return out
+
+
+NODE_TAKING_FNS = node_taking_functions()
+# templates that address the node a fn was called on
+NODE_TEMPLATES = {"stale", "mutation"}
 DEBUG_OPS, ALL_OPS, DENIED_OPS, ZOMBIE_OPS = debug_ops()
 RELAYOUT_EXEMPT = relayout_exempt()
 CROSS_OK, CROSS_UNIMPL = cross_invariants()
@@ -1485,6 +1502,10 @@ for fn in CALLBACK_FNS:
              len(CB_TEMPLATES["mutator"]))
         continue
     for suffix, tmpl, afam, rank in CB_TEMPLATES[k]:
+        if suffix in NODE_TEMPLATES and fn not in NODE_TAKING_FNS:
+            drop("callback/%s: the fn takes no node, so no node of it can be deleted or "
+                 "renumbered" % suffix)
+            continue
         emit("callback/%s" % suffix, tmpl % fn, cb=fn, fam=afam, rank=rank)
 
 # ─────────────────────────────────────────────────────────────────────────

@@ -712,7 +712,7 @@ pub enum CallbackApiOp {
     },
     /// Sets the cursor or selection range on `(dom_id, node_id)` after the callback returns.
     ///
-    /// JSON: `{"op": "set_selection", "node_id": "<selector>" or <node index>, "selection": <cursor> or {start, end}}`
+    /// JSON: `{"op": "set_selection", "node_id": "<selector>" or <node index>, "selection": <cursor> or {start: <cursor>, end: <cursor>}, a cursor being {byte, run?, affinity?: "leading"|"trailing"} or <byte>}`
     SetSelection {
         node_id: serde_json::Value,
         selection: serde_json::Value,
@@ -744,7 +744,7 @@ pub enum CallbackApiOp {
     ///
     /// Returns the SelectionId of the new selection.
     ///
-    /// JSON: `{"op": "add_selection_range", "node_id": "<selector>" or <node index>, "range": {start: <cursor>, end: <cursor>}}`
+    /// JSON: `{"op": "add_selection_range", "node_id": "<selector>" or <node index>, "range": {start: <cursor>, end: <cursor>}, a cursor being {byte, run?, affinity?: "leading"|"trailing"} or <byte>}`
     AddSelectionRange {
         node_id: serde_json::Value,
         range: serde_json::Value,
@@ -1575,7 +1575,7 @@ pub enum CallbackApiOp {
     },
     /// Replaces the rendered cursors and selections for remote `owner` in the focused editable node (no-op for `SelectionOwner::LOCAL`; set colors via `set_selection_owner_color`).
     ///
-    /// JSON: `{"op": "set_remote_selections", "owner": <integer> or {high, low}, "selections": [<cursor> or {start, end}, ...]}`
+    /// JSON: `{"op": "set_remote_selections", "owner": <integer> or {high, low}, "selections": [<cursor> or {start, end}, ...], a cursor being {byte, run?, affinity?: "leading"|"trailing"} or <byte>}`
     SetRemoteSelections {
         owner: serde_json::Value,
         selections: serde_json::Value,
@@ -1996,7 +1996,7 @@ pub enum CallbackApiOp {
     },
     /// Overrides the selection range applied by a select-all action in `target`.
     ///
-    /// JSON: `{"op": "set_select_all_range", "target": "<selector>" or <node index>, "range": {start: <cursor>, end: <cursor>}}`
+    /// JSON: `{"op": "set_select_all_range", "target": "<selector>" or <node index>, "range": {start: <cursor>, end: <cursor>}, a cursor being {byte, run?, affinity?: "leading"|"trailing"} or <byte>}`
     SetSelectAllRange {
         target: serde_json::Value,
         range: serde_json::Value,

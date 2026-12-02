@@ -3775,9 +3775,10 @@ pub enum DebugEvent {
     },
 
     // App State (JSON Serialization)
-    /// Get the global app state as JSON (requires `RefAny` with `serialize_fn`)
+    /// Read the app state as JSON. A scenario run without an app starts with `{}`.
     GetAppState,
-    /// Set the global app state from JSON (requires `RefAny` with `deserialize_fn`)
+    /// Replace the app state with `state` (any JSON) and rebuild the DOM from
+    /// scratch, as an app's state change does; the mounted document is laid out anew.
     SetAppState {
         /// The JSON value to set as the new app state
         state: serde_json::Value,
