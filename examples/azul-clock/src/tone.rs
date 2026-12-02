@@ -49,7 +49,7 @@ impl Sound {
 /// (empty for [`Sound::Silent`]). `volume` is 0 to 1.
 #[must_use]
 pub fn pattern(sound: Sound, seconds: f32, volume: f32) -> Vec<f32> {
-    if sound == Sound::Silent || !(seconds > 0.0) {
+    if sound == Sound::Silent || seconds.is_nan() || seconds <= 0.0 {
         return Vec::new();
     }
     let rate = SAMPLE_RATE as f32;

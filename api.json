@@ -120626,6 +120626,14 @@
                                         "none."
                                     ]
                                 },
+                                "group_slots": {
+                                    "type": "U64Vec",
+                                    "doc": [
+                                        "The slots of the group strips in the whole list (the index of each strip among the",
+                                        "`total_rows` rows), ascending: what the list needs, with `fixed_heights`, to know where",
+                                        "every row of the whole list stands. Empty: the list has no strips."
+                                    ]
+                                },
                                 "search": {
                                     "type": "String",
                                     "doc": [
@@ -120725,8 +120733,16 @@
                                 "row_height": {
                                     "type": "usize",
                                     "doc": [
-                                        "Every row's height in px (group headers too): what the spacers and",
-                                        "the scroll window are computed from."
+                                        "A message row's height in px at text scale 1.0: what the spacers and the scroll window are",
+                                        "computed from. With `fixed_heights` the rows are exactly this tall; without it, it is the",
+                                        "estimate for every row, the group strips included."
+                                    ]
+                                },
+                                "group_height": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "A group strip's height in px at text scale 1.0, used with `fixed_heights`: the strips are",
+                                        "exactly this tall."
                                     ]
                                 },
                                 "scope": {
@@ -120752,6 +120768,15 @@
                                     "doc": [
                                         "Newest first (\"Newest on top\"); the toggle shows the other text",
                                         "when unset."
+                                    ]
+                                },
+                                "fixed_heights": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The rows and the strips have the exact heights `row_height` and `group_height` (in `rem`,",
+                                        "so they follow the text size), the spacers are computed from the strips' `group_slots`, and",
+                                        "the scroll report names the row at the top edge exactly. Off: the rows are as tall as their",
+                                        "content and the heights are estimates."
                                     ]
                                 }
                             }
@@ -120821,7 +120846,7 @@
                             },
                             "set_row_height": {
                                 "doc": [
-                                    "Every row's height in px."
+                                    "A message row's height in px at text scale 1.0."
                                 ],
                                 "fn_args": [
                                     {
@@ -121619,6 +121644,101 @@
                                     ]
                                 },
                                 "fn_body": "object.with_on_long_press(data, cb)"
+                            },
+                            "set_fixed_heights": {
+                                "doc": [
+                                    "Whether the rows and the strips have exact heights and the list knows where every row of",
+                                    "the whole list stands: see the module's FIXED HEIGHTS."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "fixed_heights": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_fixed_heights(fixed_heights)"
+                            },
+                            "set_group_height": {
+                                "doc": [
+                                    "A group strip's height in px at text scale 1.0 (used with `fixed_heights`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "group_height": "usize"
+                                    }
+                                ],
+                                "fn_body": "object.set_group_height(group_height)"
+                            },
+                            "set_group_slots": {
+                                "doc": [
+                                    "The slots of the group strips in the whole list, ascending (used with `fixed_heights`).",
+                                    "At most 65,536 are taken; the rest are dropped with a diagnostic."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "group_slots": "U64Vec"
+                                    }
+                                ],
+                                "fn_body": "object.set_group_slots(group_slots)"
+                            },
+                            "with_fixed_heights": {
+                                "doc": [
+                                    "Builder method for `set_fixed_heights`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "fixed_heights": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryList"
+                                },
+                                "fn_body": "object.with_fixed_heights(fixed_heights)"
+                            },
+                            "with_group_height": {
+                                "doc": [
+                                    "Builder method for `set_group_height`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "group_height": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryList"
+                                },
+                                "fn_body": "object.with_group_height(group_height)"
+                            },
+                            "with_group_slots": {
+                                "doc": [
+                                    "Builder method for `set_group_slots`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "group_slots": "U64Vec"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryList"
+                                },
+                                "fn_body": "object.with_group_slots(group_slots)"
                             }
                         },
                         "repr": "C"
@@ -122849,7 +122969,8 @@
                                 },
                                 "Scroll": {
                                     "doc": [
-                                        "A scroll settled: the rows `index..end` are in view - render them."
+                                        "A scroll settled: the rows `index..end` are in view - render them. With",
+                                        "[`SummaryList::fixed_heights`] `index` is the row at the top edge, exactly."
                                     ]
                                 },
                                 "LongPress": {
@@ -157116,7 +157237,7 @@
                                 "flip_tabs": {
                                     "type": "StringVec",
                                     "doc": [
-                                        "The names of the bar's tabs, for the hint (\"Next: Share\"), set with `flip`."
+                                        "The names of the bar's tabs, for the hint chip (an arrow and the name of the tab a release goes to), set with `flip`."
                                     ]
                                 },
                                 "reveal": {

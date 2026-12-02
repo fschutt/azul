@@ -1125,6 +1125,16 @@ class Android:
     def swipe(self, x1, y1, x2, y2, ms=350):
         self.sh(f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {ms}")
 
+    # a finger that STAYS down (a held pull): DOWN, MOVE ..., UP through `input motionevent` (API 29 and later; one adb process per event, so the pauses between them are the caller's)
+    def touch_down(self, x, y):
+        self.sh(f"input motionevent DOWN {int(x)} {int(y)}")
+
+    def touch_move(self, x, y):
+        self.sh(f"input motionevent MOVE {int(x)} {int(y)}")
+
+    def touch_up(self, x, y):
+        self.sh(f"input motionevent UP {int(x)} {int(y)}")
+
     def rotate(self, quarter_turns):
         self.sh("settings put system accelerometer_rotation 0")
         self.sh(f"settings put system user_rotation {quarter_turns}")

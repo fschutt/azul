@@ -41,13 +41,46 @@ fn classes_of(node: &Dom) -> Vec<String> {
         .collect()
 }
 
+/// The paragraphs of a chip's label (the arrow, then the name), each with the text it holds.
+fn chip_paragraphs(chip: &Dom) -> Vec<(bool, String, bool)> {
+    chip.children.as_ref()[0]
+        .children
+        .as_ref()
+        .iter()
+        .map(|paragraph| {
+            let is_p = matches!(paragraph.root.get_node_type(), NodeType::P);
+            match paragraph.children.as_ref()[0].root.get_node_type() {
+                NodeType::Text(text) => (
+                    is_p,
+                    text.as_ref().as_str().to_string(),
+                    text.as_ref().is_localizable(),
+                ),
+                other => panic!("a chip's paragraph holds a text, got {other:?}"),
+            }
+        })
+        .collect()
+}
+
+/// What a chip says, as one line: the arrow and the name.
 fn chip_text(chip: &Dom) -> String {
-    match chip.children.as_ref()[0].children.as_ref()[0]
-        .root
-        .get_node_type()
-    {
-        NodeType::Text(text) => text.as_ref().as_str().to_string(),
-        other => panic!("a chip holds a label, got {other:?}"),
+    chip_paragraphs(chip)
+        .into_iter()
+        .map(|(_, text, _)| text)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Every `<div>` of `dom` whose only child is a text: what the engine's lint `div-as-text` reports.
+fn divs_that_hold_only_a_text(dom: &Dom, found: &mut Vec<String>) {
+    if matches!(dom.root.get_node_type(), NodeType::Div) {
+        if let [only] = dom.children.as_ref() {
+            if let NodeType::Text(text) = only.root.get_node_type() {
+                found.push(text.as_ref().as_str().to_string());
+            }
+        }
+    }
+    for child in dom.children.as_ref() {
+        divs_that_hold_only_a_text(child, found);
     }
 }
 
@@ -131,15 +164,93 @@ fn the_panel_has_the_chips_of_the_neighbours_it_has() {
             })
             .collect()
     };
-    assert_eq!(chips(0), vec![(true, "Next: tab 1".to_string())]);
+    // The arrow of the finger's way and the name: up for the next tab, down for the previous one.
+    assert_eq!(chips(0), vec![(true, "\u{2191} tab 1".to_string())]);
     assert_eq!(
         chips(1),
         vec![
-            (true, "Next: tab 2".to_string()),
-            (false, "Previous: tab 0".to_string())
+            (true, "\u{2191} tab 2".to_string()),
+            (false, "\u{2193} tab 0".to_string())
         ]
     );
-    assert_eq!(chips(2), vec![(false, "Previous: tab 1".to_string())]);
+    assert_eq!(chips(2), vec![(false, "\u{2193} tab 1".to_string())]);
+}
+
+#[test]
+fn a_chip_says_no_word_of_a_language_and_holds_no_div_that_is_only_a_text() {
+    // The words of the chip were English literals ("Next: ", "Previous: ") in a German window, and
+    // its label a `div` whose only child was a text (the engine's lint `div-as-text`, on every phone
+    // run): the label is an arrow and the name, each in a paragraph.
+    let bar = header(3, 1);
+    let dom = TabContent::new(Dom::create_div()).with_flip_of(&bar).dom();
+    for chip in &dom.children.as_ref()[1..] {
+        let paragraphs = chip_paragraphs(chip);
+        assert_eq!(paragraphs.len(), 2, "an arrow and a name: {paragraphs:?}");
+        assert!(paragraphs.iter().all(|(is_p, _, _)| *is_p), "paragraphs, not divs");
+        let arrow = &paragraphs[0].1;
+        assert!(
+            arrow.chars().all(|c| !c.is_alphanumeric()),
+            "the first word is a sign, not a word: {arrow:?}"
+        );
+        let text = chip_text(chip);
+        assert!(!text.contains("Next") && !text.contains("Previous"), "{text:?}");
+    }
+    let mut found = Vec::new();
+    divs_that_hold_only_a_text(&dom, &mut found);
+    assert!(found.is_empty(), "div-as-text in the flipping panel: {found:?}");
+}
+
+#[test]
+fn the_chip_of_a_ribbon_band_is_built_the_same_way() {
+    // The ribbon's content band flips with the same chips (`attach_flip_band`).
+    let names = [AzString::from("Home"), AzString::from("Insert"), AzString::from("View")];
+    let band = attach_flip_band(
+        Dom::create_div(),
+        TabFlip::AtEdges,
+        1,
+        &names,
+        crate::widgets::ribbon::OptionRibbonOnTabClick::None,
+    );
+    let chips: Vec<(bool, String)> = band
+        .children
+        .as_ref()
+        .iter()
+        .map(|chip| (classes_of(chip).contains(&FLIP_NEXT_CLASS.to_string()), chip_text(chip)))
+        .collect();
+    assert_eq!(
+        chips,
+        vec![
+            (true, "\u{2191} View".to_string()),
+            (false, "\u{2193} Home".to_string())
+        ]
+    );
+    let mut found = Vec::new();
+    divs_that_hold_only_a_text(&band, &mut found);
+    assert!(found.is_empty(), "div-as-text in the band: {found:?}");
+}
+
+#[test]
+fn a_name_that_is_a_translation_key_stays_one_in_its_chip() {
+    // The label of the pill is translated by the layout pass (a text made with `AzString::tr`); a
+    // chip that turned the key into a plain text showed "tab-b" in every window.
+    let keys = StringVec::from_vec(vec![
+        AzString::tr("tab-a"),
+        AzString::tr("tab-b"),
+        AzString::tr("tab-c"),
+    ]);
+    let bar = TabHeader::create(keys)
+        .with_active_tab(1)
+        .with_on_click(RefAny::new(0usize), on_click as TabOnClickCallbackType);
+    let dom = TabContent::new(Dom::create_div()).with_flip_of(&bar).dom();
+    let chips = &dom.children.as_ref()[1..];
+    assert_eq!(chips.len(), 2);
+    for chip in chips {
+        let paragraphs = chip_paragraphs(chip);
+        assert!(!paragraphs[0].2, "the arrow is a sign, nothing to translate");
+        assert!(paragraphs[1].2, "the name is the app's key, translated like the pill's: {paragraphs:?}");
+    }
+    assert_eq!(chip_text(&chips[0]), "\u{2191} tab-c");
+    assert_eq!(chip_text(&chips[1]), "\u{2193} tab-a");
 }
 
 #[test]
@@ -157,7 +268,7 @@ fn a_rebuild_keeps_the_gesture_and_the_epoch_and_takes_the_new_tab_and_names() {
         RefAny::new(FlipPanelData {
             flip: TabFlip::AtEdges,
             tab,
-            names: names.iter().map(|n| (*n).to_string()).collect(),
+            names: names.iter().map(|n| AzString::from(*n)).collect(),
             on_flip: FlipTell::Tab(OptionTabOnClick::None),
             gesture: None,
             wheel: crate::widgets::tab_flip::WheelPush::default(),

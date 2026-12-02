@@ -2262,20 +2262,34 @@ pub enum TextEditNotify {
 /// from spinning.
 const IFC_CANDIDATE_SCAN_LIMIT: usize = 4096;
 
-/// A translation key a node declares for assistive technology (an
-/// `AzString::tr` name or description), in `language`. The accesskit tree
-/// and the iOS / Android element list both read through it, so every
-/// platform announces the same words.
+/// The window's own messages, the first thing [`translate_a11y_key`] asks: the Fluent localizer of the app's resources. Without the
+/// `fluent` feature there are none.
 #[cfg(all(feature = "a11y", feature = "fluent"))]
-fn translate_a11y_key(localizer: &FluentLocalizerHandle, language: &str, key: &str) -> String {
-    localizer
-        .translate(
+type A11yLocalizer = FluentLocalizerHandle;
+#[cfg(all(feature = "a11y", not(feature = "fluent")))]
+type A11yLocalizer = ();
+
+/// A translation key a node declares for assistive technology (an `AzString::tr` name or description), in `language`: the window's
+/// own message when its resources have one, else the engine's word for the key (the names of its own widgets,
+/// [`crate::engine_words`]), else the key. The accesskit tree and the iOS / Android element list both read through it, so every
+/// platform announces the same words.
+#[cfg(feature = "a11y")]
+fn translate_a11y_key(localizer: Option<&A11yLocalizer>, language: &str, key: &str) -> String {
+    #[cfg(feature = "fluent")]
+    if let Some(localizer) = localizer {
+        let said = localizer.translate(
             azul_css::AzString::from(language),
             azul_css::AzString::from(key),
             crate::fmt::FmtArgVec::new(),
-        )
-        .as_str()
-        .to_string()
+        );
+        // an id that no message defines is answered by itself
+        if said.as_str() != key {
+            return said.as_str().to_string();
+        }
+    }
+    #[cfg(not(feature = "fluent"))]
+    let _ = localizer;
+    crate::engine_words::engine_word(key, language).map_or_else(|| key.to_string(), str::to_string)
 }
 
 /// `parent`'s children, in order.
@@ -19137,37 +19151,54 @@ impl LayoutWindow {
         self.node_is_self_or_descendant(edom, caret_node, fnode)
     }
 
-    /// The node under the pointer that a key event ALSO reaches, besides the
-    /// focused node it is aimed at - or `None`.
+    /// The node under the pointer that an event ALSO reaches, besides the
+    /// node it is aimed at - or `None`.
     ///
-    /// `HoverEventFilter::VirtualKeyDown` / `VirtualKeyUp` promise a key "while
-    /// the element is hovered", but a key is aimed at the focused node (the
-    /// root when nothing has the focus), so a listener on a node that was only
-    /// hovered never ran: the map of an editor, which takes no focus, got none
-    /// of its tool keys. The dispatchers plan the hover listeners of a key
-    /// along both paths ([`azul_core::events::hover_callbacks_along_paths`]).
+    /// Two kinds of event are aimed at no node of the page and still belong to
+    /// the node the pointer is over. The dispatchers plan the hover listeners
+    /// of such an event along both paths
+    /// ([`azul_core::events::hover_callbacks_along_paths`]).
     ///
-    /// Not while the focused node edits text (`contenteditable`, inherited, or
-    /// an `<input>` / `<textarea>`): typing into a field is the field's, and a
-    /// hovered node that took those keys too (and perhaps prevented their
-    /// default) would act on every letter typed. Only the primary seat's keys
-    /// (the mouse is its pointer), and only while the pointer is over a node
-    /// (the shells clear the hover hit test when it leaves the window).
+    /// * A key. `HoverEventFilter::VirtualKeyDown` / `VirtualKeyUp` promise a
+    ///   key "while the element is hovered", but a key is aimed at the focused
+    ///   node (the root when nothing has the focus), so a listener on a node
+    ///   that was only hovered never ran: the map of an editor, which takes no
+    ///   focus, got none of its tool keys. Not while the focused node edits
+    ///   text (`contenteditable`, inherited, or an `<input>` / `<textarea>`):
+    ///   typing into a field is the field's, and a hovered node that took
+    ///   those keys too (and perhaps prevented their default) would act on
+    ///   every letter typed.
+    /// * The start and the end of a scroll gesture (`ScrollStart`,
+    ///   `ScrollEnd`). A gesture belongs to the window, so they are aimed at
+    ///   the window itself, which is no node, and the hover plan of a target
+    ///   without a node is empty: a scroll box that listened with
+    ///   `HoverEventFilter::ScrollEnd` (the list that renders the rows in view
+    ///   once a scroll settles) never heard its gesture end. The box under the
+    ///   pointer hears it now, and so does every ancestor of it, innermost
+    ///   first.
+    ///
+    /// Only the primary seat's (the mouse is its pointer), and only while the
+    /// pointer is over a node (the shells clear the hover hit test when it
+    /// leaves the window).
     #[must_use]
-    pub fn key_event_pointer_target(
+    pub fn event_pointer_target(
         &self,
         event: &azul_core::events::SyntheticEvent,
     ) -> Option<DomNodeId> {
         use azul_core::events::EventType;
-        if !matches!(event.event_type, EventType::KeyDown | EventType::KeyUp) {
-            return None;
-        }
+        let is_key = match event.event_type {
+            EventType::KeyDown | EventType::KeyUp => true,
+            EventType::ScrollStart | EventType::ScrollEnd => false,
+            _ => return None,
+        };
         if crate::managers::hover::seat_of_event(event) != azul_core::window::PRIMARY_POINTER_SEAT {
             return None;
         }
-        if let Some(focused) = self.focus_manager.get_focused_node() {
-            if self.node_edits_text(*focused) {
-                return None;
+        if is_key {
+            if let Some(focused) = self.focus_manager.get_focused_node() {
+                if self.node_edits_text(*focused) {
+                    return None;
+                }
             }
         }
         self.hover_manager.current_hover_node_full()
@@ -24221,20 +24252,13 @@ impl LayoutWindow {
 
         // The language the window's text is in: a screen reader's voice.
         let language = self.active_language();
-        // The keys among the strings nodes declare, in that language.
+        // The keys among the strings nodes declare, in that language: the window's own messages, then the engine's words.
         #[cfg(feature = "fluent")]
-        let localizer = self.fluent_localizer.as_ref();
-        #[cfg(feature = "fluent")]
-        let has_translations = localizer.is_some();
+        let localizer: Option<&A11yLocalizer> = self.fluent_localizer.as_ref();
         #[cfg(not(feature = "fluent"))]
-        let has_translations = false;
-        let translate_key = |key: &str| -> String {
-            #[cfg(feature = "fluent")]
-            if let Some(localizer) = localizer {
-                return translate_a11y_key(localizer, language.id.as_str(), key);
-            }
-            key.to_string()
-        };
+        let localizer: Option<&A11yLocalizer> = None;
+        let translate_key =
+            |key: &str| -> String { translate_a11y_key(localizer, language.id.as_str(), key) };
         // Every virtual view's dom and the view hosting it: its content is
         // read at the view's place.
         let mut nested_dom_hosts = BTreeMap::new();
@@ -24273,8 +24297,7 @@ impl LayoutWindow {
             nested_dom_hosts: &nested_dom_hosts,
             language: language.id.as_str(),
             language_is_rtl: language.is_rtl,
-            translate: has_translations
-                .then_some(crate::managers::a11y::A11yTranslate(&translate_key)),
+            translate: Some(crate::managers::a11y::A11yTranslate(&translate_key)),
             dom_generations: Some(&generations),
         };
         // A refused update keeps the last good state parked/delivered and the
@@ -24330,14 +24353,13 @@ impl LayoutWindow {
     pub fn build_a11y_snapshot(&self) -> crate::managers::a11y_snapshot::A11ySnapshot {
         let language = self.active_language();
         // The keys nodes declare, in the window's language, as the
-        // accesskit tree reads them.
+        // accesskit tree reads them: the window's own messages, then the engine's words.
         #[cfg(feature = "fluent")]
-        let translate_key = self.fluent_localizer.as_ref().map(|localizer| {
-            let language = language.id.as_str();
-            move |key: &str| translate_a11y_key(localizer, language, key)
-        });
+        let localizer: Option<&A11yLocalizer> = self.fluent_localizer.as_ref();
         #[cfg(not(feature = "fluent"))]
-        let translate_key: Option<fn(&str) -> String> = None;
+        let localizer: Option<&A11yLocalizer> = None;
+        let language_id = language.id.as_str();
+        let translate_key = move |key: &str| translate_a11y_key(localizer, language_id, key);
         let mut snapshot = crate::managers::a11y_snapshot::A11ySnapshot::build(
             &self.layout_results,
             &self.scroll_manager,
@@ -24345,9 +24367,7 @@ impl LayoutWindow {
             self.focus_manager.get_focused_node().copied(),
             self.current_window_state.title.as_str(),
             self.current_window_state.size.dimensions,
-            translate_key
-                .as_ref()
-                .map(|translate| crate::managers::a11y::A11yTranslate(translate)),
+            Some(crate::managers::a11y::A11yTranslate(&translate_key)),
         );
         snapshot.language = language.id.as_str().to_string();
         snapshot
@@ -27560,7 +27580,13 @@ impl LayoutWindow {
     /// What a DOM hosted at `host` - the content of the `VirtualView` at that
     /// node of `styled_dom` - inherits from it
     /// (`CssPropertyCache::inherited_values_for_hosted_dom`): the host's
-    /// resting values, its font size computed the way the layout computes it.
+    /// resting values, its font size computed the way the layout computes it
+    /// - zoom applied (the hosted DOM has no ancestors to zoom it) - and WITHOUT
+    /// the user's text scale: the hosted DOM is laid out under the same window
+    /// preference and multiplies every size it resolves by it, once. A size
+    /// that already carried the scale was scaled a second time (a table at a
+    /// text scale of 2 drew 52 px text in rows made for 26 px), and so was
+    /// every line height computed from it.
     #[must_use]
     pub fn inherited_values_of_host(
         styled_dom: &StyledDom,
@@ -27571,7 +27597,9 @@ impl LayoutWindow {
             return Vec::new();
         };
         let resting = azul_core::styled_dom::StyledNodeState::default();
-        let font_size_px = solver3::getters::get_element_font_size(styled_dom, host, &resting);
+        let scale = solver3::getters::get_node_text_scale(styled_dom, host);
+        let font_size_px = solver3::getters::get_element_font_size(styled_dom, host, &resting)
+            / if scale > 0.0 { scale } else { 1.0 };
         styled_dom
             .get_css_property_cache()
             .inherited_values_for_hosted_dom(node_data, &host, font_size_px)

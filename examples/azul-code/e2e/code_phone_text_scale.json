@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_code_phone_text_scale_host",
-    "description": "AzCode in a 411 x 914 window (pixel8) at the system's text size 1.3 and 2.0 (set_system_accessibility): the editor with its bars, the drawer, the panel's sheet; the code is a grid and keeps its size, what is around it grows. Pictures, in order: 1-3 at 1.3 (editor, drawer, sheet), 4-6 at 2.0, 7 back at the default.",
+    "description": "AzCode in a 411 x 914 window (pixel8) at the system's text size 1.3, 2.0 and 3.0 (set_system_accessibility): the editor with its bars, the drawer, the panel's sheet; the code is a grid and keeps its size, what is around it grows. Pictures, in order: 1-3 at 1.3 (editor, drawer, sheet), 4-6 at 2.0, 7-9 at 3.0 (the chrome and the editor stop at 2.0), 10 back at the default.",
     "only_on": [
       "linux",
       "macos",
@@ -286,6 +286,126 @@
       {
         "op": "assert_response",
         "contains": "\"effective_text_scale\":2.0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcode_drawer-button"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcode_drawer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "escape"
+      },
+      {
+        "op": "key_up",
+        "key": "escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azcode_drawer"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcode_status-problems"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcode_sheet"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcode_panel-tab-problems"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcode_panel-close"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azcode_sheet"
+      },
+      {
+        "op": "set_system_accessibility",
+        "text_scale": 3.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_system_accessibility"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"effective_text_scale\":3.0"
       },
       {
         "op": "wait_frame"
