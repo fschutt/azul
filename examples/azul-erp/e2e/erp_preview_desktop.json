@@ -1,7 +1,7 @@
 [
   {
     "name": "azerp_the_record_is_in_the_preview_with_its_details_behind_the_help_buttons_desktop",
-    "description": "AzERP on a desktop: the selected row's record is in the Preview at the right (its name, its number and status, the facts of the table's columns); everything else about it (its properties, depreciation schedule, maintenance, check-outs) is behind (?) buttons in its header; a check-out past its day is the banner at its top. A click on another row changes the Preview. Pictures: 1 the first record, 2 the second, 3 the record with the overdue check-out and its banner.",
+    "description": "AzERP on a desktop: the selected row's record is in the Preview at the right (its name, its number and status, the facts of the table's columns); everything else about it (its properties, depreciation schedule, maintenance, check-outs) is behind (?) buttons in its header; a check-out past its day is the banner at its top. The arrow key to another row changes the Preview. Pictures: 1 the first record, 2 the second, 3 the record with the overdue check-out and its banner.",
     "only_on": [
       "linux",
       "macos",
@@ -137,8 +137,19 @@
         "op": "take_screenshot"
       },
       {
-        "op": "click",
-        "text": "Dell UltraSharp 27 monitor"
+        "op": "focus_node",
+        "selector": "#__azerp_table"
+      },
+      {
+        "op": "key_down",
+        "key": "Down"
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -164,8 +175,19 @@
         "op": "take_screenshot"
       },
       {
-        "op": "click",
-        "text": "HP LaserJet M507"
+        "op": "focus_node",
+        "selector": "#__azerp_table"
+      },
+      {
+        "op": "key_down",
+        "key": "Down"
+      },
+      {
+        "op": "key_up",
+        "key": "Down"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"

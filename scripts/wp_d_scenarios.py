@@ -71,6 +71,12 @@ def click_text(text):
     return [op("click", text=text)] + frames(2)
 
 
+def table_down():
+    """The next row of the table: its rows live in the VirtualView the table node hosts, which a node query by text (it searches the window's
+    own DOM) does not reach; the table is one focus stop, and the arrow key moves its cursor to the next row, as a finger or a click would."""
+    return [op("focus_node", selector=TABLE), op("key_down", key="Down"), op("key_up", key="Down")] + frames(3)
+
+
 def has_text(text):
     """The text is on the screen: `find_node_by_text` answers `found` (the pattern of the other apps' files)."""
     return [op("find_node_by_text", text=text), op("assert_response", contains='"found":true')]
@@ -159,13 +165,13 @@ add("erp_tabs_desktop", "azerp_the_ribbon_has_file_home_reports_and_view_desktop
 add("erp_preview_desktop", "azerp_the_record_is_in_the_preview_with_its_details_behind_the_help_buttons_desktop",
     "AzERP on a desktop: the selected row's record is in the Preview at the right (its name, its number and status, the facts of the table's columns); "
     "everything else about it (its properties, depreciation schedule, maintenance, check-outs) is behind (?) buttons in its header; a check-out past "
-    "its day is the banner at its top. A click on another row changes the Preview. Pictures: 1 the first record, 2 the second, 3 the record with the "
+    "its day is the banner at its top. The arrow key to another row changes the Preview. Pictures: 1 the first record, 2 the second, 3 the record with the "
     "overdue check-out and its banner.",
     start(*d[1:]) + first_start() + sample()
     + title_is("ThinkPad X1 Carbon") + [op("assert_exists", selector=".__azul-native-preview-right"), op("assert_exists", selector=".__azul-native-preview-help")]
     + shot()
-    + click_text("Dell UltraSharp 27 monitor") + title_is("Dell UltraSharp 27 monitor") + shot()
-    + click_text("HP LaserJet M507") + title_is("HP LaserJet M507") + shot(), DESKTOPS)
+    + table_down() + title_is("Dell UltraSharp 27 monitor") + shot()
+    + table_down() + title_is("HP LaserJet M507") + shot(), DESKTOPS)
 
 add("erp_follow_desktop", "azerp_the_preview_follows_the_row_at_the_top_edge_of_the_table_desktop",
     "AzERP in a window so wide and so low that the register scrolls: scrolling the table moves the selection and the Preview to the row at the top edge "
