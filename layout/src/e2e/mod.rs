@@ -109,6 +109,11 @@ mod pointer_capture_ops_tests;
 #[cfg(test)]
 mod bottom_sheet_ops_tests;
 
+// The sidebar family under a pointer and a finger: the press in the rail's hit slop, the swipe inward that opens the drawer, the tap
+// on what is left of a pushed view, the Preview's border and grip dragged by the mouse and by a finger, through the real dispatcher.
+#[cfg(test)]
+mod sidebar_family_ops_tests;
+
 // A vertical swipe on a tab panel (`TabContent::with_flip_of`): the touch ops, the flip told to the app as a tap
 // on a pill is, the tab-change sound once per tab crossed, a fling's momentum (timers), through the real dispatcher.
 #[cfg(test)]

@@ -58,6 +58,8 @@ fn state(dock: PreviewDock, size: f32) -> DragState {
         moved: false,
         start_main: 0.0,
         start_size: size,
+        container: (0.0, 0.0),
+        root: None,
     }
 }
 
@@ -225,9 +227,8 @@ fn dragging_the_border_left_widens_the_pane_and_the_grip_up_heightens_it() {
 
 #[test]
 fn the_pointers_place_along_the_drag_axis_is_x_for_the_right_dock_and_y_for_the_bottom() {
-    let pos = CursorNodePosition { x: 12.0, y: 34.0 };
-    assert!(near(state(PreviewDock::Right, 300.0).main_of(pos), 12.0));
-    assert!(near(state(PreviewDock::Bottom, 300.0).main_of(pos), 34.0));
+    assert!(near(state(PreviewDock::Right, 300.0).main_of(12.0, 34.0), 12.0));
+    assert!(near(state(PreviewDock::Bottom, 300.0).main_of(12.0, 34.0), 34.0));
 }
 
 #[test]
@@ -240,13 +241,17 @@ fn the_size_property_is_width_for_the_right_dock_and_height_for_the_bottom() {
 fn the_container_listens_for_the_mouse_and_the_finger() {
     let dom = preview().with_form(FormFactor::Phone).dom();
     let events: Vec<EventFilter> = dom.root.get_callbacks().as_ref().iter().map(|c| c.event).collect();
+    // the press lands on the container; the moves and the end are window-level: the pointer leaves the border, a finger outruns the
+    // pane, and a touch is delivered to the node under it only
     for filter in [
         EventFilter::Hover(HoverEventFilter::MouseDown),
-        EventFilter::Hover(HoverEventFilter::MouseOver),
-        EventFilter::Hover(HoverEventFilter::MouseUp),
         EventFilter::Hover(HoverEventFilter::TouchStart),
-        EventFilter::Hover(HoverEventFilter::TouchMove),
-        EventFilter::Hover(HoverEventFilter::TouchEnd),
+        EventFilter::Window(WindowEventFilter::MouseMove),
+        EventFilter::Window(WindowEventFilter::TouchMove),
+        EventFilter::Window(WindowEventFilter::MouseUp),
+        EventFilter::Window(WindowEventFilter::TouchEnd),
+        EventFilter::Window(WindowEventFilter::TouchCancel),
+        EventFilter::Hover(HoverEventFilter::MouseLeave),
     ] {
         assert!(events.contains(&filter), "{filter:?}");
     }
@@ -271,11 +276,13 @@ fn a_rebuild_during_a_drag_carries_the_drag_and_the_live_size_over() {
     old.moved = true;
     old.start_main = 700.0;
     old.start_size = 320.0;
+    old.container = (900.0, 600.0);
     let fresh = state(PreviewDock::Right, 320.0);
     let mut merged = merge_preview_state(RefAny::new(fresh), RefAny::new(old));
     let got = merged.downcast_ref::<DragState>().expect("a drag state");
     assert!(got.dragging && got.moved);
     assert!(near(got.start_main, 700.0) && near(got.start_size, 320.0));
+    assert_eq!(got.container, (900.0, 600.0), "the limits of the drag in flight");
     assert!(near(got.size, 400.0), "the live size, not the app's stale one");
 }
 
