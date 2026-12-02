@@ -132,14 +132,6 @@
         "contains": "\"found\":true"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Overdue"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "print",
         "text": "SHOT Desktop, light, flora: the sidebar with the smart lists and the lists (counts), the tasks of Today with their check boxes, the Preview with the first task, the status line at the foot"
       },

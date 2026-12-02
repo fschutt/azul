@@ -168,7 +168,7 @@
       },
       {
         "op": "click",
-        "text": "List"
+        "text": "Today"
       },
       {
         "op": "wait_frame"
@@ -189,7 +189,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Back to the list"
+        "text": "SHOT Today chosen again: the plain list (a board and a month are layouts of one list / of Scheduled)"
       },
       {
         "op": "take_screenshot"

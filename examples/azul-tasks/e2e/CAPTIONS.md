@@ -5,7 +5,7 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 ## tasks_desktop_board_and_month
 0. Work as its board: To do, Doing, Done
 1. Scheduled as the planned month: every task on its due day
-2. Back to the list
+2. Today chosen again: the plain list (a board and a month are layouts of one list / of Scheduled)
 
 ## tasks_desktop_file_location
 0. File tab: the location of the window, the crumb over the name of the shown list
@@ -30,7 +30,7 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 ## tasks_desktop_quick_add_keyboard
 0. A task typed in plain words: the chips show the due day and time, the tag and the priority it was read as
 1. Enter added it: the new task is selected and in the Preview
-2. The arrow keys step the selection
+2. With the list focused the arrow keys step the selection
 
 ## tasks_desktop_rail_quick_access
 0. The rail: navigation icons at the top, the quick-access buttons at the bottom (New task last, nearest the thumb), the pies and the toggle

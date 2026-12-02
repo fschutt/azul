@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_desktop_the_quick_add_line_reads_plain_words_and_the_keys_work",
-    "description": "The quick-add line: \"Pay the invoice tomorrow 9am #home !high\" is read into a title, a due day and time, a tag and a priority (chips show what was recognised); Enter adds the task, which is selected and shown in the Preview. The arrow keys step the selection.",
+    "description": "The quick-add line: \"Pay the invoice tomorrow 9am #home !high\" is read into a title, a due day and time, a tag and a priority (chips show what was recognised); Enter adds the task, which is selected and shown in the Preview. With the list focused the arrow keys step the selection.",
     "only_on": [
       "linux",
       "windows",
@@ -41,6 +41,23 @@
         "op": "wait",
         "ms": 1500,
         "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "text": "Upcoming"
       },
       {
         "op": "wait_frame"
@@ -129,6 +146,23 @@
         "op": "take_screenshot"
       },
       {
+        "op": "click",
+        "text": "Pay the invoice"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "key_down",
         "key": "Up"
       },
@@ -177,7 +211,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The arrow keys step the selection"
+        "text": "SHOT With the list focused the arrow keys step the selection"
       },
       {
         "op": "take_screenshot"

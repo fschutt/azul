@@ -197,7 +197,7 @@
       },
       {
         "op": "click",
-        "text": "Sort by due date"
+        "text": "Due date"
       },
       {
         "op": "wait_frame"

@@ -58,6 +58,8 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, _a
             s.notice.clear();
             s.ensure_selection();
             s.sync_drafts();
+            // the sample's one reminder is due at once: its banner shows as it does after `--sample`
+            crate::check_reminders(&mut info, &app, s);
             jobs::pump(&mut info, &app, s);
             "added"
         }

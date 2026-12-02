@@ -79,7 +79,7 @@
       },
       {
         "op": "click",
-        "text": "File"
+        "selector": ".__azul-native-tabs-icon-pill:first-child"
       },
       {
         "op": "wait_frame"
@@ -93,6 +93,10 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location"
       },
       {
         "op": "assert_exists",
