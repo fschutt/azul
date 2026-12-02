@@ -21,6 +21,8 @@ mkdir -p "$out" demo-out/libs demo-out/apps demo-out/results
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
   sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL 2>/dev/null || true
   python3 -m pip install --quiet --user tomli || true
+  # the emulator's qemu needs libpulse (the other labs get it with the ffmpeg they install for their recordings)
+  sudo apt-get install -y libpulse0 >/dev/null 2>&1 || echo "libpulse0 could not be installed"
 fi
 # shellcheck source=scripts/ci/android_lab_common.sh
 . "$here/android_lab_common.sh"

@@ -9897,7 +9897,7 @@ impl LayoutWindow {
     /// `full` shrunk by `[top, bottom, left, right]` logical px, as [`Self::inset_by_safe_area`] does for
     /// the safe area: the root layout takes [`Self::root_insets`] from the window with it.
     #[must_use]
-    pub fn inset_by_px(full: &LogicalRect, [top, bottom, left, right]: [f32; 4]) -> LogicalRect {
+    pub const fn inset_by_px(full: &LogicalRect, [top, bottom, left, right]: [f32; 4]) -> LogicalRect {
         LogicalRect {
             origin: LogicalPosition {
                 x: full.origin.x + left,
@@ -25746,15 +25746,16 @@ impl LayoutWindow {
             ),
             container_rect.size,
         );
-        let visible_area = match self.scroll_box_viewport_on_window(scroll_container.dom, scrollable_node_internal, container_rect) {
-            Some((top, height)) => crate::managers::scroll_into_view::visible_rect_above_the_keyboard(
-                visible_area,
-                top,
-                height,
-                self.keyboard_top_edge(),
-            ),
-            None => visible_area,
-        };
+        let visible_area = self
+            .scroll_box_viewport_on_window(scroll_container.dom, scrollable_node_internal, container_rect)
+            .map_or(visible_area, |(top, height)| {
+                crate::managers::scroll_into_view::visible_rect_above_the_keyboard(
+                    visible_area,
+                    top,
+                    height,
+                    self.keyboard_top_edge(),
+                )
+            });
 
         // WHAT to reveal. A range is shown whole while it fits the
         // scrollport (with the reveal padding on both sides); a wider one

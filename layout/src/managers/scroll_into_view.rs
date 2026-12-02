@@ -516,7 +516,7 @@ fn viewport_top_on_window(ancestors: &[ScrollableAncestor], i: usize, hop: Neste
 /// of the keyboard's top edge (`None` while no keyboard is up). The rect loses the height of the viewport that lies below the
 /// keyboard's top edge, never more than all but a pixel of it: a keyboard higher than the container leaves it something to aim at.
 #[must_use]
-pub(crate) fn visible_rect_above_the_keyboard(
+pub(crate) const fn visible_rect_above_the_keyboard(
     visible: LogicalRect,
     viewport_top: f32,
     viewport_height: f32,
