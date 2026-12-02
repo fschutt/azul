@@ -833,6 +833,8 @@ pub(crate) struct Strip {
     /// the rail stands over that edge under the tab row (`Sidebar::phone_content_inset`); the tab
     /// row itself stays the whole width.
     pub inset: f32,
+    /// The window is a phone's: the tab row shows the chevron that folds the band away.
+    pub phone: bool,
 }
 
 /// The tab strip's offsets for `strip`: the platform's row of tab buttons that IS the title bar,
@@ -876,6 +878,9 @@ pub(crate) fn ribbon(s: &DriveState, app: &RefAny, strip: &Strip) -> Dom {
         .with_labels(TabLabels::Auto)
         .with_available_width(strip.width)
         .with_content_inset(strip.inset.max(0.0))
+        // The window's ONE chevron at the left end of a phone's tab row folds the band (the location,
+        // the tab's buttons) away, so the list gets the room: for concentrating on the content.
+        .with_content_toggle(strip.phone)
         // The strip's tab button: the location tabs' count, the overview on a click.
         .with_strip_end(
             TabOverviewButton::create(s.tabs.len())
@@ -1000,6 +1005,7 @@ mod tests {
             right: 0.0,
             width: 900.0,
             inset: 0.0,
+            phone: false,
         });
         assert_eq!(offsets.left, 60.0);
         assert_eq!(offsets.right, platform.right);
@@ -1009,6 +1015,7 @@ mod tests {
             right: 0.0,
             width: 900.0,
             inset: 0.0,
+            phone: false,
         });
         assert_eq!(none.left, 0.0);
     }

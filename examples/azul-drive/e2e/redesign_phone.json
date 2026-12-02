@@ -621,5 +621,124 @@
     "config": {
       "continue_on_failure": true
     }
+  },
+  {
+    "name": "azdrive_on_a_phone_the_chevron_folds_the_band_away_and_the_list_gets_the_room",
+    "description": "Built for a phone: the one chevron at the left end of the tab row folds the band under the tabs (the location) away, the list gets the room, and the next press shows it again.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-tab-content-toggle"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"hidden\":false"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The band under the tab row shows the location; the chevron at the left end of the tab row folds it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-tab-content-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"hidden\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The chevron folded the band away: the list has the room"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-tab-content-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"hidden\":false"
+      }
+    ],
+    "config": {
+      "continue_on_failure": true
+    }
   }
 ]
