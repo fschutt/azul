@@ -1,23 +1,13 @@
-//! The Android `<webview>` backend: one `android.webkit.WebView` per view,
-//! driven through JNI by the `com.azul.webview.AzulWebView` bridge
-//! (`scripts/android/AzulWebView.java`, dexed into the APK by
-//! `build-android.sh`; without it the window says so and has no web views).
+//! Android `<webview>` backend: one `android.webkit.WebView` per view inside a
+//! clipped `PopupWindow` over `NativeActivity`, driven via JNI through
+//! `com.azul.webview.AzulWebView` (`scripts/android/AzulWebView.java`, packaged
+//! into the APK by `build-android.sh`). Views are positioned, scaled, and rotated
+//! via [`android_place`].
 //!
-//! The activity is a `NativeActivity`, whose window surface native code owns,
-//! so each view lives in a `PopupWindow` over it: the popup is the clip (the
-//! visible part of the view's box), the `WebView` in it the whole box -
-//! moved, scaled and TURNED with `View` properties ([`android_place`]), so a
-//! transformed page shows as such.
-//!
-//! Every main-frame navigation is the app's to allow: the bridge answers
-//! `shouldOverrideUrlLoading` with "handled" and reports it
-//! (`nativeOnNavigation`); the initial `src` and `navigate` are asked about
-//! the same way before anything loads; an allowed one is loaded with
-//! `load`. So no decision has to be waited for on the UI thread, at the
-//! price that an allowed redirect is loaded again as a `GET` of its target
-//! (what a sign-in redirect is). The bridge's callbacks run on the UI
-//! thread: they only queue into [`INBOX`] and wake the loop
-//! (`wake_event_loop`); the loop's pump takes them.
+//! Main-frame navigations are intercepted by `shouldOverrideUrlLoading` and
+//! forwarded via `nativeOnNavigation` so decisions need not block the UI thread
+//! (allowed redirects reload via `GET`). Bridge callbacks run on the UI thread,
+//! enqueue into [`INBOX`], and call `wake_event_loop`.
 
 use std::{collections::BTreeMap, sync::Mutex};
 
@@ -327,7 +317,7 @@ impl Drop for AndroidWebViews {
     }
 }
 
-// ───────── JNI inbound: the bridge's callbacks (UI thread) ─────────
+// JNI inbound: bridge callbacks (UI thread)
 
 /// A Java string as a Rust one.
 unsafe fn java_string(raw_env: *mut jni::sys::JNIEnv, s: jni::sys::jstring) -> Option<String> {

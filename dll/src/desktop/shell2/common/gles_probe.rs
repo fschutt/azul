@@ -1,12 +1,8 @@
-//! What an OpenGL ES context says about itself, read as a decision: which version it is, whether it is a software or an
-//! emulated one, and whether it meets what WebRender needs. Pure and `std` only, so a host test checks every string a real
-//! driver is known to answer without a GPU.
+//! Pure `std` OpenGL ES context capability probe for WebRender compatibility.
 //!
-//! WebRender's device layer (the vendored `webrender/core/src/device/gl.rs`, Mozilla's, with the workarounds of the Android
-//! GPUs it ships on) asks for OpenGL ES 3.0 (`glGetStringi`, vertex arrays, instancing, `glTexStorage`, `glMapBufferRange`,
-//! `glBlitFramebuffer`, `glInvalidateFramebuffer`, program binaries) and a `MAX_TEXTURE_SIZE` of 2048
-//! (`RendererError::MaxTextureSize` below it). Everything else it asks for degrades: no `GL_EXT_color_buffer_float` takes the
-//! pixel-buffer cache update, no `GL_EXT_blend_func_extended` draws grey-scale text instead of sub-pixel text.
+//! Parses `GL_VERSION` and `GL_RENDERER` strings (detecting software/emulator drivers) and checks
+//! for OpenGL ES >= 3.0 with `MAX_TEXTURE_SIZE >= MIN_TEXTURE_SIZE` (2048), matching
+//! `webrender/core/src/device/gl.rs` minimums.
 
 /// The smallest `MAX_TEXTURE_SIZE` WebRender's texture cache works with (`create_webrender_instance`).
 pub const MIN_TEXTURE_SIZE: i32 = 2048;
@@ -20,10 +16,8 @@ pub struct GlesVersion {
     pub minor: u32,
 }
 
-/// The version `GL_VERSION` names, or `None` when the string is not an OpenGL ES one.
-///
-/// ES 2.0 and later answer `OpenGL ES <major>.<minor> <vendor information>` (`OpenGL ES 3.2 V@0502.0`, `OpenGL ES 3.0 Mesa
-/// 23.2.1`); ES 1.x answers `OpenGL ES-CM 1.1` or `OpenGL ES-CL 1.1`; a desktop context answers `4.6.0 NVIDIA 535`.
+/// Parses an OpenGL ES `GL_VERSION` string (`OpenGL ES <major>.<minor> ...` or `OpenGL ES-CM/CL 1.x`),
+/// returning `None` for desktop GL or unrecognized strings.
 #[must_use]
 pub fn parse_gles_version(version: &str) -> Option<GlesVersion> {
     let rest = version.trim().strip_prefix("OpenGL ES")?;
@@ -45,11 +39,10 @@ pub fn parse_gles_version(version: &str) -> Option<GlesVersion> {
 /// What kind of renderer `GL_RENDERER` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RendererClass {
-    /// The pixels are made by the CPU: SwiftShader, llvmpipe, softpipe, a "software" rasteriser.
+    /// Software CPU rasterizer (SwiftShader, llvmpipe, softpipe, swrast).
     pub software: bool,
-    /// The renderer is the Android emulator's translator (`Android Emulator OpenGL ES Translator (...)`): what the
-    /// emulator's `-gpu swiftshader_indirect` and `-gpu host` modes answer, and what WebRender's device layer applies its
-    /// emulator workarounds to (it tests the prefix).
+    /// Android emulator OpenGL ES translator (`Android Emulator...`, `goldfish`, `ranchu`),
+    /// triggering WebRender emulator workarounds.
     pub emulated: bool,
 }
 
@@ -78,12 +71,10 @@ pub struct Probe {
     pub class: RendererClass,
 }
 
-/// Checks the context against WebRender's minimum: an OpenGL ES context of 3.0 or later whose largest texture is
-/// [`MIN_TEXTURE_SIZE`] or more. The `Err` says which of them failed, in the words of the diagnostic line.
+/// Checks whether the context is OpenGL ES >= 3.0 with `max_texture_size >= MIN_TEXTURE_SIZE`.
 ///
 /// # Errors
-///
-/// The reason the context cannot drive WebRender.
+/// Returns a diagnostic message naming the unmet WebRender requirement.
 pub fn probe(version: &str, renderer: &str, max_texture_size: i32) -> Result<Probe, String> {
     let Some(parsed) = parse_gles_version(version) else {
         return Err(format!(
@@ -107,10 +98,8 @@ pub fn probe(version: &str, renderer: &str, max_texture_size: i32) -> Result<Pro
     })
 }
 
-/// The GL functions WebRender calls that the context's function table must have resolved, by the name the table keeps
-/// them under. Every one is core in OpenGL ES 3.0; the table has the desktop names, which is why the aliases of the
-/// loader (`glBufferStorage` for `glBufferStorageEXT`) exist for the extension ones, and why `glClearDepth` is not on
-/// the list: it does not exist in OpenGL ES, and the device clears depth through `glClearBufferfv` there.
+/// Core OpenGL ES 3.0 functions required in the context's function table (using desktop names;
+/// `glClearDepth` is omitted because ES clears depth via `glClearBufferfv`).
 pub const REQUIRED_FUNCTIONS: &[&str] = &[
     "glGetString",
     "glGetStringi",
@@ -158,9 +147,8 @@ pub const REQUIRED_FUNCTIONS: &[&str] = &[
     "glGetProgramBinary",
 ];
 
-/// A string of the driver (`glGetString`) as one line of text: control characters (the terminating NUL the loader leaves on every
-/// string it returns, newlines, tabs) and runs of blanks become single spaces, the ends are trimmed. A log line cannot carry a NUL
-/// (Android's logger drops the whole line), and an exact comparison of a driver's name never matches one that has it.
+/// Normalizes a `glGetString` result onto one line by collapsing whitespace and control chars
+/// (including trailing NULs, which truncate Android log lines and break exact matching).
 #[must_use]
 pub fn clean_driver_string(raw: &str) -> String {
     raw.split(|c: char| c.is_control() || c.is_whitespace())

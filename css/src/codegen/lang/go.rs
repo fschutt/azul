@@ -1,26 +1,8 @@
-//! Go: the purego bindings `azul.rs/ui/go` (`target/codegen/go/`, generated
-//! by `doc/src/codegen/v2/lang_go`).
+//! Go code generator for the `azul.rs/ui/go` purego bindings (`doc/src/codegen/v2/lang_go`).
 //!
-//! Spellings: the raw C functions keep their C names
-//! (`azul.AzCssProperty_textColor(..)`, `azul.AzPixelValue_px(10)`); enum
-//! variants are Go-side builders `azul.Az<Enum>_<Variant>(..)` (`PascalCase`
-//! variant: `azul.AzLayoutWidth_Px(..)`, `azul.AzLayoutWidthValue_Exact(..)`,
-//! unit `azul.AzLayoutWidth_Auto()`), the C variant constructors are not
-//! bound; C-like enum values are typed constants without the `Az` prefix
-//! (`azul.LayoutDisplay_Flex`); structs have `PascalCase` exported fields
-//! (`azul.AzColorU{R: 255, ..}`); a Vec is copied from a slice
-//! (`azul.AzXxxVec_copyFromPtr(&[]azul.AzXxx{..}[0], n)`); strings come from
-//! `azul.Str("..").Raw()`. `azul.LoadLibrary("")` must run before any call,
-//! so styles are functions, never package-level variables.
-//!
-//! A DOM goes through the wrapper layer (`lang_go/wrappers.rs`): factories
-//! `azul.<Class><Method>` (`azul.DomCreateDiv()`, `azul.SmallAriaInfoLabel(..)`),
-//! by-value `self` methods that consume the receiver and return a new
-//! `*azul.Dom` (`.WithChild(..)`), `*azul.String` arguments from
-//! `azul.Str(..)`. A chain puts the dot at the END of a line: Go inserts a
-//! semicolon after a line that ends in `)`. An app is
-//! `azul.AppCreate(&appData{}, azul.AppConfigCreate())` +
-//! `azul.WindowCreateOptionsCreate(azul.Bind(layout))`.
+//! Emits raw `azul.Az*` calls and typed enum constants for styles/data, `lang_go/wrappers.rs`
+//! builder chains (dot at line-end before Go's automatic semicolon insertion), and
+//! `LoadLibrary`-safe function definitions rather than package-level style vars.
 
 use alloc::{
     format,

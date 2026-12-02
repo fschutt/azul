@@ -1,34 +1,18 @@
-//! Parse `AZ_BACKEND=web://ip:port[?options]` URL format.
+//! Parser for `AZ_BACKEND=web://ip:port[?options]` (and `web-prelift://...`) URLs.
 //!
-//! Used by the backend selection logic in `compositor.rs` when parsing
-//! the `AZ_BACKEND` environment variable to configure the web backend.
-//!
-//! # URL format
-//!
-//! `web://<host>:<port>[?key=value&key=value...]`
-//!
-//! Supported query parameters (see `WebConfig` for defaults):
-//! - `tls_cert=<path>` / `tls_key=<path>` — TLS PEM files. Both must be set together; setting only
-//!   one is an error.
-//! - `max_body=<bytes>` — request body cap. Must be `> 0` and `<= 1 GiB`. Default `16 MiB`.
-//! - `auth_token=<string>` — required `Authorization: Bearer <token>` for `/az/exec/*`. Embedded
-//!   NUL / CR / LF are rejected.
-//! - `allow_public=1` — opt-in to bind on a non-loopback address. By default, binding to `0.0.0.0`
-//!   / any public IP is rejected because the server has no authentication on by default and only
-//!   minimal DoS protection.
-//! - `max_connections=<n>` — concurrent connection cap. Default unlimited.
-//!
-//! All values are percent-decoded. Duplicate keys are rejected as
-//! defence-in-depth against override smuggling.
-//!
-//! See `doc/guide/en/internals/web.md` for the user-facing documentation.
+//! Supported query parameters (percent-decoded; duplicate keys are rejected as defense-in-depth):
+//! - `tls_cert=<path>` & `tls_key=<path>`: TLS PEM paths (must be paired).
+//! - `max_body=<bytes>`: request body limit (`1..=1 GiB`, default `16 MiB`).
+//! - `auth_token=<string>`: required `Authorization: Bearer <token>` on `/az/exec/*` (rejects NUL/CR/LF).
+//! - `allow_public=1`: allows non-loopback binds (rejected by default since auth is off).
+//! - `max_connections=<n>`: concurrent connection cap (unlimited if omitted).
 
 use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
 };
 
-/// Default body cap when `max_body` isn't supplied — 16 MiB.
+/// Default body cap when `max_body` isn't supplied (16 MiB).
 pub const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Hard upper bound on `max_body`; values above this are rejected.
@@ -51,10 +35,7 @@ pub struct WebConfig {
     pub allow_public: bool,
     /// Optional concurrent connection cap.
     pub max_connections: Option<usize>,
-    /// `web-prelift://…`: run the full startup (which lifts the eventloop +
-    /// route/layout callbacks into the on-disk lift cache) then exit BEFORE
-    /// binding the HTTP server. Used to bake a warm lift cache into the docker
-    /// base image so a derived app only lifts its own callbacks.
+    /// `web-prelift://...`: warm the on-disk lift cache at startup and exit before binding HTTP.
     pub prelift: bool,
 }
 
@@ -99,18 +80,7 @@ pub enum WebConfigError {
     UnknownQueryKey(String),
 }
 
-/// Parse a `web://ip:port[?query]` URL string into a full `WebConfig`.
-///
-/// Returns `Err(WebConfigError)` on any failure (bad URL, failed
-/// security check, malformed query). Callers typically log the error
-/// and fall back to a different backend.
-///
-/// Accepted forms:
-/// - `web://127.0.0.1:8080`
-/// - `web://[::1]:8080`
-/// - `web://0.0.0.0:3000?allow_public=1`
-/// - `web://127.0.0.1:8443?tls_cert=cert.pem&tls_key=key.pem`
-/// - `web://127.0.0.1:8080?auth_token=secret&max_body=4194304`
+/// Parses a `web://ip:port[?query]` (or `web-prelift://...`) string into a validated [`WebConfig`].
 pub fn parse_web_config(s: &str) -> Result<WebConfig, WebConfigError> {
     let s = s.trim();
 
@@ -207,20 +177,7 @@ pub fn parse_web_config(s: &str) -> Result<WebConfig, WebConfigError> {
     Ok(cfg)
 }
 
-/// Parse a `web://ip:port` URL string into a `SocketAddr`.
-///
-/// Thin wrapper around `parse_web_config` that discards everything but
-/// the bind address. Returns `None` if `parse_web_config` would fail
-/// for any reason (bad URL, failed security check, malformed query).
-///
-/// Accepted formats:
-/// - `web://127.0.0.1:8080`
-/// - `web://[::1]:8080` (IPv6)
-/// - `web://0.0.0.0:3000?allow_public=1` (opt-in for public bind)
-///
-/// Returns `None` if the string doesn't start with `web://`, the
-/// address cannot be parsed, the bind is non-loopback without
-/// `?allow_public=1`, or any query parameter fails validation.
+/// Parses a `web://ip:port[?query]` URL and returns only the validated bind address.
 pub fn parse_web_url(s: &str) -> Option<SocketAddr> {
     parse_web_config(s).ok().map(|c| c.bind)
 }
@@ -443,7 +400,7 @@ mod tests {
     #[test]
     fn parse_url_back_compat_wrapper() {
         // `parse_web_url` is the back-compat wrapper used by the
-        // compositor — it returns just the bind address.
+        // compositor -- it returns just the bind address.
         assert_eq!(
             parse_web_url("web://127.0.0.1:8080"),
             Some(loopback_v4(8080))

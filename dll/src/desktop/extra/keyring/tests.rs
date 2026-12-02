@@ -1,11 +1,5 @@
-//! The keyring a worker thread reads and writes: a blocking call answers on the calling thread
-//! (no frame, no result channel), from the same headless stand-in a callback's request reaches;
-//! `AZ_KEYRING_FILE` keeps that stand-in in a file - for the next run, shared by the processes
-//! of one test - in a build with the cargo feature `test-hooks`; a shipped build reads none of
-//! the keyring's environment switches. Every entry lives in a namespace (a keyring service): an app's own by default, one
-//! the Azlin apps share when they name it; an entry of the service every azul app used to share
-//! moves into the namespace that asks for it. Only the stand-ins are driven here: a test never
-//! touches the real keyring.
+//! Unit tests for the keyring manager using the in-memory and file-backed stand-ins
+//! (covers blocking/quiet/user-check flows, `test-hooks` gating, and namespace migration).
 
 use std::{
     path::PathBuf,
@@ -103,7 +97,7 @@ fn a_keyring_file_keeps_the_headless_keyring_for_the_next_run_and_the_other_proc
     assert_eq!(answer_in(TEST_SERVICE, &get("a"), &file), KeyringResult::NotFound);
     assert_eq!(answer_in(TEST_SERVICE, &store("a", "1"), &file), KeyringResult::Stored);
     assert_eq!(answer_in(TEST_SERVICE, &store("b", "2"), &file), KeyringResult::Stored);
-    // The next run: nothing in memory, the file has them.
+    // Fresh file backend without in-memory cache.
     assert_eq!(
         answer_in(TEST_SERVICE, &get("a"), &Backend::File(path.clone())),
         KeyringResult::Retrieved(AzString::from("1"))
@@ -148,11 +142,7 @@ fn a_keyring_file_keeps_the_headless_keyring_for_the_next_run_and_the_other_proc
     let _ = std::fs::remove_file(&path);
 }
 
-/// The keyring a run with these facts uses: `choice` is `AZ_KEYRING`, `file` is
-/// `AZ_KEYRING_FILE`. Only a build with the cargo feature `test-hooks` has a choice, a file or a
-/// headless run in its facts ([`super::RunFacts::from_env`]): the tests below that name them
-/// describe such a build, and a release build's are checked in
-/// `a_build_without_the_test_hooks_reads_none_of_the_keyring_switches`.
+/// Resolves [`Backend`] from synthetic [`RunFacts`] (only `test-hooks` builds honor env switches).
 fn backend(choice: Option<&str>, file: Option<&str>, headless: bool, debug_build: bool) -> Backend {
     super::backend_for(&super::RunFacts {
         choice: choice.map(std::ffi::OsString::from),
@@ -162,11 +152,7 @@ fn backend(choice: Option<&str>, file: Option<&str>, headless: bool, debug_build
     })
 }
 
-/// A run that names a keyring file keeps its keyring there, windowed or headless: two real
-/// windows of one app on a test stack (two AzDrive profiles, say) would otherwise share the
-/// system keyring's entries - and with them each other's unfinished checkouts. Without a file a
-/// windowed release run uses the system keyring and a headless one the in-memory stand-in; a
-/// blank name is no file.
+/// Verifies `AZ_KEYRING_FILE` takes precedence in both windowed and headless runs for profile isolation.
 #[test]
 fn a_keyring_file_is_the_keyring_of_a_windowed_run_too() {
     let file = "/tmp/a-test-stack-keyring.json";
@@ -177,9 +163,7 @@ fn a_keyring_file_is_the_keyring_of_a_windowed_run_too() {
     assert_eq!(backend(None, Some(""), false, false), Backend::Platform);
 }
 
-/// Every rebuild of a debug build is a new code signature, which the system keychain asks the
-/// user about again (one password prompt per entry and run): a debug build keeps its secrets in
-/// memory unless `AZ_KEYRING=system` asks for the system keyring, or a file is named.
+/// Verifies debug builds default to the in-memory keyring unless `AZ_KEYRING=system` or a file is set.
 #[test]
 fn a_debug_build_keeps_its_secrets_in_memory_unless_told_to_use_the_system_keyring() {
     assert_eq!(backend(None, None, false, true), Backend::Memory);
@@ -188,7 +172,7 @@ fn a_debug_build_keeps_its_secrets_in_memory_unless_told_to_use_the_system_keyri
         backend(None, Some("/tmp/dev.json"), false, true),
         Backend::File(PathBuf::from("/tmp/dev.json"))
     );
-    // A word it does not know chooses nothing: the build decides.
+    // Unknown `AZ_KEYRING` values fall back to the build default.
     assert_eq!(backend(Some("keychain"), None, false, true), Backend::Memory);
     assert_eq!(backend(Some("keychain"), None, false, false), Backend::Platform);
 }
@@ -227,13 +211,8 @@ fn every_switch(name: &str) -> Option<std::ffi::OsString> {
     }
 }
 
-/// K5/P9 (decision d, 2026-11-04): a RELEASE or distribution build never reads the keyring's
-/// test switches. It used to honour `AZ_KEYRING=memory|file`, `AZ_KEYRING_FILE=<path>` (a
-/// plaintext JSON file), `AZ_BACKEND=headless` and any value of `AZ_E2E_TEST`, silently: the
-/// drive session, the drive key and the member key then went to process memory (lost at exit:
-/// an encrypted drive locked) or into a plain file, set by a shell profile or a wrapper. Without
-/// the cargo feature `test-hooks` the facts of a run hold none of them, so a release build uses
-/// the system keyring, and a debug build memory - by the build alone.
+/// Verifies that builds without `test-hooks` ignore all keyring test env switches (`AZ_KEYRING`,
+/// `AZ_KEYRING_FILE`, `AZ_BACKEND`, `AZ_E2E_TEST`) and select `Platform` (release) or `Memory` (debug).
 #[test]
 fn a_build_without_the_test_hooks_reads_none_of_the_keyring_switches() {
     let release = super::RunFacts::from_env(false, every_switch, false);
@@ -279,10 +258,7 @@ fn a_build_with_the_test_hooks_reads_the_keyring_switches() {
     );
 }
 
-/// The process's own facts are its build's hooks (`azul_core::run_mode::test_hooks()`, read once
-/// and only by a build with the cargo feature `test-hooks`): a variable set later is not seen, and
-/// a build without the feature has no opinion whatever the environment holds. (That the hooks
-/// read each variable is `azul-core`'s `run_mode` tests.)
+/// Verifies [`RunFacts::of_this_run`] reads `azul_core::run_mode::test_hooks()` rather than live env vars.
 #[test]
 fn this_process_asks_the_hooks_of_its_build_and_nothing_else() {
     // A variable no other test of this module reads.
@@ -464,9 +440,7 @@ fn the_keyring_offers_quiet_ops_in_a_namespace() {
     let _ = (get, store, delete);
 }
 
-/// AZ-W16: libsecret took the secret `a\0b` through a C string and kept "" (`unwrap_or_default`), a
-/// key with a NUL looked up another entry. Every backend refuses a NUL the same way now, so what
-/// works on one computer does not become nothing on another.
+/// Verifies all backends reject NUL bytes in services, keys, and secrets without truncating or storing.
 #[test]
 fn az_w16_a_key_or_secret_with_a_nul_is_an_error_on_every_backend_and_is_never_kept_as_nothing() {
     let file = keyring_file("nul");
@@ -539,13 +513,11 @@ fn az_w16_a_secret_over_what_one_credential_holds_is_refused_with_both_sizes() {
         .contains("100000"));
 }
 
-/// AZ-W16: a quiet op (a start, a timer, a poll) must never raise the keyring's unlock dialog. With
-/// the default collection locked libsecret asks for its password even for a quiet read; the op looks
-/// first and answers `WouldPrompt`. The truth table of what the collection's state settles, on every host.
+/// Verifies quiet operations return `WouldPrompt` when the default collection is locked instead of prompting.
 #[test]
 fn az_w16_a_quiet_op_answers_would_prompt_for_a_locked_collection_instead_of_the_unlock_dialog() {
     let (read, write, remove) = (get("k"), store("k", "s"), delete("k"));
-    // Locked: nothing is touched, whatever the op.
+    // Locked collection: reject all ops without touching storage.
     for request in [&read, &write, &remove] {
         assert_eq!(
             quiet_verdict(Collection::Locked, request),
@@ -553,8 +525,7 @@ fn az_w16_a_quiet_op_answers_would_prompt_for_a_locked_collection_instead_of_the
             "{request:?}"
         );
     }
-    // No default collection: a read finds nothing and a delete has nothing to delete (as the
-    // platform backends answer), but a store would make one, which asks for a password.
+    // Missing collection: reads/deletes report NotFound/Deleted, while stores return WouldPrompt.
     assert_eq!(
         quiet_verdict(Collection::Missing, &read),
         Some(KeyringResult::NotFound)
@@ -567,7 +538,7 @@ fn az_w16_a_quiet_op_answers_would_prompt_for_a_locked_collection_instead_of_the
         quiet_verdict(Collection::Missing, &write),
         Some(KeyringResult::WouldPrompt)
     );
-    // Open, or not told (an old libsecret, a refused call): the op goes on to libsecret.
+    // Unlocked or unknown collection state: pass through to libsecret.
     for state in [Collection::Unlocked, Collection::Unknown] {
         for request in [&read, &write, &remove] {
             assert_eq!(quiet_verdict(state, request), None, "{state:?} {request:?}");
@@ -576,7 +547,7 @@ fn az_w16_a_quiet_op_answers_would_prompt_for_a_locked_collection_instead_of_the
 }
 
 
-// ───────── The protection model, on the stand-ins ───────────────────────
+// Protection model tests against stand-in backends
 
 const KEY: &str = "vault";
 
@@ -632,7 +603,7 @@ fn a_protected_item_is_opened_by_the_users_match_and_never_by_a_get() {
             with_sheet(&store_protected(&key, "s3cr3t", KeyringProtection::Biometric), &backend, &user),
             KeyringResult::Stored
         );
-        // A get shows nothing and gives nothing.
+        // `get` refuses to prompt or return the protected secret.
         assert_eq!(
             with_sheet(&get(&key), &backend, &user),
             KeyringResult::WouldPrompt,
@@ -667,7 +638,7 @@ fn a_worker_threads_call_never_shows_the_sheet_and_never_makes_or_opens_a_protec
                 "{interaction:?}: an unlock needs the sheet"
             );
         }
-        // Nothing was stored by the refused calls.
+        // Rejected calls leave the keyring empty.
         assert_eq!(with_sheet(&get(&key), &backend, &user), KeyringResult::NotFound);
         // And a protected item made behind the user's action is not opened by a worker thread.
         assert_eq!(
@@ -855,8 +826,7 @@ fn a_protected_op_whose_name_holds_a_nul_is_an_error_like_every_other() {
 
 #[test]
 fn a_protected_item_has_no_place_in_the_old_shared_service_of_a_keyring_file() {
-    // The old shared service keeps texts only (flat at the top of the file): a protected store
-    // there is refused, never kept as a weaker item.
+    // Legacy flat-file service only supports unprotected text entries; protected stores return Unavailable.
     let backend = Backend::File(keyring_file("legacy-protected"));
     let user = enrolled_user();
     let key = unique("legacy-protected");

@@ -8,8 +8,9 @@
 #   demo-out/results/*'
 # Sizes (3rd argument of the shell, default): Android "1.0 1.3 2.0", iOS "large accessibility-extra-extra-extra-large". Result: demo-out/qa-textsize/ (Android:
 # swiftshader_indirect/matrix-text-<size>/, iOS: text-<size>/ with e2e-<platform>.json, e2e-matrix.md and the engine's frames in shots/).
-# AzMail's text_size.json (examples/azul-mail/e2e/) asserts that nothing of the frame leaves the phone's window at any size and takes three pictures per size; until the engine follows the
-# system text size every size gives the same pictures (the engine ignores it on both phones), which is the finding the sizes keep measuring.
+# AzMail's text_size.json (examples/azul-mail/e2e/) asserts that nothing of the frame leaves the phone's window at any size and takes three pictures per size. Since WP-A11Y (master 733264a967)
+# the engine follows the system text size, so the frames of a size must DIFFER from the base size's (the checks of scripts/ci/mobile_qa.py are REQUIRED by default; AZ_QA_TEXT_SIZE_HARD=0 turns them off for
+# an older SHA): m4p-bin/azul-session-2026-11-21/tools/qa/process_textsize_run.py measures how many pixels of each frame change per size.
 set -uxo pipefail
 platform="${1:?android or ios}"; app="${2:?an app name of the manifest, e.g. AzMail}"; part="${3:?a part of the scenario file path, e.g. text_size}"
 mkdir -p demo-out/libs demo-out/apps demo-out/results
@@ -24,7 +25,8 @@ case "$platform" in
     export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
     SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
     yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-    "$SDKM" --install "ndk;27.0.12077973" "build-tools;34.0.0" "platforms;android-34" >/dev/null
+    . "$(dirname "${BASH_SOURCE[0]}")/sdk_install.sh"
+    az_sdk_install "$SDKM" "ndk;27.0.12077973" "build-tools;34.0.0" "platforms;android-34" || { echo "SDK INSTALL FAILED"; exit 3; }
     export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
     export JAVA_HOME="${JAVA_HOME_17_X64:-${JAVA_HOME:-}}"
     rustup target add "$target"

@@ -110,8 +110,7 @@ fn test_grid_area_key_lookup() {
     );
 }
 
-/// Test that exact CSS from the XHTML file parses correctly
-/// (This mimics what the XML parser's get_text_content returns)
+/// Verifies parsing of CSS extracted from an XHTML `<style>` element.
 #[test]
 fn test_exact_xhtml_style_content() {
     // Content exactly as it appears between <style type="text/css">...</style> in the XHTML

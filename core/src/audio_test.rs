@@ -6,7 +6,7 @@ mod autotest_generated {
 
     use super::*;
 
-    // --- helpers ---------------------------------------------------------
+    // Helpers
 
     /// Build an `AudioFrame` from a channel count + owned sample vec.
     /// `AudioFrame` derives no `Default`, so each test constructs explicitly.
@@ -18,7 +18,7 @@ mod autotest_generated {
         }
     }
 
-    // --- AudioConfig::new (constructor) ----------------------------------
+    // AudioConfig::new (constructor)
 
     /// invariants_hold: fields match the exact args, for representative input.
     #[test]
@@ -80,7 +80,7 @@ mod autotest_generated {
         assert_ne!(AudioConfig::new(96_000, 2), AudioConfig::new(48_000, 2));
     }
 
-    // --- AudioFrame::frame_count (getter) --------------------------------
+    // AudioFrame::frame_count (getter)
 
     /// basic_access: mono => frame_count == sample count.
     #[test]
@@ -96,7 +96,7 @@ mod autotest_generated {
         assert_eq!(f.frame_count(), 2);
     }
 
-    /// edge_access: channels == 0 must hit the guard and return 0, NOT divide by zero.
+    /// edge_access: channels == 0 must hit the guard and return 0, not divide by zero.
     #[test]
     fn frame_count_zero_channels_no_div_by_zero() {
         let f = frame(48_000, 0, vec![0.0, 0.1, 0.2, 0.3, 0.4]);
@@ -159,7 +159,7 @@ mod autotest_generated {
         assert_eq!(f.frame_count(), n / 2);
     }
 
-    // --- round-trip / trait invariants -----------------------------------
+    // Round-trip and trait invariants
 
     /// round-trip: cloning an `AudioFrame` reproduces an equal value (finite samples).
     #[test]
@@ -185,7 +185,7 @@ mod autotest_generated {
         assert_eq!(none_unwrapped, None);
     }
 
-    /// numeric edge: `PartialEq` follows IEEE-754 — a NaN sample makes a frame unequal to its
+    /// numeric edge: `PartialEq` follows IEEE-754 -- a NaN sample makes a frame unequal to its
     /// clone.
     #[test]
     fn frame_with_nan_is_not_self_equal() {
@@ -196,7 +196,7 @@ mod autotest_generated {
         assert_eq!(f.frame_count(), 1);
     }
 
-    // --- AudioConfig: FFI / POD layout + numeric invariants --------------
+    // AudioConfig: FFI / POD layout and numeric invariants
 
     /// invariants_hold: `#[repr(C)]` layout is the one the FFI headers assume
     /// (u32 + u16 + 2 bytes tail padding, 4-byte aligned). A silent layout
@@ -208,7 +208,7 @@ mod autotest_generated {
     }
 
     /// numeric: no field is truncated, sign-extended or swapped for any
-    /// boundary combination — `new` must store both args verbatim.
+    /// boundary combination -- `new` must store both args verbatim.
     #[test]
     fn config_new_no_field_truncation_sweep() {
         const RATES: [u32; 8] = [
@@ -234,8 +234,8 @@ mod autotest_generated {
         }
     }
 
-    /// invariants_hold: `new` performs no normalization — a nonsense config is
-    /// stored as given and is NOT silently coerced to the default.
+    /// invariants_hold: `new` performs no normalization -- a nonsense config is
+    /// stored as given and is not silently coerced to the default.
     #[test]
     fn config_new_does_not_normalize() {
         let c = AudioConfig::new(0, 0);
@@ -244,7 +244,7 @@ mod autotest_generated {
         assert_eq!(c.channels, 0);
     }
 
-    /// invariants_hold: `Copy` gives an independent value — mutating the copy
+    /// invariants_hold: `Copy` gives an independent value -- mutating the copy
     /// must not write through to the original.
     #[test]
     fn config_copy_is_independent() {
@@ -273,7 +273,7 @@ mod autotest_generated {
         assert!(set.contains(&AudioConfig::new(48_000, 2)));
     }
 
-    // --- AudioFrame::frame_count: exhaustive invariant sweep --------------
+    // AudioFrame::frame_count: exhaustive invariant sweep
 
     /// invariants_hold: for every (channels, sample-count) pair,
     /// `frame_count()` equals the integer division, never panics, and satisfies
@@ -306,7 +306,7 @@ mod autotest_generated {
         }
     }
 
-    /// edge_access: the boundary around one full max-channel frame —
+    /// edge_access: the boundary around one full max-channel frame --
     /// one sample short is 0 frames, one sample over is still 1 (truncation).
     #[test]
     fn frame_count_max_channel_boundaries() {
@@ -321,7 +321,7 @@ mod autotest_generated {
         );
     }
 
-    /// invariants_hold: `sample_rate` is not an input to `frame_count` — the
+    /// invariants_hold: `sample_rate` is not an input to `frame_count` -- the
     /// extremes must not change the result.
     #[test]
     fn frame_count_ignores_sample_rate() {
@@ -335,7 +335,7 @@ mod autotest_generated {
         }
     }
 
-    /// invariants_hold: `frame_count` is a pure read — repeated calls agree and
+    /// invariants_hold: `frame_count` is a pure read -- repeated calls agree and
     /// the sample buffer is untouched.
     #[test]
     fn frame_count_is_pure() {
@@ -481,7 +481,7 @@ mod autotest_generated {
         assert_eq!(original.samples.len(), 64);
     }
 
-    // --- OptionAudioFrame (FFI option wrapper) ----------------------------
+    // OptionAudioFrame (FFI option wrapper)
 
     /// invariants_hold: the FFI option defaults to `None` and its predicates agree.
     #[test]
@@ -528,7 +528,7 @@ mod autotest_generated {
         assert_eq!(slot.as_ref().map(|f| f.channels), Some(2));
     }
 
-    /// edge_access: `as_mut` hands out a live borrow — mutating the samples through it
+    /// edge_access: `as_mut` hands out a live borrow -- mutating the samples through it
     /// must be visible in the wrapper's `frame_count`.
     #[test]
     fn option_audio_frame_as_mut_mutation_visible() {

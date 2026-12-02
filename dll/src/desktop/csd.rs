@@ -1,25 +1,14 @@
-//! Client-Side Decorations (CSD) - Custom Window Titlebar
+//! Client-Side Decorations (CSD) titlebar and window-controls injection.
 //!
-//! This module provides automatic titlebar generation for frameless windows.
-//! When `WindowFlags::has_decorations` is enabled, a custom titlebar with
-//! window controls (close, minimize, maximize) is automatically injected
-//! into the user's DOM.
-//!
-//! All button/drag logic lives in [`azul_layout::widgets::titlebar::Titlebar`].
-//! This module is just the integration layer that:
-//!   1. Decides *whether* to inject a titlebar (`should_inject_csd`)
-//!   2. Creates a `Titlebar` from the live `SystemStyle`
-//!   3. Styles it with the CSD stylesheet (`SystemStyle::create_csd_stylesheet`)
-//!
-//! The software menu bar is injected separately (for all decoration modes) in
-//! `shell2::common::layout::regenerate_layout`, so by the time CSD runs it is
-//! already part of the user DOM.
+//! Wraps [`azul_layout::widgets::titlebar::Titlebar`] with CSD stylesheets from `SystemStyle`
+//! depending on `WindowFlags::has_decorations` and `WindowDecorations`. The Linux software
+//! menu bar is injected earlier inside the user DOM by `shell2::common::layout::regenerate_layout`.
 
 use azul_core::{dom::Dom, styled_dom::StyledDom, window::WindowDecorations};
 use azul_css::system::SystemStyle;
 use azul_layout::widgets::titlebar::Titlebar;
 
-// ── Titlebar creation (delegates to Titlebar) ────────────────────────
+// Titlebar creation (delegates to Titlebar)
 
 /// Create a CSD titlebar `StyledDom` with window controls using `SystemStyle`.
 ///
@@ -35,26 +24,14 @@ pub(crate) fn create_titlebar_styled_dom(
     let titlebar = Titlebar::from_system_style_csd(title.into(), system_style);
 
     let mut dom = titlebar.dom_with_buttons(&tm.buttons, tm.button_side);
-    // BEFORE the cascade, not after: replacing an `<icon>` with the artwork
-    // it names is a STRUCTURAL edit, and a StyledDom's structure is already
-    // fixed. Skipping it left the window controls as unresolved icon nodes
-    // that could only ever become a font glyph - and the system pack
-    // registers DOM (SVG) icons, so there was no glyph to become. The
-    // maximize control looked fine only because it is a VirtualView, which
-    // resolves itself at view time.
+    // Resolve `<icon>` nodes before the CSS cascade because icon replacement mutates DOM structure
+    // (a `StyledDom` cannot add DOM-registered SVG children afterward).
     azul_core::icon::resolve_icons_in_dom(&mut dom, icons, system_style);
     let css = system_style.create_csd_stylesheet();
     StyledDom::create(&mut dom, css)
 }
 
-// NOTE: the software menu bar is no longer injected here. It is injected once,
-// for all decoration modes, in `shell2::common::layout::regenerate_layout`
-// (Linux-only, gated on the absence of a native global menu) via the shared
-// `azul_layout::widgets::menubar` widget — see `inject_software_menubar`. By the
-// time CSD runs, the menu bar already lives inside the user DOM (below where the
-// titlebar is added), so there is nothing to do here.
-
-// ── Public helpers ───────────────────────────────────────────────────────
+// Public helpers
 
 /// Check if CSD should be injected for a window.
 ///
@@ -63,30 +40,18 @@ pub(crate) fn create_titlebar_styled_dom(
 /// 2. `decorations` is set to `None` (frameless window)
 #[inline]
 pub(crate) fn should_inject_csd(has_decorations: bool, decorations: WindowDecorations) -> bool {
-    // MWA-C-csd: never inject a DESKTOP titlebar on mobile — iOS/Android
-    // share regenerate_layout, and decorations==None there would otherwise
-    // grow close/min/max buttons and a drag bar that make no sense on a
-    // phone (windows are fullscreen surfaces; the OS owns system chrome).
+    // Never inject desktop titlebars on mobile; the OS owns system chrome on fullscreen surfaces.
     if cfg!(any(target_os = "ios", target_os = "android")) {
         return false;
     }
     has_decorations && decorations == WindowDecorations::None
 }
 
-/// Does this platform grow its own title-only bar for
-/// [`WindowDecorations::NoTitleAutoInject`]?
+/// Returns whether this platform requires a software title-only bar for
+/// [`WindowDecorations::NoTitleAutoInject`] (currently only macOS natively draws controls
+/// without a title; Windows/Linux captions always include title text).
 ///
-/// `NoTitleAutoInject` means "native controls visible, native title hidden,
-/// app draws its own title". That needs a frame showing window controls
-/// WITHOUT a title — which only macOS provides (traffic lights over a
-/// title-less bar). Windows (`WS_CAPTION`) and Linux (KWin/Mutter server-side
-/// decorations, X11 WM decorations) always draw the full caption including the
-/// title text, so a software bar there is a second, fake titlebar under the
-/// real one. Mobile has no window to title at all.
-///
-/// The frame belongs to the window SYSTEM, not the OS: an X11 window on a Mac
-/// (`x11-macos`, `AZ_BACKEND=x11`) wears the X window manager's frame, so it
-/// gets the Linux answer here and in the two predicates below.
+/// Follows the active window system rather than OS alone (e.g., X11 on macOS uses Linux rules).
 #[inline]
 pub(crate) fn auto_injects_software_titlebar() -> bool {
     !(cfg!(any(
@@ -97,57 +62,41 @@ pub(crate) fn auto_injects_software_titlebar() -> bool {
     )) || crate::desktop::shell2::common::x11_host::active())
 }
 
-/// Can this platform's own frame show window CONTROLS without a title?
+/// Returns whether the platform frame can show window controls without a title
+/// ([`WindowDecorations::NoTitle`]).
 ///
-/// That is exactly what [`WindowDecorations::NoTitle`] asks for. macOS can
-/// (traffic lights over a title-less bar) and Windows keeps its caption
-/// buttons; X11's Motif hints are all-or-nothing per element - `NoTitle`
-/// drops the whole title bar, and with it minimise, maximise and close - and
-/// Wayland's xdg-decoration has one bit for the entire frame. On Linux the
-/// window therefore comes up with no way to close it, which is why the
-/// controls are drawn in software there. Mobile has no window controls to
-/// begin with, so nothing is owed.
+/// False on Linux (Motif hints and `xdg-decoration` drop controls together with the title bar),
+/// so controls are overlaid in software there.
 #[inline]
 pub(crate) fn frame_shows_controls_without_title() -> bool {
     !crate::desktop::shell2::common::x11_host::linux_window_rules()
 }
 
-/// Can this platform's own frame show a TITLE without CONTROLS?
+/// Returns whether the platform frame can show a title without window controls
+/// ([`WindowDecorations::NoControls`]).
 ///
-/// That is what [`WindowDecorations::NoControls`] asks for. Windows can (the
-/// caption's buttons are separate style bits) and macOS can (the traffic
-/// lights hide individually). X11's Motif hints cannot: ask for TITLE and the
-/// window manager draws its whole caption, buttons included - the same
-/// all-or-nothing that makes `NoTitle` impossible there. So on Linux the bar
-/// is drawn in software instead, WITHOUT controls, which is exactly
-/// [`CsdInjection::SoftwareTitleOnly`].
+/// False on Linux (Motif hints draw buttons with the title), so a software title-only bar is used.
 #[inline]
 pub(crate) fn frame_shows_title_without_controls() -> bool {
     !crate::desktop::shell2::common::x11_host::linux_window_rules()
 }
 
-/// What the shell prepends above the user's DOM for a given set of window
-/// decoration flags.
-///
-/// This is the DOM-shape consequence of the flags, and it is why the type
-/// exists at all: `regenerate_layout` has to be able to ask "would this window
-/// build a DIFFERENT tree now?" *before* it decides to skip the rebuild.
+/// Window chrome shape prepended or overlaid on the user DOM, used by `regenerate_layout` to
+/// detect structural tree changes when decoration flags change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CsdInjection {
     /// The user's DOM is the window's DOM.
     None,
-    /// Full CSD: a titlebar carrying close/minimise/maximise controls.
+    /// Full CSD: a titlebar carrying close/minimize/maximize controls.
     Titlebar,
-    /// A title-only software bar (no controls) — `NoTitleAutoInject`.
+    /// Title-only software bar (no controls) for `NoTitleAutoInject`.
     SoftwareTitleOnly,
-    /// The window CONTROLS alone, overlaid on the user's DOM — `NoTitle` on a
-    /// platform whose frame cannot show controls without a title.
+    /// Window controls alone overlaid on the user DOM for `NoTitle` where native frames drop them.
     ControlsOnly,
 }
 
-/// The injection the given flags call for. Single source of truth: the
-/// injection site in `regenerate_layout` and the "did it change" precheck
-/// guarding the pre-cascade skip both read THIS, so they cannot drift.
+/// Computes the [`CsdInjection`] mode for the given decoration flags (shared by injection and
+/// layout-skip checks so they stay in sync).
 #[inline]
 pub(crate) fn csd_injection_for(
     has_decorations: bool,
@@ -168,12 +117,7 @@ pub(crate) fn csd_injection_for(
     }
 }
 
-/// Would a rebuild under `new` produce a differently-shaped tree than the one
-/// built under `old`?
-///
-/// A decoration flip is invisible to the app's DOM — the layout callback
-/// returns the same nodes either way — so nothing downstream of the callback
-/// can notice it. Only the flags can.
+/// Returns `true` if changing decoration flags alters the injected CSD tree structure.
 #[inline]
 pub(crate) fn csd_injection_changed(
     old_has_decorations: bool,
@@ -185,16 +129,7 @@ pub(crate) fn csd_injection_changed(
         != csd_injection_for(new_has_decorations, new_decorations)
 }
 
-/// Inject CSD titlebar and/or menu into user's DOM.
-///
-/// Creates a container `StyledDom` and appends:
-/// 1. Titlebar with close/min/max buttons (via [`Titlebar::dom_with_buttons`])
-/// 2. User's content DOM (which already includes the software menu bar, if any — that is injected
-///    earlier in `regenerate_layout`, before this runs)
-/// The window controls alone, to be overlaid on the user's DOM.
-///
-/// No title node, so it claims no width for one; the CSD stylesheet pins it
-/// to the frame's corner over the app's own chrome.
+/// Builds a controls-only `StyledDom` overlaid on the corner of the user DOM without claiming title width.
 pub(crate) fn create_controls_only_styled_dom(
     system_style: &SystemStyle,
     icons: &azul_core::icon::SharedIconProvider,
@@ -202,16 +137,13 @@ pub(crate) fn create_controls_only_styled_dom(
     let tm = &system_style.metrics.titlebar;
     let titlebar = Titlebar::from_system_style_csd(String::new().into(), system_style);
     let mut dom = titlebar.dom_controls_only(&tm.buttons, tm.button_side);
-    // See `create_titlebar_styled_dom`: resolve, THEN cascade.
+    // Resolve icons before the cascade (see create_titlebar_styled_dom).
     azul_core::icon::resolve_icons_in_dom(&mut dom, icons, system_style);
     let css = system_style.create_csd_stylesheet();
     StyledDom::create(&mut dom, css)
 }
 
-/// Overlay the window controls (`create_controls_only_styled_dom`) on a
-/// `NoTitle` window whose frame cannot draw them. The user's DOM keeps the
-/// whole window: the controls sit ON it, not above it, because `NoTitle`
-/// promised the app the full client area.
+/// Overlays controls-only chrome on top of the user DOM so `NoTitle` windows retain the full client area.
 pub(crate) fn overlay_window_controls(user_dom: StyledDom, controls: StyledDom) -> StyledDom {
     let mut container_dom = Dom::create_html();
     let mut container_styled = StyledDom::create(&mut container_dom, azul_css::css::Css::empty());
@@ -220,11 +152,8 @@ pub(crate) fn overlay_window_controls(user_dom: StyledDom, controls: StyledDom) 
     container_styled
 }
 
-/// What the controls azul overlays on a `NoTitle` window take of its title
-/// bar, for `env(titlebar-area-*)`: their box as it lays out in a window
-/// `window` big, pinned to the window's right edge (`.csd-controls-only`)
-/// and as tall as the title bar. `Unmeasured` when it cannot be laid out,
-/// so the desktop's metrics stand in.
+/// Measures the titlebar area occupied by overlaid controls for `env(titlebar-area-*)`
+/// (returns `TitlebarReport::Unmeasured` if measurement fails).
 pub(crate) fn drawn_controls_titlebar(
     layout_window: &azul_layout::window::LayoutWindow,
     controls: &StyledDom,
@@ -249,8 +178,7 @@ pub(crate) fn wrap_user_dom_with_decorations(
     system_style: &SystemStyle,
     icons: &azul_core::icon::SharedIconProvider,
 ) -> StyledDom {
-    // Nothing to add if no titlebar is wanted (the menu bar, if present, is
-    // already inside `user_dom`).
+    // Return user_dom unchanged when no titlebar is requested (menu bar is already inside `user_dom`).
     if !should_inject_titlebar {
         return user_dom;
     }
@@ -283,7 +211,7 @@ mod tests {
 
     #[test]
     fn the_injection_follows_the_flags() {
-        // Mobile owns the chrome: nothing is ever prepended there.
+        // Mobile owns system chrome; no desktop CSD is prepended.
         let mobile = cfg!(any(target_os = "ios", target_os = "android"));
 
         assert_eq!(
@@ -315,14 +243,12 @@ mod tests {
         );
     }
 
-    /// The predicate the pre-cascade skip consults. A decoration flip that
-    /// reshapes the tree MUST be visible here — it is the only evidence the
-    /// shell has, because the app's DOM is identical across the flip.
+    /// Verifies that decoration flips that change tree structure are detected by the pre-cascade check.
     #[test]
     fn a_reshaping_decoration_flip_is_visible() {
         use WindowDecorations::{NoTitle, NoTitleAutoInject, Normal, None as NoDeco};
 
-        // Nothing moved.
+        // Unchanged flags.
         assert!(!csd_injection_changed(true, Normal, true, Normal));
         assert!(!csd_injection_changed(true, NoDeco, true, NoDeco));
         // Normal -> NoControls reshapes on Linux, where the frame cannot show
@@ -332,9 +258,7 @@ mod tests {
             cfg!(target_os = "linux"),
         );
 
-        // THE BUG: the compositor refused server-side decorations, the shell
-        // flipped the window to frameless+CSD, and the tree now grows a
-        // titlebar it did not have.
+        // When a compositor declines SSD, flipping Normal -> None + has_decorations adds the CSD titlebar.
         let flip_to_csd = csd_injection_changed(true, Normal, true, NoDeco);
         #[cfg(any(target_os = "ios", target_os = "android"))]
         assert!(!flip_to_csd, "mobile never grows a desktop titlebar");
@@ -344,16 +268,13 @@ mod tests {
             "Normal -> None+has_decorations grows the CSD titlebar"
         );
 
-        // …and the way back, which drops it again.
+        // ...and flipping back removes it.
         assert_eq!(
             csd_injection_changed(true, NoDeco, true, Normal),
             flip_to_csd
         );
 
-        // NoTitle -> NoTitleAutoInject reshapes wherever the two modes ask
-        // for different chrome: macOS grows the software title-only bar, and
-        // Linux DROPS the controls overlay `NoTitle` is owed there (its frame
-        // cannot show controls without a title, `NoTitleAutoInject`'s can).
+        // NoTitle -> NoTitleAutoInject adds the title-only bar on macOS and drops the controls overlay on Linux.
         let auto_inject_flip = csd_injection_changed(true, NoTitle, true, NoTitleAutoInject);
         #[cfg(target_os = "linux")]
         assert!(
@@ -380,11 +301,8 @@ mod tests {
 
 #[cfg(test)]
 mod controls_only_tests {
-    //! `WindowDecorations::NoTitle` promises "no title text, controls still
-    //! visible". On Linux the frame cannot give half of itself: X11's Motif
-    //! hints drop the whole title bar and with it minimise, maximise and
-    //! close, and Wayland's xdg-decoration has one bit for the entire frame.
-    //! Such a window came up with NO WAY TO CLOSE IT.
+    //! Tests that `WindowDecorations::NoTitle` and `NoControls` fall back to software chrome on
+    //! Linux (where Motif hints and `xdg-decoration` cannot hide title and controls independently).
 
     use azul_core::window::WindowDecorations;
 
@@ -396,15 +314,13 @@ mod controls_only_tests {
     #[test]
     fn a_no_title_window_gets_its_controls_drawn_where_the_frame_cannot() {
         let expected = if frame_shows_controls_without_title() {
-            // macOS draws traffic lights over a title-less bar; Windows keeps
-            // its caption buttons. Nothing is owed.
+            // macOS and Windows keep native controls without a title; no overlay needed.
             CsdInjection::None
         } else {
             CsdInjection::ControlsOnly
         };
         assert_eq!(csd_injection_for(true, WindowDecorations::NoTitle), expected);
-        // The promise is about the FRAME, so it holds whether or not the app
-        // asked for decorations to be drawn by us.
+        // Applies to the frame regardless of `has_decorations`.
         assert_eq!(
             csd_injection_for(false, WindowDecorations::NoTitle),
             expected
@@ -451,16 +367,8 @@ mod controls_only_tests {
 
 #[cfg(test)]
 mod icon_resolution_tests {
-    //! The window controls carry `<icon>` nodes, and an icon is resolved by
-    //! REPLACING that node with the artwork it names - a structural edit. A
-    //! `StyledDom`'s structure is already fixed, so the resolution has to
-    //! happen on the `Dom`, before the cascade.
-    //!
-    //! Both titlebar builders cascaded without it. An unresolved icon can
-    //! then only ever become a font glyph, and the system pack registers DOM
-    //! (SVG) icons - so minimise and close rendered NOTHING, while maximise
-    //! looked fine because it is a VirtualView that resolves itself at view
-    //! time.
+    //! Tests that `<icon>` nodes in window controls are resolved on the `Dom` before CSS cascade
+    //! (DOM-registered SVG icons require structural replacement, unlike `VirtualView` maximize buttons).
 
     use azul_core::{dom::NodeType, icon::SharedIconProvider};
     use azul_css::system::SystemStyle;

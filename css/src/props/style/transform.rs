@@ -37,7 +37,9 @@ use crate::{
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StylePerspectiveOrigin {
+    /// Horizontal vanishing-point origin.
     pub x: PixelValue,
+    /// Vertical vanishing-point origin.
     pub y: PixelValue,
 }
 
@@ -61,7 +63,9 @@ impl PrintAsCssValue for StylePerspectiveOrigin {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformOrigin {
+    /// Horizontal transform pivot origin.
     pub x: PixelValue,
+    /// Vertical transform pivot origin.
     pub y: PixelValue,
 }
 
@@ -118,8 +122,10 @@ impl crate::codegen::format::FormatAsRustCode for StyleTransformOrigin {
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleBackfaceVisibility {
+    /// Back face remains visible when rotated in 3D.
     #[default]
     Visible,
+    /// Back face is culled when facing away from the viewer.
     Hidden,
 }
 
@@ -132,26 +138,15 @@ impl PrintAsCssValue for StyleBackfaceVisibility {
     }
 }
 
-/// Whether dragging this element moves the WINDOW — azul's `app-region`.
-///
-/// Modelled on Electron's `-webkit-app-region`, and accepted under both
-/// `-azul-app-region` and `-webkit-app-region` so existing CSS ports over
-/// unchanged.
+/// Controls whether dragging an element moves the host window (`-azul-app-region` or `-webkit-app-region`).
 ///
 /// ```css
-/// .titlebar        { -azul-app-region: drag; }
+/// .titlebar { -azul-app-region: drag; }
 /// .titlebar button { -azul-app-region: no-drag; }
 /// ```
 ///
-/// This is what lets an application turn window decorations off and draw its
-/// own title bar without losing what a native one does: drag to move,
-/// double-click to maximize.
-///
-/// It does NOT cascade. A drag region names the exact element that is
-/// draggable, and inheriting it would make every button, label and icon inside
-/// a title bar drag the window instead of doing its own job — which is the bug
-/// `no-drag` exists to undo in Electron. Here the default simply never
-/// propagates, so children opt IN rather than out.
+/// - Enables custom frameless title bars with native window dragging and double-click maximize behavior.
+/// - Does not inherit: only elements explicitly marked `drag` move the window, so child buttons and labels handle input normally without needing `no-drag`.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleAppRegion {
@@ -176,26 +171,47 @@ impl PrintAsCssValue for StyleAppRegion {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum StyleTransform {
+    /// 2D 6-value affine transformation `matrix(a, b, c, d, tx, ty)`.
     Matrix(StyleTransformMatrix2D),
+    /// 3D 16-value homogeneous transformation `matrix3d(...)`.
     Matrix3D(StyleTransformMatrix3D),
+    /// 2D translation `translate(x, y)`.
     Translate(StyleTransformTranslate2D),
+    /// 3D translation `translate3d(x, y, z)`.
     Translate3D(StyleTransformTranslate3D),
+    /// Horizontal 2D translation `translateX(x)`.
     TranslateX(PixelValue),
+    /// Vertical 2D translation `translateY(y)`.
     TranslateY(PixelValue),
+    /// Depth translation along Z axis `translateZ(z)`.
     TranslateZ(PixelValue),
+    /// 2D clockwise rotation around Z axis `rotate(angle)`.
     Rotate(AngleValue),
+    /// 3D rotation around an arbitrary `(x, y, z)` axis vector `rotate3d(x, y, z, angle)`.
     Rotate3D(StyleTransformRotate3D),
+    /// 3D rotation around the horizontal X axis `rotateX(angle)`.
     RotateX(AngleValue),
+    /// 3D rotation around the vertical Y axis `rotateY(angle)`.
     RotateY(AngleValue),
+    /// 3D rotation around the Z axis `rotateZ(angle)`.
     RotateZ(AngleValue),
+    /// 2D scaling `scale(sx, sy)`.
     Scale(StyleTransformScale2D),
+    /// 3D scaling `scale3d(sx, sy, sz)`.
     Scale3D(StyleTransformScale3D),
+    /// Horizontal scaling along X axis `scaleX(sx)`.
     ScaleX(PercentageValue),
+    /// Vertical scaling along Y axis `scaleY(sy)`.
     ScaleY(PercentageValue),
+    /// Depth scaling along Z axis `scaleZ(sz)`.
     ScaleZ(PercentageValue),
+    /// 2D skew transformation `skew(ax, ay)`.
     Skew(StyleTransformSkew2D),
+    /// Horizontal shear skew along X axis `skewX(ax)`.
     SkewX(AngleValue),
+    /// Vertical shear skew along Y axis `skewY(ay)`.
     SkewY(AngleValue),
+    /// Perspective projection depth distance `perspective(d)`.
     Perspective(PixelValue),
 }
 
@@ -301,11 +317,17 @@ impl PrintAsCssValue for StyleTransform {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformMatrix2D {
+    /// Horizontal scaling and cosine rotation component (`m11`).
     pub a: FloatValue,
+    /// Vertical skewing and sine rotation component (`m12`).
     pub b: FloatValue,
+    /// Horizontal skewing and negative sine rotation component (`m21`).
     pub c: FloatValue,
+    /// Vertical scaling and cosine rotation component (`m22`).
     pub d: FloatValue,
+    /// Horizontal translation offset (`dx`).
     pub tx: FloatValue,
+    /// Vertical translation offset (`dy`).
     pub ty: FloatValue,
 }
 
@@ -326,21 +348,37 @@ impl Default for StyleTransformMatrix2D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformMatrix3D {
+    /// 3D 4x4 transform matrix element at row 1, column 1.
     pub m11: FloatValue,
+    /// 3D 4x4 transform matrix element at row 1, column 2.
     pub m12: FloatValue,
+    /// 3D 4x4 transform matrix element at row 1, column 3.
     pub m13: FloatValue,
+    /// 3D 4x4 transform matrix element at row 1, column 4.
     pub m14: FloatValue,
+    /// 3D 4x4 transform matrix element at row 2, column 1.
     pub m21: FloatValue,
+    /// 3D 4x4 transform matrix element at row 2, column 2.
     pub m22: FloatValue,
+    /// 3D 4x4 transform matrix element at row 2, column 3.
     pub m23: FloatValue,
+    /// 3D 4x4 transform matrix element at row 2, column 4.
     pub m24: FloatValue,
+    /// 3D 4x4 transform matrix element at row 3, column 1.
     pub m31: FloatValue,
+    /// 3D 4x4 transform matrix element at row 3, column 2.
     pub m32: FloatValue,
+    /// 3D 4x4 transform matrix element at row 3, column 3.
     pub m33: FloatValue,
+    /// 3D 4x4 transform matrix element at row 3, column 4.
     pub m34: FloatValue,
+    /// 3D 4x4 transform matrix element at row 4, column 1.
     pub m41: FloatValue,
+    /// 3D 4x4 transform matrix element at row 4, column 2.
     pub m42: FloatValue,
+    /// 3D 4x4 transform matrix element at row 4, column 3.
     pub m43: FloatValue,
+    /// 3D 4x4 transform matrix element at row 4, column 4.
     pub m44: FloatValue,
 }
 
@@ -371,7 +409,9 @@ impl Default for StyleTransformMatrix3D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformTranslate2D {
+    /// Horizontal X translation distance.
     pub x: PixelValue,
+    /// Vertical Y translation distance.
     pub y: PixelValue,
 }
 
@@ -379,8 +419,11 @@ pub struct StyleTransformTranslate2D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformTranslate3D {
+    /// Horizontal X translation distance.
     pub x: PixelValue,
+    /// Vertical Y translation distance.
     pub y: PixelValue,
+    /// Depth Z translation distance.
     pub z: PixelValue,
 }
 
@@ -388,9 +431,13 @@ pub struct StyleTransformTranslate3D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformRotate3D {
+    /// X component of rotation axis vector.
     pub x: FloatValue,
+    /// Y component of rotation axis vector.
     pub y: FloatValue,
+    /// Z component of rotation axis vector.
     pub z: FloatValue,
+    /// Rotation angle around `(x, y, z)`.
     pub angle: AngleValue,
 }
 
@@ -398,7 +445,9 @@ pub struct StyleTransformRotate3D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformScale2D {
+    /// Horizontal X scale factor.
     pub x: FloatValue,
+    /// Vertical Y scale factor.
     pub y: FloatValue,
 }
 
@@ -406,8 +455,11 @@ pub struct StyleTransformScale2D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformScale3D {
+    /// Horizontal X scale factor.
     pub x: FloatValue,
+    /// Vertical Y scale factor.
     pub y: FloatValue,
+    /// Depth Z scale factor.
     pub z: FloatValue,
 }
 
@@ -415,7 +467,9 @@ pub struct StyleTransformScale3D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformSkew2D {
+    /// Horizontal X shear angle.
     pub x: AngleValue,
+    /// Vertical Y shear angle.
     pub y: AngleValue,
 }
 
@@ -464,15 +518,23 @@ impl From<PercentageParseError> for CssStyleTransformParseError<'_> {
     }
 }
 
+/// Owned parse error returned when parsing a CSS `css style transform` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssStyleTransformParseErrorOwned {
+    /// Parse error `invalid transform` while parsing `css style transform`.
     InvalidTransform(AzString),
+    /// Parse error `invalid parenthesis` while parsing `css style transform`.
     InvalidParenthesis(ParenthesisParseErrorOwned),
+    /// Parse error `wrong number of components` while parsing `css style transform`.
     WrongNumberOfComponents(WrongComponentCountError),
+    /// Parse error `number parse error` while parsing `css style transform`.
     NumberParseError(crate::props::basic::error::ParseFloatError),
+    /// Parse error `pixel value parse error` while parsing `css style transform`.
     PixelValueParseError(CssPixelValueParseErrorOwned),
+    /// Parse error `angle value parse error` while parsing `css style transform`.
     AngleValueParseError(CssAngleValueParseErrorOwned),
+    /// Parse error `percentage value parse error` while parsing `css style transform`.
     PercentageValueParseError(PercentageParseError),
 }
 
@@ -559,10 +621,13 @@ impl_display! { CssStyleTransformOriginParseError<'a>, {
 }}
 impl_from! { CssPixelValueParseError<'a>, CssStyleTransformOriginParseError::PixelValueParseError }
 
+/// Owned parse error returned when parsing a CSS `css style transform origin` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssStyleTransformOriginParseErrorOwned {
+    /// Parse error `wrong number of components` while parsing `css style transform origin`.
     WrongNumberOfComponents(WrongComponentCountError),
+    /// Parse error `pixel value parse error` while parsing `css style transform origin`.
     PixelValueParseError(CssPixelValueParseErrorOwned),
 }
 
@@ -623,10 +688,13 @@ impl_display! { CssStylePerspectiveOriginParseError<'a>, {
 }}
 impl_from! { CssPixelValueParseError<'a>, CssStylePerspectiveOriginParseError::PixelValueParseError }
 
+/// Owned parse error returned when parsing a CSS `css style perspective origin` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssStylePerspectiveOriginParseErrorOwned {
+    /// Parse error `wrong number of components` while parsing `css style perspective origin`.
     WrongNumberOfComponents(WrongComponentCountError),
+    /// Parse error `pixel value parse error` while parsing `css style perspective origin`.
     PixelValueParseError(CssPixelValueParseErrorOwned),
 }
 
@@ -680,9 +748,11 @@ impl_display! { CssBackfaceVisibilityParseError<'a>, {
     InvalidValue(s) => format!("Invalid value for backface-visibility: \"{}\", expected \"visible\" or \"hidden\"", s),
 }}
 
+/// Owned parse error returned when parsing a CSS `css backface visibility` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssBackfaceVisibilityParseErrorOwned {
+    /// Invalid or unrecognized `css backface visibility` token.
     InvalidValue(AzString),
 }
 
@@ -697,9 +767,11 @@ impl_display! { CssAppRegionParseError<'a>, {
     InvalidValue(s) => format!("Invalid value for app-region: \"{}\", expected \"drag\" or \"no-drag\"", s),
 }}
 
+/// Owned parse error returned when parsing a `css app region` CSS value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssAppRegionParseErrorOwned {
+    /// Unrecognized or invalid `css app region` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -1037,10 +1109,8 @@ pub fn parse_style_transform_origin(
 }
 
 #[cfg(feature = "parser")]
-/// The `<position>` of `transform-origin` / `perspective-origin` as an (x, y)
-/// pair. It is the grammar `background-position` parses - one or two values,
-/// keywords in either order, a missing value is `center` - so both origins
-/// use that parser; the keywords become percentages of the box.
+/// Parses a 1- or 2-value `<position>` for `transform-origin` / `perspective-origin` using the
+/// `background-position` parser (missing axis defaults to `center`; keywords become percentages).
 fn parse_origin_position(
     input: &str,
 ) -> Result<(PixelValue, PixelValue), crate::props::style::background::CssBackgroundPositionParseError<'_>>
@@ -1108,12 +1178,11 @@ pub fn parse_style_perspective_origin(
 }
 
 #[cfg(feature = "parser")]
+/// Parses `app-region` / `-webkit-app-region` (`drag` or `no-drag`).
+///
 /// # Errors
 ///
 /// Returns an error if `input` is not `drag` or `no-drag`.
-///
-/// Electron writes `-webkit-app-region: drag`; both spellings map here, so CSS
-/// written for Electron works unchanged.
 pub fn parse_style_app_region(input: &str) -> Result<StyleAppRegion, CssAppRegionParseError<'_>> {
     match input.trim() {
         "drag" => Ok(StyleAppRegion::Drag),
@@ -1138,17 +1207,13 @@ pub fn parse_style_backface_visibility(
 
 // -- Interpolation
 
-/// `from` -> `to` at `t` (0..=1, already eased), function by function.
+/// Interpolates two transform lists function-by-function at eased progress `t` in `0..=1`
+/// per CSS Transforms 1 section 9.
 ///
-/// The CSS Transforms 1 (section 9) rule for two lists of the same functions:
-/// each pair tweens its own arguments, so `rotate(0) -> rotate(180deg)` TURNS
-/// through 90deg rather than decomposing a matrix (where half a turn is
-/// ambiguous). An empty list (`none`, or no value) stands for the identity of
-/// the other side's functions.
-///
-/// `None` when the lists do not pair up (different lengths or different
-/// functions, a matrix, a 3D rotation about an axis): the caller keeps its
-/// discrete switch for those.
+/// Matching function lists interpolate argument-by-argument (e.g. `rotate(0)` to `rotate(180deg)`
+/// rotates through `90deg`), treating an empty list as identity transforms for the other side.
+/// Returns `None` when lists cannot be paired (differing lengths or function types, matrices, or
+/// 3D axis rotations) so callers fall back to discrete switching.
 #[must_use]
 pub fn interpolate_transform_lists(
     from: &[StyleTransform],
@@ -1222,7 +1287,7 @@ fn interpolate_transform(
     t: f32,
 ) -> Option<StyleTransform> {
     use StyleTransform as T;
-    // Degrees, UNFOLDED: `rotate(720deg)` is two turns, not none.
+    // Interpolate unfolded degrees so `rotate(720deg)` preserves multiple turns.
     let angle = |from: &AngleValue, to: &AngleValue| {
         let (from, to) = (from.to_degrees_raw(), to.to_degrees_raw());
         AngleValue::deg(libm::fmaf(to - from, t, from))
@@ -1414,9 +1479,7 @@ mod autotest_generated {
     use super::*;
     use crate::props::basic::length::SizeMetric;
 
-    // ---------------------------------------------------------------------
     // helpers
-    // ---------------------------------------------------------------------
 
     /// Every `FloatValue` is stored as an `isize`, so `get()` can never be
     /// NaN/inf no matter what went in. Used as a blanket invariant below.
@@ -1469,9 +1532,7 @@ mod autotest_generated {
         ]
     }
 
-    // =====================================================================
-    // parse_style_transform  --  malformed / boundary / unicode
-    // =====================================================================
+    // parse_style_transform -- malformed / boundary / unicode
 
     #[test]
     fn transform_rejects_empty_and_whitespace_only_input() {
@@ -1756,10 +1817,7 @@ mod autotest_generated {
 
     #[test]
     fn transform_translate3d_silently_ignores_extra_components() {
-        // BUG (leniency): unlike matrix/scale3d (which go through get_numbers and
-        // check the count), translate3d only indexes [0], [1], [2] and never
-        // rejects a 4th+ component. Per CSS this must be a parse error.
-        // Pinned as current behaviour so a future fix shows up as a diff here.
+        // Lenient: `translate3d` indexes `[0..3]` without rejecting extra arguments (unlike `matrix`/`scale3d`).
         let parsed = parse_style_transform("translate3d(1px, 2px, 3px, 4px, 5px)").unwrap();
         assert_eq!(
             parsed,
@@ -1773,9 +1831,7 @@ mod autotest_generated {
 
     #[test]
     fn transform_ignores_junk_after_the_closing_paren() {
-        // BUG (leniency): parse_parentheses uses find('(') .. rfind(')'), so any
-        // trailing junk that contains no ')' is silently dropped. Per CSS,
-        // "rotate(90deg)garbage" is invalid. Pinned as current behaviour.
+        // Lenient: `parse_parentheses` uses `find('(')..rfind(')')`, so trailing text without `)` is ignored.
         assert_eq!(
             parse_style_transform("rotate(90deg)garbage").unwrap(),
             StyleTransform::Rotate(AngleValue::deg(90.0))
@@ -1784,8 +1840,7 @@ mod autotest_generated {
             parse_style_transform("rotate(90deg) ;drop table").unwrap(),
             StyleTransform::Rotate(AngleValue::deg(90.0))
         );
-        // ...but junk containing a ')' gets swallowed INTO the argument, which then
-        // fails - so the leniency is content-dependent, not a clean "trim" rule.
+        // Trailing text containing `)` is included inside the inner slice and fails argument parsing.
         assert!(parse_style_transform("rotate(90deg))").is_err());
         assert!(parse_style_transform("rotate(90deg) rotate(1deg)").is_err());
     }
@@ -1907,16 +1962,11 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // parse_style_transform_vec
-    // =====================================================================
 
     #[test]
     fn transform_vec_accepts_empty_and_whitespace_only_input_as_an_empty_list() {
-        // NOTE: "" is NOT an error - split_string_respect_whitespace yields zero
-        // tokens and the collect() succeeds with an empty Vec. Callers relying on
-        // `parse_style_transform_vec("").is_err()` to reject an empty declaration
-        // will not get one. Pinned as current behaviour.
+        // Empty input yields zero whitespace tokens and parses as an empty Vec rather than an error.
         for input in ["", "   ", "\t\n", "\r \n \t"] {
             let v = parse_style_transform_vec(input).unwrap();
             assert_eq!(v.len(), 0, "{input:?}");
@@ -1964,9 +2014,7 @@ mod autotest_generated {
         assert!(parse_style_transform_vec(&mixed).is_err());
     }
 
-    // =====================================================================
     // parse_style_transform_origin
-    // =====================================================================
 
     #[test]
     fn transform_origin_takes_one_or_two_components() {
@@ -2117,9 +2165,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // parse_style_perspective_origin
-    // =====================================================================
 
     #[test]
     fn perspective_origin_takes_one_or_two_components() {
@@ -2211,9 +2257,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // parse_style_backface_visibility
-    // =====================================================================
 
     #[test]
     fn backface_visibility_accepts_only_the_two_keywords() {
@@ -2287,9 +2331,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
-    // StyleTransform / StyleTransformVec round-trips (encode == decode)
-    // =====================================================================
+    // StyleTransform / StyleTransformVec round-trips
 
     #[test]
     fn transform_print_parse_round_trip() {
@@ -2313,12 +2355,7 @@ mod autotest_generated {
 
     #[test]
     fn scale_axis_print_does_not_round_trip() {
-        // BUG: `StyleTransform::ScaleX/Y/Z` hold a `PercentageValue`, whose Display
-        // appends a '%' ("scaleX(120%)"), but the parser reads the argument with a
-        // bare `parse::<f32>()` and multiplies by 100. So print -> parse fails for
-        // every ScaleX/ScaleY/ScaleZ, and the printed CSS is invalid per spec
-        // (`scaleX()` takes a <number>, not a <percentage>).
-        // Pinned as current behaviour; the fix is to print the raw number.
+        // Pinned behavior: `ScaleX/Y/Z` store `PercentageValue` whose `Display` emits `%`, while the parser expects a bare number.
         for t in [
             StyleTransform::ScaleX(PercentageValue::new(120.0)),
             StyleTransform::ScaleY(PercentageValue::new(120.0)),
@@ -2338,9 +2375,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // StyleTransformOrigin::interpolate / StylePerspectiveOrigin::interpolate
-    // =====================================================================
 
     #[test]
     fn transform_origin_interpolate_endpoints_are_exact() {
@@ -2513,9 +2548,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // Error types: to_contained / to_shared round-trips + Display invariants
-    // =====================================================================
+    // Error types: to_contained / to_shared round-trips and Display invariants
 
     fn transform_errors() -> Vec<CssStyleTransformParseError<'static>> {
         vec![
@@ -2712,9 +2745,7 @@ mod autotest_generated {
         assert_eq!(input.as_str(), "\u{1F600}");
     }
 
-    // =====================================================================
-    // parse_float_value (re-exported into this module's parse path)
-    // =====================================================================
+    // parse_float_value
 
     #[test]
     fn float_value_parse_helper_saturates_and_rejects_garbage() {
@@ -2768,8 +2799,7 @@ mod app_region_tests {
         assert_eq!(StyleAppRegion::NoDrag.print_as_css_value(), "no-drag");
     }
 
-    /// The DEFAULT must be NoDrag. A default of Drag would make every element
-    /// in the tree move the window.
+    /// Verifies that the default is `NoDrag` so elements do not drag the window unless opted in.
     #[test]
     fn the_default_is_not_draggable() {
         assert_eq!(StyleAppRegion::default(), StyleAppRegion::NoDrag);

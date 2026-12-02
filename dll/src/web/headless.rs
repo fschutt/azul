@@ -1,11 +1,5 @@
-//! `HeadlessApp` — the web backend's analogue of the desktop
-//! `HeadlessWindow`. Wraps the same logical state (RefAny + config +
-//! font cache + current StyledDom + window state) plus web-specific
-//! bits needed for client-side dispatch (the lifted layout-cb's
-//! symbol name + hash for URL composition).
-//!
-//! This is the source of truth that is serialized and embedded in the
-//! HTML head for the wasm client to deserialize at bootstrap.
+//! Web backend's [`HeadlessApp`] state, holding the initial render snapshot, config, font cache,
+//! and resolved layout callback metadata serialized into HTML for wasm hydration.
 
 use std::sync::Arc;
 
@@ -15,13 +9,10 @@ use azul_core::{
 use azul_layout::window_state::FullWindowState;
 use rust_fontconfig::FcFontCache;
 
-/// Browser-side app state. Constructed in [`crate::web::run_web`]
-/// after the initial layout-callback run produces the first
-/// `StyledDom`; serialized to JSON via
-/// [`headless_app_to_json`](super::hydration::headless_app_to_json)
-/// (M8.7b) + embedded in the rendered HTML.
+/// Browser-side app state constructed in [`crate::web::run_web`] after initial layout and
+/// embedded in rendered HTML via [`headless_app_to_json`](super::hydration::headless_app_to_json).
 pub struct HeadlessApp {
-    /// User's root RefAny — the App's data model.
+    /// User's root RefAny -- the App's data model.
     pub app_data: RefAny,
     /// App-level config (font_loading, accessibility, etc.).
     pub config: AppConfig,
@@ -29,10 +20,7 @@ pub struct HeadlessApp {
     /// rewrites `path` fields to `/az/font/<id>` URLs for the wasm
     /// side.
     pub font_cache: Arc<FcFontCache>,
-    /// Window state at the time of initial render. The wasm client
-    /// uses this for window-level event dispatch (resize, focus,
-    /// scroll) + as the starting baseline for any window-state
-    /// mutations the cb returns.
+    /// Initial window state used by the wasm client for event dispatch and state-mutation baselines.
     pub window_state: FullWindowState,
     /// Most recent layout output. Hit-tested against incoming events
     /// + reconciled against on RefreshDom (M8.5c/d).
@@ -49,10 +37,8 @@ pub enum ValidationError {
     /// web backend can't hydrate state on the wasm client without
     /// one. See the `AZ_REFLECT_JSON` macro in `dll/azul.h`.
     RefAnyNotSerializable,
-    /// Layout callback's fn-pointer couldn't be resolved to a real
-    /// symbol via dladdr. The fallback `cb_<addr>` name still works
-    /// for URL purposes but is opaque to users — flagged so they can
-    /// add `-rdynamic` or static linkage to fix.
+    /// Layout callback fn-pointer could not be resolved via `dladdr`; fallback `cb_<addr>` URLs
+    /// still work but are opaque unless `-rdynamic` or static export linkage is enabled.
     LayoutCallbackUnresolvable,
 }
 
@@ -76,16 +62,10 @@ impl HeadlessApp {
         }
     }
 
-    /// Validate the App can be hydrated on the wasm client. Called
-    /// once at `run_web` startup, before any HTTP traffic.
+    /// Validates once at `run_web` startup that the app can hydrate on wasm.
     ///
-    /// Returns `Ok(())` if the App is hydratable. `Err(...)` lists
-    /// the FATAL issues that would prevent the web backend from
-    /// shipping a working demo. The caller (`run_web`) prints a
-    /// detailed message + aborts.
-    ///
-    /// Non-fatal warnings (lossy serializer roundtrip, etc.) are
-    /// `eprintln!`'d directly and don't appear in the result.
+    /// Returns `Err(...)` for fatal blockers (e.g. missing `RefAny` JSON serializer); non-fatal
+    /// warnings such as unresolvable callback symbols are logged to stderr directly.
     pub fn validate(&self) -> Result<(), ValidationError> {
         // 1. RefAny must have a registered JSON serializer.
         let serialized = azul_layout::json::refany_serialize_to_json(&self.app_data);
@@ -98,12 +78,7 @@ impl HeadlessApp {
                     "[azul-web] RefAny JSON-roundtrip check: serialized → {}",
                     json
                 );
-                // M8.7a doesn't attempt the deserialize half (needs the
-                // user's `_fromJson` fn-ptr lookup, which is in the
-                // RefAny's internal RefCount). The roundtrip check
-                // is deferred to M8.7b when we have the full
-                // hydration pipeline + can run it server-side as a
-                // dry-run.
+                // Deserialize half (`_fromJson` lookup in RefCount) runs only in the full hydration pipeline.
             }
         }
 

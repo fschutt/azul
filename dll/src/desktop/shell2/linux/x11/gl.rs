@@ -11,12 +11,8 @@ use crate::{
     log_debug, log_warn,
 };
 
-/// The EGL binding of the calling thread, taken before a window's teardown
-/// makes its own context current and given back afterwards (shared by the
-/// X11 and Wayland GL contexts). Windows share the thread: the one that drew
-/// last expects its context still bound, and a window's teardown - its
-/// GL deletions in its own context, then the context's destruction, which
-/// unbinds whatever is current - must not take that away.
+/// Saved EGL binding for the calling thread across a closing window's teardown (shared by X11
+/// and Wayland) so destroying one context does not unbind another window's active context.
 #[derive(Clone, Copy)]
 pub struct EglBinding {
     display: EGLDisplay,
@@ -26,7 +22,7 @@ pub struct EglBinding {
 }
 
 impl EglBinding {
-    /// What is bound on this thread now (all null when nothing is).
+    /// Captures the current thread's EGL binding (null pointers if unbound).
     #[must_use]
     pub fn current(egl: &Egl) -> Self {
         unsafe {
@@ -39,8 +35,7 @@ impl EglBinding {
         }
     }
 
-    /// Bind it again, unless it is `closing` (the context of the window that
-    /// tore down, gone now) or nothing was bound.
+    /// Restores the saved binding unless it was `closing` or unbound.
     pub fn restore_unless(self, egl: &Egl, closing: EGLContext) {
         if self.context.is_null() || self.display.is_null() || self.context == closing {
             return;
@@ -51,17 +46,10 @@ impl EglBinding {
     }
 }
 
-/// Detected EGL partial-present capabilities for a display (shared by the
-/// X11 and Wayland GL contexts — both load EGL through [`Egl`]).
+/// Detected EGL partial-present capabilities for a display (shared by X11 and Wayland via [`Egl`]).
 ///
-/// - `buffer_age_supported` (EGL_EXT_buffer_age): the back buffer's age can be queried, so
-///   WebRender can render only the accumulated dirty region (see
-///   `wr_translate2::PartialPresentDamage`).
-/// - `swap_with_damage` (EGL_KHR/EXT_swap_buffers_with_damage): the swap can carry the damaged
-///   region so the compositor only recomposites it.
-///
-/// Either can be present without the other; absence of both means full
-/// render + full swap, exactly as before.
+/// - `buffer_age_supported` (`EGL_EXT_buffer_age`): allows WebRender dirty-region rendering (`wr_translate2::PartialPresentDamage`).
+/// - `swap_with_damage` (`EGL_KHR/EXT_swap_buffers_with_damage`): passes damaged rects to the compositor.
 #[derive(Clone, Copy, Default)]
 pub struct EglPartialPresent {
     pub buffer_age_supported: bool,
@@ -198,7 +186,7 @@ impl GlContext {
             )
         };
         if choose_result == 0 || num_config == 0 {
-            // The common "no matching framebuffer config" case — say which it
+            // The common "no matching framebuffer config" case -- say which it
             // was, ContextCreationFailed alone names neither stage nor reason.
             crate::plog_warn!(
                 "[EGL] eglChooseConfig found no usable config (result={}, num_config={}, EGL \
@@ -364,11 +352,8 @@ impl GlContext {
         }
     }
 
-    /// Age of the current back buffer in frames (EGL_EXT_buffer_age).
-    ///
-    /// Returns 0 (= "content undefined, treat as fully invalid") when the
-    /// extension is unsupported or the query fails — the conservative value:
-    /// WebRender then renders and presents the full frame.
+    /// Age of the current back buffer in frames (`EGL_EXT_buffer_age`), or `0` (full redraw) if
+    /// unsupported or if the query fails.
     pub fn buffer_age(&self) -> usize {
         if !self.partial_present.buffer_age_supported {
             return 0;
@@ -389,12 +374,8 @@ impl GlContext {
         }
     }
 
-    /// Swap, passing the damaged region (physical px, TOP-LEFT origin rects)
-    /// to eglSwapBuffersWithDamage[KHR|EXT] so the compositor only updates
-    /// that region. Rects are y-flipped here (EGL damage rects use a
-    /// bottom-left origin). Falls back to a plain full swap when the
-    /// extension is unavailable or `rects` is empty (empty damage ⇒ per spec
-    /// "full surface damaged" anyway).
+    /// Swaps buffers with `eglSwapBuffersWithDamage[KHR|EXT]`, y-flipping physical top-left `rects`
+    /// to EGL's bottom-left origin; falls back to full swap when unsupported or `rects` is empty.
     pub fn swap_buffers_with_damage(
         &self,
         rects: &[(u32, u32, u32, u32)],
@@ -406,7 +387,7 @@ impl GlContext {
         };
         let mut egl_rects: Vec<i32> = Vec::with_capacity(rects.len() * 4);
         for &(x, y, w, h) in rects {
-            // top-left (x, y, w, h) → bottom-left origin
+            // top-left (x, y, w, h) -> bottom-left origin
             let flipped_y = buf_height.saturating_sub(y.saturating_add(h));
             egl_rects.extend_from_slice(&[x as i32, flipped_y as i32, w as i32, h as i32]);
         }

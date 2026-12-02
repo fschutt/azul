@@ -1,26 +1,8 @@
-//! XKB compose sequences (dead keys, the Compose key), shared by the X11 and
-//! Wayland backends.
+//! XKB compose-sequence handling (dead keys and Compose key) shared by the X11 and Wayland backends.
 //!
-//! Neither Linux backend had any: both went straight from a keycode to
-//! `xkb_state_key_get_utf8` (Wayland) or the core `XLookupString` (X11 with no
-//! input method), and neither of those knows what a compose sequence is. So
-//! `dead_acute` typed a bare `´` — or nothing at all — and the following `e`
-//! typed a bare `e`; `é` was unreachable without a system IME. That is not an
-//! exotic case: it is how every accented character is entered on the French,
-//! Portuguese, Czech, Turkish, Vietnamese and international-US layouts, and how
-//! `©`, `€`, `—` and the arrows are entered on all of them.
-//!
-//! libxkbcommon already ships the whole mechanism (it reads the same
-//! `Compose` / `X11/locale/*/Compose` files Xlib does). What was missing was
-//! the four calls that drive it, so this module is exactly that: a sequencer
-//! around `xkb_compose_state`, plus the swallow/commit policy the key handlers
-//! apply to its answer.
-//!
-//! The libxkbcommon entry points are held as plain function pointers rather
-//! than as an `Rc<Xkb>` so the sequencer can be driven by stubs in a test —
-//! there is no display server, no compositor and no Compose file in CI, and
-//! the swallow/commit policy is precisely the part that was wrong by being
-//! absent.
+//! Wraps `xkb_compose_state` with explicit swallow/commit/cancel rules and stores libxkbcommon
+//! entry points as raw function pointers (`ComposeFns`) so tests can drive the policy without a
+//! display server or Compose file.
 
 use std::{
     any::Any,
@@ -45,9 +27,9 @@ pub struct xkb_compose_state {
     _private: [u8; 0],
 }
 
-/// `XKB_COMPOSE_COMPILE_NO_FLAGS` — the only compile flag libxkbcommon defines.
+/// `XKB_COMPOSE_COMPILE_NO_FLAGS` (only compile flag defined by libxkbcommon).
 pub const XKB_COMPOSE_COMPILE_NO_FLAGS: u32 = 0;
-/// `XKB_COMPOSE_STATE_NO_FLAGS` — the only state flag libxkbcommon defines.
+/// `XKB_COMPOSE_STATE_NO_FLAGS` (only state flag defined by libxkbcommon).
 pub const XKB_COMPOSE_STATE_NO_FLAGS: u32 = 0;
 
 /// `enum xkb_compose_feed_result`.
@@ -65,13 +47,8 @@ const STATUS_CANCELLED: i32 = 3;
 /// not because a Compose file is expected to.
 const COMPOSED_STACK_BYTES: usize = 64;
 
-/// The libxkbcommon entry points a sequencer needs, as raw function pointers.
-///
-/// The context pair is in here because the sequencer OWNS its context: a
-/// compose table is a property of the LOCALE, not of the compositor's keymap,
-/// and on Wayland the keymap context is thrown away and rebuilt on every
-/// `wl_keyboard.keymap` event — a table borrowed from it would dangle the
-/// first time the user switched layouts.
+/// Raw `libxkbcommon` compose entry points; the sequencer owns its `xkb_context` because a
+/// compose table belongs to the locale while Wayland keymap contexts are rebuilt on layout changes.
 #[derive(Clone, Copy)]
 pub struct ComposeFns {
     pub context_new: unsafe extern "C" fn(u32) -> *mut xkb_context,
@@ -92,15 +69,11 @@ pub struct ComposeFns {
 pub enum ComposeAction {
     /// Not part of any sequence: translate the key the normal way.
     Pass,
-    /// Mid-sequence. The key produces NO text — this is the half whose absence
-    /// made `´` type a literal acute accent instead of arming the sequence.
+    /// Mid-sequence; swallow the key and emit no text yet.
     Composing,
-    /// The sequence resolved. Insert this text INSTEAD of whatever the raw
-    /// keysym would have produced (`é`, not `e`).
+    /// Sequence resolved; commit this text instead of the raw keysym's character.
     Commit(String),
-    /// The sequence was abandoned (an undefined continuation). No text: the
-    /// keys that went into it are gone, which is what every other toolkit
-    /// does and what the user expects after a mistyped sequence.
+    /// Sequence aborted on an invalid continuation; discard buffered keys with no text output.
     Cancelled,
 }
 
@@ -113,33 +86,17 @@ pub struct ComposeSequencer {
     context: *mut xkb_context,
     table: *mut xkb_compose_table,
     state: *mut xkb_compose_state,
-    /// The dlopen'd libxkbcommon that `fns` point into, kept loaded for as
-    /// long as this sequencer can still call them, which includes its own
-    /// Drop. The windows used to rely on field order for this: both declare
-    /// their `xkb: Rc<Xkb>` BEFORE the keyboard state holding the sequencer,
-    /// so the last reference to the library dropped (dlclose, unmapped)
-    /// first, and `xkb_compose_state_unref` then jumped into unmapped memory.
-    /// That SIGSEGV hit every Wayland window torn down with a compose table
-    /// loaded, e.g. after the compositor dropped the connection. A field
-    /// drops after `Drop::drop` has run, so owning the library here makes the
-    /// order irrelevant. `None` only for [`Self::from_parts`], which has no
-    /// library.
+    /// Keeps the `dlopen`-loaded `libxkbcommon` alive across `Drop` so `xkb_compose_state_unref`
+    /// never runs after the window drops its own handle (`None` in [`Self::from_parts`]).
     library: Option<Rc<dyn Any>>,
 }
 
 impl ComposeSequencer {
-    /// Compile the locale's Compose file and open a state on it.
+    /// Compiles the Compose table for `locale` (matching `setlocale(LC_CTYPE, "")` precedence) and
+    /// opens a `xkb_compose_state`.
     ///
-    /// `locale` is the one the session names ([`PlatformEnv::compose_locale`](crate::desktop::platform_settings::PlatformEnv::compose_locale)): the
-    /// same precedence `setlocale(LC_CTYPE, "")` uses, because that is the locale
-    /// Xlib's own compose handling picks and the two must agree on which file is
-    /// in force. `"C"` has no Compose file, so an unset environment simply leaves
-    /// compose unavailable rather than picking a wrong one.
-    ///
-    /// `None` when the locale has no Compose file, when libxkbcommon is too
-    /// old to export the compose API, or when the compile fails — all of which
-    /// leave the backends on their previous (compose-less) behaviour rather
-    /// than breaking key input.
+    /// Returns `None` if `locale` has no Compose table, `libxkbcommon` lacks compose symbols, or
+    /// compilation fails (leaving callers on direct keysym translation).
     pub fn new(fns: ComposeFns, library: Rc<dyn Any>, locale: &str) -> Option<Self> {
         let context = unsafe { (fns.context_new)(0) };
         if context.is_null() {
@@ -184,9 +141,7 @@ impl ComposeSequencer {
         })
     }
 
-    /// Build a sequencer around an already-created table + state. The
-    /// production path is [`Self::new`]; this exists so the sequencing policy
-    /// can be driven without libxkbcommon.
+    /// Wraps an existing compose table and state without owning an `xkb_context` or library (for tests).
     pub fn from_parts(
         fns: ComposeFns,
         table: *mut xkb_compose_table,
@@ -201,16 +156,12 @@ impl ComposeSequencer {
         }
     }
 
-    /// Feed one PRESSED keysym and say what the caller must do with it.
-    ///
-    /// Only presses: a release never advances a sequence, and feeding one
-    /// would cancel every sequence at the moment the dead key came back up.
+    /// Feeds a pressed keysym into the compose state and returns the resulting action (do not call on key release).
     pub fn feed(&mut self, keysym: u32) -> ComposeAction {
         if self.state.is_null() {
             return ComposeAction::Pass;
         }
-        // Modifiers and any keysym the table does not participate in come back
-        // IGNORED, which is what keeps Shift+dead_acute from cancelling.
+        // Modifiers and keysyms outside the table return ignored so Shift+dead_key does not cancel.
         if unsafe { (self.fns.state_feed)(self.state, keysym) } != FEED_ACCEPTED {
             return ComposeAction::Pass;
         }
@@ -218,9 +169,7 @@ impl ComposeSequencer {
             STATUS_COMPOSING => ComposeAction::Composing,
             STATUS_COMPOSED => {
                 let text = self.composed_text();
-                // Reset EXPLICITLY. libxkbcommon leaves the state in COMPOSED
-                // until something else moves it, so a sequencer that skips
-                // this reports the same `é` again for the next key pressed.
+                // Explicitly reset because libxkbcommon stays in `STATUS_COMPOSED` until reset.
                 unsafe { (self.fns.state_reset)(self.state) };
                 if text.is_empty() {
                     ComposeAction::Cancelled
@@ -237,19 +186,15 @@ impl ComposeSequencer {
         }
     }
 
-    /// Abandon a half-typed sequence — focus left the window, or the app reset
-    /// its IME. Leaving it armed makes the NEXT window's first keystroke
-    /// complete a sequence the user started somewhere else.
+    /// Resets any in-progress compose sequence (call on focus loss or IME reset).
     pub fn reset(&mut self) {
         if !self.state.is_null() {
             unsafe { (self.fns.state_reset)(self.state) };
         }
     }
 
-    /// Read the composed string, honouring the `xkb_compose_state_get_utf8`
-    /// overflow contract: the return value is the byte length the string NEEDS
-    /// (excluding the NUL), and when that does not fit, the buffer holds a
-    /// truncated result — which for UTF-8 means a chopped code point.
+    /// Reads the composed UTF-8 string, retrying with a heap buffer if it exceeds `COMPOSED_STACK_BYTES`
+    /// (since `xkb_compose_state_get_utf8` returns the full required byte length even when truncated).
     fn composed_text(&self) -> String {
         let mut stack = [0 as c_char; COMPOSED_STACK_BYTES];
         let needed =
@@ -298,9 +243,7 @@ fn decode(bytes: &[c_char]) -> String {
 mod tests {
     use super::*;
 
-    /// A stand-in Compose file: the sequences below are the ones the real
-    /// `en_US.UTF-8` table defines, driving the REAL sequencer through the
-    /// same four calls libxkbcommon exports.
+    /// Mock Compose table backing the unit tests via [`ComposeFns`].
     struct FakeTable {
         fed: Vec<u32>,
         resets: usize,
@@ -364,13 +307,11 @@ mod tests {
 
     unsafe extern "C" fn fake_feed(state: *mut xkb_compose_state, keysym: u32) -> i32 {
         let t = &mut *(state as *mut FakeTable);
-        // Modifiers are IGNORED by the real table too — holding Shift to reach
-        // a dead key must not cancel the sequence it is about to start.
+        // Ignore modifiers (e.g., Shift) just like libxkbcommon.
         if keysym == KEY_LSHIFT {
             return FEED_IGNORED;
         }
-        // A keysym that starts nothing and continues nothing is IGNORED, which
-        // is how ordinary typing stays on the normal path.
+        // Ignore keysyms that neither start nor continue a sequence.
         if t.fed.is_empty() && !SEQUENCES.iter().any(|(seq, _)| seq[0] == keysym) {
             return FEED_IGNORED;
         }
@@ -396,8 +337,7 @@ mod tests {
         let t = &*(state as *mut FakeTable);
         let out = t.result();
         let bytes = out.as_bytes();
-        // The real contract: return what the string NEEDS, write what fits,
-        // always NUL-terminate.
+        // Match libxkbcommon's contract: return required length, write what fits, NUL-terminate.
         if size > 0 {
             let copy = bytes.len().min(size - 1);
             for (i, b) in bytes[..copy].iter().enumerate() {
@@ -408,13 +348,7 @@ mod tests {
         bytes.len() as i32
     }
 
-    // PER-THREAD, not global. libtest gives each test its own thread, and
-    // every test here drops a sequencer - which calls these fakes. With one
-    // shared counter, the single test that resets and asserts it was racing
-    // every other test in the file: its count came out wrong, its assert
-    // panicked, and the panic POISONED the mutex so the next test failed too,
-    // on an unwrap that had nothing to do with its own subject. A real
-    // failure must fail one test, not two.
+    // Per-thread counters prevent parallel tests from racing or poisoning shared mutex state on panic.
     thread_local! {
         static UNREFS: std::cell::Cell<(usize, usize)> =
             const { std::cell::Cell::new((0, 0)) };
@@ -465,8 +399,7 @@ mod tests {
         }
     }
 
-    /// Returns the sequencer AND the box backing it — the box must outlive the
-    /// sequencer, so the caller holds both.
+    /// Creates a test sequencer alongside its boxed mock state (caller must keep the box alive).
     fn sequencer() -> (ComposeSequencer, Box<FakeTable>) {
         let mut table = FakeTable::new();
         let ptr = (&mut *table) as *mut FakeTable as *mut xkb_compose_state;
@@ -476,14 +409,7 @@ mod tests {
         )
     }
 
-    /// THE defect: `´` then `e` must produce `é`, and the `´` press itself
-    /// must produce NO text. Before this module the dead key typed a bare
-    /// acute accent (or nothing) and the `e` typed a bare `e`.
-    ///
-    /// NEGATIVE CONTROL: make the `STATUS_COMPOSING` arm of
-    /// `ComposeSequencer::feed` return `ComposeAction::Pass` — the dead key
-    /// falls through to the raw-keysym path again and this fails on the first
-    /// assert.
+    /// Verifies a dead key enters `Composing` without emitting text and the follow-up key commits the composed string.
     #[test]
     fn a_dead_key_arms_the_sequence_and_the_next_key_commits_the_accent() {
         let (mut compose, _backing) = sequencer();
@@ -518,13 +444,7 @@ mod tests {
         assert_eq!(compose.feed(KEY_LSHIFT), ComposeAction::Pass);
     }
 
-    /// A committed sequence must leave the state EMPTY, or the next keystroke
-    /// re-commits the same character.
-    ///
-    /// NEGATIVE CONTROL: delete the
-    /// `unsafe { (self.fns.state_reset)(self.state) }` from the
-    /// `STATUS_COMPOSED` arm — the fake keeps `[dead_acute, e]` fed, the next
-    /// `a` lands on a non-empty prefix and this reports `Cancelled`.
+    /// Verifies committing a sequence resets state so subsequent keys pass through normally.
     #[test]
     fn a_commit_resets_the_sequence() {
         let (mut compose, _backing) = sequencer();
@@ -538,8 +458,7 @@ mod tests {
         );
     }
 
-    /// A sequence with no defined continuation is abandoned: no text at all,
-    /// and the state is clean for the next one.
+    /// Verifies an undefined continuation cancels the sequence with no output and resets state.
     #[test]
     fn an_undefined_continuation_cancels_and_clears() {
         let (mut compose, _backing) = sequencer();
@@ -567,13 +486,7 @@ mod tests {
         );
     }
 
-    /// `xkb_compose_state_get_utf8` returns the length the string NEEDS, not
-    /// the length it wrote. Trusting it against the stack buffer slices a
-    /// UTF-8 string mid-code-point and reads past the array.
-    ///
-    /// NEGATIVE CONTROL: drop the heap retry in `composed_text` and return
-    /// `decode(&stack[..needed.min(stack.len())])` — the result comes back
-    /// truncated and this fails on the length.
+    /// Verifies composed strings exceeding `COMPOSED_STACK_BYTES` fall back to heap allocation without UTF-8 truncation.
     #[test]
     fn a_composed_string_longer_than_the_stack_buffer_survives() {
         let (mut compose, mut backing) = sequencer();
@@ -618,10 +531,7 @@ mod tests {
         }
     }
 
-    /// The window's own `Rc<Xkb>` drops BEFORE the sequencer (field order),
-    /// which made the sequencer's unrefs jump into an unloaded library: a
-    /// SIGSEGV at an unmapped address on Wayland teardown. The sequencer's
-    /// reference must keep the library loaded until its own unrefs have run.
+    /// Verifies `ComposeSequencer` keeps the dynamic library alive until after its `state_unref`/`table_unref` run on drop.
     #[test]
     fn the_library_outlives_the_unrefs_that_call_into_it() {
         ORDER.with(|o| o.borrow_mut().clear());

@@ -17,7 +17,7 @@ mod autotest_generated {
         window::StringPairVec,
     };
 
-    // ---- helpers -----------------------------------------------------------
+    // Helpers
 
     fn s(v: &str) -> AzString {
         AzString::from(String::from(v))
@@ -85,9 +85,7 @@ mod autotest_generated {
         }
     }
 
-    /// #28 (d): `get_max_monitor_size` returns the LARGEST monitor by area
-    /// (the safe "how much could possibly be visible" bound for first
-    /// layout) and `None` on an empty snapshot (headless/web).
+    /// `get_max_monitor_size` returns the largest monitor by area, or `None` when empty.
     #[test]
     fn max_monitor_size_is_largest_by_area_or_none() {
         use azul_css::props::basic::LayoutSize;
@@ -121,10 +119,7 @@ mod autotest_generated {
         assert_eq!(none, None);
     }
 
-    /// The app's registered fonts ride the ref data as an opaque handle, which the layout crate
-    /// downcasts (`FontCacheSnapshot::from_layout_info`): the info hands out the very value the
-    /// host put in, the type the layout crate asks for or none, and nothing where the host has
-    /// none.
+    /// `get_registered_fonts` returns the host's opaque font handle when set, or `None`.
     #[test]
     fn an_info_hands_out_the_registered_fonts_its_ref_data_holds() {
         let fixture = Fixture::new();
@@ -148,9 +143,7 @@ mod autotest_generated {
         );
     }
 
-    /// The window's Fluent localizer rides the ref data the same way (the layout crate downcasts
-    /// it: `fluent_localizer_of`): the info hands out the value the host put in, as the type the
-    /// layout crate asks for or none, and nothing where the host has none (a web page, a test).
+    /// `get_fluent_localizer` returns the host's opaque localizer handle when set, or `None`.
     #[test]
     fn an_info_hands_out_the_localizer_its_ref_data_holds() {
         let fixture = Fixture::new();
@@ -217,7 +210,7 @@ mod autotest_generated {
         HidpiAdjustedBounds::from_bounds(LayoutSize::new(1, 1), DpiScaleFactor::new(1.0))
     }
 
-    // ---- Update::max_self --------------------------------------------------
+    // Update::max_self
 
     const ALL_UPDATES: [Update; 3] = [
         Update::DoNothing,
@@ -251,7 +244,7 @@ mod autotest_generated {
             got.max_self(a);
             assert_eq!(got, a);
 
-            // absorbing top element: nothing can lower RefreshDomAllWindows
+            // absorbing top element: RefreshDomAllWindows cannot be downgraded
             let mut top = Update::RefreshDomAllWindows;
             top.max_self(a);
             assert_eq!(top, Update::RefreshDomAllWindows);
@@ -285,13 +278,11 @@ mod autotest_generated {
         }
     }
 
-    // ---- LayoutCallback / default_layout_callback ---------------------------
+    // LayoutCallback / default_layout_callback
 
     static ALT_LAYOUT_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    // NOTE: the body must differ from `default_layout_callback`'s, otherwise
-    // identical-code-folding may merge the two symbols and the pointer
-    // inequality assertion below would compare equal addresses.
+    // Body must differ from `default_layout_callback` so identical-code folding does not merge them.
     extern "C" fn alt_layout_callback(_: RefAny, _: LayoutCallbackInfo) -> Dom {
         ALT_LAYOUT_CALLS.fetch_add(1, AtomicOrdering::SeqCst);
         Dom::create_body()
@@ -335,7 +326,7 @@ mod autotest_generated {
         assert_eq!(ALT_LAYOUT_CALLS.load(AtomicOrdering::SeqCst), before + 1);
     }
 
-    // ---- VirtualViewCallback ------------------------------------------------
+    // VirtualViewCallback
 
     extern "C" fn vv_keep_current_cb(
         _: RefAny,
@@ -361,7 +352,7 @@ mod autotest_generated {
         assert_eq!(ret.virtual_rect.origin, LogicalPosition::zero());
     }
 
-    // ---- VirtualViewCallbackInfo -------------------------------------------
+    // VirtualViewCallbackInfo
 
     #[test]
     fn virtual_view_callback_info_new_holds_its_fields() {
@@ -484,7 +475,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- measure_dom --------------------------------------------------------
+    // measure_dom
 
     static MEASURE_CALLS: AtomicUsize = AtomicUsize::new(0);
     /// The `MeasureDomMode` the trampoline saw last (0 = Extent, 1 = ShrinkToFit).
@@ -494,8 +485,7 @@ mod autotest_generated {
     /// read of `LAST_MEASURE_MODE` overwrote the mode it read.
     static MEASURE_HOOK_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// [`MEASURE_HOOK_TESTS`], held for the rest of the calling test (a test that
-    /// panicked while holding it poisons nothing the next one needs).
+    /// Acquires [`MEASURE_HOOK_TESTS`], recovering cleanly if a prior test panicked while holding it.
     fn measure_hook_tests() -> std::sync::MutexGuard<'static, ()> {
         MEASURE_HOOK_TESTS
             .lock()
@@ -638,7 +628,7 @@ mod autotest_generated {
         assert_eq!(ctx_val, 0xABCD);
     }
 
-    // ---- VirtualViewReturn --------------------------------------------------
+    // VirtualViewReturn
 
     #[test]
     fn virtual_view_return_with_dom_and_keep_current_hold_their_fields() {
@@ -667,7 +657,7 @@ mod autotest_generated {
         // the two constructors differ *only* in the dom field
         assert_ne!(with, keep);
 
-        // default is the "keep everything, render nothing" zero value
+        // default keeps everything and skips rendering
         let d = VirtualViewReturn::default();
         assert_eq!(
             d,
@@ -724,7 +714,7 @@ mod autotest_generated {
         assert!(x.dom.is_none());
     }
 
-    // ---- TimerCallbackReturn ------------------------------------------------
+    // TimerCallbackReturn
 
     #[test]
     fn timer_callback_return_constructors_match_their_documented_flags() {
@@ -783,7 +773,7 @@ mod autotest_generated {
         assert_eq!(all_windows.should_update, Update::RefreshDomAllWindows);
     }
 
-    // ---- LayoutCallbackInfo: construction + getters --------------------------
+    // LayoutCallbackInfo: construction + getters
 
     #[test]
     fn layout_callback_info_new_defaults_to_initial_reason_and_holds_fields() {
@@ -893,7 +883,7 @@ mod autotest_generated {
         assert_eq!(info.get_system_fonts().len(), fonts.len());
     }
 
-    // ---- LayoutCallbackInfo::get_image --------------------------------------
+    // LayoutCallbackInfo::get_image
 
     #[test]
     fn get_image_returns_none_for_missing_empty_and_hostile_ids() {
@@ -929,7 +919,7 @@ mod autotest_generated {
         assert!(info.get_image(&s("logos")).is_none());
     }
 
-    // ---- LayoutCallbackInfo::get_active_route / get_route_param -------------
+    // LayoutCallbackInfo::get_active_route / get_route_param
 
     #[test]
     fn get_route_param_returns_none_when_no_route_is_active() {
@@ -1050,7 +1040,7 @@ mod autotest_generated {
         assert_eq!(got.as_str().len(), 200_000);
     }
 
-    // ---- LayoutCallbackInfo: responsive predicates ---------------------------
+    // LayoutCallbackInfo: responsive predicates
 
     #[test]
     fn window_predicates_obey_trichotomy_and_the_between_identity() {
@@ -1202,7 +1192,7 @@ mod autotest_generated {
         assert!(one.get_dpi_factor() > 0.0);
     }
 
-    // ---- HidpiAdjustedBounds -------------------------------------------------
+    // HidpiAdjustedBounds
 
     #[test]
     fn hidpi_adjusted_bounds_from_bounds_holds_its_fields() {
@@ -1340,7 +1330,7 @@ mod autotest_generated {
         assert_eq!(p.height, p2.height);
     }
 
-    // ---- CoreCallbackDataVec -------------------------------------------------
+    // CoreCallbackDataVec
 
     fn cb_data(cb: usize) -> CoreCallbackData {
         CoreCallbackData {
@@ -1401,9 +1391,8 @@ mod autotest_generated {
     }
 }
 
-/// Tests for the recorded window-size queries — the responsive helpers
-/// (`window_width_less_than` & co.) every `layout()` should branch on, and the
-/// mechanism that lets a resize skip `layout()` when no recorded answer flips.
+/// Tests for recorded window-size queries (`window_width_less_than`, etc.) used to skip
+/// `layout()` on resizes whose recorded answers remain unchanged.
 #[cfg(test)]
 #[allow(clippy::float_cmp)]
 mod size_query_tests {
@@ -1530,8 +1519,7 @@ mod size_query_tests {
         assert!(!q.flips_at(LogicalSize::new(700.0, 10.0)));
     }
 
-    /// `between` must flip on BOTH of its bounds, inclusively — the reason
-    /// [`SizeQueryOp`] has four exact operators instead of a bool.
+    /// `between` flips inclusively on both bounds via [`SizeQueryOp`].
     #[test]
     fn between_flips_on_either_bound_with_inclusive_semantics() {
         let rd = Rd::new();
@@ -1594,9 +1582,7 @@ mod size_query_tests {
     }
 }
 
-/// Tests for the declared system-style dependencies — the seam that decides
-/// whether an appearance change costs the app a full `Update::RefreshDom` or
-/// only a restyle.
+/// Tests for declared system-style dependencies gating `Update::RefreshDom` vs. restyle.
 #[cfg(test)]
 mod system_style_dependency_tests {
     use azul_css::{
@@ -1666,10 +1652,8 @@ mod system_style_dependency_tests {
         )
     }
 
-    /// The whole point: a callback that only mirrors light/dark keeps its DOM
-    /// across a change that leaves the polarity alone, and loses it when the
-    /// polarity flips. Both directions asserted — a `dom_depends_on_change`
-    /// hardwired to `false` would pass the first half alone.
+    /// A theme-only dependency ignores palette changes within the same polarity and rebuilds on
+    /// polarity flips (both directions asserted).
     #[test]
     fn a_theme_only_dependency_ignores_a_palette_move_but_not_a_polarity_flip() {
         let mut deps = SystemStyleDependencies::empty();
@@ -1690,8 +1674,7 @@ mod system_style_dependency_tests {
         assert!(deps.dom_depends_on_change(&old, &dark));
     }
 
-    /// An app that paints its own controls from the OS palette IS invalidated
-    /// by a light-to-light accent change — the case the theme-only app is not.
+    /// A `Colors` dependency invalidates on same-polarity accent changes.
     #[test]
     fn a_colors_dependency_catches_a_light_to_light_accent_change() {
         let mut deps = SystemStyleDependencies::empty();
@@ -1709,9 +1692,7 @@ mod system_style_dependency_tests {
         assert!(!deps.dom_depends_on_change(&old, &louder));
     }
 
-    /// Declaring NOTHING is not declaring independence: every callback written
-    /// before this API existed lands here, and silently skipping its rebuild
-    /// would leave the old palette baked into its DOM.
+    /// An empty dependency set conservatively invalidates on any system style change.
     #[test]
     fn an_undeclared_callback_is_rebuilt_on_any_change_and_only_on_a_change() {
         let deps = SystemStyleDependencies::empty();
@@ -1721,8 +1702,7 @@ mod system_style_dependency_tests {
         moved.colors.accent = c(61, 174, 233);
         assert!(deps.dom_depends_on_change(&old, &moved));
 
-        // But an EQUAL style is still not a change — a settings broadcast that
-        // carries nothing new must stay free.
+        // Identical system styles must not trigger a rebuild.
         assert!(!deps.dom_depends_on_change(&old, &style()));
     }
 
@@ -1742,16 +1722,14 @@ mod system_style_dependency_tests {
         ] {
             assert!(deps.contains(dep), "{dep:?} must be covered by Everything");
         }
-        // And a narrow declaration does NOT claim its neighbours.
+        // A narrow declaration must not match unrelated facets.
         let mut narrow = SystemStyleDependencies::empty();
         narrow.insert(SystemStyleDependency::Theme);
         assert!(narrow.contains(SystemStyleDependency::Theme));
         assert!(!narrow.contains(SystemStyleDependency::Colors));
     }
 
-    /// The recorder unions what the callback declared, and the drain empties
-    /// it — a leak across two `layout()` calls would make the second one
-    /// inherit the first's dependencies.
+    /// Declared dependencies union within one layout pass and clear when drained.
     #[test]
     fn declarations_union_and_the_drain_empties_the_recording() {
         let rd = Rd::new();
@@ -1777,9 +1755,7 @@ mod system_style_dependency_tests {
         );
     }
 
-    /// `get_mode()` is the tracked way to read the light / dark mode; the bare
-    /// `theme` FIELD declares nothing, exactly like reading `window_size`
-    /// directly.
+    /// `get_mode()` records a `Theme` dependency, whereas reading the raw `mode` field does not.
     #[test]
     fn get_mode_declares_the_mode_and_the_bare_field_declares_nothing() {
         let rd = Rd::new();
@@ -1796,9 +1772,7 @@ mod system_style_dependency_tests {
         assert!(!declared.contains(SystemStyleDependency::Colors));
     }
 
-    /// Handing out the whole struct is opaque, so it declares everything —
-    /// while the untracked accessor (engine-internal readers, and callbacks
-    /// that already said what they read) declares nothing.
+    /// `get_system_style()` records `Everything`, whereas `get_system_style_untracked()` records none.
     #[test]
     fn get_system_style_declares_everything_and_the_untracked_one_declares_nothing() {
         let rd = Rd::new();
@@ -1816,10 +1790,7 @@ mod system_style_dependency_tests {
     }
 }
 
-/// `LayoutCallbackInfo::add_global_hotkey` & co.: `layout()` DECLARES the
-/// global hotkeys the state it is built from wants, through the same
-/// thread-local recorder shape as the size queries and the style
-/// dependencies - the FFI-frozen, `Copy` info struct does not change.
+/// Tests for the thread-local global hotkey recorder (`LayoutCallbackInfo::add_global_hotkey`).
 #[cfg(test)]
 mod global_hotkey_recorder_tests {
     use azul_css::{system::SystemStyle, AzString};
@@ -1925,8 +1896,7 @@ mod global_hotkey_recorder_tests {
         }
     }
 
-    /// What one `layout()` call declared drains ONCE: a leak into the next
-    /// call would keep a hotkey alive that the new state no longer wants.
+    /// Draining the hotkey recorder clears it so subsequent `layout()` passes start empty.
     #[test]
     fn declarations_drain_once_and_the_next_drain_is_empty() {
         let rd = Rd::new(Vec::new());
@@ -1988,9 +1958,7 @@ mod global_hotkey_recorder_tests {
         assert_eq!(k.callback.cb, 3);
     }
 
-    /// `layout()` reads where a hotkey stood when the pass began (the
-    /// snapshot the engine took), and the READ is recorded: a later status
-    /// change re-runs this layout once.
+    /// Reading a hotkey's status records `read_status` so later status changes re-run layout.
     #[test]
     fn a_status_read_answers_from_the_snapshot_and_is_recorded() {
         let rd = Rd::new(vec![
@@ -2112,17 +2080,7 @@ mod global_hotkey_recorder_tests {
 }
 #[cfg(test)]
 mod app_theme_tests {
-    //! The app theme a DOM is BUILT for (`@theme(<name>)` blocks select by
-    //! it in the cascade; a widget's STRUCTURE branches on it at build time).
-    //!
-    //! A widget's `dom()` has no `LayoutCallbackInfo`, so the theme is
-    //! ambient, the seam shape of the style-dependency recorder: the engine
-    //! enters a [`ThemeScope`] with the window's theme around every DOM build
-    //! of that window, and outside one the app's published theme applies.
-    //!
-    //! This binary never PUBLISHES an app theme (`set_app_theme` is
-    //! `App::create`'s and `CallbackInfo::set_theme`'s; the dll's headless
-    //! test covers it), so outside a scope the answer here is the default.
+    //! Tests for [`ThemeScope`] and [`current_theme`] during DOM builds.
     use azul_css::{dynamic_selector::DEFAULT_APP_THEME, system::SystemStyle, AzString};
 
     use super::*;
@@ -2283,15 +2241,7 @@ mod app_theme_tests {
 
 #[cfg(test)]
 mod build_window_tests {
-    //! The window a DOM is BUILT for: what lets a widget whose structure
-    //! depends on the window's width (the ribbon scales a tab that does not
-    //! fit down to it, as Office's does) ask that width from its `dom()`,
-    //! which has no `LayoutCallbackInfo` - the size twin of the theme scope
-    //! above. The engine enters a [`WindowSizeScope`] around `layout()`; a
-    //! widget asks [`build_window_width_less_than`], which records its
-    //! question with the callback's own (`window_width_less_than`), so a
-    //! resize that changes the answer re-runs `layout()` and any other
-    //! resize re-flows the DOM as it is.
+    //! Tests for [`WindowSizeScope`] and [`build_window_width_less_than`] query recording.
     use super::*;
     use crate::geom::LogicalSize;
 

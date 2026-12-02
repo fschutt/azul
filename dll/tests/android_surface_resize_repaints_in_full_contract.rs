@@ -1,19 +1,10 @@
-//! A surface of another size is repainted in full by the Android shell, pinned in source.
+//! Source-level contract verifying Android surface size changes trigger full CPU repaints.
 //!
-//! The CPU backend keeps the last frame and, when little changed, repaints only what did. Across a change of the
-//! window's size it keeps the corner the two sizes share and repaints what the relayout changed plus the strip a side gained
-//! (`CpuBackend::render_frame`, "a mixed resize"), and the rotation of a phone to landscape is exactly such a resize (wider,
-//! shorter). QA's emulator run 45797870060 (AzWidgets, 2400 x 1080 after the rotation): the page's white ended at x = 1080 px,
-//! the width the window had in portrait, and what lay beyond was the canvas colour, while a render of the SAME display list
-//! from scratch (`take_screenshot`) was right and the shell's three presents after the rotation each wrote all 1080 rows
-//! ("present full - rows 0..1080 of 1080"). The present was faithful: the picture it was given was wrong.
+//! All surface-sizing events (`InitWindow`, `WindowResized`, `ConfigChanged`) must update
+//! window dimensions through one helper using `surface_size_differs` (both dimensions,
+//! bit-exact) so rotations and resizes set `force_full_repaint = true`.
 //!
-//! The shell is compiled for `target_os = "android"` only, so what it does with a new size is read here:
-//!
-//! * the window's size is written in ONE place, and that place asks for the full repaint when the size changed;
-//! * the three events that carry a surface size (`InitWindow`, `WindowResized`, `ConfigChanged`) write it there.
-//!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_surface_resize_repaints_in_full_contract.rs -o /tmp/t && /tmp/t
+//! Run: `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_surface_resize_repaints_in_full_contract.rs -o /tmp/t && /tmp/t`
 
 use std::{fs, path::Path};
 
@@ -29,8 +20,7 @@ fn shell() -> String {
         .collect()
 }
 
-/// The text of `code` from the first `needle` to its matching `}` (the body of an item or an arm). A needle that ends in
-/// `{` names the brace itself (the arm `MainEvent::InitWindow{..}=>{` has an earlier one in its pattern).
+/// Extracts the slice from `needle` through its matching `}` (pass trailing `{` when `needle` ends at the block brace).
 fn block<'a>(code: &'a str, needle: &str) -> &'a str {
     let start = code.find(needle).unwrap_or_else(|| panic!("no `{needle}` in the Android shell"));
     let open = if needle.ends_with('{') {
@@ -54,27 +44,35 @@ fn block<'a>(code: &'a str, needle: &str) -> &'a str {
     panic!("unbalanced braces after `{needle}`");
 }
 
-/// A frame at another size than the last one is painted in full.
-///
-/// Mutation: the size written with no question asked (the state of 1826eb5, where only a change of the scale asked for the
-/// full repaint): the strip a rotation exposes is left to the incremental repaint.
+/// Verifies `apply_surface_size` checks `surface_size_differs` and sets `force_full_repaint` before mutating dimensions.
 #[test]
 fn a_size_that_changed_asks_for_the_full_repaint() {
     let code = shell();
     let helper = block(&code, "fnapply_surface_size(");
-    assert!(
-        helper.contains("now.width.to_bits()!=logical_w.to_bits()||now.height.to_bits()!=logical_h.to_bits()"),
-        "the new size is compared with the window's current one, in both dimensions: {helper}"
-    );
+    let question = helper.find("surface_size_differs(window,logical)").unwrap_or_else(|| {
+        panic!("the new size is compared with the window's current one before anything is written: {helper}")
+    });
     let ask = helper.find("window.cpu_backend.force_full_repaint=true;").expect("a changed size asks for the full repaint");
-    let compare = helper.find("now.width.to_bits()").unwrap();
     let write = helper.find("ws.size.dimensions.width=logical_w;").expect("the helper writes the size");
-    assert!(compare < ask && ask < write, "the question is asked of the size the window HAS, before the new one is written");
+    assert!(question < ask && ask < write, "the question is asked of the size the window HAS, before the new one is written");
 }
 
-/// There is no second place that writes the window's size: a surface event that wrote it directly would skip the question.
-///
-/// Mutation: `WindowResized` writing `ws.size.dimensions` itself (the shape before this contract existed: three copies).
+/// Verifies `surface_size_differs` compares both width and height bit-exact against current window state.
+#[test]
+fn the_size_question_is_both_dimensions_of_the_size_the_window_has() {
+    let code = shell();
+    let question = block(&code, "fnsurface_size_differs(");
+    assert!(
+        question.contains("now.width.to_bits()!=logical_w.to_bits()||now.height.to_bits()!=logical_h.to_bits()"),
+        "the new size is compared with the window's current one, in both dimensions: {question}"
+    );
+    assert!(
+        question.contains("window.common.current_window_state().size.dimensions"),
+        "the size compared with is the one the window has (its window state), not one the caller passes: {question}"
+    );
+}
+
+/// Verifies all surface-sizing events write dimensions exclusively through `apply_surface_size`.
 #[test]
 fn the_surface_events_write_the_size_through_it() {
     let code = shell();

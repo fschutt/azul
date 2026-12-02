@@ -29,13 +29,9 @@ const ZERO_LENGTH_EPSILON: f32 = 1e-10;
 /// Small offset added to PI/2 when splitting arcs to avoid exact-boundary floating-point issues.
 const ARC_SPLIT_FUDGE: f32 = 0.001;
 
-/// Decode the UTF-8 character starting at `pos` in `input`.
-///
-/// `input` is always the byte view of a valid `&str` and `pos` is always at a
-/// char boundary (only whole ASCII tokens are consumed), so the UTF-8 decode
-/// succeeds; a corrupt offset falls back to the replacement character rather
-/// than panicking. Used so error messages report the real Unicode char instead
-/// of a Latin-1 reinterpretation of a single UTF-8 byte (`b as char`).
+/// Decodes the UTF-8 character starting at byte offset `pos` in `input`, falling back to
+/// `char::REPLACEMENT_CHARACTER` on an invalid offset so error reporting avoids Latin-1 byte
+/// casts without panicking.
 fn char_at(input: &[u8], pos: usize) -> char {
     input
         .get(pos..)
@@ -408,29 +404,25 @@ impl<'a> PathParser<'a> {
     }
 }
 
-/// Parse an SVG path `d` attribute string into a `SvgMultiPolygon`.
+/// Parses an SVG path `d` attribute string into an `SvgMultiPolygon`.
 ///
-/// Each M/m command starts a new subpath (ring). All 14 SVG path commands are
-/// supported including arcs (converted to cubic beziers).
-///
-/// A ring does not say whether its subpath was closed (`Z`) or left open: a
-/// stroke draws the two differently. [`parse_svg_path_d_subpaths`] says it.
+/// Each `M`/`m` command starts a new subpath (ring), supporting all 14 SVG path commands
+/// including arcs (converted to cubic Beziers). Use [`parse_svg_path_d_subpaths`] to also
+/// obtain whether each ring was explicitly closed with `Z`/`z`.
 ///
 /// # Errors
 ///
-/// Returns an error if `d` is not a valid SVG path-data string.
+/// Returns an error if `d` is not valid SVG path data.
 pub fn parse_svg_path_d(d: &str) -> Result<SvgMultiPolygon, SvgPathParseError> {
     parse_svg_path_d_subpaths(d).map(|(mp, _)| mp)
 }
 
-/// [`parse_svg_path_d`], and for each of its rings whether a closepath
-/// (`Z` / `z`) ended it: `closed[i]` belongs to `rings[i]`.
+/// Like [`parse_svg_path_d`], and returns a parallel `closed` vector indicating whether each
+/// ring was closed by `Z`/`z`.
 ///
-/// A stroke draws an open subpath with caps at both ends and nothing between
-/// its last point and its first; a closed one gets the closing segment and a
-/// join where it meets its start (SVG 2 s9.3.4). A fill closes every subpath
-/// either way. A ring flushed by the next `M`, or by the end of the data,
-/// is open, even when its last point lies on its first.
+/// A stroke draws open subpaths with end caps and no closing segment, whereas closed subpaths
+/// get a closing segment and join at the start (SVG 2). Fills close all subpaths implicitly;
+/// subpaths ended by a new `M` or EOF stay open even if endpoints coincide.
 ///
 /// # Panics
 ///
@@ -474,12 +466,8 @@ pub fn parse_svg_path_d_subpaths(
             match parser.last_command {
                 b'M' => b'L',
                 b'm' => b'l',
-                // AUDIT 2026-07-08: a `Z`/`z` closepath takes no arguments, so it
-                // cannot be implicitly repeated. Reaching here means a stray
-                // non-command byte followed a closepath (e.g. the `5` in "M0 0Z5").
-                // The old `other => other` fell through to the `Z` arm, which
-                // consumes zero bytes, so `pos` never advanced -> 100% CPU infinite
-                // loop. Reject it as an unexpected character instead.
+                // `Z`/`z` takes no arguments and consumes zero bytes, so repeating it on a
+                // stray character would loop forever; reject as unexpected instead.
                 b'Z' | b'z' => {
                     return Err(SvgPathParseError::UnexpectedChar {
                         pos: parser.pos,
@@ -616,10 +604,7 @@ pub fn parse_svg_path_d_subpaths(
         closed.push(false);
     }
 
-    // A `d` made up solely of comma/whitespace filler (e.g. ",") consumes to EOF
-    // without ever reading a command and used to be accepted as an empty Ok. The SVG
-    // path grammar requires a moveto to start; a bare separator is only valid BETWEEN
-    // commands, never as the whole string.
+    // Reject inputs consisting solely of separators/whitespace; SVG requires a moveto command.
     if parser.last_command == 0 && rings.is_empty() {
         return Err(SvgPathParseError::UnexpectedChar {
             pos: 0,
@@ -635,7 +620,7 @@ pub fn parse_svg_path_d_subpaths(
     ))
 }
 
-/// Convert an SVG arc to 1–4 cubic bezier curves.
+/// Convert an SVG arc to 1-4 cubic bezier curves.
 ///
 /// Implements the SVG spec arc endpoint-to-center parameterization (Appendix F.6).
 #[allow(clippy::suboptimal_flops)]
@@ -1014,9 +999,7 @@ pub fn svg_rect_to_path(x: f32, y: f32, w: f32, h: f32, rx: f32, ry: f32) -> Svg
 mod tests {
     use super::*;
 
-    /// AUDIT 2026-07-08 regression: `"M0 0Z5"` used to spin at 100% CPU forever
-    /// because the trailing `5` re-derived `cmd = Z` (zero-length consume) and
-    /// the cursor never advanced. It must now terminate with `UnexpectedChar`.
+    /// Trailing non-command bytes after `Z` must return `UnexpectedChar` instead of looping.
     #[test]
     fn m0_0z5_does_not_hang() {
         let err = parse_svg_path_d("M0 0Z5").unwrap_err();
@@ -1040,8 +1023,7 @@ mod tests {
         }
     }
 
-    /// A leading non-command byte reports the real Unicode char, not a Latin-1
-    /// reinterpretation of a single UTF-8 byte (the old `b as char`).
+    /// A leading non-command byte reports the real Unicode char rather than a raw byte cast.
     #[test]
     fn error_char_is_unicode_not_byte() {
         // 'ü' is two UTF-8 bytes; `b as char` would have yielded a mojibake char.

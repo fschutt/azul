@@ -1,15 +1,9 @@
-//! The switches of the Linux shell (X11 and Wayland), typed.
+//! Typed Linux shell settings (X11 and Wayland) parsed once from the environment at startup (`AppSettings::linux`).
 //!
-//! Each used to be read with `std::env::var` where it was needed - some of them on every frame
-//! (`AZ_BB_DEBUG`, `AZ_PRESENT_VERIFY`) or in a `OnceLock` of their own (`AZ_WL_TRACE`,
-//! `AZ_NO_PACE`). They are read once at the start of the app (`AppSettings::linux`) and a window
-//! reads a field. This file is the one place of the Linux shell that knows which variable means
-//! what; the platform lookups (`DISPLAY`, `HOME`, ...) are `PlatformEnv`'s, and the switches the
-//! shells share (`AZ_BACKEND`, `AZ_WINDOW`, `AZ_HIT_DEBUG`, `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER`)
-//! are `ShellSettings`'.
-//!
-//! `Default` is the empty environment (`from_lookup(&NoEnv)`), which is what an app that
-//! configured nothing runs with: no trace, frame pacing on, MIT-SHM on, GNOME menus on.
+//! Platform paths (`DISPLAY`, `HOME`, ...) live in `PlatformEnv`, and shared shell switches
+//! (`AZ_BACKEND`, `AZ_WINDOW`, `AZ_HIT_DEBUG`, `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER`) live in
+//! `ShellSettings`. `Default` matches an empty environment (no tracing, frame pacing on,
+//! MIT-SHM enabled, GNOME menus enabled).
 
 use azul_css::env::{EnvSource, NoEnv};
 
@@ -60,7 +54,7 @@ impl LinuxSettings {
     }
 }
 
-/// The empty environment: nothing traced, frame pacing on, MIT-SHM on, GNOME menus on.
+/// Default settings for an empty environment (tracing off, frame pacing on, MIT-SHM on, GNOME menus on).
 impl Default for LinuxSettings {
     fn default() -> Self {
         Self::from_lookup(&NoEnv)

@@ -29,11 +29,15 @@ pub fn generate_api_html(api_data: &ApiData, version: &str) -> String {
     let version_data = api_data.get_version(version).unwrap();
 
     let title = format!("API v{version}");
+    let lang_bar =
+        crate::docgen::render_language_picker_widget(&version_data.installation, " api-lang-bar", "");
     let jump = quick_jump(version_data);
     let content = generate_api_content(version_data);
     let prism_script = crate::docgen::get_prism_script();
     let search_script = crate::docgen::get_search_init(crate::docgen::PageKind::Api);
     let details_script = reveal_script();
+    let lang_picker_script = crate::docgen::get_language_picker_script();
+    let lang_script = api_language_script();
 
     let main_html = format!(
         r#"<section class="docs-hero" id="top">
@@ -45,6 +49,7 @@ pub fn generate_api_html(api_data: &ApiData, version: &str) -> String {
       <div class="container">
         <div class="docs-layout">
           <div class="docs-content docs-wide">
+{lang_bar}
             <div id="api">
             {content}
             </div>
@@ -62,7 +67,9 @@ pub fn generate_api_html(api_data: &ApiData, version: &str) -> String {
     let page = crate::docgen::AzlinPage {
         title,
         active_nav: "api",
-        head_extra: format!("{prism_script}\n{search_script}\n{details_script}"),
+        head_extra: format!(
+            "{prism_script}\n{search_script}\n{details_script}\n{lang_picker_script}\n{lang_script}"
+        ),
         page_css: Some(crate::live_templates::join(&[
             ("docs-api.css", include_str!("../../templates/docs-api.css")),
             (
@@ -103,7 +110,7 @@ fn quick_jump(version_data: &VersionData) -> String {
         );
         for name in &common {
             out.push_str(&format!(
-                "                <a class=\"guide-link\" href=\"#st.{name}\">{name}</a>\n"
+                "                <a class=\"guide-link at\" data-raw=\"{name}\" href=\"#st.{name}\">{name}</a>\n"
             ));
         }
         out.push_str("              </div>\n");
@@ -113,7 +120,7 @@ fn quick_jump(version_data: &VersionData) -> String {
     // Same order as the listing below it, or the index lies about the page.
     for (module_name, _) in by_priority(&version_data.api, |m| m.priority.unwrap_or(0.0)) {
         out.push_str(&format!(
-            "                <a class=\"guide-link\" href=\"#m.{module_name}\">{module_name}</a>\n"
+            "                <a class=\"guide-link an\" data-kind=\"mod\" data-raw=\"{module_name}\" href=\"#m.{module_name}\">{module_name}</a>\n"
         ));
     }
     out.push_str("              </div>\n            </section>\n");
@@ -202,6 +209,20 @@ where
     entries
 }
 
+fn esc_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// A type reference: the class name links to its entry when the API declares
 /// it, and the pointer/reference decoration around it is preserved.
 ///
@@ -209,14 +230,35 @@ where
 /// eight times in this file; every call site now shares one.
 fn render_type(version_data: &VersionData, ty: &str) -> String {
     let (prefix, type_name, suffix) = analyze_type(ty);
+    let ep = esc_attr(&prefix);
+    let et = esc_attr(&type_name);
+    let es = esc_attr(&suffix);
+    let er = esc_attr(ty);
     if is_primitive_arg(&type_name) {
-        return ty.to_string();
+        return format!(
+            "<span class=\"ap\" data-p=\"{ep}\" data-t=\"{et}\" data-s=\"{es}\" data-raw=\"{er}\">{er}</span>"
+        );
     }
     match search_for_class_by_class_name(version_data, &type_name) {
         Some((_, class_name)) => {
-            format!("{prefix}<a href=\"#st.{type_name}\">{class_name}</a>{suffix}")
+            let ec = esc_attr(&class_name);
+            let pre = if prefix.is_empty() {
+                String::new()
+            } else {
+                format!("<span class=\"ax\" data-raw=\"{ep}\">{ep}</span>")
+            };
+            let suf = if suffix.is_empty() {
+                String::new()
+            } else {
+                format!("<span class=\"ax\" data-raw=\"{es}\">{es}</span>")
+            };
+            format!(
+                "{pre}<a href=\"#st.{type_name}\" class=\"at\" data-raw=\"{ec}\">{ec}</a>{suf}"
+            )
         }
-        None => ty.to_string(),
+        None => format!(
+            "<span class=\"ap\" data-p=\"{ep}\" data-t=\"{et}\" data-s=\"{es}\" data-raw=\"{er}\">{er}</span>"
+        ),
     }
 }
 
@@ -266,8 +308,10 @@ fn generate_api_content(version_data: &VersionData) -> String {
         };
         html.push_str("<li class=\"m\">");
         html.push_str(&format!(
-            "<details class=\"api-mod\" id=\"m.{module_name}\"{open}><summary><h3>mod \
-             {module_name}</h3><span class=\"api-n\">{}</span></summary>{body}</details>",
+            "<details class=\"api-mod\" id=\"m.{module_name}\"{open}><summary><h3><span \
+             class=\"ak\" data-k=\"mod\">mod</span> <span class=\"an\" data-kind=\"mod\" \
+             data-raw=\"{module_name}\">{module_name}</span></h3><span \
+             class=\"api-n\">{}</span></summary>{body}</details>",
             count_label(module.classes.len(), "type"),
         ));
         html.push_str("</li>");
@@ -292,94 +336,107 @@ fn render_class(version_data: &VersionData, class_name: &str, class_data: &Class
         };
 
     // What kind of thing is this, and what does its own body look like?
-    let (li_class, kind_class, keyword, body) = if let Some(enum_fields) = &class_data.enum_fields {
-        let keyword = if enum_is_union(enum_fields) {
-            "union enum"
-        } else {
-            "enum"
-        };
-        let mut rows = String::new();
-        let mut count = 0usize;
-        for variant_map in enum_fields {
-            for (variant_name, variant_data) in variant_map {
-                count += 1;
-                if let Some(doc) = &variant_data.doc {
-                    rows.push_str(&render_doc_block("v", doc));
-                }
-                let id = format!("v.{class_name}.{variant_name}");
-                match &variant_data.r#type {
-                    Some(variant_type) => rows.push_str(&format!(
-                        "<p class=\"f\" id=\"{id}\">{variant_name}({})</p>",
-                        render_type(version_data, variant_type)
-                    )),
-                    None => {
-                        rows.push_str(&format!("<p class=\"f\" id=\"{id}\">{variant_name}</p>"))
+    let (li_class, kind_class, keyword, kind_key, body) =
+        if let Some(enum_fields) = &class_data.enum_fields {
+            let (keyword, kind_key) = if enum_is_union(enum_fields) {
+                ("union enum", "union")
+            } else {
+                ("enum", "enum")
+            };
+            let mut rows = String::new();
+            let mut count = 0usize;
+            for variant_map in enum_fields {
+                for (variant_name, variant_data) in variant_map {
+                    count += 1;
+                    if let Some(doc) = &variant_data.doc {
+                        rows.push_str(&render_doc_block("v", doc));
+                    }
+                    let id = format!("v.{class_name}.{variant_name}");
+                    let vn_html = format!(
+                        "<span class=\"an\" data-kind=\"variant\" data-cls=\"{class_name}\" \
+                         data-raw=\"{variant_name}\">{variant_name}</span>"
+                    );
+                    match &variant_data.r#type {
+                        Some(variant_type) => rows.push_str(&format!(
+                            "<p class=\"f\" id=\"{id}\">{vn_html}({})</p>",
+                            render_type(version_data, variant_type)
+                        )),
+                        None => rows.push_str(&format!("<p class=\"f\" id=\"{id}\">{vn_html}</p>")),
                     }
                 }
             }
-        }
-        // The one group that starts CLOSED: some of these run to a hundred
-        // variants, and a reader scrolling for the next type should not have
-        // to scroll through all of them. Search still lands inside - the
-        // reveal script opens whatever ancestor is holding the anchor.
-        let body = group(
-            &count_label(count, "variant"),
-            &rows,
-            false,
-            " api-variants",
-        );
-        ("st e pbi", "api-enum", keyword, body)
-    } else if let Some(struct_fields) = &class_data.struct_fields {
-        let mut rows = String::new();
-        let mut count = 0usize;
-        for field_map in struct_fields {
-            for (field_name, field_data) in field_map {
-                count += 1;
-                if let Some(doc) = &field_data.doc {
-                    rows.push_str(&render_doc_block("f", doc));
+            // The one group that starts CLOSED: some of these run to a hundred
+            // variants, and a reader scrolling for the next type should not have
+            // to scroll through all of them. Search still lands inside - the
+            // reveal script opens whatever ancestor is holding the anchor.
+            let body = group(
+                &count_label(count, "variant"),
+                &rows,
+                false,
+                " api-variants",
+            );
+            ("st e pbi", "api-enum", keyword, kind_key, body)
+        } else if let Some(struct_fields) = &class_data.struct_fields {
+            let mut rows = String::new();
+            let mut count = 0usize;
+            for field_map in struct_fields {
+                for (field_name, field_data) in field_map {
+                    count += 1;
+                    if let Some(doc) = &field_data.doc {
+                        rows.push_str(&render_doc_block("f", doc));
+                    }
+                    rows.push_str(&format!(
+                        "<p class=\"f\" id=\"f.{class_name}.{field_name}\"><span class=\"an\" \
+                         data-kind=\"field\" data-raw=\"{field_name}\">{field_name}</span>: {}</p>",
+                        render_type(version_data, &field_data.r#type)
+                    ));
                 }
-                rows.push_str(&format!(
-                    "<p class=\"f\" id=\"f.{class_name}.{field_name}\">{field_name}: {}</p>",
-                    render_type(version_data, &field_data.r#type)
-                ));
             }
-        }
-        let body = group(&count_label(count, "field"), &rows, true, "");
-        ("st s pbi", "api-struct", "struct", body)
-    } else if let Some(callback_typedef) = &class_data.callback_typedef {
-        let mut rows = String::new();
-        for arg in &callback_typedef.fn_args {
-            if let Some(doc) = &arg.doc {
-                rows.push_str(&render_doc_block("arg", doc));
-            }
-            let (_, type_name, _) = analyze_type(&arg.r#type);
-            let ref_prefix = arg.ref_kind.to_rust_prefix();
-            if is_primitive_arg(&type_name) {
-                rows.push_str(&format!("<p class=\"f\">arg {type_name}</p>"));
-            } else {
+            let body = group(&count_label(count, "field"), &rows, true, "");
+            ("st s pbi", "api-struct", "struct", "struct", body)
+        } else if let Some(callback_typedef) = &class_data.callback_typedef {
+            let mut rows = String::new();
+            for arg in &callback_typedef.fn_args {
+                if let Some(doc) = &arg.doc {
+                    rows.push_str(&render_doc_block("arg", doc));
+                }
+                let name_html = match &arg.name {
+                    Some(name) => format!(
+                        "<span class=\"an\" data-kind=\"arg\" data-raw=\"{name}\">{name}</span>: "
+                    ),
+                    None => String::new(),
+                };
+                let ref_prefix = arg.ref_kind.to_rust_prefix();
+                let ref_html = if ref_prefix.is_empty() {
+                    String::new()
+                } else {
+                    let ep = esc_attr(ref_prefix);
+                    format!("<span class=\"ax\" data-raw=\"{ep}\">{ep}</span> ")
+                };
                 rows.push_str(&format!(
-                    "<p class=\"fnty arg\">arg {ref_prefix} {}</p>",
+                    "<p class=\"fnty arg\"><span class=\"ak\" data-k=\"arg\">arg</span> \
+                     {name_html}{ref_html}{}</p>",
                     render_type(version_data, &arg.r#type)
                 ));
             }
-        }
-        if let Some(returns) = &callback_typedef.returns {
-            if let Some(doc) = &returns.doc {
-                rows.push_str(&render_doc_block("ret", doc));
+            if let Some(returns) = &callback_typedef.returns {
+                if let Some(doc) = &returns.doc {
+                    rows.push_str(&render_doc_block("ret", doc));
+                }
+                rows.push_str(&format!(
+                    "<p class=\"fnty ret\"><span class=\"ar\" \
+                     data-raw=\"-&gt;\">-&gt;</span>&nbsp;{}</p>",
+                    render_type(version_data, &returns.r#type)
+                ));
             }
-            rows.push_str(&format!(
-                "<p class=\"fnty ret\">-&gt;&nbsp;{}</p>",
-                render_type(version_data, &returns.r#type)
-            ));
-        }
-        let body = group("signature", &rows, true, "");
-        ("pbi fnty", "api-fnty", "fnptr", body)
-    } else if class_data.constructors.is_some() || class_data.functions.is_some() {
-        // Methods only - no fields to show, but the class still gets an entry.
-        ("st s pbi", "api-struct", "struct", String::new())
-    } else {
-        return String::new();
-    };
+            let body = group("signature", &rows, true, "");
+            ("pbi fnty", "api-fnty", "fnptr", "fnptr", body)
+        } else if class_data.constructors.is_some() || class_data.functions.is_some() {
+            // Methods only - no fields to show, but the class still gets an entry.
+            ("st s pbi", "api-struct", "struct", "struct", String::new())
+        } else {
+            return String::new();
+        };
 
     let mut inner = String::new();
     if let Some(doc) = &class_data.doc {
@@ -431,8 +488,9 @@ fn render_class(version_data: &VersionData, class_name: &str, class_data: &Class
 
     format!(
         "<li class=\"{li_class}\"><details class=\"api-class {kind_class}\" \
-         id=\"st.{class_name}\" open><summary><h4>{keyword} \
-         {class_name}</h4>{destructor_warning}</summary>{inner}</details></li>"
+         id=\"st.{class_name}\" open><summary><h4><span class=\"ak\" \
+         data-k=\"{kind_key}\">{keyword}</span> <span class=\"at\" \
+         data-raw=\"{class_name}\">{class_name}</span></h4>{destructor_warning}</summary>{inner}</details></li>"
     )
 }
 
@@ -450,15 +508,19 @@ fn render_member(
         out.push_str(&render_doc_block(css_class, doc));
     }
     out.push_str(&format!(
-        "<li class=\"{css_class}\" id=\"{class_name}.{member_name}\"><p>{keyword} <a \
-         href=\"#{class_name}.{member_name}\">{member_name}</a>:</p><ul>"
+        "<li class=\"{css_class}\" id=\"{class_name}.{member_name}\"><p><span class=\"ak\" \
+         data-k=\"{css_class}\">{keyword}</span> <a href=\"#{class_name}.{member_name}\" \
+         class=\"am\" data-kind=\"{css_class}\" data-cls=\"{class_name}\" \
+         data-raw=\"{member_name}\">{member_name}</a>:</p><ul>"
     ));
 
     // `self`, when the API declares one, reads first.
     let mut self_arg = String::new();
+    let mut self_raw = String::new();
     for arg_map in &member.fn_args {
         for (arg_name, arg_type) in arg_map {
             if arg_name == "self" {
+                self_raw = arg_type.clone();
                 self_arg = match arg_type.as_str() {
                     "value" => "self".to_string(),
                     "ref" => "&self".to_string(),
@@ -469,7 +531,10 @@ fn render_member(
         }
     }
     if !self_arg.is_empty() {
-        out.push_str(&format!("<li><p class=\"arg\">{self_arg}</p></li>"));
+        out.push_str(&format!(
+            "<li><p class=\"arg aself\" data-self=\"{self_raw}\" \
+             data-cls=\"{class_name}\">{self_arg}</p></li>"
+        ));
     }
 
     for arg_map in &member.fn_args {
@@ -477,8 +542,13 @@ fn render_member(
             if arg_name == "self" {
                 continue;
             }
+            out.push_str("<li>");
+            if let Some(doc) = member.arg_docs.as_ref().and_then(|m| m.get(arg_name)) {
+                out.push_str(&render_doc_block("arg", doc));
+            }
             out.push_str(&format!(
-                "<li><p class=\"arg\">arg {arg_name}: {}</p></li>",
+                "<p class=\"arg\"><span class=\"ak\" data-k=\"arg\">arg</span> <span \
+                 class=\"an\" data-kind=\"arg\" data-raw=\"{arg_name}\">{arg_name}</span>: {}</p></li>",
                 render_type(version_data, arg_type)
             ));
         }
@@ -491,15 +561,17 @@ fn render_member(
                 out.push_str(&render_doc_block("ret", doc));
             }
             out.push_str(&format!(
-                "<p class=\"{css_class} ret\">-&gt;&nbsp;{}</p>",
+                "<p class=\"{css_class} ret\"><span class=\"ar\" \
+                 data-raw=\"-&gt;\">-&gt;</span>&nbsp;{}</p>",
                 render_type(version_data, &returns.r#type)
             ));
             out.push_str("</li>");
         }
         // A constructor with no declared return builds its own class.
         None if css_class == "cn" => out.push_str(&format!(
-            "<li><p class=\"ret\">-&gt;&nbsp;<a \
-             href=\"#st.{class_name}\">{class_name}</a></p></li>"
+            "<li><p class=\"ret\"><span class=\"ar\" \
+             data-raw=\"-&gt;\">-&gt;</span>&nbsp;<a href=\"#st.{class_name}\" class=\"at\" \
+             data-raw=\"{class_name}\">{class_name}</a></p></li>"
         )),
         None => {}
     }
@@ -526,7 +598,7 @@ fn reveal_script() -> String {
     for (var n = el; n; n = n.parentElement) {
       if (n.tagName === 'DETAILS') n.open = true;
     }
-    el.scrollIntoView({ block: 'start' });
+    el.scrollIntoView({ behavior: 'auto', block: 'start' });
   }
   window.addEventListener('hashchange', reveal);
   if (document.readyState !== 'loading') reveal();
@@ -549,9 +621,295 @@ fn reveal_script() -> String {
         .to_string()
 }
 
+/// Client-side language syntax transformer subscribed to the shared `AzulLangPicker` widget.
+fn api_language_script() -> String {
+    r#"<script>
+(function () {
+  var cache = null;
+  var appliedLang = 'rust';
+
+  function toCamel(s) {
+    if (!s || /^_\d+$/.test(s)) return s;
+    var out = s.replace(/_([a-zA-Z0-9])/g, function (_, c) { return c.toUpperCase(); });
+    return out.charAt(0).toLowerCase() + out.slice(1);
+  }
+  function toPascal(s) {
+    if (!s || /^_\d+$/.test(s)) return s;
+    return s.split('_').filter(Boolean).map(function (p) {
+      return p.charAt(0).toUpperCase() + p.slice(1);
+    }).join('');
+  }
+  function toSnake(s) {
+    if (!s) return s;
+    return s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  }
+
+  var LANG_SPECS = {
+    rust: {
+      kw: { mod: 'mod', struct: 'struct', enum: 'enum', union: 'union enum', fnptr: 'fnptr', cn: 'constructor', fn: 'fn', arg: 'arg' },
+      cls: 'raw', method: 'raw', ctor: 'raw', field: 'raw', arg: 'raw', variant: 'raw', mod: 'raw', arrow: '->', selfMode: 'rust', refMode: 'rust', prim: 'rust'
+    },
+    c: {
+      kw: { mod: 'module', struct: 'typedef struct', enum: 'typedef enum', union: 'typedef union', fnptr: 'typedef fn', cn: 'fn', fn: 'fn', arg: 'arg' },
+      cls: 'az', method: 'c_sym', ctor: 'c_sym', field: 'snake', arg: 'snake', variant: 'c_enum', mod: 'snake', arrow: '->', selfMode: 'c', refMode: 'c', prim: 'c'
+    },
+    cpp03: {
+      kw: { mod: 'namespace', struct: 'class', enum: 'enum', union: 'struct', fnptr: 'typedef', cn: 'static', fn: 'method', arg: 'arg' },
+      cls: 'pascal', method: 'snake', ctor: 'snake', field: 'snake', arg: 'snake', variant: 'pascal', mod: 'snake', arrow: '->', selfMode: 'this', refMode: 'cpp', prim: 'cpp'
+    },
+    cpp11: {
+      kw: { mod: 'namespace', struct: 'class', enum: 'enum class', union: 'struct', fnptr: 'using', cn: 'static', fn: 'method', arg: 'arg' },
+      cls: 'pascal', method: 'snake', ctor: 'snake', field: 'snake', arg: 'snake', variant: 'pascal', mod: 'snake', arrow: '->', selfMode: 'this', refMode: 'cpp', prim: 'cpp'
+    },
+    python: {
+      kw: { mod: 'module', struct: 'class', enum: 'enum', union: 'class', fnptr: 'Callable', cn: '@staticmethod def', fn: 'def', arg: 'param' },
+      cls: 'pascal', method: 'snake', ctor: 'snake', field: 'snake', arg: 'snake', variant: 'pascal', mod: 'snake', arrow: '->', selfMode: 'self', refMode: 'strip', prim: 'python'
+    },
+    csharp: {
+      kw: { mod: 'namespace', struct: 'class', enum: 'enum', union: 'abstract record', fnptr: 'delegate', cn: 'public static', fn: 'public', arg: 'arg' },
+      cls: 'pascal', method: 'pascal', ctor: 'pascal', field: 'pascal', arg: 'camel', variant: 'pascal', mod: 'pascal', arrow: ':', selfMode: 'this', refMode: 'strip', prim: 'csharp'
+    },
+    java: {
+      kw: { mod: 'package', struct: 'class', enum: 'enum', union: 'sealed class', fnptr: '@FunctionalInterface', cn: 'public static', fn: 'public', arg: 'arg' },
+      cls: 'pascal', method: 'camel', ctor: 'camel', field: 'camel', arg: 'camel', variant: 'pascal', mod: 'snake', arrow: ':', selfMode: 'this', refMode: 'strip', prim: 'java'
+    },
+    kotlin: {
+      kw: { mod: 'package', struct: 'class', enum: 'enum class', union: 'sealed class', fnptr: 'typealias', cn: 'fun', fn: 'fun', arg: 'val' },
+      cls: 'pascal', method: 'camel', ctor: 'camel', field: 'camel', arg: 'camel', variant: 'pascal', mod: 'snake', arrow: ':', selfMode: 'this', refMode: 'strip', prim: 'kotlin'
+    },
+    scala: {
+      kw: { mod: 'package', struct: 'class', enum: 'enum', union: 'sealed trait', fnptr: 'type', cn: 'def', fn: 'def', arg: 'val' },
+      cls: 'pascal', method: 'camel', ctor: 'camel', field: 'camel', arg: 'camel', variant: 'pascal', mod: 'snake', arrow: ':', selfMode: 'this', refMode: 'strip', prim: 'kotlin'
+    },
+    node: {
+      kw: { mod: 'namespace', struct: 'class', enum: 'enum', union: 'type', fnptr: 'type', cn: 'static', fn: 'method', arg: 'param' },
+      cls: 'pascal', method: 'camel', ctor: 'camel', field: 'camel', arg: 'camel', variant: 'pascal', mod: 'snake', arrow: ':', selfMode: 'this', refMode: 'strip', prim: 'ts'
+    },
+    swift: {
+      kw: { mod: 'module', struct: 'struct', enum: 'enum', union: 'enum', fnptr: 'typealias', cn: 'static func', fn: 'func', arg: 'param' },
+      cls: 'pascal', method: 'camel', ctor: 'camel', field: 'camel', arg: 'camel', variant: 'camel', mod: 'pascal', arrow: '->', selfMode: 'self', refMode: 'strip', prim: 'swift'
+    },
+    go: {
+      kw: { mod: 'package', struct: 'type struct', enum: 'type enum', union: 'type union', fnptr: 'type func', cn: 'func', fn: 'func', arg: 'arg' },
+      cls: 'pascal', method: 'pascal', ctor: 'go_ctor', field: 'pascal', arg: 'camel', variant: 'go_enum', mod: 'snake', arrow: ':', selfMode: 'go', refMode: 'go', prim: 'go'
+    },
+    zig: {
+      kw: { mod: 'const ns', struct: 'struct', enum: 'enum', union: 'union(enum)', fnptr: 'fn', cn: 'pub fn', fn: 'pub fn', arg: 'arg' },
+      cls: 'pascal', method: 'camel', ctor: 'camel', field: 'snake', arg: 'snake', variant: 'pascal', mod: 'snake', arrow: '->', selfMode: 'self', refMode: 'zig', prim: 'zig'
+    },
+    d: {
+      kw: { mod: 'module', struct: 'class', enum: 'enum', union: 'struct', fnptr: 'alias', cn: 'static', fn: 'method', arg: 'arg' },
+      cls: 'pascal', method: 'camel', ctor: 'camel', field: 'camel', arg: 'camel', variant: 'camel', mod: 'snake', arrow: '->', selfMode: 'this', refMode: 'strip', prim: 'c'
+    },
+    crystal: {
+      kw: { mod: 'module', struct: 'class', enum: 'enum', union: 'class', fnptr: 'alias', cn: 'def self.', fn: 'def', arg: 'arg' },
+      cls: 'pascal', method: 'snake', ctor: 'snake', field: 'snake', arg: 'snake', variant: 'pascal', mod: 'pascal', arrow: ':', selfMode: 'self', refMode: 'strip', prim: 'crystal'
+    },
+    ruby: {
+      kw: { mod: 'module', struct: 'class', enum: 'module', union: 'class', fnptr: 'Proc', cn: 'def self.', fn: 'def', arg: 'arg' },
+      cls: 'pascal', method: 'snake', ctor: 'snake', field: 'snake', arg: 'snake', variant: 'pascal', mod: 'pascal', arrow: '->', selfMode: 'self', refMode: 'strip', prim: 'ruby'
+    },
+    lua: {
+      kw: { mod: 'module', struct: 'class', enum: 'enum', union: 'class', fnptr: 'callback', cn: 'function', fn: 'function', arg: 'arg' },
+      cls: 'pascal', method: 'snake', ctor: 'snake', field: 'snake', arg: 'snake', variant: 'pascal', mod: 'snake', arrow: '->', selfMode: 'self', refMode: 'strip', prim: 'ts'
+    },
+    ocaml: {
+      kw: { mod: 'module', struct: 'type', enum: 'type', union: 'type', fnptr: 'type', cn: 'val', fn: 'val', arg: 'arg' },
+      cls: 'pascal', method: 'snake', ctor: 'snake', field: 'snake', arg: 'snake', variant: 'pascal', mod: 'pascal', arrow: ':', selfMode: 'self', refMode: 'strip', prim: 'ocaml'
+    },
+    haskell: {
+      kw: { mod: 'module', struct: 'data', enum: 'data', union: 'data', fnptr: 'type', cn: 'val', fn: 'val', arg: 'arg' },
+      cls: 'pascal', method: 'camel', ctor: 'camel', field: 'camel', arg: 'camel', variant: 'pascal', mod: 'pascal', arrow: '->', selfMode: 'self', refMode: 'strip', prim: 'haskell'
+    },
+    pascal: {
+      kw: { mod: 'unit', struct: 'class', enum: 'enum', union: 'record', fnptr: 'procedure', cn: 'class function', fn: 'function', arg: 'arg' },
+      cls: 'pascal_t', method: 'pascal', ctor: 'pascal', field: 'pascal', arg: 'pascal', variant: 'az_pascal', mod: 'pascal', arrow: ':', selfMode: 'self', refMode: 'strip', prim: 'pascal'
+    },
+    fortran: {
+      kw: { mod: 'module', struct: 'type', enum: 'enum', union: 'type', fnptr: 'abstract interface', cn: 'function', fn: 'function', arg: 'arg' },
+      cls: 'fortran_t', method: 'fortran_fn', ctor: 'fortran_fn', field: 'snake', arg: 'snake', variant: 'go_enum', mod: 'snake', arrow: 'result', selfMode: 'self', refMode: 'strip', prim: 'fortran'
+    }
+  };
+  ['cpp14', 'cpp17', 'cpp20', 'cpp23'].forEach(function (v) { LANG_SPECS[v] = LANG_SPECS.cpp11; });
+
+  var PRIM_MAPS = {
+    c: { u8:'uint8_t', u16:'uint16_t', u32:'uint32_t', u64:'uint64_t', usize:'size_t', i8:'int8_t', i16:'int16_t', i32:'int32_t', i64:'int64_t', isize:'ptrdiff_t', f32:'float', f64:'double', bool:'bool', c_void:'void', str:'const char*' },
+    cpp: { u8:'uint8_t', u16:'uint16_t', u32:'uint32_t', u64:'uint64_t', usize:'std::size_t', i8:'int8_t', i16:'int16_t', i32:'int32_t', i64:'int64_t', isize:'std::ptrdiff_t', f32:'float', f64:'double', bool:'bool', c_void:'void', str:'std::string_view' },
+    python: { u8:'int', u16:'int', u32:'int', u64:'int', usize:'int', i8:'int', i16:'int', i32:'int', i64:'int', isize:'int', f32:'float', f64:'float', bool:'bool', c_void:'int', str:'str' },
+    csharp: { u8:'byte', u16:'ushort', u32:'uint', u64:'ulong', usize:'nuint', i8:'sbyte', i16:'short', i32:'int', i64:'long', isize:'nint', f32:'float', f64:'double', bool:'bool', c_void:'IntPtr', str:'string' },
+    java: { u8:'byte', u16:'short', u32:'int', u64:'long', usize:'long', i8:'byte', i16:'short', i32:'int', i64:'long', isize:'long', f32:'float', f64:'double', bool:'boolean', c_void:'long', str:'String' },
+    kotlin: { u8:'UByte', u16:'UShort', u32:'UInt', u64:'ULong', usize:'ULong', i8:'Byte', i16:'Short', i32:'Int', i64:'Long', isize:'Long', f32:'Float', f64:'Double', bool:'Boolean', c_void:'Long', str:'String' },
+    ts: { u8:'number', u16:'number', u32:'number', u64:'bigint', usize:'number', i8:'number', i16:'number', i32:'number', i64:'bigint', isize:'number', f32:'number', f64:'number', bool:'boolean', c_void:'number', str:'string' },
+    swift: { u8:'UInt8', u16:'UInt16', u32:'UInt32', u64:'UInt64', usize:'UInt', i8:'Int8', i16:'Int16', i32:'Int32', i64:'Int64', isize:'Int', f32:'Float', f64:'Double', bool:'Bool', c_void:'UnsafeMutableRawPointer', str:'String' },
+    go: { u8:'uint8', u16:'uint16', u32:'uint32', u64:'uint64', usize:'uintptr', i8:'int8', i16:'int16', i32:'int32', i64:'int64', isize:'int', f32:'float32', f64:'float64', bool:'bool', c_void:'unsafe.Pointer', str:'string' },
+    zig: { u8:'u8', u16:'u16', u32:'u32', u64:'u64', usize:'usize', i8:'i8', i16:'i16', i32:'i32', i64:'i64', isize:'isize', f32:'f32', f64:'f64', bool:'bool', c_void:'anyopaque', str:'[]const u8' },
+    crystal: { u8:'UInt8', u16:'UInt16', u32:'UInt32', u64:'UInt64', usize:'LibC::SizeT', i8:'Int8', i16:'Int16', i32:'Int32', i64:'Int64', isize:'LibC::SSizeT', f32:'Float32', f64:'Float64', bool:'Bool', c_void:'Pointer(Void)', str:'String' },
+    ruby: { u8:'Integer', u16:'Integer', u32:'Integer', u64:'Integer', usize:'Integer', i8:'Integer', i16:'Integer', i32:'Integer', i64:'Integer', isize:'Integer', f32:'Float', f64:'Float', bool:'Boolean', c_void:'Integer', str:'String' },
+    ocaml: { u8:'int', u16:'int', u32:'int32', u64:'int64', usize:'nativeint', i8:'int', i16:'int', i32:'int32', i64:'int64', isize:'nativeint', f32:'float', f64:'float', bool:'bool', c_void:'nativeint', str:'string' },
+    haskell: { u8:'Word8', u16:'Word16', u32:'Word32', u64:'Word64', usize:'CSize', i8:'Int8', i16:'Int16', i32:'Int32', i64:'Int64', isize:'Int', f32:'Float', f64:'Double', bool:'Bool', c_void:'Ptr ()', str:'String' },
+    pascal: { u8:'Byte', u16:'Word', u32:'Cardinal', u64:'UInt64', usize:'NativeUInt', i8:'ShortInt', i16:'SmallInt', i32:'Integer', i64:'Int64', isize:'NativeInt', f32:'Single', f64:'Double', bool:'Boolean', c_void:'Pointer', str:'String' },
+    fortran: { u8:'integer(c_int8_t)', u16:'integer(c_int16_t)', u32:'integer(c_int32_t)', u64:'integer(c_int64_t)', usize:'integer(c_size_t)', i8:'integer(c_int8_t)', i16:'integer(c_int16_t)', i32:'integer(c_int32_t)', i64:'integer(c_int64_t)', isize:'integer(c_intptr_t)', f32:'real(c_float)', f64:'real(c_double)', bool:'logical(c_bool)', c_void:'type(c_ptr)', str:'character(len=*)' }
+  };
+
+  function formatClass(spec, raw) {
+    switch (spec.cls) {
+      case 'az': return 'Az' + raw;
+      case 'pascal_t': return 'T' + raw;
+      case 'fortran_t': return toSnake(raw) + '_t';
+      default: return raw;
+    }
+  }
+
+  function formatIdent(mode, raw, cls) {
+    switch (mode) {
+      case 'camel': return toCamel(raw);
+      case 'pascal': return toPascal(raw);
+      case 'snake': return toSnake(raw);
+      case 'c_sym': return 'Az' + cls + '_' + toCamel(raw);
+      case 'c_enum': return 'Az' + cls + '_' + raw;
+      case 'go_ctor': return cls + toPascal(raw);
+      case 'go_enum': return cls + '_' + raw;
+      case 'az_pascal': return 'az' + toPascal(raw);
+      case 'fortran_fn': return toSnake(cls) + '_' + toSnake(raw);
+      default: return raw;
+    }
+  }
+
+  function formatRef(mode, raw) {
+    if (mode === 'rust') return raw;
+    if (mode === 'strip') return '';
+    if (mode === 'c' || mode === 'cpp') {
+      if (raw.indexOf('const') !== -1 || raw === '&') return 'const ';
+      return '';
+    }
+    if (mode === 'go') {
+      return raw.indexOf('&') !== -1 || raw.indexOf('*') !== -1 ? '*' : '';
+    }
+    if (mode === 'zig') {
+      if (raw === '*const ') return '*const ';
+      if (raw === '*mut ') return '*';
+      return raw;
+    }
+    return raw;
+  }
+
+  function formatPrimitive(spec, el) {
+    if (spec.prim === 'rust') return el.getAttribute('data-raw');
+    var p = el.getAttribute('data-p') || '';
+    var t = el.getAttribute('data-t') || '';
+    var s = el.getAttribute('data-s') || '';
+    var map = PRIM_MAPS[spec.prim];
+    var mapped = (map && map[t]) ? map[t] : t;
+    if (t === 'c_void' && p.indexOf('*') !== -1) {
+      if (spec.prim === 'c' || spec.prim === 'cpp') {
+        return p.indexOf('const') !== -1 ? 'const void*' : 'void*';
+      }
+      if (spec.prim === 'csharp') return 'IntPtr';
+      if (spec.prim === 'go') return 'unsafe.Pointer';
+      if (spec.prim === 'python') return 'int';
+      if (spec.prim === 'zig') return p.indexOf('const') !== -1 ? '?*const anyopaque' : '?*anyopaque';
+      if (spec.prim === 'pascal') return 'Pointer';
+      if (spec.prim === 'fortran') return 'type(c_ptr)';
+      if (spec.prim === 'swift') return p.indexOf('const') !== -1 ? 'UnsafeRawPointer' : 'UnsafeMutableRawPointer';
+      if (spec.prim === 'java' || spec.prim === 'kotlin') return spec.prim === 'java' ? 'long' : 'Long';
+      if (spec.prim === 'ts') return 'number';
+    }
+    var pre = formatRef(spec.refMode, p);
+    var suf = ((spec.prim === 'c' || spec.prim === 'cpp') && p.indexOf('*') !== -1) ? '*' : s;
+    return pre + mapped + suf;
+  }
+
+  function formatSelf(spec, rawSelf, cls) {
+    if (spec.selfMode === 'rust') {
+      if (rawSelf === 'value') return 'self';
+      if (rawSelf === 'ref') return '&self';
+      if (rawSelf === 'refmut') return '&mut self';
+      return '';
+    }
+    if (spec.selfMode === 'this') return 'this';
+    if (spec.selfMode === 'self') return 'self';
+    if (spec.selfMode === 'c') {
+      return rawSelf === 'ref' ? 'const Az' + cls + '* self' : 'Az' + cls + '* self';
+    }
+    if (spec.selfMode === 'go') return 'self *' + cls;
+    return 'self';
+  }
+
+  function buildCache() {
+    if (cache) return cache;
+    cache = {
+      ak: [].slice.call(document.querySelectorAll('#api .ak')),
+      an: [].slice.call(document.querySelectorAll('#api .an, .api-jump .an')),
+      at: [].slice.call(document.querySelectorAll('#api .at, .api-jump .at')),
+      am: [].slice.call(document.querySelectorAll('#api .am')),
+      ap: [].slice.call(document.querySelectorAll('#api .ap')),
+      ax: [].slice.call(document.querySelectorAll('#api .ax')),
+      ar: [].slice.call(document.querySelectorAll('#api .ar')),
+      aself: [].slice.call(document.querySelectorAll('#api .aself'))
+    };
+    return cache;
+  }
+
+  function applyLanguageSyntax(lang) {
+    if (!document.getElementById('api')) return;
+    if (lang === appliedLang && lang === 'rust' && !cache) return;
+    var spec = LANG_SPECS[lang] || LANG_SPECS.rust;
+    appliedLang = LANG_SPECS[lang] ? lang : 'rust';
+    var c = buildCache();
+    var i, el;
+    for (i = 0; i < c.ak.length; i++) {
+      el = c.ak[i];
+      el.textContent = spec.kw[el.getAttribute('data-k')] || el.getAttribute('data-k');
+    }
+    for (i = 0; i < c.at.length; i++) {
+      el = c.at[i];
+      el.textContent = formatClass(spec, el.getAttribute('data-raw'));
+    }
+    for (i = 0; i < c.am.length; i++) {
+      el = c.am[i];
+      var kind = el.getAttribute('data-kind');
+      el.textContent = formatIdent(kind === 'cn' ? spec.ctor : spec.method, el.getAttribute('data-raw'), el.getAttribute('data-cls'));
+    }
+    for (i = 0; i < c.an.length; i++) {
+      el = c.an[i];
+      var ikind = el.getAttribute('data-kind');
+      el.textContent = formatIdent(spec[ikind] || 'raw', el.getAttribute('data-raw'), el.getAttribute('data-cls') || '');
+    }
+    for (i = 0; i < c.ap.length; i++) {
+      c.ap[i].textContent = formatPrimitive(spec, c.ap[i]);
+    }
+    for (i = 0; i < c.ax.length; i++) {
+      el = c.ax[i];
+      el.textContent = formatRef(spec.refMode, el.getAttribute('data-raw'));
+    }
+    for (i = 0; i < c.ar.length; i++) {
+      c.ar[i].textContent = spec.arrow;
+    }
+    for (i = 0; i < c.aself.length; i++) {
+      el = c.aself[i];
+      el.textContent = formatSelf(spec, el.getAttribute('data-self'), el.getAttribute('data-cls'));
+    }
+  }
+
+  if (window.AzulLangPicker) {
+    window.AzulLangPicker.onChange(function (lang) {
+      applyLanguageSyntax(lang);
+    });
+  }
+})();
+</script>"#
+        .to_string()
+}
+
 /// Generate a combined API index page (version selector).
 pub fn generate_api_index(api_data: &ApiData) -> String {
     let title = "Select API version".to_string();
+
+    let lang_bar = api_data
+        .get_latest_version_str()
+        .and_then(|v| api_data.get_version(v))
+        .map(|vd| crate::docgen::render_language_picker_widget(&vd.installation, " api-lang-bar", ""))
+        .unwrap_or_default();
 
     // Version selector: same links as before ({HTML_ROOT}/api/<version>),
     // rendered as azlin docs cards. Ordering = get_sorted_versions, unchanged.
@@ -567,6 +925,8 @@ pub fn generate_api_index(api_data: &ApiData) -> String {
 
     let prism_script = crate::docgen::get_prism_script();
     let search_script = crate::docgen::get_search_init(crate::docgen::PageKind::Api);
+    let lang_picker_script = crate::docgen::get_language_picker_script();
+    let lang_script = api_language_script();
 
     let main_html = format!(
         r#"<section class="docs-hero">
@@ -577,6 +937,7 @@ pub fn generate_api_index(api_data: &ApiData) -> String {
     <section class="docs-body">
       <div class="container">
         <div class="docs-content docs-wide">
+{lang_bar}
           <div class="guide-grid api-version-grid">
           {content}
           </div>
@@ -588,7 +949,7 @@ pub fn generate_api_index(api_data: &ApiData) -> String {
     let page = crate::docgen::AzlinPage {
         title,
         active_nav: "api",
-        head_extra: format!("{prism_script}\n{search_script}"),
+        head_extra: format!("{prism_script}\n{search_script}\n{lang_picker_script}\n{lang_script}"),
         page_css: Some(crate::live_templates::join(&[
             ("docs-api.css", include_str!("../../templates/docs-api.css")),
             (
@@ -600,4 +961,60 @@ pub fn generate_api_index(api_data: &ApiData) -> String {
     };
 
     crate::docgen::azlin_page(&page, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_pages_render_shared_language_picker_and_syntax_tokens() {
+        let json = serde_json::json!({
+            "0.2.0": {
+                "apiversion": 1,
+                "git": "",
+                "date": "",
+                "installation": {
+                    "languages": {
+                        "rust": {"displayName": "Rust"},
+                        "python": {"displayName": "Python"},
+                        "csharp": {"displayName": "C#"}
+                    }
+                },
+                "api": {
+                    "dom": {
+                        "classes": {
+                            "Dom": {
+                                "constructors": {
+                                    "create_body": {
+                                        "fn_args": []
+                                    }
+                                },
+                                "functions": {
+                                    "with_child": {
+                                        "fn_args": [{"self": "value"}, {"child": "Dom"}],
+                                        "returns": {"type": "Dom"}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let api_data: ApiData = serde_json::from_value(json).expect("sample api parses");
+
+        let api_html = generate_api_html(&api_data, "0.2.0");
+        assert!(api_html.contains("class=\"tab-bar api-lang-bar\""));
+        assert!(api_html.contains("onclick=\"selectLanguage('csharp')\""));
+        assert!(api_html.contains("localStorage.getItem('azul-lang')"));
+        assert!(api_html.contains("behavior: 'auto'"));
+        assert!(!api_html.contains("behavior: 'smooth'"));
+        assert!(api_html.contains("data-k=\"fn\""));
+        assert!(api_html.contains("data-raw=\"with_child\""));
+
+        let index_html = generate_api_index(&api_data);
+        assert!(index_html.contains("class=\"tab-bar api-lang-bar\""));
+        assert!(index_html.contains("selectLanguage"));
+    }
 }

@@ -709,6 +709,14 @@ def displayed_ms(text, package=""):
 # not change with it. The step passes (its check is informational) and says so in its note, where qa.md shows it: it hid behind PASS until 2026-11-28.
 TEXT_SIZE_IGNORED = "THE PAGE DID NOT CHANGE with {what} (the picture differs {diff:.3f}): the engine ignores the system text size"
 
+
+def text_size_hard():
+    """The engine MUST follow the system's settings live (the text size, the language): the checks are REQUIRED, a failure fails the step. ON by default since WP-A11Y's typed accessibility
+    preferences are on master (733264a967, 2 Dec 2026: the text scale is applied once in layout, E11 live language); AZ_QA_TEXT_SIZE_HARD=0 turns it off for a tree that does not have them
+    (before it the engine ignored the system text size on every platform: 0.046 % of the pixels differ at font scale 1.5, 0 at the largest iOS size)."""
+    return os.environ.get("AZ_QA_TEXT_SIZE_HARD", "1") not in ("", "0")
+
+
 STARTUP_METRIC_NOTE = ("Displayed and TotalTime are the system's metric: with the startup fix (the activity holds the window's first draw until the engine's first "
                        "present) it means 'the first Azul picture' and no longer 'the blank window at about 0.4 s', so it jumps by the first-layout time on every app "
                        "(not a regression); compare the engine timeline's first_present and the black frames after the starting window; both metrics stay in the table.")
@@ -1759,7 +1767,7 @@ def android_scenarios(args):
         dev.sh("settings put system font_scale 1.5")
         dev.settle(3.0)
         big = dev.look(s, "font-1.5")
-        s.check("the page reacts to the font scale", sig_diff(big, base) > SAME_BELOW, f"differs {sig_diff(big, base):.3f}", required=False)
+        s.check("the page reacts to the font scale", sig_diff(big, base) > SAME_BELOW, f"differs {sig_diff(big, base):.3f}", required=text_size_hard())
         if not sig_diff(big, base) > SAME_BELOW:
             s.note(TEXT_SIZE_IGNORED.format(what="font scale 1.5", diff=sig_diff(big, base)))      # an informational check that fails must not hide behind PASS
         dev.alive_and_front(s)
@@ -2514,7 +2522,7 @@ def ios_scenarios(args):
         dev.simctl("ui", args.udid, "content_size", "accessibility-extra-extra-extra-large")
         dev.settle(3.0)
         big = dev.look(s, "text-accessibility-xxxl")
-        s.check("the page reacts to the text size", sig_diff(big, base) > SAME_BELOW, f"differs {sig_diff(big, base):.3f}", required=False)
+        s.check("the page reacts to the text size", sig_diff(big, base) > SAME_BELOW, f"differs {sig_diff(big, base):.3f}", required=text_size_hard())
         if not sig_diff(big, base) > SAME_BELOW:
             s.note(TEXT_SIZE_IGNORED.format(what="the largest accessibility text size", diff=sig_diff(big, base)))
         dev.alive_step(s)

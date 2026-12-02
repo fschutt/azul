@@ -1,14 +1,5 @@
-//! A native menu bar keeps its items when the app's menu was only built again
-//! with fresh callback data: the new callbacks are bound to the items the bar
-//! already has.
-//!
-//! The Win32 bar gives a command id to every leaf that has a callback, in the
-//! order the leaves come; the GNOME bar names an action per leaf. Both
-//! installed a whole new bar whenever `Menu::get_hash` moved, which it does on
-//! every layout pass of an app that builds its items with a fresh `RefAny`,
-//! so the bar was rebuilt on every frame of a slider drag.
-//! `Menu::rebind_leaf_callbacks` pairs the native ids with the new callbacks,
-//! or says the bar must be built again.
+//! Verifies that `Menu::rebind_leaf_callbacks` preserves existing native menu bar items
+//! and rebinds leaf command IDs or action names when only callback `RefAny` data changes.
 
 use azul_core::{
     menu::{Menu, MenuItem, StringMenuItem},

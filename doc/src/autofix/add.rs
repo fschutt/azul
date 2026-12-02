@@ -171,6 +171,7 @@ mod tests {
             },
             source_code: String::new(),
             methods,
+            doc: Vec::new(),
         }
     }
 

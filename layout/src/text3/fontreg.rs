@@ -316,11 +316,16 @@ impl RegisteredFonts {
 }
 
 impl crate::callbacks::CallbackInfo {
-    /// Registers the font `bytes` under the family name `family` for the whole app, while it
-    /// runs: text whose `font-family` names it is drawn in it at each window's next layout
-    /// (return `Update::RefreshDom` to lay out at once). Weight and style come from the face
-    /// itself, so the faces of one family are registered one by one. Returns `false` for bytes
-    /// that are no font.
+    /// Registers font `bytes` under CSS `family` name across all windows, returning `false` if the bytes are not a valid font.
+    ///
+    /// # Arguments
+    ///
+    /// * `family` - Family string (for example `"Hello"`).
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `register_font` succeeded or matched, or `false` otherwise.
     pub fn register_font(&mut self, family: azul_css::AzString, bytes: azul_css::U8Vec) -> bool {
         let fonts = &self.get_layout_window().font_manager;
         let registered = fonts
@@ -334,11 +339,16 @@ impl crate::callbacks::CallbackInfo {
         registered
     }
 
-    /// [`Self::register_font`] for bytes the app shares (`SharedBytes`): the registry keeps that
-    /// allocation - every window's font cache and every face loaded from it share it with the
-    /// app's own handle - and copies nothing. The bytes stay alive as long as the app's
-    /// registry, as every registered face does, whatever the app does with its handle
-    /// afterwards.
+    /// Registers a shared `SharedBytes` font buffer under `family` without copying, returning `false` if invalid.
+    ///
+    /// # Arguments
+    ///
+    /// * `family` - Family string (for example `"Hello"`).
+    /// * `bytes` - Bytes parameter (`SharedBytes`, passed as `SharedBytes`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `register_font_shared` succeeded or matched, or `false` otherwise.
     pub fn register_font_shared(
         &mut self,
         family: azul_css::AzString,

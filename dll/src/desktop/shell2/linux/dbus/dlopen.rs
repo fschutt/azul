@@ -1,15 +1,7 @@
-//! DBus Dynamic Loading
+//! Runtime dynamic loading of `libdbus-1.so.3` for GNOME global menus, tray, and notifications.
 //!
-//! Runtime loading of libdbus-1.so.3 for GNOME menu integration.
-//!
-//! This module provides dlopen-based loading of the DBus C library to avoid
-//! compile-time dependencies. This enables cross-compilation without requiring
-//! libdbus-dev to be installed on the build system.
-//!
-//! ## Safety
-//!
-//! All DBus function calls are `unsafe` as they directly call C code through FFI.
-//! Callers must ensure proper error handling and null pointer checks.
+//! Uses `dlopen` to avoid a compile-time `libdbus-dev` dependency during cross-compilation.
+//! All loaded symbols are `unsafe` C FFI pointers; callers must validate pointers and errors.
 
 use std::{
     ffi::{c_char, c_int, c_uint, c_void},
@@ -38,12 +30,9 @@ pub struct DBusLib {
         unsafe extern "C" fn(*mut DBusConnection, c_int) -> c_int,
     pub dbus_connection_flush: unsafe extern "C" fn(*mut DBusConnection),
 
-    // Main-loop integration: the socket to put in a poll set, and reading /
-    // dispatching as two steps. `read_write_dispatch` above does ONE of the
-    // two per call - it dispatches a queued message OR reads - so a message
-    // it read sat parsed in libdbus's queue, where no poll(2) on the socket
-    // can see it. The run loop reads once, then dispatches until the queue
-    // reports `DBUS_DISPATCH_COMPLETE`. All four exist in every libdbus-1.
+    // Main-loop integration: `read_write_dispatch` only reads or dispatches one message per call,
+    // leaving parsed messages invisible to `poll(2)`. The run loop uses `read_write` followed by
+    // draining `dispatch` until `DBUS_DISPATCH_COMPLETE`.
     pub dbus_connection_get_unix_fd: unsafe extern "C" fn(*mut DBusConnection, *mut c_int) -> c_int,
     pub dbus_connection_read_write: unsafe extern "C" fn(*mut DBusConnection, c_int) -> c_int,
     pub dbus_connection_dispatch: unsafe extern "C" fn(*mut DBusConnection) -> c_int,
@@ -118,16 +107,14 @@ pub struct DBusLib {
     pub dbus_error_is_set: unsafe extern "C" fn(*const DBusError) -> c_int,
     pub dbus_error_free: unsafe extern "C" fn(*mut DBusError),
 
-    // Name ownership query — used to detect whether a global-menu registrar
+    // Name ownership query -- detects whether a global-menu registrar
     // (`com.canonical.AppMenu.Registrar`: KDE Global Menu / Unity / appmenu-gtk)
     // is present on the session bus.
     pub dbus_bus_name_has_owner:
         unsafe extern "C" fn(*mut DBusConnection, *const c_char, *mut DBusError) -> c_int,
 
-    // Signal subscription, for native notifications (`ActionInvoked` /
-    // `NotificationClosed`). A match rule makes the bus ROUTE a broadcast
-    // signal to this connection at all; a filter sees every message the
-    // connection dispatches. Both exist in every libdbus-1 ever shipped.
+    // Signal subscription for native notifications (`ActionInvoked` / `NotificationClosed`):
+    // match rules route broadcast signals to this connection and filters inspect dispatched messages.
     pub dbus_bus_add_match: unsafe extern "C" fn(*mut DBusConnection, *const c_char, *mut DBusError),
     pub dbus_connection_add_filter: unsafe extern "C" fn(
         *mut DBusConnection,
@@ -136,11 +123,8 @@ pub struct DBusLib {
         Option<unsafe extern "C" fn(*mut c_void)>,
     ) -> c_uint,
 
-    // Asynchronous method calls, for native notifications (`Notify` must not
-    // block the loop for the server's reply). Sent with a pending call, the
-    // reply completes it when the connection is DISPATCHED (the run loop's
-    // drain does that); the notification pump polls it. All exist in every
-    // libdbus-1.
+    // Async method calls for `Notify` so the event loop does not block on the server reply;
+    // the notification pump polls pending calls after the run loop dispatches the connection.
     pub dbus_connection_send_with_reply: unsafe extern "C" fn(
         *mut DBusConnection,
         *mut DBusMessage,
@@ -282,12 +266,7 @@ pub const DBUS_DISPATCH_COMPLETE: c_int = 1;
 pub const DBUS_DISPATCH_NEED_MEMORY: c_int = 2;
 
 impl DBusLib {
-    /// Load libdbus-1.so.3 dynamically
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the library cannot be loaded or if any required
-    /// function symbol cannot be found.
+    /// Load `libdbus-1.so.3` dynamically, returning an error if the library or any required symbol is missing.
     pub fn new() -> Result<Arc<Self>, DlError> {
         let lib =
             load_first_available::<Library>(&["libdbus-1.so.3", "libdbus-1.so", "libdbus-1.so.0"])?;

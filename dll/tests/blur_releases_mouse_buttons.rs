@@ -1,27 +1,8 @@
-//! Losing focus must release the mouse buttons, on every backend.
+//! Source-level verification that every shell blur handler clears held mouse buttons and keys.
 //!
-//! When focus leaves while a button is held, the OS delivers the button-UP to
-//! whoever took focus. The application never sees it, so `left_down` stays
-//! latched forever. From then on every mouse-move reads as a DRAG: text
-//! selects instead of buttons clicking, and nothing recovers, because the
-//! release that would clear it went to another process.
-//!
-//! Reported against AzMeet, which provokes it constantly: the camera and
-//! screen-recording permission sheets take focus in the middle of the very
-//! click that requested them. The symptom is "after backgrounding, the buttons
-//! become unclickable and clicking selects the button's text instead".
-//!
-//! The Windows backend already made this exact argument for the KEYBOARD —
-//! "least of all the KEY-UP of the modifier that caused the focus change (Alt
-//! of Alt+Tab), which is exactly the key that would stay latched" — and drops
-//! held keys on blur. Nobody applied the same reasoning to the mouse, on any
-//! platform.
-//!
-//! This is a source-level check rather than a runtime one because each backend
-//! owns its own blur handler and they cannot be driven from a single test
-//! process: macOS needs a real NSWindow, Wayland a compositor, Windows an
-//! HWND. What can be asserted everywhere is that each blur handler clears the
-//! buttons it is responsible for.
+//! When focus leaves while a button or modifier is pressed, the OS delivers the release event
+//! to the newly focused application, leaving buttons or modifiers latched unless cleared on blur.
+//! Checked at the source level because native blur requires live OS windows across all backends.
 
 use std::path::{Path, PathBuf};
 
@@ -52,7 +33,7 @@ const BLUR_HANDLERS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Text of the ~80 lines following the blur marker — the handler's body.
+/// Text of the ~80 lines following the blur marker -- the handler's body.
 fn handler_body(root: &Path, file: &str, marker: &str) -> String {
     let src = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
     let at = src
@@ -83,11 +64,8 @@ fn every_blur_handler_releases_the_mouse_buttons() {
     );
 }
 
-/// EVERY backend must drop held keys on blur, not just Windows.
-///
-/// Windows has always done this, with the right reasoning written down. The
-/// other three never did — so on macOS, Cmd of Cmd-Tab stayed latched and every
-/// later keystroke read as a shortcut; on X11 and Wayland the same for Alt.
+/// Verifies every shell blur handler clears `pressed_virtual_keycodes` so modifiers like Cmd
+/// or Alt do not remain latched after switching windows.
 #[test]
 fn every_blur_handler_drops_held_keys() {
     let root = repo_root();

@@ -1,12 +1,8 @@
-//! The custom-property resolver the cascade consults (design
-//! `RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md` §7.3: "one resolver,
-//! consulted by both cascades").
+//! Tests for custom-property cascade and `var()` resolution.
 //!
-//! Two halves:
-//! - `CustomPropertyMap::cascade`: the variables ONE node sees - its parent's, overlaid with the
-//!   node's own definitions. A definition's `var()` references are substituted where the
-//!   definition IS (CSS computed-value semantics), so a child inherits the substituted text.
-//! - `resolve_var`: the value a `var()` consumer takes in such a map.
+//! - `CustomPropertyMap::cascade` overlays a node's definitions onto its parent's map,
+//!   substituting `var()` references at the defining node per CSS computed-value semantics.
+//! - `resolve_var` resolves `var()` references for consumers against the cascaded map.
 
 use azul_css::{
     css::DynamicCssProperty,
@@ -29,7 +25,7 @@ fn parsed(ty: CssPropertyType, value: &str) -> CssProperty {
     parse_css_property(ty, value).expect("parses")
 }
 
-// ------------------------------------------------------------ the node map
+// Node custom-property map
 
 #[test]
 fn own_definitions_override_inherited_ones_and_the_last_one_wins() {
@@ -91,7 +87,7 @@ fn a_fallback_inside_a_definition_is_used_when_its_variable_is_missing() {
 
 #[test]
 fn an_exponential_definition_is_cut_off_instead_of_hanging() {
-    // Each level doubles the text: 2^40 bytes if nothing stops it.
+    // Each level doubles the text: 2^40 bytes if left uncapped.
     let mut own: Vec<(String, String)> = vec![("l0".into(), "xxxxxxxx".into())];
     for i in 1..40 {
         own.push((
@@ -105,7 +101,7 @@ fn an_exponential_definition_is_cut_off_instead_of_hanging() {
     assert_eq!(m.get("l39"), None, "past the size cap the value is invalid");
 }
 
-// -------------------------------------------------------------- consumers
+// Var consumers
 
 #[test]
 fn a_reference_parses_its_variable_as_the_property_type() {

@@ -40,27 +40,39 @@ use crate::{
     window::RendererType,
 };
 
+/// Unsigned 32-bit OpenGL object or integer identifier (`u32`).
 pub type GLuint = u32;
+/// Signed 32-bit OpenGL integer (`i32`).
 pub type GLint = i32;
 pub type GLint64 = i64;
+/// Unsigned 64-bit OpenGL integer (`u64`), used for sync timeouts.
 pub type GLuint64 = u64;
+/// Unsigned 32-bit OpenGL symbolic constant (`u32`).
 pub type GLenum = u32;
+/// Pointer-sized signed OpenGL byte offset (`isize`).
 pub type GLintptr = isize;
+/// Unsigned 8-bit OpenGL boolean flag (`0` = false, non-zero = true).
 pub type GLboolean = u8;
+/// Pointer-sized signed OpenGL byte count (`isize`).
 pub type GLsizeiptr = isize;
+/// Unsigned 32-bit OpenGL bitmask (`u32`).
 pub type GLbitfield = u32;
+/// Signed 32-bit OpenGL count or non-negative size integer (`i32`).
 pub type GLsizei = i32;
+/// 32-bit floating-point OpenGL scalar typically clamped to `0.0..=1.0`.
 pub type GLclampf = f32;
+/// 32-bit OpenGL floating-point scalar (`f32`).
 pub type GLfloat = f32;
 
 pub const GL_RESTART_INDEX: u32 = core::u32::MAX;
 
-/// Passing *const `c_void` is not easily possible when generating APIs,
-/// so this wrapper struct is for easier API generation
+/// Passing `*const c_void` is not easily possible when generating APIs, so this wrapper struct is for easier API generation
 #[repr(C)]
 #[derive(Debug)]
 pub struct GlVoidPtrConst {
+    /// Opaque `*const GLvoid` pointer passed to OpenGL upload or pointer APIs.
     pub ptr: *const GLvoid,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -86,6 +98,7 @@ impl Drop for GlVoidPtrConst {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GlVoidPtrMut {
+    /// Opaque `*mut GLvoid` pointer returned by OpenGL buffer mapping APIs.
     pub ptr: *mut GLvoid,
 }
 
@@ -114,9 +127,8 @@ impl fmt::Debug for Refstr {
 impl Refstr {
     #[must_use]
     pub const fn as_str(&self) -> &str {
-        // AUDIT: `from_raw_parts`/`from_utf8_unchecked` are UB on a null ptr
-        // (even with len==0). FFI callers can hand us a null/empty Refstr, so
-        // return an empty `&str` instead of forming a slice over null.
+        // Guard against null/empty FFI `Refstr` before calling `from_raw_parts` /
+        // `from_utf8_unchecked` (UB on null even with `len == 0`).
         if self.ptr.is_null() || self.len == 0 {
             return "";
         }
@@ -158,7 +170,7 @@ impl fmt::Debug for RefstrVecRef {
 impl RefstrVecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[Refstr] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -209,14 +221,14 @@ impl From<&mut [GLint64]> for GLint64VecRefMut {
 impl GLint64VecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLint64] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     const fn as_mut_slice(&mut self) -> &mut [GLint64] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -258,14 +270,14 @@ impl From<&mut [GLfloat]> for GLfloatVecRefMut {
 impl GLfloatVecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLfloat] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     const fn as_mut_slice(&mut self) -> &mut [GLfloat] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -307,14 +319,14 @@ impl From<&mut [GLint]> for GLintVecRefMut {
 impl GLintVecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLint] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     const fn as_mut_slice(&mut self) -> &mut [GLint] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -356,7 +368,7 @@ impl From<&[GLuint]> for GLuintVecRef {
 impl GLuintVecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLuint] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -398,7 +410,7 @@ impl From<&[GLenum]> for GLenumVecRef {
 impl GLenumVecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLenum] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -434,7 +446,7 @@ impl From<&[u8]> for U8VecRef {
 impl U8VecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[u8] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -511,7 +523,7 @@ impl From<&[f32]> for F32VecRef {
 impl F32VecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[f32] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -553,7 +565,7 @@ impl From<&[i32]> for I32VecRef {
 impl I32VecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[i32] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -595,14 +607,14 @@ impl From<&mut [GLboolean]> for GLbooleanVecRefMut {
 impl GLbooleanVecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLboolean] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     const fn as_mut_slice(&mut self) -> &mut [GLboolean] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -644,7 +656,7 @@ impl From<&mut [u8]> for U8VecRefMut {
 impl U8VecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[u8] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -653,7 +665,7 @@ impl U8VecRefMut {
     /// The bytes, to write (a function of the API that fills or blends a buffer the caller
     /// lends it)
     pub const fn as_mut_slice(&mut self) -> &mut [u8] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -668,13 +680,19 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
+/// OpenGL `KHR_debug` log message returned by `GlContextPtr::get_debug_messages`.
 #[derive(Debug, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub struct DebugMessage {
+    /// Human-readable debug diagnostic string emitted by the OpenGL driver.
     pub message: AzString,
+    /// OpenGL constant identifying the message source (`GL_DEBUG_SOURCE_*`).
     pub source: GLenum,
+    /// OpenGL constant identifying the message category (`GL_DEBUG_TYPE_*`).
     pub ty: GLenum,
+    /// Driver-assigned or application-defined numeric message identifier.
     pub id: GLenum,
+    /// OpenGL constant indicating severity (`GL_DEBUG_SEVERITY_*`).
     pub severity: GLenum,
 }
 
@@ -733,10 +751,13 @@ impl_vec_partialeq!(GLuint, GLuintVec);
 impl_vec_eq!(GLuint, GLuintVec);
 impl_vec_hash!(GLuint, GLuintVec);
 
+/// OpenGL profile variant exposed by the active graphics context (`Gl` desktop or `Gles`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum GlType {
+    /// Desktop OpenGL context profile.
     Gl,
+    /// OpenGL ES / ANGLE embedded graphics profile.
     Gles,
 }
 
@@ -749,41 +770,55 @@ impl From<GlContextGlType> for GlType {
     }
 }
 
+/// C-ABI stable reexport of `(U8Vec, u32)`
 // (U8Vec, u32)
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 // `_0`/`_1`… are C-ABI tuple-payload field names exposed in api.json; cannot rename.
 #[allow(clippy::pub_underscore_fields)]
 pub struct GetProgramBinaryReturn {
+    /// Compiled binary bytes retrieved from the OpenGL program object.
     pub _0: U8Vec,
+    /// Driver-specific binary format token (`GLenum`) used when reloading the binary via `program_binary`.
     pub _1: u32,
 }
 
+/// C-ABI stable reexport of `(i32, u32, AzString)`
 // (i32, u32, AzString)
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 // `_0`/`_1`… are C-ABI tuple-payload field names exposed in api.json; cannot rename.
 #[allow(clippy::pub_underscore_fields)]
 pub struct GetActiveAttribReturn {
+    /// Size of the attribute variable in units of its GL type.
     pub _0: i32,
+    /// OpenGL data type enum of the vertex attribute (such as `GL_FLOAT_VEC3`).
     pub _1: u32,
+    /// Name of the active vertex attribute variable in the shader program.
     pub _2: AzString,
 }
 
+/// C-ABI stable reexport of `(i32, u32, AzString)`
 // (i32, u32, AzString)
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 // `_0`/`_1`… are C-ABI tuple-payload field names exposed in api.json; cannot rename.
 #[allow(clippy::pub_underscore_fields)]
 pub struct GetActiveUniformReturn {
+    /// Size of the uniform variable in units of its GL type.
     pub _0: i32,
+    /// OpenGL data type enum of the uniform variable (such as `GL_FLOAT_MAT4`).
     pub _1: u32,
+    /// Name of the active uniform variable in the shader program.
     pub _2: AzString,
 }
 
+/// C-ABI stable reexport of `*const gleam::gl::GLsync`
 #[repr(C)]
 pub struct GLsyncPtr {
+    /// Opaque `*const __GLsync` OpenGL fence sync object pointer.
     pub ptr: *const c_void, /* *const __GLsync */
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -822,30 +857,28 @@ impl Drop for GLsyncPtr {
     }
 }
 
-/// For .`get_gl_precision_format()`, but ABI-safe - returning an array or a tuple is not ABI-safe
+/// FFI-safe return struct for `get_gl_shader_precision_format`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 // `_0`/`_1`… are C-ABI tuple-payload field names exposed in api.json; cannot rename.
 #[allow(clippy::pub_underscore_fields)]
 pub struct GlShaderPrecisionFormatReturn {
+    /// Base-2 logarithm of the minimum representable magnitude (negative range exponent).
     pub _0: GLint,
+    /// Base-2 logarithm of the maximum representable magnitude (positive range exponent).
     pub _1: GLint,
+    /// Number of bits of significand precision (`0` for integer formats).
     pub _2: GLint,
 }
 
+/// Reference-counted FFI-safe handle wrapping the active OpenGL / OpenGL ES context function table and internal shaders.
 #[repr(C)]
 pub struct GlContextPtr {
-    /// `ManuallyDrop` so the owned `Box` is freed ONLY when `run_destructor` is
-    /// still set (see `Drop`). The codegen FFI wrappers (`AzTexture` etc.) embed
-    /// this by value AND have their own `Drop` that `drop_in_place`s the real
-    /// type first; Rust's drop glue would then drop this field a SECOND time on
-    /// the same bytes. Gating the `Box` free on `run_destructor` (which the first
-    /// drop clears in the shared memory) makes that second drop a safe no-op.
-    /// Layout is unchanged: `ManuallyDrop<Box<T>>` is a single pointer, identical
-    /// to the old `Box<T>` and to the FFI `*mut c_void`.
+    /// Owned OpenGL context pointer wrapped in `ManuallyDrop<Box<...>>` so `Drop` frees the allocation only when `run_destructor` is `true`, avoiding double-frees in embedded FFI wrappers while preserving single-pointer layout.
     pub ptr: ManuallyDrop<Box<Rc<GlContextPtrInner>>>,
     /// Whether to force a hardware or software renderer
     pub renderer_type: RendererType,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -875,22 +908,17 @@ impl Drop for GlContextPtr {
 }
 
 impl GlContextPtr {
+    /// Returns the OpenGL program ID of Azul's built-in SVG path shader (0 if unavailable).
     #[must_use]
     pub fn get_svg_shader(&self) -> GLuint {
         self.ptr.svg_shader
     }
-    /// Whether this hardware GL context proved usable at construction (the SVG
-    /// shaders compiled+linked at some GLSL version). `false` means context
-    /// creation succeeded but the driver can't run our shaders -- the caller
-    /// should fall back to CPU rendering. Always `false` for a Software context
-    /// (which never compiles these shaders); only meaningful on the GPU path.
+    /// Returns `true` if this hardware GL context compiled the renderer shaders; `false` for software contexts or drivers where callers should fall back to CPU rendering.
     #[must_use]
     pub fn is_gl_usable(&self) -> bool {
         self.ptr.svg_shader != 0
     }
-    /// The GLSL `#version` the driver accepted at construction (e.g. "150" or
-    /// "300 es"), discovered by the probe. Empty string if the context is
-    /// unusable / software. Exposed in the API so apps can report/branch on it.
+    /// Returns the GLSL `#version` string supported by this context (for example `150` or `300 es`), or an empty string for software or unusable contexts.
     #[must_use]
     pub fn get_usable_glsl_version(&self) -> AzString {
         self.ptr.glsl_version.clone()
@@ -900,6 +928,7 @@ impl GlContextPtr {
     pub fn get_brush_shader(&self) -> GLuint {
         self.ptr.brush_shader
     }
+    /// Returns the OpenGL program ID of Azul's built-in FXAA post-processing shader (0 if unavailable).
     #[must_use]
     pub fn get_fxaa_shader(&self) -> GLuint {
         self.ptr.fxaa_shader
@@ -1132,12 +1161,10 @@ fn shader_with_glsl_version(src: &[u8], version_line: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Try to compile+link a vertex+fragment program at a specific GLSL `#version`.
-/// Returns the linked program id, or `None` (after cleanup) on ANY compile or
-/// link failure. This is how we PROVE a GL context is actually usable and which
-/// `#version` its driver accepts -- creating a context can succeed yet leave it
-/// unable to compile our shaders (broken driver, or a GLES context that rejects
-/// the desktop `#version 150`).
+/// Attempts to compile and link a vertex+fragment program at `version_line`.
+///
+/// Returns `None` after cleanup on any compile or link failure; used to verify which GLSL
+/// `#version` the active GL/GLES driver actually supports.
 #[cfg(feature = "std")]
 // OpenGL binding: gl::* enum constants passed to the gl API as GLint/GLenum.
 #[allow(clippy::cast_possible_wrap)]
@@ -1204,16 +1231,10 @@ const fn glsl_version_candidates(gl_type: GlType) -> &'static [&'static [u8]] {
 impl GlContextPtr {
     #[must_use]
     pub fn new(renderer_type: RendererType, gl_context: Rc<GenericGlContext>) -> Self {
-        // Only attempt the SVG/FXAA GL shaders for a real GPU. In Software/CPU
-        // mode nothing composites through them.
-        //
-        // PROVE the context is usable rather than trusting context creation: try
-        // compiling the SVG program at each candidate `#version` for this context
-        // type (desktop GL 1.50/3.30/1.40, or GLES 3.00/1.00) and use the first
-        // that compiles+links for ALL programs. A GLES GPU (mobile) rejects the
-        // desktop `#version 150`, and a broken driver rejects everything -- in the
-        // latter case all program IDs stay 0 and `is_gl_usable()` returns false so
-        // the window can fall back to CPU rendering.
+        // Skip SVG/FXAA GL shaders in Software/CPU mode where they are unused.
+        // Compile SVG shaders across candidate GLSL versions (desktop 1.50/3.30/1.40 or
+        // GLES 3.00/1.00) to verify driver shader compilation; on total failure all program
+        // IDs stay 0 so `is_gl_usable()` falls back to CPU rendering.
         #[cfg(feature = "std")]
         let (
             svg_program_id,
@@ -1324,16 +1345,16 @@ impl GlContextPtr {
     }
 }
 
-// This impl is the OpenGL API wrapper: every method mirrors a C/gleam GL call and
-// takes the C-ABI argument types (GlVoidPtrConst, *VecRef, …) BY VALUE to match that
-// ABI/FFI calling convention. Switching them to references would break the contract,
-// so needless_pass_by_value is allowed for the whole GL-binding impl.
+// OpenGL API wrapper: methods mirror C/gleam GL calls and take C-ABI types
+// (`GlVoidPtrConst`, `*VecRef`, etc.) by value to match the FFI convention.
 #[allow(clippy::needless_pass_by_value)]
 impl GlContextPtr {
+    /// Returns whether the active context uses desktop OpenGL (`GlType::Gl`) or OpenGL ES (`GlType::Gles`).
     #[must_use]
     pub fn get_type(&self) -> GlType {
         self.get().get_type().into()
     }
+    /// Allocates and initializes the bound buffer object's data store (`glBufferData`).
     pub fn buffer_data_untyped(
         &self,
         target: GLenum,
@@ -1344,6 +1365,7 @@ impl GlContextPtr {
         self.get()
             .buffer_data_untyped(target, size, data.ptr, usage);
     }
+    /// Updates a byte sub-range of the bound buffer object (`glBufferSubData`).
     pub fn buffer_sub_data_untyped(
         &self,
         target: GLenum,
@@ -1354,12 +1376,14 @@ impl GlContextPtr {
         self.get()
             .buffer_sub_data_untyped(target, offset, size, data.ptr);
     }
+    /// Maps the bound buffer object's data store into client address space (`glMapBuffer`).
     #[must_use]
     pub fn map_buffer(&self, target: GLenum, access: GLbitfield) -> GlVoidPtrMut {
         GlVoidPtrMut {
             ptr: self.get().map_buffer(target, access),
         }
     }
+    /// Maps a byte sub-range of a buffer object into client address space (`glMapBufferRange`).
     #[must_use]
     pub fn map_buffer_range(
         &self,
@@ -1372,13 +1396,16 @@ impl GlContextPtr {
             ptr: self.get().map_buffer_range(target, offset, length, access),
         }
     }
+    /// Releases the active client mapping of the bound buffer object (`glUnmapBuffer`).
     #[must_use]
     pub fn unmap_buffer(&self, target: GLenum) -> GLboolean {
         self.get().unmap_buffer(target)
     }
+    /// Attaches the storage of a buffer object to a buffer texture (`glTexBuffer`).
     pub fn tex_buffer(&self, target: GLenum, internal_format: GLenum, buffer: GLuint) {
         self.get().tex_buffer(target, internal_format, buffer);
     }
+    /// Uploads concatenated GLSL source strings into `shader` (`glShaderSource`).
     pub fn shader_source(&self, shader: GLuint, strings: StringVec) {
         fn str_to_bytes(input: &str) -> Vec<u8> {
             let mut v: Vec<u8> = input.into();
@@ -1395,9 +1422,11 @@ impl GlContextPtr {
             .collect::<Vec<_>>();
         self.get().shader_source(shader, &shaders_as_bytes);
     }
+    /// Selects the color buffer source for subsequent pixel readback commands (`glReadBuffer`).
     pub fn read_buffer(&self, mode: GLenum) {
         self.get().read_buffer(mode);
     }
+    /// Reads a rectangular block of framebuffer pixels directly into caller-provided `dst_buffer` (`glReadPixels`).
     pub fn read_pixels_into_buffer(
         &self,
         x: GLint,
@@ -1418,6 +1447,7 @@ impl GlContextPtr {
             dst_buffer.as_mut_slice(),
         );
     }
+    /// Reads a rectangular block of framebuffer pixels and returns a newly allocated `U8Vec` (`glReadPixels`).
     #[must_use]
     pub fn read_pixels(
         &self,
@@ -1428,12 +1458,8 @@ impl GlContextPtr {
         format: GLenum,
         pixel_type: GLenum,
     ) -> U8Vec {
-        // gl-context-loader's own read_pixels sizes the buffer as
-        // width*height*bytes_per_component and OMITS the format's channel count, so a
-        // 2x3 RGBA/UNSIGNED_BYTE read allocates 6 bytes instead of 24 — a heap overflow
-        // once a real driver writes the pixels. Size it correctly from format + type and
-        // read into our own buffer. (Raw GL enum values so this doesn't depend on which
-        // constants the gl module happens to re-export.)
+        // `gl-context-loader::read_pixels` sizes its buffer without multiplying by channel count,
+        // so read into our own format/type-sized buffer (raw GL enum values avoid re-export gaps).
         let channels: usize = match format {
             // RED, ALPHA, LUMINANCE, DEPTH_COMPONENT, STENCIL_INDEX, RED_INTEGER
             0x1903 | 0x1906 | 0x1909 | 0x1902 | 0x1901 | 0x8D94 => 1,
@@ -1467,6 +1493,7 @@ impl GlContextPtr {
         );
         buf.into()
     }
+    /// Reads framebuffer pixels asynchronously into the currently bound pixel-pack buffer object (`glReadPixels`).
     pub fn read_pixels_into_pbo(
         &self,
         x: GLint,
@@ -1481,82 +1508,105 @@ impl GlContextPtr {
                 .read_pixels_into_pbo(x, y, width, height, format, pixel_type);
         }
     }
+    /// Sets multisample coverage fraction and mask inversion parameters (`glSampleCoverage`).
     pub fn sample_coverage(&self, value: GLclampf, invert: bool) {
         self.get().sample_coverage(value, invert);
     }
+    /// Sets depth-value scale and bias factors for filled polygon rendering (`glPolygonOffset`).
     pub fn polygon_offset(&self, factor: GLfloat, units: GLfloat) {
         self.get().polygon_offset(factor, units);
     }
+    /// Sets integer pixel unpack/pack transfer storage modes (`glPixelStorei`).
     pub fn pixel_store_i(&self, name: GLenum, param: GLint) {
         self.get().pixel_store_i(name, param);
     }
+    /// Generates `n` unused buffer object names (`glGenBuffers`).
     #[must_use]
     pub fn gen_buffers(&self, n: GLsizei) -> GLuintVec {
         self.get().gen_buffers(n).into()
     }
+    /// Generates `n` unused renderbuffer object names (`glGenRenderbuffers`).
     #[must_use]
     pub fn gen_renderbuffers(&self, n: GLsizei) -> GLuintVec {
         self.get().gen_renderbuffers(n).into()
     }
+    /// Generates `n` unused framebuffer object names (`glGenFramebuffers`).
     #[must_use]
     pub fn gen_framebuffers(&self, n: GLsizei) -> GLuintVec {
         self.get().gen_framebuffers(n).into()
     }
+    /// Generates `n` unused texture object names (`glGenTextures`).
     #[must_use]
     pub fn gen_textures(&self, n: GLsizei) -> GLuintVec {
         self.get().gen_textures(n).into()
     }
+    /// Generates `n` unused vertex array object (VAO) names (`glGenVertexArrays`).
     #[must_use]
     pub fn gen_vertex_arrays(&self, n: GLsizei) -> GLuintVec {
         self.get().gen_vertex_arrays(n).into()
     }
+    /// Generates `n` unused query object names (`glGenQueries`).
     #[must_use]
     pub fn gen_queries(&self, n: GLsizei) -> GLuintVec {
         self.get().gen_queries(n).into()
     }
+    /// Starts recording an OpenGL query object on `target` (`glBeginQuery`).
     pub fn begin_query(&self, target: GLenum, id: GLuint) {
         self.get().begin_query(target, id);
     }
+    /// Ends recording on the active query object for `target` (`glEndQuery`).
     pub fn end_query(&self, target: GLenum) {
         self.get().end_query(target);
     }
+    /// Records the GPU timestamp into query object `id` when all prior commands reach the pipeline stage (`glQueryCounter`).
     pub fn query_counter(&self, id: GLuint, target: GLenum) {
         self.get().query_counter(id, target);
     }
+    /// Queries a signed 32-bit integer parameter from query object `id` (`glGetQueryObjectiv`).
     #[must_use]
     pub fn get_query_object_iv(&self, id: GLuint, pname: GLenum) -> i32 {
         self.get().get_query_object_iv(id, pname)
     }
+    /// Queries an unsigned 32-bit integer parameter from query object `id` (`glGetQueryObjectuiv`).
     #[must_use]
     pub fn get_query_object_uiv(&self, id: GLuint, pname: GLenum) -> u32 {
         self.get().get_query_object_uiv(id, pname)
     }
+    /// Queries a signed 64-bit integer parameter from query object `id` (`glGetQueryObjecti64v`).
     #[must_use]
     pub fn get_query_object_i64v(&self, id: GLuint, pname: GLenum) -> i64 {
         self.get().get_query_object_i64v(id, pname)
     }
+    /// Queries an unsigned 64-bit integer parameter from query object `id` (`glGetQueryObjectui64v`).
     #[must_use]
     pub fn get_query_object_ui64v(&self, id: GLuint, pname: GLenum) -> u64 {
         self.get().get_query_object_ui64v(id, pname)
     }
+    /// Deletes a slice of OpenGL query object names (`glDeleteQueries`).
     pub fn delete_queries(&self, queries: GLuintVecRef) {
         self.get().delete_queries(queries.as_slice());
     }
+    /// Deletes a slice of OpenGL vertex array object names (`glDeleteVertexArrays`).
     pub fn delete_vertex_arrays(&self, vertex_arrays: GLuintVecRef) {
         self.get().delete_vertex_arrays(vertex_arrays.as_slice());
     }
+    /// Deletes a slice of OpenGL buffer object names (`glDeleteBuffers`).
     pub fn delete_buffers(&self, buffers: GLuintVecRef) {
         self.get().delete_buffers(buffers.as_slice());
     }
+    /// Deletes a slice of OpenGL renderbuffer object names (`glDeleteRenderbuffers`).
     pub fn delete_renderbuffers(&self, renderbuffers: GLuintVecRef) {
         self.get().delete_renderbuffers(renderbuffers.as_slice());
     }
+    /// Deletes a slice of OpenGL framebuffer object names (`glDeleteFramebuffers`).
     pub fn delete_framebuffers(&self, framebuffers: GLuintVecRef) {
         self.get().delete_framebuffers(framebuffers.as_slice());
     }
+    /// Deletes a slice of OpenGL texture object names (`glDeleteTextures`).
     pub fn delete_textures(&self, textures: GLuintVecRef) {
         self.get().delete_textures(textures.as_slice());
     }
+    /// Attaches a renderbuffer object to a framebuffer attachment point (`glFramebufferRenderbuffer`).
     pub fn framebuffer_renderbuffer(
         &self,
         target: GLenum,
@@ -1567,6 +1617,7 @@ impl GlContextPtr {
         self.get()
             .framebuffer_renderbuffer(target, attachment, renderbuffertarget, renderbuffer);
     }
+    /// Allocates storage for the currently bound renderbuffer (`glRenderbufferStorage`).
     pub fn renderbuffer_storage(
         &self,
         target: GLenum,
@@ -1577,34 +1628,42 @@ impl GlContextPtr {
         self.get()
             .renderbuffer_storage(target, internalformat, width, height);
     }
+    /// Sets the comparison function used for depth buffer testing (`glDepthFunc`).
     pub fn depth_func(&self, func: GLenum) {
         self.get().depth_func(func);
     }
+    /// Selects which texture unit subsequent texture state calls modify (`glActiveTexture`).
     pub fn active_texture(&self, texture: GLenum) {
         self.get().active_texture(texture);
     }
+    /// Attaches a compiled shader object `shader` to shader `program` (`glAttachShader`).
     pub fn attach_shader(&self, program: GLuint, shader: GLuint) {
         self.get().attach_shader(program, shader);
     }
+    /// Associates a generic vertex attribute `index` with variable `name` before linking (`glBindAttribLocation`).
     pub fn bind_attrib_location(&self, program: GLuint, index: GLuint, name: &str) {
         self.get().bind_attrib_location(program, index, name);
     }
+    /// Reads signed integer values of a uniform variable into `result` (`glGetUniformiv`).
     pub fn get_uniform_iv(&self, program: GLuint, location: GLint, mut result: GLintVecRefMut) {
         unsafe {
             self.get()
                 .get_uniform_iv(program, location, result.as_mut_slice());
         }
     }
+    /// Reads floating-point values of a uniform variable into `result` (`glGetUniformfv`).
     pub fn get_uniform_fv(&self, program: GLuint, location: GLint, mut result: GLfloatVecRefMut) {
         unsafe {
             self.get()
                 .get_uniform_fv(program, location, result.as_mut_slice());
         }
     }
+    /// Queries the index of a named uniform block in `program` (`glGetUniformBlockIndex`).
     #[must_use]
     pub fn get_uniform_block_index(&self, program: GLuint, name: &str) -> GLuint {
         self.get().get_uniform_block_index(program, name)
     }
+    /// Queries active uniform indices for a list of uniform names (`glGetUniformIndices`).
     #[must_use]
     pub fn get_uniform_indices(&self, program: GLuint, names: RefstrVecRef) -> GLuintVec {
         let names_vec = names
@@ -1614,9 +1673,11 @@ impl GlContextPtr {
             .collect::<Vec<_>>();
         self.get().get_uniform_indices(program, &names_vec).into()
     }
+    /// Binds a buffer object to an indexed buffer binding point (`glBindBufferBase`).
     pub fn bind_buffer_base(&self, target: GLenum, index: GLuint, buffer: GLuint) {
         self.get().bind_buffer_base(target, index, buffer);
     }
+    /// Binds a sub-range of a buffer object to an indexed buffer binding point (`glBindBufferRange`).
     pub fn bind_buffer_range(
         &self,
         target: GLenum,
@@ -1628,6 +1689,7 @@ impl GlContextPtr {
         self.get()
             .bind_buffer_range(target, index, buffer, offset, size);
     }
+    /// Assigns an active uniform block in `program` to a buffer binding point (`glUniformBlockBinding`).
     pub fn uniform_block_binding(
         &self,
         program: GLuint,
@@ -1637,24 +1699,31 @@ impl GlContextPtr {
         self.get()
             .uniform_block_binding(program, uniform_block_index, uniform_block_binding);
     }
+    /// Binds a buffer object name to a buffer target (`glBindBuffer`).
     pub fn bind_buffer(&self, target: GLenum, buffer: GLuint) {
         self.get().bind_buffer(target, buffer);
     }
+    /// Binds a vertex array object (`glBindVertexArray`).
     pub fn bind_vertex_array(&self, vao: GLuint) {
         self.get().bind_vertex_array(vao);
     }
+    /// Binds a renderbuffer object to `target` (`glBindRenderbuffer`).
     pub fn bind_renderbuffer(&self, target: GLenum, renderbuffer: GLuint) {
         self.get().bind_renderbuffer(target, renderbuffer);
     }
+    /// Binds a framebuffer object to `target` (`glBindFramebuffer`).
     pub fn bind_framebuffer(&self, target: GLenum, framebuffer: GLuint) {
         self.get().bind_framebuffer(target, framebuffer);
     }
+    /// Binds a named texture to a texturing target (`glBindTexture`).
     pub fn bind_texture(&self, target: GLenum, texture: GLuint) {
         self.get().bind_texture(target, texture);
     }
+    /// Specifies the list of color buffers to draw fragment shader outputs into (`glDrawBuffers`).
     pub fn draw_buffers(&self, bufs: GLenumVecRef) {
         self.get().draw_buffers(bufs.as_slice());
     }
+    /// Specifies a 2D texture image level and uploads optional pixel data (`glTexImage2D`).
     pub fn tex_image_2d(
         &self,
         target: GLenum,
@@ -1681,6 +1750,7 @@ impl GlContextPtr {
             opt_data,
         );
     }
+    /// Specifies a 2D texture image using pre-compressed pixel blocks (`glCompressedTexImage2D`).
     pub fn compressed_tex_image_2d(
         &self,
         target: GLenum,
@@ -1701,6 +1771,7 @@ impl GlContextPtr {
             data.as_slice(),
         );
     }
+    /// Updates a rectangular region of an existing compressed 2D texture (`glCompressedTexSubImage2D`).
     pub fn compressed_tex_sub_image_2d(
         &self,
         target: GLenum,
@@ -1723,6 +1794,7 @@ impl GlContextPtr {
             data.as_slice(),
         );
     }
+    /// Specifies a 3D or 2D-array texture image level and uploads optional pixel data (`glTexImage3D`).
     pub fn tex_image_3d(
         &self,
         target: GLenum,
@@ -1751,6 +1823,7 @@ impl GlContextPtr {
             opt_data,
         );
     }
+    /// Copies framebuffer pixels into a 2D texture image (`glCopyTexImage2D`).
     pub fn copy_tex_image_2d(
         &self,
         target: GLenum,
@@ -1765,6 +1838,7 @@ impl GlContextPtr {
         self.get()
             .copy_tex_image_2d(target, level, internal_format, x, y, width, height, border);
     }
+    /// Replaces a rectangular sub-region of a 2D texture from framebuffer pixels (`glCopyTexSubImage2D`).
     pub fn copy_tex_sub_image_2d(
         &self,
         target: GLenum,
@@ -1779,6 +1853,7 @@ impl GlContextPtr {
         self.get()
             .copy_tex_sub_image_2d(target, level, xoffset, yoffset, x, y, width, height);
     }
+    /// Replaces a rectangular sub-region of a 3D texture slice from framebuffer pixels (`glCopyTexSubImage3D`).
     pub fn copy_tex_sub_image_3d(
         &self,
         target: GLenum,
@@ -1795,6 +1870,7 @@ impl GlContextPtr {
             target, level, xoffset, yoffset, zoffset, x, y, width, height,
         );
     }
+    /// Updates a rectangular sub-region of an existing 2D texture (`glTexSubImage2D`).
     pub fn tex_sub_image_2d(
         &self,
         target: GLenum,
@@ -1819,6 +1895,7 @@ impl GlContextPtr {
             data.as_slice(),
         );
     }
+    /// Updates a 2D texture sub-region sourcing pixel data from the bound pixel-unpack PBO at byte `offset` (`glTexSubImage2D`).
     pub fn tex_sub_image_2d_pbo(
         &self,
         target: GLenum,
@@ -1835,6 +1912,7 @@ impl GlContextPtr {
             target, level, xoffset, yoffset, width, height, format, ty, offset,
         );
     }
+    /// Updates a sub-volume of an existing 3D or 2D-array texture (`glTexSubImage3D`).
     pub fn tex_sub_image_3d(
         &self,
         target: GLenum,
@@ -1863,6 +1941,7 @@ impl GlContextPtr {
             data.as_slice(),
         );
     }
+    /// Updates a 3D texture sub-volume sourcing pixel data from the bound pixel-unpack PBO at byte `offset` (`glTexSubImage3D`).
     pub fn tex_sub_image_3d_pbo(
         &self,
         target: GLenum,
@@ -1881,6 +1960,7 @@ impl GlContextPtr {
             target, level, xoffset, yoffset, zoffset, width, height, depth, format, ty, offset,
         );
     }
+    /// Allocates immutable storage for all levels of a 2D texture (`glTexStorage2D`).
     pub fn tex_storage_2d(
         &self,
         target: GLenum,
@@ -1892,6 +1972,7 @@ impl GlContextPtr {
         self.get()
             .tex_storage_2d(target, levels, internal_format, width, height);
     }
+    /// Allocates immutable storage for all levels of a 3D or 2D-array texture (`glTexStorage3D`).
     pub fn tex_storage_3d(
         &self,
         target: GLenum,
@@ -1904,6 +1985,7 @@ impl GlContextPtr {
         self.get()
             .tex_storage_3d(target, levels, internal_format, width, height, depth);
     }
+    /// Reads texture mip level pixels into caller-provided `output` (`glGetTexImage`).
     pub fn get_tex_image_into_buffer(
         &self,
         target: GLenum,
@@ -1915,6 +1997,7 @@ impl GlContextPtr {
         self.get()
             .get_tex_image_into_buffer(target, level, format, ty, output.as_mut_slice());
     }
+    /// Performs a direct image copy between texture/renderbuffer sub-regions (`glCopyImageSubData`).
     pub fn copy_image_sub_data(
         &self,
         src_name: GLuint,
@@ -1940,10 +2023,12 @@ impl GlContextPtr {
             );
         }
     }
+    /// Marks entire framebuffer attachments as undefined/discardable (`glInvalidateFramebuffer`).
     pub fn invalidate_framebuffer(&self, target: GLenum, attachments: GLenumVecRef) {
         self.get()
             .invalidate_framebuffer(target, attachments.as_slice());
     }
+    /// Marks a rectangular sub-region of framebuffer attachments as discardable (`glInvalidateSubFramebuffer`).
     pub fn invalidate_sub_framebuffer(
         &self,
         target: GLenum,
@@ -1962,30 +2047,37 @@ impl GlContextPtr {
             height,
         );
     }
+    /// Queries integer context state values into `result` (`glGetIntegerv`).
     pub fn get_integer_v(&self, name: GLenum, mut result: GLintVecRefMut) {
         unsafe { self.get().get_integer_v(name, result.as_mut_slice()) }
     }
+    /// Queries 64-bit integer context state values into `result` (`glGetInteger64v`).
     pub fn get_integer_64v(&self, name: GLenum, mut result: GLint64VecRefMut) {
         unsafe { self.get().get_integer_64v(name, result.as_mut_slice()) }
     }
+    /// Queries indexed 32-bit integer context state into `result` (`glGetIntegeri_v`).
     pub fn get_integer_iv(&self, name: GLenum, index: GLuint, mut result: GLintVecRefMut) {
         unsafe {
             self.get()
                 .get_integer_iv(name, index, result.as_mut_slice());
         }
     }
+    /// Queries indexed 64-bit integer context state into `result` (`glGetInteger64i_v`).
     pub fn get_integer_64iv(&self, name: GLenum, index: GLuint, mut result: GLint64VecRefMut) {
         unsafe {
             self.get()
                 .get_integer_64iv(name, index, result.as_mut_slice());
         }
     }
+    /// Queries boolean context state values into `result` (`glGetBooleanv`).
     pub fn get_boolean_v(&self, name: GLenum, mut result: GLbooleanVecRefMut) {
         unsafe { self.get().get_boolean_v(name, result.as_mut_slice()) }
     }
+    /// Queries floating-point context state values into `result` (`glGetFloatv`).
     pub fn get_float_v(&self, name: GLenum, mut result: GLfloatVecRefMut) {
         unsafe { self.get().get_float_v(name, result.as_mut_slice()) }
     }
+    /// Queries an integer parameter of a framebuffer attachment (`glGetFramebufferAttachmentParameteriv`).
     #[must_use]
     pub fn get_framebuffer_attachment_parameter_iv(
         &self,
@@ -1996,24 +2088,30 @@ impl GlContextPtr {
         self.get()
             .get_framebuffer_attachment_parameter_iv(target, attachment, pname)
     }
+    /// Queries an integer parameter of the bound renderbuffer (`glGetRenderbufferParameteriv`).
     #[must_use]
     pub fn get_renderbuffer_parameter_iv(&self, target: GLenum, pname: GLenum) -> GLint {
         self.get().get_renderbuffer_parameter_iv(target, pname)
     }
+    /// Queries an integer texture parameter (`glGetTexParameteriv`).
     #[must_use]
     pub fn get_tex_parameter_iv(&self, target: GLenum, name: GLenum) -> GLint {
         self.get().get_tex_parameter_iv(target, name)
     }
+    /// Queries a floating-point texture parameter (`glGetTexParameterfv`).
     #[must_use]
     pub fn get_tex_parameter_fv(&self, target: GLenum, name: GLenum) -> GLfloat {
         self.get().get_tex_parameter_fv(target, name)
     }
+    /// Sets an integer texture sampling or base-level parameter (`glTexParameteri`).
     pub fn tex_parameter_i(&self, target: GLenum, pname: GLenum, param: GLint) {
         self.get().tex_parameter_i(target, pname, param);
     }
+    /// Sets a floating-point texture sampling parameter (`glTexParameterf`).
     pub fn tex_parameter_f(&self, target: GLenum, pname: GLenum, param: GLfloat) {
         self.get().tex_parameter_f(target, pname, param);
     }
+    /// Attaches a 2D texture level to a framebuffer attachment point (`glFramebufferTexture2D`).
     pub fn framebuffer_texture_2d(
         &self,
         target: GLenum,
@@ -2025,6 +2123,7 @@ impl GlContextPtr {
         self.get()
             .framebuffer_texture_2d(target, attachment, textarget, texture, level);
     }
+    /// Attaches a single layer of a 3D or array texture to a framebuffer (`glFramebufferTextureLayer`).
     pub fn framebuffer_texture_layer(
         &self,
         target: GLenum,
@@ -2036,6 +2135,7 @@ impl GlContextPtr {
         self.get()
             .framebuffer_texture_layer(target, attachment, texture, level, layer);
     }
+    /// Copies and optionally scales a pixel rectangle between read and draw framebuffers (`glBlitFramebuffer`).
     #[allow(clippy::similar_names)] // domain-standard coordinate/control-point names
     pub fn blit_framebuffer(
         &self,
@@ -2054,9 +2154,11 @@ impl GlContextPtr {
             src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0, dst_x1, dst_y1, mask, filter,
         );
     }
+    /// Sets constant 4-component float values for a generic vertex attribute (`glVertexAttrib4f`).
     pub fn vertex_attrib_4f(&self, index: GLuint, x: GLfloat, y: GLfloat, z: GLfloat, w: GLfloat) {
         self.get().vertex_attrib_4f(index, x, y, z, w);
     }
+    /// Defines an array of 32-bit float vertex attribute data at byte `offset` (`glVertexAttribPointer`).
     pub fn vertex_attrib_pointer_f32(
         &self,
         index: GLuint,
@@ -2068,6 +2170,7 @@ impl GlContextPtr {
         self.get()
             .vertex_attrib_pointer_f32(index, size, normalized, stride, offset);
     }
+    /// Defines an array of vertex attribute data converted to float (`glVertexAttribPointer`).
     pub fn vertex_attrib_pointer(
         &self,
         index: GLuint,
@@ -2080,6 +2183,7 @@ impl GlContextPtr {
         self.get()
             .vertex_attrib_pointer(index, size, type_, normalized, stride, offset);
     }
+    /// Defines an array of unnormalized integer vertex attribute data (`glVertexAttribIPointer`).
     pub fn vertex_attrib_i_pointer(
         &self,
         index: GLuint,
@@ -2091,27 +2195,35 @@ impl GlContextPtr {
         self.get()
             .vertex_attrib_i_pointer(index, size, type_, stride, offset);
     }
+    /// Sets the instance advance rate for generic vertex attribute `index` (`glVertexAttribDivisor`).
     pub fn vertex_attrib_divisor(&self, index: GLuint, divisor: GLuint) {
         self.get().vertex_attrib_divisor(index, divisor);
     }
+    /// Sets the affine viewport transformation rectangle in device pixels (`glViewport`).
     pub fn viewport(&self, x: GLint, y: GLint, width: GLsizei, height: GLsizei) {
         self.get().viewport(x, y, width, height);
     }
+    /// Sets the scissor clip rectangle in device pixels (`glScissor`).
     pub fn scissor(&self, x: GLint, y: GLint, width: GLsizei, height: GLsizei) {
         self.get().scissor(x, y, width, height);
     }
+    /// Sets the rasterized width of line primitives (`glLineWidth`).
     pub fn line_width(&self, width: GLfloat) {
         self.get().line_width(width);
     }
+    /// Installs a linked shader `program` into the active rendering state (`glUseProgram`).
     pub fn use_program(&self, program: GLuint) {
         self.get().use_program(program);
     }
+    /// Validates whether `program` can execute under the current OpenGL state (`glValidateProgram`).
     pub fn validate_program(&self, program: GLuint) {
         self.get().validate_program(program);
     }
+    /// Renders non-indexed primitives from enabled vertex attribute arrays (`glDrawArrays`).
     pub fn draw_arrays(&self, mode: GLenum, first: GLint, count: GLsizei) {
         self.get().draw_arrays(mode, first, count);
     }
+    /// Renders multiple instances of non-indexed primitives (`glDrawArraysInstanced`).
     pub fn draw_arrays_instanced(
         &self,
         mode: GLenum,
@@ -2122,6 +2234,7 @@ impl GlContextPtr {
         self.get()
             .draw_arrays_instanced(mode, first, count, primcount);
     }
+    /// Renders indexed primitives using element indices starting at byte `indices_offset` (`glDrawElements`).
     pub fn draw_elements(
         &self,
         mode: GLenum,
@@ -2132,6 +2245,7 @@ impl GlContextPtr {
         self.get()
             .draw_elements(mode, count, element_type, indices_offset);
     }
+    /// Renders multiple instances of indexed primitives (`glDrawElementsInstanced`).
     pub fn draw_elements_instanced(
         &self,
         mode: GLenum,
@@ -2143,12 +2257,15 @@ impl GlContextPtr {
         self.get()
             .draw_elements_instanced(mode, count, element_type, indices_offset, primcount);
     }
+    /// Sets the constant RGBA blend color used by `GL_CONSTANT_*` blend factors (`glBlendColor`).
     pub fn blend_color(&self, r: f32, g: f32, b: f32, a: f32) {
         self.get().blend_color(r, g, b, a);
     }
+    /// Sets source and destination pixel blending factors for RGB and alpha (`glBlendFunc`).
     pub fn blend_func(&self, sfactor: GLenum, dfactor: GLenum) {
         self.get().blend_func(sfactor, dfactor);
     }
+    /// Sets independent RGB and alpha source/destination blend factors (`glBlendFuncSeparate`).
     pub fn blend_func_separate(
         &self,
         src_rgb: GLenum,
@@ -2159,141 +2276,183 @@ impl GlContextPtr {
         self.get()
             .blend_func_separate(src_rgb, dest_rgb, src_alpha, dest_alpha);
     }
+    /// Sets the blending combination equation for RGB and alpha (`glBlendEquation`).
     pub fn blend_equation(&self, mode: GLenum) {
         self.get().blend_equation(mode);
     }
+    /// Sets independent blending equations for RGB and alpha channels (`glBlendEquationSeparate`).
     pub fn blend_equation_separate(&self, mode_rgb: GLenum, mode_alpha: GLenum) {
         self.get().blend_equation_separate(mode_rgb, mode_alpha);
     }
+    /// Enables or masks writing to red, green, blue, and alpha framebuffer channels (`glColorMask`).
     // mirrors glColorMask(GLboolean, GLboolean, GLboolean, GLboolean) — the four
     // RGBA write-mask flags are the GL API, not a refactorable bool soup.
     #[allow(clippy::fn_params_excessive_bools)]
     pub fn color_mask(&self, r: bool, g: bool, b: bool, a: bool) {
         self.get().color_mask(r, g, b, a);
     }
+    /// Selects front-facing or back-facing polygon culling (`glCullFace`).
     pub fn cull_face(&self, mode: GLenum) {
         self.get().cull_face(mode);
     }
+    /// Sets triangle winding order (`GL_CW` or `GL_CCW`) considered front-facing (`glFrontFace`).
     pub fn front_face(&self, mode: GLenum) {
         self.get().front_face(mode);
     }
+    /// Enables an OpenGL capability flag such as blending, scissor test, or depth test (`glEnable`).
     pub fn enable(&self, cap: GLenum) {
         self.get().enable(cap);
     }
+    /// Disables an OpenGL capability flag (`glDisable`).
     pub fn disable(&self, cap: GLenum) {
         self.get().disable(cap);
     }
+    /// Specifies implementation-specific quality vs. performance hints (`glHint`).
     pub fn hint(&self, param_name: GLenum, param_val: GLenum) {
         self.get().hint(param_name, param_val);
     }
+    /// Returns whether OpenGL capability `cap` is currently enabled (`glIsEnabled`).
     #[must_use]
     pub fn is_enabled(&self, cap: GLenum) -> GLboolean {
         self.get().is_enabled(cap)
     }
+    /// Returns whether `shader` names a valid OpenGL shader object (`glIsShader`).
     #[must_use]
     pub fn is_shader(&self, shader: GLuint) -> GLboolean {
         self.get().is_shader(shader)
     }
+    /// Returns whether `texture` names an existing OpenGL texture object (`glIsTexture`).
     #[must_use]
     pub fn is_texture(&self, texture: GLenum) -> GLboolean {
         self.get().is_texture(texture)
     }
+    /// Returns whether `framebuffer` names an existing framebuffer object (`glIsFramebuffer`).
     #[must_use]
     pub fn is_framebuffer(&self, framebuffer: GLenum) -> GLboolean {
         self.get().is_framebuffer(framebuffer)
     }
+    /// Returns whether `renderbuffer` names an existing renderbuffer object (`glIsRenderbuffer`).
     #[must_use]
     pub fn is_renderbuffer(&self, renderbuffer: GLenum) -> GLboolean {
         self.get().is_renderbuffer(renderbuffer)
     }
+    /// Checks the completeness status of the framebuffer bound to `target` (`glCheckFramebufferStatus`).
     #[must_use]
     pub fn check_frame_buffer_status(&self, target: GLenum) -> GLenum {
         self.get().check_frame_buffer_status(target)
     }
+    /// Enables a generic vertex attribute array by index (`glEnableVertexAttribArray`).
     pub fn enable_vertex_attrib_array(&self, index: GLuint) {
         self.get().enable_vertex_attrib_array(index);
     }
+    /// Disables a generic vertex attribute array by index (`glDisableVertexAttribArray`).
     pub fn disable_vertex_attrib_array(&self, index: GLuint) {
         self.get().disable_vertex_attrib_array(index);
     }
+    /// Uploads a scalar `f32` uniform value (`glUniform1f`).
     pub fn uniform_1f(&self, location: GLint, v0: GLfloat) {
         self.get().uniform_1f(location, v0);
     }
+    /// Uploads an array of scalar `f32` uniform values (`glUniform1fv`).
     pub fn uniform_1fv(&self, location: GLint, values: F32VecRef) {
         self.get().uniform_1fv(location, values.as_slice());
     }
+    /// Uploads a scalar `i32` or sampler uniform value (`glUniform1i`).
     pub fn uniform_1i(&self, location: GLint, v0: GLint) {
         self.get().uniform_1i(location, v0);
     }
+    /// Uploads an array of scalar `i32` or sampler uniform values (`glUniform1iv`).
     pub fn uniform_1iv(&self, location: GLint, values: I32VecRef) {
         self.get().uniform_1iv(location, values.as_slice());
     }
+    /// Uploads a scalar `u32` uniform value (`glUniform1ui`).
     pub fn uniform_1ui(&self, location: GLint, v0: GLuint) {
         self.get().uniform_1ui(location, v0);
     }
+    /// Uploads a `vec2` float uniform value (`glUniform2f`).
     pub fn uniform_2f(&self, location: GLint, v0: GLfloat, v1: GLfloat) {
         self.get().uniform_2f(location, v0, v1);
     }
+    /// Uploads an array of `vec2` float uniforms (`glUniform2fv`).
     pub fn uniform_2fv(&self, location: GLint, values: F32VecRef) {
         self.get().uniform_2fv(location, values.as_slice());
     }
+    /// Uploads an `ivec2` integer uniform value (`glUniform2i`).
     pub fn uniform_2i(&self, location: GLint, v0: GLint, v1: GLint) {
         self.get().uniform_2i(location, v0, v1);
     }
+    /// Uploads an array of `ivec2` integer uniforms (`glUniform2iv`).
     pub fn uniform_2iv(&self, location: GLint, values: I32VecRef) {
         self.get().uniform_2iv(location, values.as_slice());
     }
+    /// Uploads a `uvec2` unsigned integer uniform value (`glUniform2ui`).
     pub fn uniform_2ui(&self, location: GLint, v0: GLuint, v1: GLuint) {
         self.get().uniform_2ui(location, v0, v1);
     }
+    /// Uploads a `vec3` float uniform value (`glUniform3f`).
     pub fn uniform_3f(&self, location: GLint, v0: GLfloat, v1: GLfloat, v2: GLfloat) {
         self.get().uniform_3f(location, v0, v1, v2);
     }
+    /// Uploads an array of `vec3` float uniforms (`glUniform3fv`).
     pub fn uniform_3fv(&self, location: GLint, values: F32VecRef) {
         self.get().uniform_3fv(location, values.as_slice());
     }
+    /// Uploads an `ivec3` integer uniform value (`glUniform3i`).
     pub fn uniform_3i(&self, location: GLint, v0: GLint, v1: GLint, v2: GLint) {
         self.get().uniform_3i(location, v0, v1, v2);
     }
+    /// Uploads an array of `ivec3` integer uniforms (`glUniform3iv`).
     pub fn uniform_3iv(&self, location: GLint, values: I32VecRef) {
         self.get().uniform_3iv(location, values.as_slice());
     }
+    /// Uploads a `uvec3` unsigned integer uniform value (`glUniform3ui`).
     pub fn uniform_3ui(&self, location: GLint, v0: GLuint, v1: GLuint, v2: GLuint) {
         self.get().uniform_3ui(location, v0, v1, v2);
     }
+    /// Uploads a `vec4` float uniform value (`glUniform4f`).
     pub fn uniform_4f(&self, location: GLint, x: GLfloat, y: GLfloat, z: GLfloat, w: GLfloat) {
         self.get().uniform_4f(location, x, y, z, w);
     }
+    /// Uploads an `ivec4` integer uniform value (`glUniform4i`).
     pub fn uniform_4i(&self, location: GLint, x: GLint, y: GLint, z: GLint, w: GLint) {
         self.get().uniform_4i(location, x, y, z, w);
     }
+    /// Uploads an array of `ivec4` integer uniforms (`glUniform4iv`).
     pub fn uniform_4iv(&self, location: GLint, values: I32VecRef) {
         self.get().uniform_4iv(location, values.as_slice());
     }
+    /// Uploads a `uvec4` unsigned integer uniform value (`glUniform4ui`).
     pub fn uniform_4ui(&self, location: GLint, x: GLuint, y: GLuint, z: GLuint, w: GLuint) {
         self.get().uniform_4ui(location, x, y, z, w);
     }
+    /// Uploads an array of `vec4` float uniforms (`glUniform4fv`).
     pub fn uniform_4fv(&self, location: GLint, values: F32VecRef) {
         self.get().uniform_4fv(location, values.as_slice());
     }
+    /// Uploads one or more 2x2 float matrices (`glUniformMatrix2fv`).
     pub fn uniform_matrix_2fv(&self, location: GLint, transpose: bool, value: F32VecRef) {
         self.get()
             .uniform_matrix_2fv(location, transpose, value.as_slice());
     }
+    /// Uploads one or more 3x3 float matrices (`glUniformMatrix3fv`).
     pub fn uniform_matrix_3fv(&self, location: GLint, transpose: bool, value: F32VecRef) {
         self.get()
             .uniform_matrix_3fv(location, transpose, value.as_slice());
     }
+    /// Uploads one or more 4x4 float matrices (`glUniformMatrix4fv`).
     pub fn uniform_matrix_4fv(&self, location: GLint, transpose: bool, value: F32VecRef) {
         self.get()
             .uniform_matrix_4fv(location, transpose, value.as_slice());
     }
+    /// Enables or disables writing depth values into the depth buffer (`glDepthMask`).
     pub fn depth_mask(&self, flag: bool) {
         self.get().depth_mask(flag);
     }
+    /// Sets the mapping from normalized device coordinates to window depth range (`glDepthRange`).
     pub fn depth_range(&self, near: f64, far: f64) {
         self.get().depth_range(near, far);
     }
+    /// Queries size, type, and name of active vertex attribute `index` in `program` (`glGetActiveAttrib`).
     #[must_use]
     pub fn get_active_attrib(&self, program: GLuint, index: GLuint) -> GetActiveAttribReturn {
         let r = self.get().get_active_attrib(program, index);
@@ -2303,6 +2462,7 @@ impl GlContextPtr {
             _2: r.2.into(),
         }
     }
+    /// Queries size, type, and name of active uniform `index` in `program` (`glGetActiveUniform`).
     #[must_use]
     pub fn get_active_uniform(&self, program: GLuint, index: GLuint) -> GetActiveUniformReturn {
         let r = self.get().get_active_uniform(program, index);
@@ -2312,6 +2472,7 @@ impl GlContextPtr {
             _2: r.2.into(),
         }
     }
+    /// Queries integer properties across a list of active uniform indices (`glGetActiveUniformsiv`).
     #[must_use]
     pub fn get_active_uniforms_iv(
         &self,
@@ -2323,6 +2484,7 @@ impl GlContextPtr {
             .get_active_uniforms_iv(program, indices.into_library_owned_vec(), pname)
             .into()
     }
+    /// Queries a scalar integer parameter of uniform block `index` in `program` (`glGetActiveUniformBlockiv`).
     #[must_use]
     pub fn get_active_uniform_block_i(
         &self,
@@ -2332,6 +2494,7 @@ impl GlContextPtr {
     ) -> GLint {
         self.get().get_active_uniform_block_i(program, index, pname)
     }
+    /// Queries integer array parameters (such as member indices) of uniform block `index` (`glGetActiveUniformBlockiv`).
     #[must_use]
     pub fn get_active_uniform_block_iv(
         &self,
@@ -2343,34 +2506,41 @@ impl GlContextPtr {
             .get_active_uniform_block_iv(program, index, pname)
             .into()
     }
+    /// Returns the name of active uniform block `index` in `program` (`glGetActiveUniformBlockName`).
     #[must_use]
     pub fn get_active_uniform_block_name(&self, program: GLuint, index: GLuint) -> AzString {
         self.get()
             .get_active_uniform_block_name(program, index)
             .into()
     }
+    /// Queries the bound attribute location index for `name` in linked `program` (`glGetAttribLocation`).
     #[must_use]
     pub fn get_attrib_location(&self, program: GLuint, name: &str) -> c_int {
         self.get().get_attrib_location(program, name)
     }
+    /// Queries the output color number bound to fragment shader output `name` (`glGetFragDataLocation`).
     #[must_use]
     pub fn get_frag_data_location(&self, program: GLuint, name: &str) -> c_int {
         self.get().get_frag_data_location(program, name)
     }
+    /// Queries the uniform location index for variable `name` in linked `program` (`glGetUniformLocation`).
     #[must_use]
     pub fn get_uniform_location(&self, program: GLuint, name: &str) -> c_int {
         self.get().get_uniform_location(program, name)
     }
+    /// Returns the linker information log for shader `program` (`glGetProgramInfoLog`).
     #[must_use]
     pub fn get_program_info_log(&self, program: GLuint) -> AzString {
         self.get().get_program_info_log(program).into()
     }
+    /// Queries an integer property of `program` into `result` (`glGetProgramiv`).
     pub fn get_program_iv(&self, program: GLuint, pname: GLenum, mut result: GLintVecRefMut) {
         unsafe {
             self.get()
                 .get_program_iv(program, pname, result.as_mut_slice());
         }
     }
+    /// Retrieves compiled binary representation and format enum for a linked `program` (`glGetProgramBinary`).
     #[must_use]
     pub fn get_program_binary(&self, program: GLuint) -> GetProgramBinaryReturn {
         let r = self.get().get_program_binary(program);
@@ -2379,51 +2549,62 @@ impl GlContextPtr {
             _1: r.1,
         }
     }
+    /// Loads a precompiled binary representation into `program` (`glProgramBinary`).
     pub fn program_binary(&self, program: GLuint, format: GLenum, binary: U8VecRef) {
         self.get()
             .program_binary(program, format, binary.as_slice());
     }
+    /// Sets an integer parameter (such as `GL_PROGRAM_BINARY_RETRIEVABLE_HINT`) on `program` (`glProgramParameteri`).
     pub fn program_parameter_i(&self, program: GLuint, pname: GLenum, value: GLint) {
         self.get().program_parameter_i(program, pname, value);
     }
+    /// Queries integer parameters of generic vertex attribute `index` (`glGetVertexAttribiv`).
     pub fn get_vertex_attrib_iv(&self, index: GLuint, pname: GLenum, mut result: GLintVecRefMut) {
         unsafe {
             self.get()
                 .get_vertex_attrib_iv(index, pname, result.as_mut_slice());
         }
     }
+    /// Queries float parameters of generic vertex attribute `index` (`glGetVertexAttribfv`).
     pub fn get_vertex_attrib_fv(&self, index: GLuint, pname: GLenum, mut result: GLfloatVecRefMut) {
         unsafe {
             self.get()
                 .get_vertex_attrib_fv(index, pname, result.as_mut_slice());
         }
     }
+    /// Returns the byte offset pointer associated with vertex attribute `index` (`glGetVertexAttribPointerv`).
     #[must_use]
     pub fn get_vertex_attrib_pointer_v(&self, index: GLuint, pname: GLenum) -> GLsizeiptr {
         self.get().get_vertex_attrib_pointer_v(index, pname)
     }
+    /// Queries an integer parameter of the buffer bound to `target` (`glGetBufferParameteriv`).
     #[must_use]
     pub fn get_buffer_parameter_iv(&self, target: GLuint, pname: GLenum) -> GLint {
         self.get().get_buffer_parameter_iv(target, pname)
     }
+    /// Returns the compiler diagnostics log for `shader` (`glGetShaderInfoLog`).
     #[must_use]
     pub fn get_shader_info_log(&self, shader: GLuint) -> AzString {
         self.get().get_shader_info_log(shader).into()
     }
+    /// Queries a static OpenGL string constant such as `GL_VENDOR` or `GL_VERSION` (`glGetString`).
     #[must_use]
     pub fn get_string(&self, which: GLenum) -> AzString {
         self.get().get_string(which).into()
     }
+    /// Queries an indexed OpenGL string such as a specific extension name (`glGetStringi`).
     #[must_use]
     pub fn get_string_i(&self, which: GLenum, index: GLuint) -> AzString {
         self.get().get_string_i(which, index).into()
     }
+    /// Queries an integer property of `shader` into `result` (`glGetShaderiv`).
     pub fn get_shader_iv(&self, shader: GLuint, pname: GLenum, mut result: GLintVecRefMut) {
         unsafe {
             self.get()
                 .get_shader_iv(shader, pname, result.as_mut_slice());
         }
     }
+    /// Queries numeric range and precision format for shader float or int precision qualifiers (`glGetShaderPrecisionFormat`).
     #[must_use]
     pub fn get_shader_precision_format(
         &self,
@@ -2439,85 +2620,111 @@ impl GlContextPtr {
             _2: r.2,
         }
     }
+    /// Compiles GLSL source attached to `shader` (`glCompileShader`).
     pub fn compile_shader(&self, shader: GLuint) {
         self.get().compile_shader(shader);
     }
+    /// Allocates an empty OpenGL shader program object (`glCreateProgram`).
     #[must_use]
     pub fn create_program(&self) -> GLuint {
         self.get().create_program()
     }
+    /// Marks shader `program` for deletion (`glDeleteProgram`).
     pub fn delete_program(&self, program: GLuint) {
         self.get().delete_program(program);
     }
+    /// Creates an OpenGL shader object for `shader_type` (`GL_VERTEX_SHADER` or `GL_FRAGMENT_SHADER`, `glCreateShader`).
     #[must_use]
     pub fn create_shader(&self, shader_type: GLenum) -> GLuint {
         self.get().create_shader(shader_type)
     }
+    /// Marks `shader` for deletion (`glDeleteShader`).
     pub fn delete_shader(&self, shader: GLuint) {
         self.get().delete_shader(shader);
     }
+    /// Detaches `shader` from `program` (`glDetachShader`).
     pub fn detach_shader(&self, program: GLuint, shader: GLuint) {
         self.get().detach_shader(program, shader);
     }
+    /// Links all attached shaders into executable GPU code on `program` (`glLinkProgram`).
     pub fn link_program(&self, program: GLuint) {
         self.get().link_program(program);
     }
+    /// Sets the RGBA clear color used by `clear(GL_COLOR_BUFFER_BIT)` (`glClearColor`).
     pub fn clear_color(&self, r: f32, g: f32, b: f32, a: f32) {
         self.get().clear_color(r, g, b, a);
     }
+    /// Clears framebuffer attachments specified by bitmask `buffer_mask` (`glClear`).
     pub fn clear(&self, buffer_mask: GLbitfield) {
         self.get().clear(buffer_mask);
     }
+    /// Sets the clear depth value in `0.0..=1.0` used when clearing the depth buffer (`glClearDepth`).
     pub fn clear_depth(&self, depth: f64) {
         self.get().clear_depth(depth);
     }
+    /// Sets the integer stencil value used when clearing the stencil buffer (`glClearStencil`).
     pub fn clear_stencil(&self, s: GLint) {
         self.get().clear_stencil(s);
     }
+    /// Flushes buffered OpenGL commands to begin execution on the GPU without blocking (`glFlush`).
     pub fn flush(&self) {
         self.get().flush();
     }
+    /// Blocks until all previously issued OpenGL commands complete execution (`glFinish`).
     pub fn finish(&self) {
         self.get().finish();
     }
+    /// Returns and clears the next pending OpenGL error code (`glGetError`).
     #[must_use]
     pub fn get_error(&self) -> GLenum {
         self.get().get_error()
     }
+    /// Sets the bitmask controlling writes to the front and back stencil planes (`glStencilMask`).
     pub fn stencil_mask(&self, mask: GLuint) {
         self.get().stencil_mask(mask);
     }
+    /// Sets separate stencil write masks for front or back faces (`glStencilMaskSeparate`).
     pub fn stencil_mask_separate(&self, face: GLenum, mask: GLuint) {
         self.get().stencil_mask_separate(face, mask);
     }
+    /// Sets the comparison test function and reference mask for stencil testing (`glStencilFunc`).
     pub fn stencil_func(&self, func: GLenum, ref_: GLint, mask: GLuint) {
         self.get().stencil_func(func, ref_, mask);
     }
+    /// Sets separate front/back stencil test functions and reference masks (`glStencilFuncSeparate`).
     pub fn stencil_func_separate(&self, face: GLenum, func: GLenum, ref_: GLint, mask: GLuint) {
         self.get().stencil_func_separate(face, func, ref_, mask);
     }
+    /// Sets actions performed when stencil or depth tests pass or fail (`glStencilOp`).
     pub fn stencil_op(&self, sfail: GLenum, dpfail: GLenum, dppass: GLenum) {
         self.get().stencil_op(sfail, dpfail, dppass);
     }
+    /// Sets separate front/back stencil buffer update actions (`glStencilOpSeparate`).
     pub fn stencil_op_separate(&self, face: GLenum, sfail: GLenum, dpfail: GLenum, dppass: GLenum) {
         self.get().stencil_op_separate(face, sfail, dpfail, dppass);
     }
+    /// Binds an external `EGLImageOES` handle as storage for a 2D texture (`glEGLImageTargetTexture2DOES`).
     pub fn egl_image_target_texture2d_oes(&self, target: GLenum, image: GlVoidPtrConst) {
         self.get()
             .egl_image_target_texture2d_oes(target, image.ptr as *const c_void);
     }
+    /// Generates a complete mipmap pyramid for the texture bound to `target` (`glGenerateMipmap`).
     pub fn generate_mipmap(&self, target: GLenum) {
         self.get().generate_mipmap(target);
     }
+    /// Inserts a single debug event marker into the GPU trace stream (`glInsertEventMarkerEXT`).
     pub fn insert_event_marker_ext(&self, message: &str) {
         self.get().insert_event_marker_ext(message);
     }
+    /// Pushes a labeled debug marker scope onto the GPU profiler stack (`glPushGroupMarkerEXT`).
     pub fn push_group_marker_ext(&self, message: &str) {
         self.get().push_group_marker_ext(message);
     }
+    /// Closes the current debug marker group pushed with `push_group_marker_ext` (`glPopGroupMarkerEXT`).
     pub fn pop_group_marker_ext(&self) {
         self.get().pop_group_marker_ext();
     }
+    /// Emits an application debug message into the `KHR_debug` log (`glDebugMessageInsertKHR`).
     pub fn debug_message_insert_khr(
         &self,
         source: GLenum,
@@ -2529,59 +2736,76 @@ impl GlContextPtr {
         self.get()
             .debug_message_insert_khr(source, type_, id, severity, message);
     }
+    /// Pushes a named `KHR_debug` profiler group onto the debug stack (`glPushDebugGroupKHR`).
     pub fn push_debug_group_khr(&self, source: GLenum, id: GLuint, message: &str) {
         self.get().push_debug_group_khr(source, id, message);
     }
+    /// Pops the active `KHR_debug` marker group (`glPopDebugGroupKHR`).
     pub fn pop_debug_group_khr(&self) {
         self.get().pop_debug_group_khr();
     }
+    /// Inserts a GPU fence sync object into the command stream (`glFenceSync`).
     #[must_use]
     pub fn fence_sync(&self, condition: GLenum, flags: GLbitfield) -> GLsyncPtr {
         GLsyncPtr::new(self.get().fence_sync(condition, flags))
     }
+    /// Waits up to `timeout` nanoseconds on the CPU for fence `sync` to signal (`glClientWaitSync`).
     #[must_use]
     pub fn client_wait_sync(&self, sync: GLsyncPtr, flags: GLbitfield, timeout: GLuint64) -> u32 {
         self.get().client_wait_sync(sync.get(), flags, timeout)
     }
+    /// Instructs the GL server queue to wait until fence `sync` signals (`glWaitSync`).
     pub fn wait_sync(&self, sync: GLsyncPtr, flags: GLbitfield, timeout: GLuint64) {
         self.get().wait_sync(sync.get(), flags, timeout);
     }
+    /// Deletes a GPU fence sync object (`glDeleteSync`).
     pub fn delete_sync(&self, sync: GLsyncPtr) {
         self.get().delete_sync(sync.get());
     }
+    /// Hints memory range usage to Apple OpenGL texture range extensions (`glTextureRangeAPPLE`).
     pub fn texture_range_apple(&self, target: GLenum, data: U8VecRef) {
         self.get().texture_range_apple(target, data.as_slice());
     }
+    /// Generates `n` Apple fence object names (`glGenFencesAPPLE`).
     #[must_use]
     pub fn gen_fences_apple(&self, n: GLsizei) -> GLuintVec {
         self.get().gen_fences_apple(n).into()
     }
+    /// Deletes Apple fence object names (`glDeleteFencesAPPLE`).
     pub fn delete_fences_apple(&self, fences: GLuintVecRef) {
         self.get().delete_fences_apple(fences.as_slice());
     }
+    /// Inserts an Apple fence marker into the command stream (`glSetFenceAPPLE`).
     pub fn set_fence_apple(&self, fence: GLuint) {
         self.get().set_fence_apple(fence);
     }
+    /// Blocks until the specified Apple fence completes (`glFinishFenceAPPLE`).
     pub fn finish_fence_apple(&self, fence: GLuint) {
         self.get().finish_fence_apple(fence);
     }
+    /// Tests whether an Apple fence has finished (`glTestFenceAPPLE`).
     pub fn test_fence_apple(&self, fence: GLuint) {
         self.get().test_fence_apple(fence);
     }
+    /// Non-blockingly tests whether an Apple object has completed GPU operations (`glTestObjectAPPLE`).
     #[must_use]
     pub fn test_object_apple(&self, object: GLenum, name: GLuint) -> GLboolean {
         self.get().test_object_apple(object, name)
     }
+    /// Blocks until all commands referencing an Apple object complete (`glFinishObjectAPPLE`).
     pub fn finish_object_apple(&self, object: GLenum, name: GLuint) {
         self.get().finish_object_apple(object, name);
     }
+    /// Queries the dual-source blending index assigned to fragment output `name` (`glGetFragDataIndex`).
     #[must_use]
     pub fn get_frag_data_index(&self, program: GLuint, name: &str) -> GLint {
         self.get().get_frag_data_index(program, name)
     }
+    /// Inserts a coherency barrier between framebuffer reads and writes for advanced blend modes (`glBlendBarrierKHR`).
     pub fn blend_barrier_khr(&self) {
         self.get().blend_barrier_khr();
     }
+    /// Binds a fragment shader output `name` to a color buffer and dual-source blending index (`glBindFragDataLocationIndexed`).
     pub fn bind_frag_data_location_indexed(
         &self,
         program: GLuint,
@@ -2592,6 +2816,7 @@ impl GlContextPtr {
         self.get()
             .bind_frag_data_location_indexed(program, color_number, index, name);
     }
+    /// Drains buffered `KHR_debug` log messages from the OpenGL context.
     #[must_use]
     pub fn get_debug_messages(&self) -> DebugMessageVec {
         let dmv: Vec<DebugMessage> = self
@@ -2608,20 +2833,25 @@ impl GlContextPtr {
             .collect();
         dmv.into()
     }
+    /// Sets which vertex supplies flat-shaded varying values via ANGLE provoking vertex (`glProvokingVertexANGLE`).
     pub fn provoking_vertex_angle(&self, mode: GLenum) {
         self.get().provoking_vertex_angle(mode);
     }
+    /// Generates `n` Apple VAO names (`glGenVertexArraysAPPLE`).
     #[must_use]
     pub fn gen_vertex_arrays_apple(&self, n: GLsizei) -> GLuintVec {
         self.get().gen_vertex_arrays_apple(n).into()
     }
+    /// Binds an Apple VAO (`glBindVertexArrayAPPLE`).
     pub fn bind_vertex_array_apple(&self, vao: GLuint) {
         self.get().bind_vertex_array_apple(vao);
     }
+    /// Deletes Apple VAO names (`glDeleteVertexArraysAPPLE`).
     pub fn delete_vertex_arrays_apple(&self, vertex_arrays: GLuintVecRef) {
         self.get()
             .delete_vertex_arrays_apple(vertex_arrays.as_slice());
     }
+    /// Copies a 2D source texture to a destination texture with format/flip conversion (`glCopyTextureCHROMIUM`).
     pub fn copy_texture_chromium(
         &self,
         source_id: GLuint,
@@ -2648,6 +2878,7 @@ impl GlContextPtr {
             unpack_unmultiply_alpha,
         );
     }
+    /// Copies a rectangular sub-region between textures via Chromium extension (`glCopySubTextureCHROMIUM`).
     pub fn copy_sub_texture_chromium(
         &self,
         source_id: GLuint,
@@ -2682,10 +2913,12 @@ impl GlContextPtr {
             unpack_unmultiply_alpha,
         );
     }
+    /// Binds an external `EGLImageOES` handle as renderbuffer storage (`glEGLImageTargetRenderbufferStorageOES`).
     pub fn egl_image_target_renderbuffer_storage_oes(&self, target: u32, image: GlVoidPtrConst) {
         self.get()
             .egl_image_target_renderbuffer_storage_oes(target, image.ptr as *const c_void);
     }
+    /// Copies a 2D or 3D source texture into a 3D destination texture via ANGLE (`glCopyTexture3DANGLE`).
     pub fn copy_texture_3d_angle(
         &self,
         source_id: GLuint,
@@ -2712,6 +2945,7 @@ impl GlContextPtr {
             unpack_unmultiply_alpha,
         );
     }
+    /// Copies a sub-volume into a 3D destination texture via ANGLE (`glCopySubTexture3DANGLE`).
     pub fn copy_sub_texture_3d_angle(
         &self,
         source_id: GLuint,
@@ -2752,6 +2986,7 @@ impl GlContextPtr {
             unpack_unmultiply_alpha,
         );
     }
+    /// Creates immutable data store for the bound buffer object (`glBufferStorage`).
     pub fn buffer_storage(
         &self,
         target: GLenum,
@@ -2761,6 +2996,7 @@ impl GlContextPtr {
     ) {
         self.get().buffer_storage(target, size, data.ptr, flags);
     }
+    /// Flushes a modified sub-range of a persistently/explicitly mapped buffer (`glFlushMappedBufferRange`).
     pub fn flush_mapped_buffer_range(&self, target: GLenum, offset: GLintptr, length: GLsizeiptr) {
         self.get().flush_mapped_buffer_range(target, offset, length);
     }
@@ -2789,8 +3025,8 @@ impl Ord for GlContextPtr {
 /// Saved OpenGL state for save/restore around framebuffer operations.
 /// Used by `Texture::clear()` and `GlShader::draw()` to avoid corrupting
 /// the caller's GL state.
-// the `current_` prefix is intentional: each field holds the saved CURRENT GL
-// binding captured at save() to be restored in restore().
+// The `current_` prefix is intentional: each field stores the GL binding captured
+// in `save()` to be restored in `restore()`.
 #[allow(clippy::struct_field_names)]
 struct GlStateSave {
     current_multisample: [u8; 1],
@@ -2830,9 +3066,8 @@ impl GlStateSave {
             gl::VERTEX_ARRAY_BINDING,
             (&mut s.current_vertex_array_object[..]).into(),
         );
-        // The `*_BINDING` names: asking for `GL_FRAMEBUFFER` / `GL_TEXTURE_2D`
-        // is an error in a core profile and answers nothing, so the restore
-        // would bind 0 under whoever had something bound.
+        // Query `*_BINDING` instead of `GL_FRAMEBUFFER` / `GL_TEXTURE_2D` (the latter fails
+        // in core profiles and would leave the saved binding as 0 on restore).
         gl_context.get_integer_v(
             gl::RENDERBUFFER_BINDING,
             (&mut s.current_renderbuffers[..]).into(),
@@ -2925,11 +3160,10 @@ impl PaintState {
     }
 }
 
-/// AUDIT: RAII guard that deletes a transient framebuffer + renderbuffer on
-/// scope exit. Used by `Texture::clear` and `GlShader::draw` so that a panic
-/// mid-path (e.g. an `.unwrap()` on an empty gen-list, or any GL step that
-/// panics) can't leak the FBO/RBO. Ids of `0` are skipped (GL treats delete-0
-/// as a no-op anyway, but this keeps intent explicit).
+/// RAII guard that deletes a transient framebuffer + renderbuffer on scope exit.
+///
+/// Used by `Texture::clear` and `GlShader::draw` so panics mid-path cannot leak FBO/RBOs
+/// (zero IDs are skipped explicitly).
 struct FboRboGuard<'a> {
     gl_context: &'a GlContextPtr,
     framebuffer_id: GLuint,
@@ -2967,6 +3201,7 @@ pub struct Texture {
     pub background_color: ColorU,
     /// Hints and flags for optimization purposes
     pub flags: TextureFlags,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -2998,6 +3233,7 @@ impl_option!(
 );
 
 impl Texture {
+    /// Wraps an existing OpenGL texture object `texture_id` in a reference-counted `Texture` handle.
     #[must_use]
     pub fn create(
         texture_id: GLuint,
@@ -3019,6 +3255,7 @@ impl Texture {
         }
     }
 
+    /// Allocates a new 2D `GL_RGBA` OpenGL texture of `size` with `NEAREST` filtering and `CLAMP_TO_EDGE` wrapping.
     // OpenGL binding: gl::* enum constants and texture dimensions are passed as
     // GLint/GLsizei (i32); the values are GL-bounded and the `as i32` casts are the
     // idiomatic form for the gl API.
@@ -3084,8 +3321,8 @@ impl Texture {
 
         let framebuffers = self.gl_context.gen_framebuffers(1);
         let framebuffer_id = *framebuffers.get(0).unwrap();
-        // AUDIT: register the FBO for cleanup BEFORE the next fallible step so a
-        // panic in `gen_renderbuffers().get(0).unwrap()` can't leak it.
+        // Register the FBO for cleanup before the next fallible step so a panic in
+        // `gen_renderbuffers().get(0).unwrap()` cannot leak it.
         let mut fbo_rbo_guard = FboRboGuard {
             gl_context: &self.gl_context,
             framebuffer_id,
@@ -3103,7 +3340,7 @@ impl Texture {
         self.gl_context.tex_image_2d(
             gl::TEXTURE_2D,
             0,
-            gl::RGBA as i32, // NOT RGBA8 - will generate INVALID_ENUM!
+            gl::RGBA as i32, // Use GL_RGBA (GL_RGBA8 causes INVALID_ENUM).
             self.size.width as i32,
             self.size.height as i32,
             0,
@@ -3158,13 +3395,13 @@ impl Texture {
         self.gl_context
             .clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
 
-        // AUDIT: FBO/RBO deletion is handled by `fbo_rbo_guard`'s Drop (which
-        // also runs on an unwinding panic), so we restore state and let the
-        // guard reclaim the GL objects at scope exit.
+        // FBO/RBO deletion runs in `fbo_rbo_guard::drop` (including on panic unwind); restore
+        // state before dropping the guard.
         saved.restore(&self.gl_context);
         drop(fbo_rbo_guard);
     }
 
+    /// Returns an `ImageDescriptor` summarizing this texture's pixel format, dimensions, and opacity flags.
     #[must_use]
     pub fn get_descriptor(&self) -> ImageDescriptor {
         ImageDescriptor {
@@ -3203,6 +3440,7 @@ impl Texture {
     }
 }
 
+/// Optimization hints describing alpha opacity, mipmapping, and filtering characteristics of a `Texture`.
 #[derive(Debug, Default, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub struct TextureFlags {
@@ -3259,17 +3497,12 @@ macro_rules! impl_traits_for_gl_object {
 }
 
 impl Texture {
-    /// GPU painting: stamp one soft-brush dab centered at (`cx`, `cy`) in texture
-    /// pixel coordinates (origin top-left, matching [`RawImage::paint_dot`]).
-    /// No-op if the GL context is unusable -- the caller should then use the CPU
-    /// `RawImage` path (`GlContextPtr::is_gl_usable`).
+    /// Draws a soft-brush dot centered at texture coordinates `(cx, cy)` on the GPU (no-op if GL is unusable).
     pub fn paint_dot(&mut self, cx: f32, cy: f32, brush: Brush) {
         self.paint_stroke(cx, cy, cx, cy, brush);
     }
 
-    /// GPU painting: stamp dabs along (`x0`,`y0`)->(`x1`,`y1`) into this texture
-    /// via an FBO + the soft-brush shader, alpha-over blended. Same spacing +
-    /// falloff as the CPU `RawImage::paint_stroke`. No-op if GL is unusable.
+    /// Draws a soft-brush stroke from `(x0, y0)` to `(x1, y1)` onto this texture on the GPU. No-op if the GL context is unusable.
     #[allow(clippy::suboptimal_flops)] // mul_add not guaranteed faster/available without target +fma; keep explicit a*b+c
     #[allow(
         clippy::cast_possible_truncation,
@@ -3277,7 +3510,7 @@ impl Texture {
         clippy::cast_precision_loss,
         clippy::cast_sign_loss
     )] // OpenGL/graphics binding: GL-bounded numeric casts to GL* types
-    #[allow(clippy::many_single_char_names)] // domain-standard colour/coordinate component names
+    #[allow(clippy::many_single_char_names)] // domain-standard color/coordinate component names
     pub fn paint_stroke(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, brush: Brush) {
         let gl = self.gl_context.clone();
         let prog = gl.get_brush_shader();
@@ -3288,9 +3521,8 @@ impl Texture {
             return;
         }
 
-        // The dabs of the stroke that can reach the texture (the CPU brush plans the same ones): a stroke that
-        // lies off it draws nothing and sets nothing up, one that crosses it draws the dabs in view and not the
-        // thousands along the rest of its length.
+        // Plan only the stroke dabs intersecting the texture (matching the CPU brush); off-texture
+        // strokes exit without allocating GL objects.
         let Some(dabs) = StrokeDabs::plan(
             x0,
             y0,
@@ -3322,10 +3554,8 @@ impl Texture {
             return;
         }
 
-        // What whoever drew before (WebRender between two frames, another canvas callback) had bound
-        // and set: put back at the end, as `clear` and `draw` do. A stroke that left its own
-        // framebuffer, program, vertex array, viewport and blend state behind drew every frame
-        // after it wrong: the window showed nothing but its background.
+        // Save and restore GL framebuffer, program, VAO, viewport, and blend state so callers
+        // (e.g. WebRender or another canvas callback) are unaffected.
         let before = PaintState::save(&gl);
 
         gl.bind_vertex_array(vao);
@@ -3341,8 +3571,8 @@ impl Texture {
         // A scissor the renderer left on would cut the dabs to its rectangle.
         gl.disable(gl::SCISSOR_TEST);
         gl.enable(gl::BLEND);
-        // The texture is composited as premultiplied alpha: the colour is multiplied by the dab's
-        // alpha (src alpha), the alpha is "over" (one, one minus src alpha).
+        // Composite as premultiplied alpha: color is scaled by dab alpha (src alpha) with "over"
+        // alpha blending (one, one minus src alpha).
         gl.blend_func_separate(
             gl::SRC_ALPHA,
             gl::ONE_MINUS_SRC_ALPHA,
@@ -3370,10 +3600,8 @@ impl Texture {
         let r = brush.radius;
         for i in dabs.indices() {
             let (px, py) = dabs.position(i);
-            // dab bbox -> NDC. The texture's y runs down as the rows of its memory do (row 0 is
-            // the top, as the SVG shader and the compositor read it): (0, 0) is the top-left like
-            // the CPU path. The picture a stroke made showed upside down in a window drawn by
-            // WebRender when y was flipped here.
+            // Map dab bbox to NDC with top-down y (row 0 at top) to match the SVG shader,
+            // CPU path, and WebRender compositor.
             let nx = |x: f32| (x / tw) * 2.0 - 1.0;
             let ny = |y: f32| (y / th) * 2.0 - 1.0;
             let (l, rr, tp, bt) = (nx(px - r), nx(px + r), ny(py - r), ny(py + r));
@@ -3402,9 +3630,7 @@ impl Texture {
         gl.delete_vertex_arrays((&[vao][..]).into());
     }
 
-    /// Read this texture's pixels back into an RGBA8 `RawImage` (top-left origin)
-    /// -- for exporting the painted canvas to disk. Binds an FBO + glReadPixels,
-    /// and puts the framebuffer binding back as it found it.
+    /// Reads texture pixels back into an RGBA8 `RawImage` with top-left origin.
     #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // OpenGL/graphics binding: GL-bounded numeric casts
     #[must_use]
     pub fn copy_to_raw_image(&self) -> RawImage {
@@ -3430,8 +3656,8 @@ impl Texture {
         saved.restore(&gl);
         gl.delete_framebuffers((&[fbo][..]).into());
 
-        // The rows come in the order of the texture's memory: row 0 is the top (the order
-        // `paint_stroke` paints in and the compositor shows), so there is nothing to flip.
+        // Texture rows are already top-down (matching `paint_stroke` and the compositor),
+        // requiring no vertical flip.
         let bytes = pixels.into_library_owned_vec();
         RawImage {
             pixels: RawImageData::U8(bytes.into()),
@@ -3448,11 +3674,8 @@ impl_traits_for_gl_object!(Texture, texture_id);
 
 impl Drop for Texture {
     fn drop(&mut self) {
-        // AUDIT: mirror `GlContextPtr::drop`. Without this guard a C-ABI
-        // double-drop (drop_in_place run twice on the same byte-copied struct)
-        // does a second `fetch_sub` on the already-freed refcount box (UAF) and
-        // a second `delete_textures`. The first drop clears `run_destructor`, so
-        // the second is a no-op.
+        // Mirror `GlContextPtr::drop`: clear `run_destructor` on first drop so a C-ABI double-drop
+        // cannot `fetch_sub` the freed refcount box (UAF) or call `delete_textures` twice.
         if !self.run_destructor {
             return;
         }
@@ -3470,6 +3693,7 @@ impl Drop for Texture {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct VertexLayout {
+    /// Ordered list of per-vertex attributes defining a GPU vertex stride and shader bindings.
     pub fields: VertexAttributeVec,
 }
 
@@ -3541,6 +3765,7 @@ impl VertexLayout {
     }
 }
 
+/// Shader vertex attribute descriptor pairing attribute name, component type, count, and normalization.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct VertexAttribute {
@@ -3571,6 +3796,7 @@ impl VertexAttribute {
     }
 }
 
+/// OpenGL scalar/vector component type for a `VertexAttribute` (`Float`, `FloatVec2`, `UnsignedInt`, etc.).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum VertexAttributeType {
@@ -3620,13 +3846,19 @@ pub trait VertexLayoutDescription {
     fn get_description() -> VertexLayout;
 }
 
+/// Reference-counted OpenGL Vertex Array Object (`VAO`) binding a vertex attribute layout.
 #[derive(Debug, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct VertexArrayObject {
+    /// Structured attribute layout configured on this VAO.
     pub vertex_layout: VertexLayout,
+    /// OpenGL VAO object name returned by `glGenVertexArrays`.
     pub vao_id: GLuint,
+    /// OpenGL context owning this VAO, retained so cleanup runs cleanly on drop.
     pub gl_context: GlContextPtr,
+    /// Shared atomic reference count tracking copies of this VAO handle.
     pub refcount: *const AtomicUsize,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -3658,8 +3890,8 @@ impl Clone for VertexArrayObject {
 
 impl Drop for VertexArrayObject {
     fn drop(&mut self) {
-        // AUDIT: mirror `GlContextPtr::drop` — guard against a C-ABI double-drop
-        // freeing the refcount box twice (use-after-free) + double delete.
+        // Mirror `GlContextPtr::drop`: guard against a C-ABI double-drop freeing the refcount
+        // box twice (UAF) and double-deleting.
         if !self.run_destructor {
             return;
         }
@@ -3673,15 +3905,24 @@ impl Drop for VertexArrayObject {
     }
 }
 
+/// Reference-counted pair of OpenGL vertex and index buffers paired with a `VertexArrayObject` layout.
 #[repr(C)]
 pub struct VertexBuffer {
+    /// Vertex array object describing the vertex attribute format for this buffer.
     pub vao: VertexArrayObject,
+    /// OpenGL `GL_ARRAY_BUFFER` object ID containing vertex attributes.
     pub vertex_buffer_id: GLuint,
+    /// Number of vertices stored in the vertex buffer.
     pub vertex_buffer_len: usize,
+    /// OpenGL `GL_ELEMENT_ARRAY_BUFFER` object ID containing primitive indices (`0` if unindexed).
     pub index_buffer_id: GLuint,
+    /// Number of indices stored in the index buffer.
     pub index_buffer_len: usize,
+    /// Shared atomic reference count tracking copies of this `VertexBuffer`.
     pub refcount: *const AtomicUsize,
+    /// Primitive assembly topology (`Points`, `Lines`, `Triangles`, etc.) used when drawing this buffer.
     pub index_buffer_format: IndexBufferFormat,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -3715,8 +3956,8 @@ impl Clone for VertexBuffer {
 
 impl Drop for VertexBuffer {
     fn drop(&mut self) {
-        // AUDIT: mirror `GlContextPtr::drop` — guard against a C-ABI double-drop
-        // freeing the refcount box twice (use-after-free) + double delete.
+        // Mirror `GlContextPtr::drop`: guard against a C-ABI double-drop freeing the refcount
+        // box twice (UAF) and double-deleting.
         if !self.run_destructor {
             return;
         }
@@ -3857,14 +4098,21 @@ impl GlApiVersion {
     }
 }
 
+/// OpenGL primitive topology describing how vertex or index buffer entries form points, lines, or triangles.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum IndexBufferFormat {
+    /// Each vertex renders as an independent point (`GL_POINTS`).
     Points,
+    /// Each pair of vertices defines an independent line segment (`GL_LINES`).
     Lines,
+    /// Consecutive vertices form a connected polyline (`GL_LINE_STRIP`).
     LineStrip,
+    /// Each triplet of vertices defines an independent triangle (`GL_TRIANGLES`).
     Triangles,
+    /// Consecutive overlapping vertex triplets form connected triangles (`GL_TRIANGLE_STRIP`).
     TriangleStrip,
+    /// Vertices form a triangle fan anchored at the first vertex (`GL_TRIANGLE_FAN`).
     TriangleFan,
 }
 
@@ -3968,9 +4216,7 @@ impl UniformType {
 pub struct GlShader {
     pub program_id: GLuint,
     pub gl_context: GlContextPtr,
-    /// AUDIT: guards against a double-drop deleting the same GL program twice
-    /// (`drop_in_place` run twice on a byte-copied struct). Set `true` on
-    /// construction; the first drop clears it so a second drop is a no-op.
+    /// Guards against a C-ABI double-drop deleting the same GL program twice; cleared on first drop.
     pub run_destructor: bool,
 }
 
@@ -3984,8 +4230,8 @@ impl_traits_for_gl_object!(GlShader, program_id);
 
 impl Drop for GlShader {
     fn drop(&mut self) {
-        // AUDIT: mirror `GlContextPtr::drop` — a C-ABI double-drop would call
-        // `delete_program` on the same id twice. The first drop clears the flag.
+        // Mirror `GlContextPtr::drop`: clear `run_destructor` on first drop so a C-ABI double-drop
+        // cannot call `delete_program` twice on the same ID.
         if !self.run_destructor {
             return;
         }
@@ -4215,9 +4461,8 @@ impl GlShader {
         // 1. Create the framebuffer
         let framebuffers = gl_context.gen_framebuffers(1);
         let framebuffer_id = *framebuffers.get(0).unwrap();
-        // AUDIT: register the FBO for cleanup BEFORE the next fallible step so a
-        // panic anywhere below (incl. `gen_renderbuffers().get(0).unwrap()`)
-        // can't leak the FBO/RBO. Guard's Drop runs on unwind too.
+        // Register the FBO for cleanup before the next fallible step so panics cannot leak
+        // FBO/RBOs (`Drop` also runs on unwind).
         let mut fbo_rbo_guard = FboRboGuard {
             gl_context,
             framebuffer_id,
@@ -4233,7 +4478,7 @@ impl GlShader {
         gl_context.tex_image_2d(
             gl::TEXTURE_2D,
             0,
-            gl::RGBA as i32, // NOT RGBA8 - will generate INVALID_ENUM!
+            gl::RGBA as i32, // Use GL_RGBA (GL_RGBA8 causes INVALID_ENUM).
             texture_size.width as i32,
             texture_size.height as i32,
             0,
@@ -4375,10 +4620,8 @@ impl GlShader {
             gl_context.disable(gl::PRIMITIVE_RESTART);
         }
 
-        // AUDIT: FBO/RBO deletion is handled by `fbo_rbo_guard`'s Drop (which
-        // also runs on an unwinding panic) — reclaim them explicitly here so
-        // the deletion order matches the original (delete before texture
-        // metadata writes / after state restore).
+        // Reclaim FBO/RBO explicitly after state restore and before texture metadata writes
+        // (`Drop` still cleans up on unwind).
         // Reset common GL state
         saved.restore(gl_context);
         drop(fbo_rbo_guard);

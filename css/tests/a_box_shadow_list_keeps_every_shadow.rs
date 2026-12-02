@@ -1,12 +1,8 @@
-//! `box-shadow` takes a comma-separated LIST of shadows - `0 1px 2px red,
-//! 0 0 0 1px blue` is an elevation shadow plus a ring - and CSS paints the
-//! FIRST one on top. The parser read one shadow only, so a list failed to
-//! parse and the whole declaration was dropped.
+//! Tests comma-separated `box-shadow` lists (`0 1px 2px red, 0 0 0 1px blue`).
 //!
-//! A node keeps its shadows in its four shadow slots
-//! (`-azul-box-shadow-left/right/top/bottom`), and the painter paints each
-//! distinct one once, in slot order, the last (bottom) on top. A list
-//! therefore fills the slots from the bottom up, and up to four shadows fit.
+//! Nodes store up to four shadows in `-azul-box-shadow-left/right/top/bottom`,
+//! painted in slot order with bottom last (on top), so lists fill from bottom
+//! up with CSS's first shadow on top.
 
 use azul_css::{
     css::{Css, CssDeclaration},
@@ -55,8 +51,7 @@ fn a_list_of_two_shadows_is_kept_with_the_first_in_the_slot_painted_on_top() {
     let first = shadow("0 1px 2px red");
     let second = shadow("0 0 0 1px blue");
     // [left, right, top, bottom]: bottom paints last, so it holds the first
-    // shadow; the slots the list leaves over repeat its last shadow, which
-    // paints nothing twice.
+    // shadow; unused slots repeat the last shadow (deduplicated when painted).
     assert_eq!(got, [second, second, second, first]);
 }
 

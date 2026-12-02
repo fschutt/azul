@@ -1,141 +1,15 @@
-//! Cross-platform event processing system
+//! Cross-platform event processing system.
 //!
-//! This module contains the **complete unified event processing logic** that is shared across all
-//! platforms (macOS, Windows, X11, Wayland). The system uses state-diffing between frames to
-//! detect events, eliminating platform-specific event handling differences.
+//! Shares frame-to-frame `FullWindowState` diffing, W3C event propagation, scrollbar
+//! press routing (`azul_layout::press_router`), and input translation across desktop and
+//! mobile backends through [`PlatformWindow`] and [`CommonWindowState`].
 //!
-//! ## Architecture
-//!
-//! The `PlatformWindow` trait provides **default implementations** for all complex logic:
-//! - Event processing (state diffing via `process_window_events()`)
-//! - Callback invocation (`dispatch_events_propagated()`)
-//! - Scrollbar presses, thumb drags and releases (`route_pointer_press()`,
-//!   `route_pointer_move()`, `end_scrollbar_drag()`) - thin platform wrappers
-//!   around the ONE press router in `azul_layout::press_router`, which the
-//!   scripted `ModifyWindowState` path and the headless E2E runner use too
-//!
-//! Platform implementations only need to:
-//! 1. Implement simple getter methods to access their window state
-//! 2. Call `process_window_events()` after updating platform state
-//! 3. Update the screen based on the returned `ProcessEventResult`
-//!
-//! ## Event Processing Flow
-//!
-//! ```text
-//! Platform Input → Update Window State → Update Hit Tests → process_window_events()
-//!                                                                      ↓
-//!                                      ┌───────────────────────────────┘
-//!                                      ↓
-//!                          PRE-EVENT-DISPATCH PROCESSING
-//! =
-//!                          1. Scroll: record_scroll_from_hit_test() → physics timer → ScrollTo
-//!                          2. Text: process_text_input() on LayoutWindow
-//!                          3. A11y: record_state_changes() on A11yManager
-//!                          ↓
-//!                          EVENT FILTERING & DISPATCH
-//! =
-//!                          4. State diffing (window_state::create_events_from_states)
-//!                          5. Event filtering (dispatch_events)
-//!                          6. Callback invocation (dispatch_events_propagated)
-//!                          ↓
-//!                          POST-CALLBACK PROCESSING
-//! =
-//!                          7. Process callback results (update DOM, layout, etc.)
-//!                          8. Re-layout if necessary
-//!                          9. Mark dirty nodes for re-render
-//! ```
-//!
-//! ## Platform Integration Points
-//!
-//! ### macOS (dll/src/desktop/shell2/macos/events.rs)
-//!
-//! **Where to call `process_window_events()`:**
-//! - In each native event handler AFTER updating `current_window_state`
-//! - Examples:
-//!   - `handle_mouse_down()` - After setting mouse button state and hit test
-//!   - `handle_mouse_up()` - After clearing mouse button state
-//!   - `handle_mouse_moved()` - After updating cursor position and hit test
-//!   - `handle_key_down()` - After updating keyboard state
-//!   - `handle_scroll()` - After calling scroll_manager.record_scroll_from_hit_test()
-//!   - `handle_text_input()` - Platform should provide text_input: &str to process_text_input()
-//!   - `handle_window_resize()` - After updating size in window state
-//!
-//! **Hit-Testing Requirements:**
-//! - Call `update_hit_test()` before `process_window_events()` for mouse/touch events
-//! - Hit test updates `hover_manager.push_hit_test(InputPointId::Mouse, hit_test)`
-//! - For multi-touch: call for each touch with `InputPointId::Touch(id)`
-//!
-//! **Scroll Integration:**
-//! - Get scroll delta from NSEvent
-//! - Call `scroll_manager.record_scroll_from_hit_test(delta_x, delta_y, source, ...)`
-//! - ScrollManager queues input for physics timer
-//! - Timer pushes `CallbackChange::ScrollTo`, event processing applies offsets
-//! - Then call `process_window_events()` which will process the scroll changes
-//!
-//! **Text Input Integration:**
-//! - Get composed text from NSTextInputClient (insertText/setMarkedText)
-//! - Platform should store text_input string temporarily
-//! - `process_window_events()` will call `process_text_input(text_input)`
-//! - Framework applies edit, updates cursor, marks nodes dirty
-//!
-//! **Peculiarities:**
-//! - Uses NSEvent for native input
-//! - Hit-testing done via `update_hit_test()` before processing
-//! - Scrollbar drag state stored in window struct
-//! - Must call `present()` for RequestRedraw results
-//!
-//! ### Windows (dll/src/desktop/shell2/windows/mod.rs)
-//!
-//! **Where to call `process_window_events()`:**
-//! - In WndProc message handlers AFTER updating `current_window_state`
-//! - Examples:
-//!   - `WM_LBUTTONDOWN/WM_RBUTTONDOWN` - After setting mouse state
-//!   - `WM_LBUTTONUP/WM_RBUTTONUP` - After clearing mouse state
-//!   - `WM_MOUSEMOVE` - After updating cursor position
-//!   - `WM_KEYDOWN/WM_KEYUP` - After updating keyboard state
-//!   - `WM_MOUSEWHEEL` - After updating scroll delta
-//!   - `WM_SIZE` - After updating window size
-//!
-//! **Peculiarities:**
-//! - Uses Win32 message loop (WndProc)
-//! - Hit-testing via WebRender on every mouse move
-//! - Must handle WM_PAINT separately for rendering
-//! - DPI scaling handled via GetDpiForWindow
-//!
-//! ### X11 (dll/src/desktop/shell2/linux/x11/events.rs)
-//!
-//! **Where to call `process_window_events()`:**
-//! - In event loop AFTER processing XEvent and updating `current_window_state`
-//! - Examples:
-//!   - `ButtonPress/ButtonRelease` - After setting mouse button state
-//!   - `MotionNotify` - After updating cursor position and hit test
-//!   - `KeyPress/KeyRelease` - After XIM processing and keyboard state update
-//!   - `ConfigureNotify` - After updating window size/position
-//!   - `EnterNotify/LeaveNotify` - After updating cursor in/out state
-//!
-//! **Peculiarities:**
-//! - XIM (X Input Method) for international text input
-//! - XFilterEvent must be called before processing for IME
-//! - Manual coordinate translation (relative to root window)
-//! - Expose events trigger redraw separately
-//!
-//! ### Wayland (dll/src/desktop/shell2/linux/wayland/mod.rs)
-//!
-//! **Where to call `process_window_events()`:**
-//! - In Wayland event handlers AFTER updating `current_window_state`
-//! - Examples:
-//!   - `wl_pointer::button` - After setting mouse button state
-//!   - `wl_pointer::motion` - After updating cursor position
-//!   - `wl_keyboard::key` - After updating keyboard state
-//!   - `xdg_toplevel::configure` - After updating window size
-//!
-//! **Peculiarities:**
-//! - Compositor-driven (no XY coordinates, uses surface-local coords)
-//! - Frame callbacks for rendering synchronization
-//! - Client-side decorations (CSD) always enabled
-//! - Seat-based input (single seat assumption for now)
-//!
-//! When migrating a platform to use `PlatformWindow`.
+//! Architectural invariants:
+//! - `previous_window_state` (event-diff baseline) and `os_synced_state` (OS-sync baseline)
+//!   are tracked separately so OS-reported changes emit events without echoing back to the WM.
+//! - Backends mutate state via [`CommonWindowState::update_window_state`] or
+//!   [`CommonWindowState::update_unsynced_state`], snapshot before mutations, and run
+//!   `PlatformWindow::process_window_events` to dispatch callbacks and apply updates.
 
 use alloc::sync::Arc;
 use core::cell::RefCell;
@@ -172,16 +46,10 @@ use crate::{
     log_debug, log_error, log_trace, log_warn,
 };
 
-/// `AZ_FOCUS_TRACE=1`: one line per focus / popup decision, on stderr.
+/// Logs focus and popup routing decisions to stderr when `AZ_FOCUS_TRACE=1`.
 ///
-/// The popup path crosses TWO windows and three managers, and its `log_debug!`
-/// lines only exist in a `debug-server` build - which is not the build a device
-/// report comes from. This is the one dial that makes "did the popup open, did
-/// it autofocus, with which modality" answerable from a normal run.
-///
-/// The dial is `ShellSettings::focus_trace`, read once at the app's start: the macro takes it
-/// as its first argument (`self.focus_trace()` of a window, a local copy where a borrow of the
-/// window is live).
+/// Takes `ShellSettings::focus_trace` as its first argument (pass a local copy when
+/// the window is borrowed).
 macro_rules! focus_trace {
     ($on:expr, $($t:tt)*) => {
         if $on {
@@ -191,37 +59,25 @@ macro_rules! focus_trace {
 }
 
 const AUTO_SCROLL_EDGE_THRESHOLD: f32 = 30.0;
-/// Pixels PER SECOND the scrollport travels while the pointer is held at the
-/// very edge of the band. 900 px/s is the 15 px per tick this used to move at
-/// 60 Hz - the same speed on a 60 Hz screen, and now the same speed on a 144
-/// Hz one and across a dropped frame, both of which used to change it.
+/// Scroll speed in logical pixels per second at the autoscroll band edge (900 px/s
+/// equals 15 px per frame at 60 Hz, independent of display refresh rate or frame drops).
 const AUTO_SCROLL_MAX_SPEED_PX_PER_SEC: f32 = 900.0;
 /// Longest tick the speed is scaled by. A window that was starved for a
 /// second must not answer with a second's worth of scrolling in one jump.
 const AUTO_SCROLL_MAX_TICK_SECS: f32 = 1.0 / 20.0;
 
-/// What one drag-autoscroll timer remembers between its ticks.
-///
-/// The timer fires at the refresh rate, so "how much to scroll" is a SPEED,
-/// and a speed needs the length of the tick it is being applied over.
+/// Per-timer state persisted across drag-autoscroll ticks to compute frame-rate-independent scroll deltas.
 #[derive(Debug, Clone, Default)]
 struct AutoScrollTimerState {
-    /// `frame_start` of the previous tick; `None` on the first one, which
-    /// therefore scrolls by nothing and only starts the clock.
+    /// `frame_start` of the previous tick, or `None` on the first tick (starts the clock without scrolling).
     last_tick: Option<azul_core::task::Instant>,
-    /// The anchor of the text-selection drag whose pointer has left the point
-    /// it pressed at by the drag threshold ([`has_left_press_point`]); once it
-    /// has, the drag stays a drag until the button is released, wherever the
-    /// pointer goes.
+    /// Anchor of the active text-selection drag once the pointer exceeds the drag threshold
+    /// ([`has_left_press_point`]); remains latched until button release.
     drag_started_at: Option<LogicalPosition>,
 }
 
-/// Whether a pointer that pressed at `anchor` and stands at `pointer` has left
-/// the point it pressed at: by `threshold` logical pixels or more (the drag
-/// threshold of the gesture manager: what separates a click from a drag).
-///
-/// A pointer that is still where it pressed has left nothing, whatever the
-/// threshold; a non-finite coordinate has left nothing either.
+/// Returns `true` if `pointer` has moved at least `threshold` logical pixels from `anchor`
+/// (returns `false` for zero displacement or non-finite coordinates).
 fn has_left_press_point(anchor: LogicalPosition, pointer: LogicalPosition, threshold: f32) -> bool {
     let (dx, dy) = (pointer.x - anchor.x, pointer.y - anchor.y);
     if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
@@ -231,14 +87,8 @@ fn has_left_press_point(anchor: LogicalPosition, pointer: LogicalPosition, thres
     dx * dx + dy * dy >= threshold * threshold
 }
 
-/// How deep the band at a scrollport's edge is, on an axis of the given
-/// extent.
-///
-/// Capped at a THIRD of the box: at the flat 30px, a control shorter than
-/// twice the band - a single-line `TextInput` is about 24px tall - lies
-/// ENTIRELY inside its own top band, so holding the pointer still anywhere
-/// in the field scrolled it upwards for as long as the drag lasted, and the
-/// field had no middle where a selection drag could rest.
+/// Returns the autoscroll edge band depth along an axis of `extent`, capped at one third
+/// of the box so short controls (such as a ~24 px single-line `TextInput`) keep a middle dead zone.
 fn auto_scroll_edge_band(extent: f32) -> f32 {
     if !extent.is_finite() || extent <= 0.0 {
         return 0.0;
@@ -246,11 +96,8 @@ fn auto_scroll_edge_band(extent: f32) -> f32 {
     AUTO_SCROLL_EDGE_THRESHOLD.min(extent / 3.0)
 }
 
-/// How far the scrollport travels this tick, given where the pointer is
-/// relative to it and how long since the last tick.
-///
-/// Positive is towards the content's end (down / right), which is what the
-/// pointer past the bottom or right edge asks for.
+/// Computes the autoscroll delta for this tick from the pointer position relative to
+/// `container` and `tick_secs`; positive values scroll toward the content end (down/right).
 fn auto_scroll_delta(
     container: azul_core::geom::LogicalRect,
     mouse: LogicalPosition,
@@ -280,13 +127,8 @@ fn auto_scroll_delta(
         axis(container.origin.y, container.size.height, mouse.y),
     )
 }
-/// One wheel detent / one scroll "line", in logical pixels — the engine's
-/// canonical unit for DISCRETE scroll input. Every backend converts its
-/// native tick to this (X11 button-4/5 ticks, Win32 WHEEL_DELTA notches
-/// scaled by the wheel-lines setting, macOS non-precise line deltas, Wayland
-/// axis_discrete detents, keyboard arrow scrolling). Trackpad/precise deltas
-/// stay raw. Tune HERE, never per-backend — four independent `20.0`s
-/// drifting apart is exactly how macOS wheels ended up ~20x slower than X11.
+/// Canonical discrete scroll step in logical pixels (one wheel detent or line).
+/// All backends convert discrete wheel detents to this unit while keeping precise trackpad deltas raw.
 pub const WHEEL_SCROLL_PIXELS_PER_LINE: f32 = 20.0;
 // Keyboard scrolling (a line, a page, Home / End) is measured in ONE place:
 // `LayoutWindow::scroll_container_by_keyboard`, which the shells and the
@@ -365,46 +207,25 @@ fn parse_node_type_from_str(s: &str) -> azul_core::dom::NodeType {
 /// Maximum depth for recursive event processing (prevents infinite loops from callbacks)
 // Event Processing Configuration
 
-/// Maximum recursion depth for event processing.
-///
-/// Events can trigger callbacks that regenerate the DOM, which triggers new events.
-/// This limit prevents infinite loops.
-///
-/// Defined in `azul-layout` so that the headless E2E runner — which ports this
-/// event loop (`azul_layout::e2e::runner`) — caps at the SAME depth and reports
-/// the same `relayout_iterations` / `hit_depth_cap` as the real shell.
+/// Maximum event-processing recursion depth when callbacks rebuild the DOM.
+/// Shared with `azul_layout::e2e::runner` so headless runs match desktop shells.
 const MAX_EVENT_RECURSION_DEPTH: usize = azul_layout::window::MAX_EVENT_RECURSION_DEPTH;
 
-// Platform-specific Clipboard Helpers
-//
-// The seam moved to `super::clipboard`: the OS clipboard now carries typed
-// multi-flavor payloads (`ClipboardPayload`) rather than bare strings, and
-// that module owns both the per-OS dispatch and the conversions to and from
-// azul's `ClipboardContent`.
+// Clipboard helpers delegate OS dispatch and typed `ClipboardPayload` conversion to `super::clipboard`.
 use super::clipboard::{
     clipboard_content_to_payload, get_system_clipboard, payload_to_clipboard_content,
     set_system_clipboard,
 };
 
-/// Timer callback for auto-scroll during drag selection.
-///
-/// This callback fires at the monitor's refresh rate during drag-to-scroll operations.
-/// It checks if dragging is still active, finds the scrollable container ancestor,
-/// calculates scroll delta based on mouse distance from container edges, and
-/// pushes `CallbackChange::ScrollTo` to move the scroll position.
-///
-/// The callback terminates automatically when:
-/// - Mouse button is released (no longer dragging)
-/// - Mouse returns to within container bounds (no scroll needed)
+/// Timer callback that autoscrolls the enclosing scroll container while a drag is active
+/// and the pointer is near or past its edge; terminates once the drag ends.
 extern "C" fn auto_scroll_timer_callback(
     mut data: RefAny,
     mut timer_info: azul_layout::timer::TimerCallbackInfo,
 ) -> azul_core::callbacks::TimerCallbackReturn {
     use azul_core::task::TerminateTimer;
 
-    // How long this tick covers. The scroll speed is per SECOND, so the
-    // drag moves the same distance on a 60 Hz and a 144 Hz screen, and a
-    // frame the compositor delayed does not become a slower drag.
+    // Elapsed seconds since the previous tick so scroll speed is independent of refresh rate.
     let frame_start = timer_info.frame_start.clone();
     let tick_secs = match data.downcast_mut::<AutoScrollTimerState>() {
         Some(mut state) => {
@@ -417,8 +238,7 @@ extern "C" fn auto_scroll_timer_callback(
             state.last_tick = Some(frame_start.clone());
             elapsed
         }
-        // A timer created before this state existed: fall back to one frame
-        // of this window rather than not scrolling.
+        // Fallback when timer state is absent: step by one nominal frame.
         None => timer_info.callback_info.get_layout_window().frame_step_s(),
     };
 
@@ -428,9 +248,7 @@ extern "C" fn auto_scroll_timer_callback(
     // Get current mouse position from window state
     let full_window_state = callback_info.get_current_window_state();
 
-    // MWA-B8: the timer stays alive for ANY live drag — text selection
-    // (button held), node drag-and-drop, or an OS file hover (no button
-    // state exists from our side during an XDND/OLE drag).
+    // Keep timer alive for text-selection drags, node DnD, and OS file hovers (XDND/OLE has no button state).
     let dragging = full_window_state.mouse_state.left_down
         || callback_info.is_drag_active()
         || callback_info.get_hovered_file().is_some();
@@ -438,12 +256,7 @@ extern "C" fn auto_scroll_timer_callback(
         return azul_core::callbacks::TimerCallbackReturn::terminate_unchanged();
     }
 
-    // MWA-B8: OutOfWindow coordinates are VALID input for auto-scroll —
-    // scrolling while the pointer is past the window edge is the entire
-    // point. The old get_position() (None for OutOfWindow) self-terminated
-    // the timer the moment X11 delivered LeaveNotify during the implicit
-    // grab (holding still past the edge stopped scrolling), and likewise
-    // under Windows' WM_MOUSELEAVE-during-SetCapture.
+    // Accept OutOfWindow positions so dragging past the edge keeps scrolling (X11 LeaveNotify / Win32 WM_MOUSELEAVE).
     let mouse_position = match &full_window_state.mouse_state.cursor_position {
         azul_core::window::CursorPosition::InWindow(pos)
         | azul_core::window::CursorPosition::OutOfWindow(pos) => *pos,
@@ -452,12 +265,7 @@ extern "C" fn auto_scroll_timer_callback(
         }
     };
 
-    // A TEXT-SELECTION drag - a button held, an anchor latched by its press, no node drag and no
-    // file hover under way - scrolls the box only once the pointer has left the point it pressed at
-    // by the drag threshold, and from then on until the button is released. A press that has not
-    // moved (or only jittered) is a click: the box at the edge of which the pointer pressed must not
-    // move under it before the release, or the release lands on another node and the click is lost
-    // (a key near the bottom edge of a scrolling column, pressed on its label).
+    // Text-selection drags only autoscroll after crossing the drag threshold so edge clicks do not shift the target.
     if full_window_state.mouse_state.left_down
         && !callback_info.is_drag_active()
         && callback_info.get_hovered_file().is_none()
@@ -474,7 +282,7 @@ extern "C" fn auto_scroll_timer_callback(
                     }
                     state.drag_started_at == Some(anchor)
                 }
-                // A timer made before this state existed: the pointer's own distance decides.
+                // Fallback when timer state is absent: test distance from anchor directly.
                 None => has_left_press_point(anchor, mouse_position, threshold),
             };
             if !started {
@@ -483,10 +291,7 @@ extern "C" fn auto_scroll_timer_callback(
         }
     }
 
-    // MWA-B8: anchor node — the focused node for text-selection drags,
-    // else the node under the pointer (node DnD / OS file hover, where
-    // nothing is focused). Previously focused-only, so non-text drags
-    // never found a scroll container.
+    // Use the focused node for text selection, falling back to the hovered node for DnD or file hovers.
     let anchor_node = callback_info
         .get_focused_node()
         .or_else(|| callback_info.get_deepest_hovered_node());
@@ -505,18 +310,7 @@ extern "C" fn auto_scroll_timer_callback(
         }
     };
 
-    // The scroll box the anchor node LIVES IN — itself included.
-    //
-    // This used to be `find_scroll_parent`, whose walk was hardcoded to skip
-    // the node itself. The caret in a `TextInput` sits on the value `<p>`,
-    // which IS the horizontal scroll box (see `TEXT_INPUT_LABEL_PROPS`), so
-    // the strict-ancestor search walked straight past the field and returned
-    // the page: dragging a selection past the right edge of an overflowing
-    // text field scrolled the PAGE instead of the field, and the field's own
-    // content never moved. Same shape for any editable that is its own
-    // scroller (TextArea, code editors).
-    // ONE rule for "which box does this drag scroll", in the layout window
-    // (`LayoutWindow::drag_autoscroll_box`), so a test can ask it too.
+    // Resolve the scroll box via LayoutWindow::drag_autoscroll_box (includes self-scrolling editables such as TextInput).
     let _ = node_id;
     let scroll_parent = match callback_info
         .get_layout_window()
@@ -525,7 +319,7 @@ extern "C" fn auto_scroll_timer_callback(
     {
         Some(parent_id) => parent_id,
         None => {
-            // No scrollable ancestor — continue timer but nothing to do
+            // No scrollable ancestor; keep the timer running.
             return azul_core::callbacks::TimerCallbackReturn::continue_unchanged();
         }
     };
@@ -538,27 +332,8 @@ extern "C" fn auto_scroll_timer_callback(
         }
     };
 
-    // `container_rect` is the SCROLLPORT (the padding box) in STATIC layout
-    // coordinates — ONE box for origin and size, published by
-    // `managers::scroll_registration` and read identically by
-    // `scroll_selection_into_view` and `scroll_into_view`. It used to be a
-    // padding-box size at a border-box origin, so the edge tests below ran
-    // against a rectangle that is not any CSS box and triggered a border-width
-    // early on the top and left edges.
-    //
-    // `mouse_position` arrives in WINDOW space, and the two agree only while no
-    // ancestor of this container is itself scrolled — so for a NESTED scroller
-    // the edge tests ran against a box that is not where the container appears,
-    // and it autoscrolled from the wrong edges. Subtract the scroll of the
-    // frames ABOVE it; its own offset does not move its box.
-    //
-    // Those frames are the box's `ScrollChain` (containing blocks, the frames
-    // the display list paints it in), which registration publishes and
-    // `ScrollManager::ancestor_scroll_offset` sums - the same answer the
-    // scrollbar hit test and the painter use. This used to be its own walk
-    // over DOM ancestors with a scroll state, a sixth rule that disagreed with
-    // the painter for a `position: fixed/absolute` box and for a programmatic
-    // offset on a box that paints no scroll frame.
+    // `container_rect` is the static padding-box scrollport; subtract ancestor `ScrollChain`
+    // offsets to convert `mouse_position` from window space into scrollport space.
     let ancestor_scroll = callback_info
         .get_layout_window()
         .scroll_manager
@@ -593,10 +368,7 @@ extern "C" fn auto_scroll_timer_callback(
     let hierarchy_id = NodeHierarchyItemId::from_crate_internal(Some(scroll_parent));
     timer_info.scroll_to(dom_id, hierarchy_id, new_pos);
 
-    // DoNothing, not RefreshDom: `scroll_to` already yields
-    // ShouldReRenderCurrentWindow through the CallbackChange::ScrollTo arm.
-    // Returning RefreshDom re-invoked the APP's layout() callback every 16ms
-    // for the entire duration of a drag-autoscroll.
+    // Return DoNothing rather than RefreshDom: scroll_to already schedules a render via CallbackChange::ScrollTo.
     azul_core::callbacks::TimerCallbackReturn {
         should_update: azul_core::callbacks::Update::DoNothing,
         should_terminate: TerminateTimer::Continue,
@@ -605,37 +377,16 @@ extern "C" fn auto_scroll_timer_callback(
 
 // Focus Restyle Helper
 
-/// Apply focus change restyle and determine the ProcessEventResult.
-///
-/// Uses ChangeAccumulator to classify restyle changes granularly:
-/// - Paint-only changes (e.g. color) → the DOM's list rebuilt, ShouldReRenderCurrentWindow
-///   (`repaint_restyled_dom`)
-/// - Layout-affecting changes → ShouldIncrementalRelayout (no DOM rebuild!)
-/// - No changes → ShouldReRenderCurrentWindow
-/// Raise or dismiss the on-screen keyboard.
-///
-/// Driven off the caret-blink decision because that is already the engine's
-/// answer to "is the focused thing editable" — a caret blinks on an editable
-/// node and nowhere else, so keying the keyboard to the same signal keeps the
-/// two from disagreeing (a keyboard over a non-editable node, or an editable
-/// node with no way to type into it).
-///
-/// Ask for the soft keyboard, through the same queue the app's own
-/// `CallbackInfo::request_soft_keyboard` writes to (10a-iv).
-///
-/// The shell used to call `set_soft_keyboard_visible` directly here; routing
-/// it through the queue is what gives the two writers a defined order.
+/// Queues a soft-keyboard visibility request on `LayoutWindow` so focus changes and
+/// `CallbackInfo::request_soft_keyboard` apply in a defined order.
 fn request_soft_keyboard_shared(window: Option<&mut LayoutWindow>, visible: bool) {
     if let Some(lw) = window {
         lw.text_edit_manager.request_soft_keyboard(visible);
     }
 }
 
-/// A no-op on desktop, which has a physical keyboard and no concept to drive.
-/// Android raises the IME through `InputMethodManager`; iOS has no "show the
-/// keyboard" call at all - there the keyboard is a CONSEQUENCE of the view
-/// becoming first responder while conforming to `UIKeyInput`, so the iOS arm
-/// routes to `becomeFirstResponder`/`resignFirstResponder`.
+/// Shows or hides the platform soft keyboard (no-op on desktop; Android uses `InputMethodManager`,
+/// while iOS drives visibility via `UIKeyInput` first-responder changes).
 #[allow(unused_variables)]
 fn set_soft_keyboard_visible(visible: bool) {
     #[cfg(target_os = "android")]
@@ -644,16 +395,7 @@ fn set_soft_keyboard_visible(visible: bool) {
     crate::desktop::shell2::ios::set_soft_keyboard_visible(visible);
 }
 
-/// Play ONE haptic request on whatever actuator this platform drives.
-///
-/// Dispatched as a free function rather than a `PlatformWindow` method for the
-/// same reason as `set_soft_keyboard_visible` above: there is nothing about
-/// the request that depends on the window, and a trait method would have to be
-/// implemented (or forgotten) by all eight backends.
-///
-/// Backends that have no actuator do nothing. That is not a stub to fill in
-/// later — X11 and Wayland have no haptic protocol at all, and a desktop
-/// mouse has no motor, so "nothing" is the correct behaviour there.
+/// Plays a `HapticRequest` on the platform actuator (no-op on desktop backends without haptic hardware).
 #[allow(unused_variables)]
 fn play_haptic_native(request: &azul_core::haptics::HapticRequest) {
     #[cfg(target_os = "macos")]
@@ -663,32 +405,17 @@ fn play_haptic_native(request: &azul_core::haptics::HapticRequest) {
     #[cfg(target_os = "ios")]
     crate::desktop::shell2::ios::play_haptic(request);
 
-    // PEN HAPTICS (9g-i-c). Windows is the only platform with a public API for
-    // a pen's own actuator: macOS has none even for Apple Pencil Pro, and no
-    // Android pen has one. Handled here for the same reason the gamepad is -
-    // the actuator belongs to the DEVICE, not to a window.
+    // Pen actuators are device-level (Windows only; macOS and Android have no public pen haptic API).
     #[cfg(target_os = "windows")]
     if request.target == azul_core::haptics::HapticTarget::Pen {
         crate::desktop::extra::haptics::windows::play_pen(request);
     }
 
-    // GAMEPAD RUMBLE (9g-i-d). Handled HERE rather than in each platform arm
-    // because the actuator is the CONTROLLER's, not the machine's: gilrs owns
-    // it identically on Windows, Linux and macOS, so a per-platform copy would
-    // be the same code three times. Every platform arm above skips
-    // `HapticTarget::Gamepad` for exactly this reason.
-    // `gamepad::desktop` is the gilrs backend and exists only off-mobile.
-    // ANDROID handles `HapticTarget::Gamepad` inside its own `play_haptic`
-    // (9g-i-d-a), because there the pad's actuator is reached through the same
-    // JNI `Vibrator` interface as the phone's - a different device, one API.
-    // iOS handles it inside its own `play_haptic` too (9g-i-d-a-i):
-    // `GCController.haptics` is a CoreHaptics ENGINE per controller, cached in
-    // `gamepad::apple`, rather than a fire-and-forget call.
+    // Desktop gamepad rumble uses `gilrs` on Windows, Linux, and macOS (platform arms skip `HapticTarget::Gamepad`).
+    // Android uses JNI `Vibrator`, and iOS caches per-controller CoreHaptics engines in `gamepad::apple`.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if let azul_core::haptics::HapticTarget::Gamepad(pad) = request.target {
-        // Which MOTOR, not how hard - see `wants_strong_motor`. It lives in
-        // core because the Android per-controller path asks the same question
-        // and two copies of the pattern list would drift.
+        // Select motor via `wants_strong_motor` in core (shared with Android).
         crate::desktop::extra::gamepad::desktop::rumble(
             pad,
             request.intensity_clamped(),
@@ -698,12 +425,7 @@ fn play_haptic_native(request: &azul_core::haptics::HapticRequest) {
     }
 }
 
-/// Hand ONE admitted system sound to whatever the platform plays it with, and say how that went.
-///
-/// A free function for the same reason as `play_haptic_native`: nothing about the sound depends
-/// on the window. The decision (the route, the app's mute, the OS switches, the pacing) was made
-/// by the window's `SoundManager` before this is called; what is left is the platform call.
-/// A haptic route goes through the haptic path, so it is the same call a `play_haptic` makes.
+/// Dispatches a `SoundDecision` already approved by `SoundManager` to the platform audio or haptic backend.
 fn play_sound_native(
     decision: &azul_core::sound::SoundDecision,
 ) -> azul_core::sound::SoundOutcome {
@@ -730,33 +452,21 @@ fn play_route_native(route: &azul_core::sound::SoundRoute) -> azul_core::sound::
     crate::desktop::shell2::android::play_system_sound(route)
 }
 
-/// The desktops' players (the macOS alert sound and beep, Windows' `MessageBeep`); a platform
-/// that has no player for a route says so as a failure instead of playing nothing in silence.
+/// Desktop sound player (macOS alert/beep, Windows `MessageBeep`); unsupported routes return failure.
 #[cfg(not(target_os = "android"))]
 fn play_route_native(route: &azul_core::sound::SoundRoute) -> azul_core::sound::SoundOutcome {
     crate::desktop::extra::system_sounds::play(route)
 }
 
-/// What a restyle that changed nothing but `transform` and `opacity`
-/// (`RestyleResult::gpu_only_changes`) asks of the shell. Both are values the
-/// display list binds by key (`GpuValueCache`) and both compositors read live,
-/// so the new values are published under the keys and the frame is a repaint:
-/// no display-list rebuild. A node without a binding for a property it
-/// changed (its first `transform`, an opacity layer that does not exist yet)
-/// changes what the list holds: the list is rebuilt here, once.
-///
-/// The classification used to be acted on by asking for a plain re-render with
-/// nothing published: `:hover { transform: scale(1.05) }` showed nothing until
-/// something else rebuilt the list.
+/// Handles a restyle touching only `transform` and `opacity` (`GpuValueCache` keys):
+/// publishes updated values and repaints, or rebuilds the DOM display list if unbound.
 fn gpu_only_restyle_result(
     layout_window: &mut LayoutWindow,
     dom_id: DomId,
     restyle_result: &azul_core::styled_dom::RestyleResult,
 ) -> ProcessEventResult {
     if layout_window.publish_gpu_only_restyle(dom_id, &restyle_result.changed_nodes) {
-        // The values are what the restyle owed: the diff it staged for a layout pass (scope
-        // `None`: nothing moves) is served. Left standing, the headless frame took it for a
-        // layout owed (`service_frame`), and the next layout replayed it.
+        // Clear the paint-only pending CSS diff so headless service_frame does not treat it as a pending layout.
         layout_window.serve_paint_dirt(dom_id);
         ProcessEventResult::ShouldReRenderCurrentWindow
     } else {
@@ -764,43 +474,15 @@ fn gpu_only_restyle_result(
     }
 }
 
-/// What a restyle that changed PAINT only (a `:hover` / `:active` / `:focus` colour,
-/// a border, a shadow) asks of the frame: the display list of the DOM the restyle
-/// touched, rebuilt HERE from the styles as they are now, and a present of it.
-///
-/// A producer of a new list rebuilds it for itself; the tier only asks the shell to
-/// present. The shells do not rebuild for the tier: X11, Wayland and Win32 present the
-/// lists they have, and macOS - the one that does, through `display_list_dirty` -
-/// regenerates the ROOT's list from the layout tree, whatever DOM the restyle was
-/// in. So a paint restyle of the nodes of a `VirtualView` (the map editor's labels,
-/// `:hover { background }`) rebuilt the window's list of thousands of items and left
-/// the view's own list, which holds the label, as it was; and a producer that had
-/// rebuilt the list already (a focus move) was answered with the rebuild of the
-/// root's list again. The headless window took the staged CSS diff
-/// (`pending_css_dirty`: scope `None` for paint) for a layout owed and laid the whole
-/// window out for every enter and leave.
-///
-/// The list is rebuilt for the touched DOM alone - `regenerate_display_list_for_dom`
-/// also serves the paint-only diff staged for it - and the frame is a repaint:
-/// `ShouldReRenderCurrentWindow`. A GPU frame sends the new list in its lightweight
-/// pass (a list the renderer does not hold is a list it is owed), a CPU frame renders
-/// it.
+/// Rebuilds the display list for `dom_id` after a paint-only restyle (clearing its staged
+/// CSS diff) and requests a window repaint.
 fn repaint_restyled_dom(layout_window: &mut LayoutWindow, dom_id: DomId) -> ProcessEventResult {
     layout_window.regenerate_display_list_for_dom(dom_id);
     ProcessEventResult::ShouldReRenderCurrentWindow
 }
 
-/// A drag state (`:dragging`, `:drag-over`) of a node of `dom_id` was raised or lowered flag
-/// by flag (`SystemChange::InitDragVisualState`, `SetDragOverState`, `DeactivateDrag`). The
-/// node's OWN styles follow the flag (the getters read the state). A rule that names the
-/// state LEFT of its subject (`.card:dragging .grip`) holds by the states the cascade saw:
-/// when the DOM's sheets have such a rule (`CssPropertyCache::left_state_mask`) the cascade
-/// is run again here, once, at the write. Returns whether it ran.
-///
-/// Without it the DOM was not cascaded under the drag states it held, and every rebuild
-/// that found the window's DOM unchanged ran the whole cascade again for as long as a drag
-/// state was raised, to make up for it (`regenerate_layout`: `drag_state_raised`). A DOM
-/// without such a rule - nearly every DOM - pays one mask test.
+/// Re-runs the CSS cascade for `dom_id` when a drag state (`:dragging`, `:drag-over`)
+/// changes and the sheet contains a left-of-subject rule (`left_state_mask`); returns whether it ran.
 fn recascade_for_a_drag_state(
     layout_window: &mut LayoutWindow,
     dom_id: DomId,
@@ -819,12 +501,8 @@ fn recascade_for_a_drag_state(
     true
 }
 
-/// [`repaint_restyled_dom`] for a restyle whose changed nodes are at hand (a `:hover`, an
-/// `:active`): when all that changed are DECORATIONS of a few nodes - a background, a border
-/// colour, a shadow - their runs are painted into the list the DOM has
-/// (`LayoutWindow::patch_restyled_decorations`) and no list is built. A map's label under the
-/// pointer built the view's whole list again - every label - on every enter and every leave.
-/// Anything the patch cannot show builds the list as before.
+/// Patches restyled decorations (background, border color, shadow) into the existing
+/// display list via `patch_restyled_decorations`, falling back to a full DOM display-list rebuild.
 fn repaint_restyled_nodes(
     layout_window: &mut LayoutWindow,
     dom_id: DomId,
@@ -836,10 +514,7 @@ fn repaint_restyled_nodes(
     repaint_restyled_dom(layout_window, dom_id)
 }
 
-/// `:seat-focus` restyle for a NON-primary seat (9b-ii-a-i-d-iii-a): the node
-/// that lost this seat's focus drops the pseudo-class unless another seat
-/// still focuses it; the node that gained it takes it. Same classification
-/// as `apply_focus_restyle`.
+/// Applies an incremental `:seat-focus` restyle for a non-primary seat across affected DOMs.
 fn apply_seat_focus_restyle(
     layout_window: &mut LayoutWindow,
     old_focus: Option<azul_core::dom::DomNodeId>,
@@ -868,10 +543,7 @@ fn apply_seat_focus_restyle(
             .styled_dom
             .restyle_on_seat_focus_change(lost, gained);
         let r = if restyle_result.changed_nodes.is_empty() {
-            // The seat's ring is painted by the list's post-pass, not by a
-            // style: a focus that moved without a rule to restyle still owes
-            // the list of the DOM that holds the focused node (see
-            // `apply_focus_restyle_in_dom`).
+            // Seat focus rings are painted as a display-list post-pass, so rebuild even without CSS changes.
             if lost.is_some() || gained.is_some() {
                 repaint_restyled_dom(layout_window, dom_id)
             } else {
@@ -895,10 +567,8 @@ fn apply_seat_focus_restyle(
     result
 }
 
-/// The focus restyle of every DOM a focus move touches: node indices mean
-/// something only inside their own DOM, and a move can cross DOMs (a ribbon
-/// button to the page of a `VirtualView`) - `:focus-within` reaches the
-/// view's host above it (`LayoutWindow::focus_change_per_dom`).
+/// Applies `:focus` and `:focus-within` restyles across all DOMs touched by a focus transition
+/// (handles cross-DOM moves into or out of a `VirtualView`).
 fn apply_focus_restyle(
     layout_window: &mut LayoutWindow,
     old_focus: Option<azul_core::dom::DomNodeId>,
@@ -906,8 +576,7 @@ fn apply_focus_restyle(
 ) -> ProcessEventResult {
     let per_dom = layout_window.focus_change_per_dom(old_focus, new_focus);
     if per_dom.is_empty() {
-        // Nothing to restyle, but the caret and `:focus`-conditional paint are
-        // built from focus state: rebuild the list (see the empty-delta case).
+        // No CSS restyle needed, but the caret and `:focus` paint depend on focus state.
         return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
     }
     let mut result = ProcessEventResult::DoNothing;
@@ -917,11 +586,8 @@ fn apply_focus_restyle(
     result
 }
 
-/// `:focus` / `:focus-within` restyle of ONE DOM for nodes of THAT DOM.
-/// The events that carry a focus TRANSITION and therefore name their own
-/// node (the one that lost focus for `Blur` / `FocusOut` / `Change`, the one
-/// that gained it for `Focus` / `FocusIn`) - as opposed to the focus-filter
-/// events that are aimed at whichever node is focused when they fire.
+/// Returns `true` for focus-transition events (`Blur`, `FocusOut`, `Change`, `Focus`, `FocusIn`)
+/// that name their transitioning node rather than targeting the current focus.
 const fn is_focus_transition(event_type: azul_core::events::EventType) -> bool {
     use azul_core::events::EventType;
     matches!(
@@ -945,8 +611,7 @@ fn apply_focus_restyle_in_dom(
 
     // The states before the flip: a declared `animation` fades from them.
     let before = layout_window.node_states(dom_id, old_focus.into_iter().chain(new_focus));
-    // Whether the new focus is SEEN (`:focus-visible`): the route that moved
-    // it (keyboard or click) set this before the restyle.
+    // Focus visibility (`:focus-visible`) is set by the activating input route before restyling.
     let visible = layout_window.focus_manager.focus_is_visible;
     let Some(layout_result) = layout_window.layout_results.get_mut(&dom_id) else {
         return ProcessEventResult::ShouldReRenderCurrentWindow;
@@ -980,27 +645,8 @@ fn apply_focus_restyle_in_dom(
     );
 
     if restyle_result.changed_nodes.is_empty() {
-        // A focus change with no detected resolved-style delta STILL needs the
-        // display list REBUILT, not merely re-presented. Two focus visuals are
-        // not captured in `changed_nodes`: (1) the caret, painted from focus /
-        // editing state at build time (not a restyle property), and (2)
-        // `:focus`-CONDITIONAL properties like the text input's focus border,
-        // re-evaluated against the node's focused flag when the display list is
-        // built. Returning `ShouldReRenderCurrentWindow` re-presented the STALE
-        // display list forever until the app laid out for some other reason.
-        //
-        // And the rebuild happens HERE, like every other producer of this
-        // tier does for itself (a selection drag, a caret move): the tier only
-        // asks the shell to present. Wayland presented its cached list - a
-        // frame with no visual change - so a Tab that changed no rule (the
-        // focus ring is a display-list post-pass, not a style) moved focus
-        // and showed nothing.
-        //
-        // In the DOM that holds the focused node. A DOM the focus only passes
-        // through - the host of a `VirtualView` whose content holds it, where
-        // `:focus-within` moved and no rule followed - paints neither the
-        // caret nor the ring: its list is what it was, and the host of a map
-        // is a window of thousands of items.
+        // Focus rings, carets, and `:focus`-conditional borders are evaluated during display-list
+        // construction rather than restyle, so rebuild the focused DOM's display list whenever focus changed.
         if old_focus.is_none() && new_focus.is_none() {
             return ProcessEventResult::ShouldReRenderCurrentWindow;
         }
@@ -1014,110 +660,24 @@ fn apply_focus_restyle_in_dom(
     } else if restyle_result.gpu_only_changes {
         gpu_only_restyle_result(layout_window, dom_id, &restyle_result)
     } else {
-        // PAINT-ONLY, AND THEREFORE OURS TO REBUILD. Same law as the
-        // no-delta arm above, and the case that actually happens: every
-        // field in the widget set rings itself with a `:focus` border
-        // COLOUR (`themes::flat::FIELD_BORDER_STATES`), which is
-        // `RelayoutScope::None` and not a GPU-only property - so this arm,
-        // not that one, is where a Tab between two text fields lands.
-        //
-        // Staging the CSS diff is not a repaint. `pending_css_dirty` is
-        // consumed by a LAYOUT pass and by nothing else, and the shells
-        // answer `ShouldUpdateDisplayListCurrentWindow` by presenting the
-        // list they already have (x11/mod.rs's `request_redraw()` arm, and
-        // its twin on every other backend). So the frame after a focus move
-        // held the colours from before it: the field that LOST focus kept
-        // its ring and the field that GAINED it stayed plain, until some
-        // unrelated edit happened to rebuild the list - "the old field stays
-        // highlighted until the next input arrives", and both fields ringed
-        // at once whenever a partial rebuild caught only one of them.
+        // Paint-only property changes (e.g., border color) are not GPU-cacheable and do not
+        // trigger layout; rebuild this DOM's display list directly.
         repaint_restyled_dom(layout_window, dom_id)
     }
 }
 
+/// The css diff of a restyle, staged for the next layout pass of `dom_id`: `LayoutWindow::stage_css_dirty`, which the e2e runner
+/// and the content chokepoint call as well (this was a second copy of its body).
 fn stage_css_dirty(
     layout_window: &mut LayoutWindow,
     dom_id: DomId,
     restyle_result: &azul_core::styled_dom::RestyleResult,
 ) {
-    if restyle_result.changed_nodes.is_empty() {
-        return;
-    }
-    let mut dirty = Vec::new();
-    for (node_id, changes) in &restyle_result.changed_nodes {
-        let mut max_scope = azul_css::props::property::RelayoutScope::None;
-        for change in changes {
-            let scope = change.current_prop.get_type().relayout_scope(true);
-            if scope > max_scope {
-                max_scope = scope;
-            }
-        }
-        dirty.push((*node_id, max_scope));
-    }
-    if dirty.is_empty() {
-        return;
-    }
-    let current = layout_window
-        .pending_css_dirty
-        .take()
-        .unwrap_or((dom_id, Vec::new()));
-    if current.0 == dom_id {
-        // MERGE PER NODE, never append. This list says WHICH nodes are dirty
-        // and how far each one has to be re-solved, so a node that changes
-        // twice is one entry with the wider scope — appending made it two.
-        //
-        // Nothing drains the list on a paint-only frame: the shells answer
-        // `ShouldUpdateDisplayListCurrentWindow` by invalidating and redrawing
-        // (macos/mod.rs, windows' `route_main_window_result`), and only a real
-        // layout pass consumes it. `apply_hover_restyle` runs on every
-        // MouseEnter/MouseLeave, so a toolbar whose `:hover` changes nothing
-        // but a colour grew this vector for as long as the pointer kept
-        // moving, and the next resize replayed all of it — stale dirt from
-        // hover states long since reverted — as one hitch proportional to how
-        // long the user had been hovering. Merged, the list cannot outgrow the
-        // DOM however long that goes on.
-        let mut merged: BTreeMap<NodeId, azul_css::props::property::RelayoutScope> =
-            current.1.into_iter().collect();
-        for (node_id, scope) in dirty {
-            merged
-                .entry(node_id)
-                .and_modify(|existing| {
-                    if scope > *existing {
-                        *existing = scope;
-                    }
-                })
-                .or_insert(scope);
-        }
-        layout_window.pending_css_dirty = Some((dom_id, merged.into_iter().collect()));
-    } else {
-        // The slot holds ONE DOM's dirt, and it is another DOM's. Dirt that asks for layout
-        // is not dropped for the newcomer: it waits beside the slot for its DOM's pass
-        // (`LayoutWindow::hold_css_dirt`). A pass that restyles two DOMs - the pointer
-        // leaves a node of the window and enters one of a view - returned "relayout" for
-        // the first and then lost what to lay out. Paint-only dirt was served by the
-        // restyle that staged it (a list patched or built) and goes, as before.
-        let (other_dom, other_dirt) = current;
-        if other_dirt
-            .iter()
-            .any(|(_, scope)| *scope > azul_css::props::property::RelayoutScope::None)
-        {
-            layout_window.hold_css_dirt(other_dom, other_dirt);
-        }
-        layout_window.pending_css_dirty = Some((dom_id, dirty));
-    }
+    layout_window.stage_css_dirty(dom_id, restyle_result);
 }
 
-/// Apply an incremental `:active` restyle for this pass's press / release.
-///
-/// The same gap `apply_hover_restyle` closed for `:hover`, one state later:
-/// `restyle_on_state_change` took an `ActiveChange` from the very beginning
-/// and NOTHING in the shell ever passed one, so `:active` was dead on every
-/// backend. A pressed button showed its `:hover` colour and never its own
-/// pressed one, which is what every widget's `on_active` declaration means.
-///
-/// A release deactivates every node still marked active in that DOM rather
-/// than just the release target: the pointer may have moved off the pressed
-/// node before the button came up, and the press state must not latch.
+/// Applies an incremental `:active` restyle for press and release transitions; on release,
+/// deactivates all active nodes in the DOM because the pointer may have moved off target.
 fn apply_active_restyle(
     layout_window: &mut LayoutWindow,
     pressed_per_dom: BTreeMap<DomId, Vec<NodeId>>,
@@ -1149,12 +709,8 @@ fn apply_active_restyle(
         } else {
             Vec::new()
         };
-        // CSS 2.2 / Selectors 4: `:active` applies to the element being
-        // activated AND to its ancestors — pressing a button's label makes
-        // the BUTTON active, which is where every widget declares its pressed
-        // style. Only one MouseDown event is emitted, on the deepest node, so
-        // the chain is walked here (`:hover` gets its chain for free: the
-        // hover manager emits an enter event per element).
+        // Per CSS Selectors 4, `:active` applies to the target and its ancestors;
+        // MouseDown hits only the deepest node, so walk up the hierarchy here.
         let activated = {
             let hierarchy = layout_result.styled_dom.node_hierarchy.as_container();
             let mut out = Vec::new();
@@ -1208,8 +764,7 @@ fn apply_active_restyle(
             } else if accumulator.needs_paint_only() {
                 repaint_restyled_nodes(layout_window, dom_id, &restyle_result)
             } else {
-                // Nothing to lay out and nothing to paint (a pointer shape alone): the diff
-                // the restyle staged owes no pass, and no list is rebuilt.
+                // No layout or paint changes (e.g., cursor-only property); clear staged diff and request repaint.
                 layout_window.serve_paint_dirt(dom_id);
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
@@ -1220,13 +775,8 @@ fn apply_active_restyle(
     result
 }
 
-/// Apply an incremental `:hover` restyle for this pass's MouseEnter /
-/// MouseLeave targets and classify the result (MWA-A3c).
-///
-/// Before this existed, enter/leave events dispatched to callbacks but the
-/// styled DOM's `:hover` flags were only recomputed by a FULL DOM
-/// regeneration — pure-CSS hover styling did nothing on any backend until
-/// something else rebuilt the DOM (`restyle_nodes_hover` was dead code).
+/// Applies an incremental `:hover` restyle for `MouseEnter` / `MouseLeave` targets and
+/// classifies the resulting `ProcessEventResult`.
 pub(crate) fn apply_hover_restyle(
     layout_window: &mut LayoutWindow,
     changes_per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange>,
@@ -1262,10 +812,7 @@ pub(crate) fn apply_hover_restyle(
 
         stage_css_dirty(layout_window, dom_id, &restyle_result);
 
-        // Same granular classification as apply_focus_restyle: paint-only
-        // changes avoid relayout (and rebuild the list of THIS DOM, not the
-        // root's: `repaint_restyled_dom`), layout-affecting ones take the
-        // incremental path (no DOM rebuild — states are already updated).
+        // Classify restyle changes: GPU-only updates, paint-only display-list rebuilds, or incremental relayout.
         let r = if restyle_result.gpu_only_changes {
             gpu_only_restyle_result(layout_window, dom_id, &restyle_result)
         } else {
@@ -1276,8 +823,7 @@ pub(crate) fn apply_hover_restyle(
             } else if accumulator.needs_paint_only() {
                 repaint_restyled_nodes(layout_window, dom_id, &restyle_result)
             } else {
-                // Nothing to lay out and nothing to paint (a pointer shape alone): the diff
-                // the restyle staged owes no pass, and no list is rebuilt.
+                // No layout or paint changes (e.g., cursor-only property); clear staged diff and request repaint.
                 layout_window.serve_paint_dirt(dom_id);
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
@@ -1287,13 +833,10 @@ pub(crate) fn apply_hover_restyle(
     result
 }
 
-// MWA-B11: CSD resize edges
+// CSD resize edges
 
-/// Which frameless-window edge a pointer press falls on (within
-/// [`CSD_RESIZE_BAND_PX`]). Each backend maps this to its native
-/// interactive-resize primitive (xdg_toplevel.resize / _NET_WM_MOVERESIZE /
-/// WM_NCLBUTTONDOWN HT*; macOS resizes natively via the Resizable
-/// styleMask on borderless windows).
+/// Frameless window edge hit by a pointer press within [`CSD_RESIZE_BAND_PX`]; backends
+/// map this to native interactive resize (`xdg_toplevel.resize`, `_NET_WM_MOVERESIZE`, `WM_NCLBUTTONDOWN`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CsdResizeEdge {
     Left,
@@ -1309,10 +852,8 @@ pub enum CsdResizeEdge {
 /// Width of the invisible resize band along frameless-window borders.
 pub const CSD_RESIZE_BAND_PX: f32 = 8.0;
 
-/// MWA-B11: CSD resize-edge hit test. Returns which edge (if any) `pos`
-/// falls on for a window of `size`; callers gate on
-/// `flags.decorations == WindowDecorations::None` (server-decorated windows
-/// get real WM edges).
+/// Hit-tests the CSD resize band along the edges of a window of `size`; callers gate on
+/// undecorated window flags.
 #[must_use]
 pub fn csd_resize_edge_at(
     pos: LogicalPosition,
@@ -1336,36 +877,9 @@ pub fn csd_resize_edge_at(
     })
 }
 
-/// Does the scrollbar layer STOP a pointer button event where it stands - no
-/// `mouse_state` write, no `record_input_sample`, no state-diff pass?
-///
-/// `scrollbar_acted` is "the press landed on a scrollbar part" for a press, and
-/// "a live thumb drag was ended" for a release.
-///
-/// A PRESS that landed on a scrollbar part is the scrollbar's alone: a press
-/// on a thumb is not a press on the document, and the scrollbar's own handler
-/// answers it.
-///
-/// A RELEASE that ends a live thumb drag is NOT. Ending the drag is the
-/// scrollbar's business; the BUTTON GOING UP is the window's. `mouse_state`
-/// has to see the button fall, and the rest of the release path (the gesture
-/// session's end, the hit test, the state-diff pass) still runs — both Linux
-/// backends used to return before any of it, and the window then believed
-/// the button was held for the rest of its life. (The fall itself is recorded
-/// by `end_scrollbar_drag`, which swallows it the way `route_pointer_press`
-/// swallowed the press: the press never became a `MouseDown`, so its release
-/// is no `MouseUp` on whatever node the drag ended over.) That is
-/// the state `x11/mod.rs`'s FocusOut handler already names: "`left_down` would
-/// stay true forever — every later move reads as a DRAG (text selects, buttons
-/// stop clicking)". With it stuck, the press edge `curr_down && !prev_down`
-/// can never fire again, so no later left press produces a `MouseDown`, a
-/// `SystemChange::TextSelectionClick` or a selection anchor — while the 60 Hz
-/// drag-autoscroll timer, which is gated on nothing but `left_down`, keeps
-/// extending a selection from whatever caret a press of another button plants.
-/// Left-drag selects nothing; middle-drag selects.
-///
-/// Headless has always said this (its `MouseUp` arm ends the drag and then
-/// still records the button and runs the pass); X11 and Wayland follow it.
+/// Returns `true` if a scrollbar-handled button event should stop before updating `mouse_state`
+/// or running the event pass. Presses on a scrollbar stop here; releases ending a thumb drag
+/// must continue so `left_down` clears and the gesture session closes.
 pub const fn scrollbar_stops_the_button_event(is_down: bool, scrollbar_acted: bool) -> bool {
     scrollbar_acted && is_down
 }
@@ -1381,50 +895,23 @@ mod scrollbar_button_event_tests {
         assert!(scrollbar_stops_the_button_event(true, true));
     }
 
-    /// A button event the scrollbar did nothing with is nobody's business but
-    /// the pipeline's.
+    /// Unhandled button events pass through to the normal event pipeline.
     #[test]
     fn a_button_the_scrollbar_did_not_act_on_always_continues() {
         assert!(!scrollbar_stops_the_button_event(true, false));
         assert!(!scrollbar_stops_the_button_event(false, false));
     }
 
-    /// THE LAW: a RELEASE that ends a thumb drag does not stop there. Ending
-    /// the drag is the scrollbar's business; the BUTTON GOING UP is the
-    /// window's. `mouse_state.left_down` has to fall and the rest of the
-    /// release path has to run.
-    ///
-    /// Swallow it and the window believes the button is held for the rest of
-    /// its life - the state `x11/mod.rs`'s `FocusOut` handler already names:
-    /// "`left_down` would stay true forever - every later move reads as a DRAG
-    /// (text selects, buttons stop clicking)". The press edge
-    /// `curr_down && !prev_down` can never fire again, so no later left press
-    /// produces a `MouseDown`, no `SystemChange::TextSelectionClick`, no
-    /// selection anchor - while the 60 Hz drag-autoscroll timer, which is
-    /// gated on nothing but `left_down`, keeps extending a selection from
-    /// whatever caret a press of ANOTHER button plants.
+    /// Releases ending a scrollbar thumb drag must not be swallowed so `left_down` clears
+    /// and the release pipeline runs.
     #[test]
     fn a_release_that_ends_a_scrollbar_drag_still_reports_the_button_going_up() {
         assert!(!scrollbar_stops_the_button_event(false, true));
     }
 }
 
-/// Which node a DragStart is classified against: where the drag STARTED,
-/// never where the pointer has already got to.
-///
-/// A gesture only becomes a drag after it has moved past the threshold, and
-/// X11 coalesces motion - so by the time DragStart is raised, the first
-/// flushed sample can be 50-100px from the press. Classifying from the
-/// CURRENT hover therefore asked "is the thing under the pointer now
-/// draggable?", and over a dense UI the answer is often yes for something
-/// the user never touched: the drag latched onto that node and every later
-/// `TextSelectionDrag` was dropped, freezing the selection at the single
-/// extension the threshold pass had already made. That is the "selection
-/// stops after exactly one character" report, and why a SLOW drag - which
-/// crosses the threshold while still over the text - worked.
-///
-/// The window-drag-region path already reads the press node for the same
-/// reason; this is the node-drag path catching up.
+/// Returns the node to classify a `DragStart` against, preferring the press-point
+/// `drag_source` over the current hover target (coalesced motion can move 50-100 px before threshold).
 pub(crate) fn drag_classification_target(
     drag_source: Option<azul_core::dom::DomNodeId>,
     event_target: Option<azul_core::dom::DomNodeId>,
@@ -1432,27 +919,8 @@ pub(crate) fn drag_classification_target(
     drag_source.or(event_target)
 }
 
-/// The nodes of `styled_dom` that listen to a WINDOW event
-/// (`EventFilter::Window`), in node order: where a window event's callbacks
-/// are looked for.
-///
-/// From `StyledDom::nodes_with_window_callbacks`, the list the styled DOM is
-/// built with and nothing read. A window event used to be planned by walking
-/// every node of every DOM and comparing each of its callbacks - once per
-/// event and window filter of a pass: every pointer move walked the 12,500
-/// nodes of a map's view (and their 4,700 label handlers) to find the two
-/// nodes that listen to the window, a move that changed the hovered label
-/// five times (leave, enter, out, over, move).
-///
-/// The list is right for as long as the DOM lives: `StyledDom::create` makes
-/// it, `append_child_with_index` (and so `append_under_rightmost` and
-/// `insert_runtime_child`) extends it, and a rebuild that keeps the DOM
-/// carries new handlers onto it only when every node's handler EVENTS are the
-/// ones it had (`NodeField::Callbacks` is compared: `hash_shape`,
-/// `reads_alike`), so no node starts to listen to the window in place. A node
-/// that stopped (`DeleteNode` empties its handlers) stays listed and matches
-/// nothing. Sorted and without doubles whatever the list holds: a callback
-/// runs once, in node order, as the walk ran it.
+/// Returns sorted, deduplicated node IDs in `styled_dom` that registered `EventFilter::Window`
+/// callbacks (from `StyledDom::nodes_with_window_callbacks`).
 pub(crate) fn nodes_listening_to_window_events(
     styled_dom: &azul_core::styled_dom::StyledDom,
 ) -> Vec<NodeId> {
@@ -1500,23 +968,9 @@ mod drag_classification_tests {
     }
 }
 
-/// Whether a press should be handed to the window manager as a RESIZE grab.
-///
-/// The whole rule in one place, because both Linux backends had it wrong in
-/// the same way and neither could see the other drift: the intercept ran
-/// regardless of frame state, and it `return`s before `record_input_sample`,
-/// so a swallowed press produces neither DragStart nor DoubleClick. A
-/// maximized or fullscreen window has no resizable edge - the request is a
-/// no-op at the WM and the press is simply lost - and maximized, the band's
-/// top 8 px sit at screen y = 0, exactly where a user aims for the title bar.
-///
-/// A window the WM decorates has no client band at all: the frame is the
-/// compositor's, and its own edges do the resizing. WHICH windows those are
-/// is the backend's to say, not this function's - `decorations` alone does
-/// not answer it. On X11 the Motif hints keep a border and resize handles for
-/// `NoTitle` and `NoControls`, so only `None` is frameless; on Wayland all
-/// three ask for client-side decoration and the compositor draws nothing at
-/// all, so a `NoTitle` window could not be resized by any edge.
+/// Returns the CSD resize edge for a pointer press if `frameless` is true and the window
+/// is neither maximized nor fullscreen. Backends determine `frameless` (on X11 only
+/// `WindowDecorations::None` lacks WM handles; on Wayland `NoTitle` and `NoControls` use CSD too).
 pub fn csd_resize_edge_for_press(
     pos: LogicalPosition,
     frameless: bool,
@@ -1593,23 +1047,14 @@ mod csd_resize_edge_tests {
         assert_eq!(csd_resize_edge_at(p(8.1, 300.0), size(), 8.0), None);
     }
 
-    /// A press in the edge band must NOT be taken as a resize grab while the
-    /// window is maximized or fullscreen.
-    ///
-    /// Both Linux backends had this wrong in the same way, and the X11 half
-    /// was measured on the device: the intercept ran regardless of frame
-    /// state, and its `return` precedes `record_input_sample`, so the press
-    /// reached neither the gesture manager nor the hit test - no DragStart,
-    /// no DoubleClick. A maximized window has no resizable edge, so the
-    /// request is a no-op at the WM/compositor and the press is simply eaten.
-    /// Maximized, that band's top 8 px sit at screen y = 0, exactly where a
-    /// user aims for the title bar.
+    /// Maximized and fullscreen windows have no resizable CSD edges, keeping the top 8 px
+    /// band available for title-bar clicks.
     #[test]
     fn a_maximized_window_has_no_resize_edges() {
         use azul_core::window::{WindowDecorations, WindowFrame};
         let top = LogicalPosition { x: 400.0, y: 2.0 };
 
-        // Undecorated and NORMAL: the band is live.
+        // Undecorated and normal: the band is active.
         assert_eq!(
             csd_resize_edge_for_press(
                 top,
@@ -1621,7 +1066,7 @@ mod csd_resize_edge_tests {
             Some(CsdResizeEdge::Top)
         );
 
-        // Undecorated and MAXIMIZED: there is no edge to resize.
+        // Undecorated and maximized: no edge to resize.
         assert_eq!(
             csd_resize_edge_for_press(
                 top,
@@ -1672,9 +1117,8 @@ pub struct HitTestNode {
     pub node_id: u64,
 }
 
-/// Whether an event of this type is something a person (or a script standing in for one) did to the app:
-/// the first one the app handles is the moment it is interactive (`AZ_STARTUP=1`). Focus, window and
-/// lifecycle events are not.
+/// Returns `true` for direct user-initiated input events (used to mark the app interactive
+/// for `AZ_STARTUP=1`; excludes focus, window, and lifecycle events).
 #[must_use]
 pub fn is_user_input_event(event_type: azul_core::events::EventType) -> bool {
     use azul_core::events::EventType;
@@ -1695,11 +1139,8 @@ pub fn is_user_input_event(event_type: azul_core::events::EventType) -> bool {
     )
 }
 
-/// Borrowed resources needed for `invoke_single_callback`.
-///
-/// This struct borrows individual fields from the window, allowing the borrow checker
-/// to see that we're borrowing distinct fields rather than `&mut self` multiple times.
-/// This avoids borrow checker conflicts when calling trait methods.
+/// Disjoint mutable field borrows passed to `invoke_single_callback` so trait methods
+/// avoid conflicting `&mut self` borrows.
 pub struct InvokeSingleCallbackBorrows<'a> {
     /// Mutable layout window for callback invocation
     pub layout_window: &'a mut LayoutWindow,
@@ -1719,17 +1160,8 @@ pub struct InvokeSingleCallbackBorrows<'a> {
     pub renderer_resources: &'a mut RendererResources,
 }
 
-/// The `CommonWindowState` fields one layout pass needs, borrowed together.
-///
-/// Same trick as [`InvokeSingleCallbackBorrows`], and needed for the same
-/// reason one level down: `current_window_state` is private, so a call site
-/// cannot take a field-level borrow of it — [`CommonWindowState::current_window_state`]
-/// borrows the whole struct, which collides with the `&mut layout_window` /
-/// `&mut renderer_resources` the very same call needs. Handing all of them out
-/// of ONE `&mut self` keeps the borrows disjoint.
-///
-/// `layout_window` is an `Option` because X11 and Wayland create the window
-/// before the layout window exists.
+/// Disjoint field borrows from `CommonWindowState` for a layout pass (`layout_window` is
+/// `None` on X11/Wayland before initial layout).
 pub struct LayoutPassBorrows<'a> {
     /// The layout window the pass drives
     pub layout_window: Option<&'a mut LayoutWindow>,
@@ -1753,73 +1185,25 @@ pub struct LayoutPassBorrows<'a> {
     pub startup: &'a crate::desktop::startup_timeline::StartupTimeline,
 }
 
-/// Common window state shared across all platform window implementations.
-///
-/// Contains the 17 fields that are accessed via the 28 PlatformWindow getter/setter methods.
-/// Each platform window struct should contain this as `pub common: CommonWindowState` and use
-/// `impl_platform_window_getters!(common)` to generate all 28 trivial getter implementations.
-///
-/// Fields that are `Option<T>` here may be non-Option on some platforms (macOS, Win32)
-/// but are wrapped in Option for a common representation. The getters use `.expect()`
-/// for these fields — they should always be `Some(...)` by the time they're accessed.
-/// Where a window-state mutation originated. This is the event-source tracking
-/// the window-state sync relies on (see [`CommonWindowState::update_window_state`]).
-///
-/// `sync_window_state()` pushes the diff between `os_synced_state` (the
-/// baseline = "what the OS already has") and `current_window_state` (what we
-/// want) to the OS via `XMoveWindow`/`XResizeWindow`/`SetWindowPos`/…. Tagging
-/// the source decides whether a change is echoed:
-///   * [`App`](WindowStateSource::App) — the application/API asked for it, so it must be applied to
-///     the OS (it isn't there yet).
-///   * [`Os`](WindowStateSource::Os) — the OS *reported* it (already applied outside), so it must
-///     NOT be echoed; doing so causes feedback loops — e.g. a reparenting WM reports frame-relative
-///     coords and the echo walks the window across the screen, spamming configure events (F4).
+/// Origin of a window-state mutation for [`CommonWindowState::update_window_state`]:
+/// [`App`](WindowStateSource::App) pushes changes to the OS via `sync_window_state()`, while
+/// [`Os`](WindowStateSource::Os) advances `os_synced_state` in lockstep to suppress echoes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowStateSource {
-    /// Application/API requested the change → `sync_window_state()` applies it.
+    /// Application/API requested change -> `sync_window_state()` applies it to the OS.
     App,
-    /// OS reported the change (already applied) → never echoed back.
+    /// OS-reported change (already applied) -> never echoed back.
     Os,
 }
 
 // Input-delta validation (R2)
 
-// Is the window-state validation gate on? `ShellSettings::validation_enabled`: diagnostics here
-// are runtime settings, never cargo features (the same ruling `AZ_LOG` / `AZ_PROFILE` /
-// `AZ_BACKEND` / `AZ_E2E_TEST` follow), read once at the app's start. A debug build validates
-// unconditionally; a release build - which is what the battery and every shipped binary are -
-// has to opt in with `AZ_VALIDATE=1`. The parsing of the variable is
-// [`crate::desktop::shell_settings::validation_from_value`].
+// Window-state validation via `ShellSettings::validation_enabled`: always on in debug
+// builds, opt-in via `AZ_VALIDATE=1` in release builds.
 
-/// The first event-bearing field on which two window states disagree, for the
-/// validation message.
-///
-/// STRICT ALLOW-LIST: it names exactly the fields `determine_all_events` diffs
-/// to derive an event, and nothing else. It used to end in a catch-all —
-/// `if a == b { None } else { Some("(a field event determination does not
-/// read)") }` — which quietly turned it into a DENY-list over
-/// `FullWindowState: PartialEq`, so every field the *shells* own was reported
-/// as a lost event. `ime_position` is the one that fires in practice: all four
-/// backends write it after `process_window_events` has consumed the delta,
-/// because it needs the post-layout caret rect. A debug build (where
-/// [`ShellSettings::validation_enabled`](crate::desktop::shell_settings::ShellSettings::validation_enabled)
-/// is unconditionally true) therefore panicked on the
-/// next poll as soon as the user typed into a contenteditable.
-///
-/// A field no event is derived from cannot encode a LOST event, which is the
-/// only failure [`check_input_delta_consumed`] exists to catch. The omissions
-/// are deliberate, not oversights: `title`, the rest of `flags`
-/// (decorations, visibility, …), `size.min_dimensions`/`max_dimensions` and
-/// `renderer_options` are pushed to the OS by each backend's
-/// `sync_window_state()`, which diffs against `os_synced_state` — a different
-/// baseline this check never looks at — and `ime_position`, `debug_state`,
-/// `window_id`, `active_route` and the callback handles are pure bookkeeping.
-///
-/// Never add a catch-all back. The destructuring below is exhaustive on
-/// purpose (no `..`): a field added to `FullWindowState` breaks THIS function
-/// at compile time and has to be classified — bound and compared if an event
-/// is derived from it, bound to `_` if not — instead of silently re-arming the
-/// panic for every shell-owned write.
+/// Returns the first event-bearing field on which two `FullWindowState` values differ.
+/// Uses an exhaustive allow-list matching `determine_all_events` (excluding OS-synced or
+/// bookkeeping fields such as `ime_position` and `title` updated outside event passes).
 fn first_differing_state_field(a: &FullWindowState, b: &FullWindowState) -> Option<&'static str> {
     let FullWindowState {
         size,
@@ -1872,7 +1256,7 @@ fn first_differing_state_field(a: &FullWindowState, b: &FullWindowState) -> Opti
     if *mouse_state != b.mouse_state {
         return Some("mouse_state");
     }
-    // A second cursor's press is an event exactly like the first's (9b-ii).
+    // Non-primary pointer seats emit events just like the primary seat.
     if *pointer_seats != b.pointer_seats {
         return Some("pointer_seats");
     }
@@ -1888,39 +1272,18 @@ fn first_differing_state_field(a: &FullWindowState, b: &FullWindowState) -> Opti
     None
 }
 
-/// Catch an UNCONSUMED INPUT DELTA before it is silently overwritten.
-///
-/// The invariant: whenever a platform handler is about to snapshot the
-/// event-diff baseline, `previous_window_state` already equals
-/// `current_window_state` — every completed `process_window_events` pass
-/// leaves it that way (it consumes its own delta), and every injection site
-/// snapshots immediately before mutating and runs its pass immediately after.
-///
-/// A non-zero diff here means an earlier handler mutated
-/// `current_window_state` and returned WITHOUT running a pass. The snapshot
-/// about to happen overwrites the baseline with the already-mutated state, and
-/// the event that delta encoded — a resize, a DPI change, a maximize — is gone
-/// for good. Nothing crashes and nothing logs; the callback simply never
-/// fires, which is exactly how it stayed unnoticed on four backends.
-///
-/// Gated on `validation_enabled` (the flag it is handed, `ShellSettings::validation_enabled`);
-/// panics rather than logs, because a
-/// diagnostic that only logs in a loop of 60 frames per second is a diagnostic
-/// nobody reads.
-/// What [`PlatformWindow::request_window_close`] decided.
+/// Outcome returned by [`PlatformWindow::request_window_close`].
 #[derive(Debug, Clone, Copy)]
 pub struct WindowCloseOutcome {
-    /// The flag survived the pass — no callback vetoed, so the close proceeds.
+    /// `close_requested` remained `true` after the pass (no callback vetoed), so the close proceeds.
     pub confirmed: bool,
     /// The pass result, so a close callback that restyles (an "unsaved
     /// changes" prompt) still gets its relayout or repaint.
     pub result: ProcessEventResult,
 }
 
-/// The fields every backend's `sync_window_state()` diffs against
-/// `os_synced_state` — the ones a write has to make the App-vs-Os decision for.
-/// Used by [`CommonWindowState::update_unsynced_state`] to prove it did not
-/// touch any of them.
+/// Extracts fields diffed by `sync_window_state()` against `os_synced_state`, used by
+/// [`CommonWindowState::update_unsynced_state`] to verify they remain unchanged.
 fn os_synced_fields(
     state: &FullWindowState,
 ) -> (
@@ -1932,15 +1295,11 @@ fn os_synced_fields(
     (state.title.clone(), state.size, state.position, state.flags)
 }
 
-/// How a menu item's callback came to run — see
-/// `PlatformWindow::invoke_menu_callback` for what each owns afterwards.
+/// How a menu item's callback was triggered (see `PlatformWindow::invoke_menu_callback`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuInvocation {
-    /// The OS activated the item (menu-bar click, Win32 command id, GNOME
-    /// action) or the user picked it in a window-drawn menu
-    /// ([`PlatformWindow::run_menu_picks`]) - either way outside any input
-    /// pass of this window; `site` names the backend for the `AZ_VALIDATE`
-    /// report.
+    /// Activated via an OS menu or window-drawn menu outside an input pass;
+    /// `site` names the backend for `AZ_VALIDATE`.
     Native { site: &'static str },
     /// The shared accelerator dispatch, inside an input pass.
     Accelerator,
@@ -1956,7 +1315,7 @@ pub fn check_input_delta_consumed(
         return;
     }
     let Some(previous) = previous else {
-        return; // no baseline yet: the first frame has nothing to consume
+        return; // no baseline yet on the first frame
     };
     if let Some(field) = first_differing_state_field(previous, current) {
         log_error!(
@@ -1975,28 +1334,12 @@ pub fn check_input_delta_consumed(
     }
 }
 
-// Platform input translation
-//
-// Pure functions the `#[cfg(target_os = ...)]` backends delegate to. They live
-// HERE, not in `windows/` or `macos/`, for one reason: nothing in CI builds
-// those modules — the only `azul-dll` unit-test run is `cd dll && cargo test`
-// on ubuntu — so a test placed next to the code it pins never executes, and a
-// table or a unit conversion that silently regresses stays silent until a user
-// on that OS notices. Everything below compiles and is tested on every host.
+// Pure platform input-translation functions used by `#[cfg(target_os = ...)]` backends;
+// kept here so host `cargo test` runs exercise every platform table.
 
-/// Decode one UTF-16 code unit of a Win32 character stream (`WM_CHAR` /
-/// `WM_IME_CHAR`), pairing surrogates across messages.
-///
-/// Win32 delivers text as UTF-16, so anything outside the BMP — a
-/// supplementary-plane CJK ideograph, an emoji committed by an IME — arrives as
-/// TWO messages carrying the halves of a surrogate pair. `char::from_u32`
-/// answers `None` for a lone half, so passing `wparam` straight to it dropped
-/// both halves and the character never appeared at all. `high_surrogate` is the
-/// caller's one-slot carry (`Win32Window::high_surrogate`); `WM_CHAR` and
-/// `WM_IME_CHAR` never interleave for one commit, so a single slot serves both.
-///
-/// `None` means "nothing to insert yet": a pair still waiting for its low half,
-/// an unpaired low half, or a control character (never text input).
+/// Decodes one UTF-16 code unit from a Win32 `WM_CHAR` / `WM_IME_CHAR` stream, pairing
+/// surrogates via `high_surrogate`. Returns `None` while awaiting a low surrogate, on
+/// unpaired low surrogates, or for control characters.
 #[must_use]
 pub fn win32_utf16_stream_char(high_surrogate: &mut Option<u16>, code_unit: u32) -> Option<char> {
     if (0xD800..=0xDBFF).contains(&code_unit) {
@@ -2015,19 +1358,9 @@ pub fn win32_utf16_stream_char(high_surrogate: &mut Option<u16>, code_unit: u32)
     char::from_u32(code_unit).filter(|chr| !chr.is_control())
 }
 
-/// Logical pixels one wheel notch scrolls on Win32, from the user's
-/// `SPI_GETWHEELSCROLLLINES` setting (`SystemStyle::input::wheel_scroll_lines`).
-///
-/// The setting was captured and then read by nobody — the notch was hardcoded —
-/// so the Control Panel / mouse-driver scroll speed did nothing on Windows.
-/// Applied as a RATIO against the Windows default of 3 lines rather than as an
-/// absolute line height, which keeps the default bit-identical to
-/// [`WHEEL_SCROLL_PIXELS_PER_LINE`] (and therefore to X11 and macOS).
-///
-/// `viewport_extent` is the scroll axis' viewport size, used only by the
-/// "one screen at a time" sentinel. `0` lines is a legal setting meaning
-/// "wheel scrolling off" and yields `0.0`, which the caller must treat as a
-/// gate — recording the scroll AND arming the physics timer.
+/// Converts Win32 `SPI_GETWHEELSCROLLLINES` to logical pixels per wheel notch by scaling
+/// [`WHEEL_SCROLL_PIXELS_PER_LINE`] against the Windows default of 3 lines (`viewport_extent`
+/// handles `WHEEL_PAGESCROLL`; `0` returns `0.0` to disable wheel scrolling).
 #[must_use]
 pub fn win32_wheel_pixels_per_notch(wheel_scroll_lines: u32, viewport_extent: f32) -> f32 {
     // The SPI_GETWHEELSCROLLLINES sentinel for "scroll one screen at a time".
@@ -2041,13 +1374,8 @@ pub fn win32_wheel_pixels_per_notch(wheel_scroll_lines: u32, viewport_extent: f3
     }
 }
 
-/// Convert one axis of a scroll delta to the engine's raw-delta unit, PIXELS.
-///
-/// A precise device (trackpad, `hasPreciseScrollingDeltas()`) already reports
-/// pixels and passes through untouched. A ratcheting wheel reports LINES — about
-/// ±1 per notch — and has to be scaled, or the same physical notch scrolls ~20x
-/// less than it does on X11/Win32, which is exactly how macOS wheels ended up
-/// crawling.
+/// Converts one axis of a macOS scroll delta to logical pixels; precise devices pass
+/// through raw, while discrete wheel line deltas (+/-1 per notch) scale by [`WHEEL_SCROLL_PIXELS_PER_LINE`].
 #[must_use]
 pub fn discrete_scroll_delta_to_pixels(raw_delta: f64, has_precise_deltas: bool) -> f64 {
     if has_precise_deltas {
@@ -2057,17 +1385,9 @@ pub fn discrete_scroll_delta_to_pixels(raw_delta: f64, has_precise_deltas: bool)
     }
 }
 
-/// Translate a macOS hardware keycode (`NSEvent::keyCode`) to a
-/// [`VirtualKeyCode`].
-///
-/// `None` means the engine emits NOTHING for that key: `update_keyboard_state`
-/// returns early, so an unmapped key is not merely unlabelled, it is dead. The
-/// navigation cluster, the function row, the keypad and the right-hand modifiers
-/// were all missing for exactly that reason — the nav keys emit Private-Use-Area
-/// characters (U+F700..U+F7FF) that the text-input filter correctly refuses to
-/// insert, so a missing entry produced no engine event whatsoever.
-///
-/// Keycode list: <https://eastmanreference.com/complete-list-of-applescript-key-codes>
+/// Translates a macOS hardware keycode (`NSEvent::keyCode`) to a [`VirtualKeyCode`]
+/// (covers navigation/function/modifier keys whose PUA chars `U+F700..U+F7FF` are ignored
+/// by text input). Keycode list: <https://eastmanreference.com/complete-list-of-applescript-key-codes>
 #[must_use]
 pub fn macos_keycode_to_virtual_key(keycode: u16) -> Option<VirtualKeyCode> {
     match keycode {
@@ -2194,19 +1514,9 @@ pub fn macos_keycode_to_virtual_key(keycode: u16) -> Option<VirtualKeyCode> {
     }
 }
 
-/// The key a macOS keycode names in the user's keyboard layout, given the
-/// character that layout prints on the key without modifiers (`layout_char`,
-/// asked of the layout by `macos::keyboard_layout`).
-///
-/// A `VirtualKeyCode` names what a key SAYS, as Win32's virtual keys and
-/// X11's keysyms do: Cmd+Z is the key that prints "z", which on a French
-/// keyboard sits where a US one has "w". The keycode alone is the key's
-/// place ([`macos_keycode_to_virtual_key`] reads it as the US engraving), so
-/// the layout decides for the keys that print a character: a plain ASCII
-/// letter, digit or sign names its key. A key whose layout prints anything
-/// else (AZERTY's top row prints & é " ' without Shift, QWERTZ prints ö)
-/// keeps its place, and so do the keys that print nothing - Return, Tab,
-/// the arrows, the modifiers.
+/// Maps a macOS hardware `keycode` using the active keyboard layout's unshifted character
+/// (`layout_char`) so shortcuts follow layout letters (e.g., Cmd+Z on AZERTY/QWERTZ).
+/// Keys producing non-ASCII characters or no character fall back to their physical US keycode.
 #[must_use]
 pub fn macos_keycode_in_layout(keycode: u16, layout_char: Option<char>) -> Option<VirtualKeyCode> {
     let place = macos_keycode_to_virtual_key(keycode)?;
@@ -2298,12 +1608,8 @@ const fn virtual_key_printing(ch: char) -> Option<VirtualKeyCode> {
     })
 }
 
-/// The Win32 `VK_*` codes [`win32_vkey_to_virtual_key`] matches on.
-///
-/// Transcribed from `winuser.h` because that table is compiled on every
-/// platform and `winapi` is a Windows-only dependency. `win_event.rs` asserts
-/// this whole list against `winapi::um::winuser` at compile time, so a mistyped
-/// digit here is a Windows BUILD ERROR and not a dead key at runtime.
+/// Win32 `VK_*` constants used by [`win32_vkey_to_virtual_key`], transcribed so the table
+/// compiles cross-platform and checked against `winuser` at compile time on Windows in `win_event.rs`.
 #[allow(missing_docs)]
 pub mod win32_vk {
     pub const VK_BACK: i32 = 0x08;
@@ -2412,46 +1718,13 @@ pub mod win32_vk {
     pub const VK_OEM_102: i32 = 0xE2;
 }
 
-/// Translate a Win32 virtual-key code (`VK_*`) to a [`VirtualKeyCode`].
-///
-/// `None` means the engine has no virtual key for that code. The SCANCODE is
-/// recorded regardless (see [`apply_win32_key_transition`]), so an unmapped key
-/// is unlabelled rather than dead — but every shortcut and every key-filtered
-/// callback is keyed on the `VirtualKeyCode`, so a missing entry is still a
-/// feature that silently does not exist.
-///
-/// `oem_char` is the character the ACTIVE keyboard layout produces for `vkey`,
-/// i.e. `MapVirtualKeyA(vkey, MAPVK_VK_TO_CHAR)`. It is the only way to tell
-/// the seven layout-dependent `VK_OEM_1..VK_OEM_7` codes apart — `VK_OEM_1` is
-/// `;` on a US layout and `ü` on a German one — and it is ignored for every
-/// other code. `None` resolves those seven to nothing, which is what a
-/// non-Windows caller (and this crate's own tests) get.
-///
-/// VK code list: <https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes>
-///
-/// Derived from winit's `platform_impl::windows::event`; the Apache-2.0 notice
-/// it is distributed under is reproduced in full at the head of
-/// `shell2/windows/win_event.rs`, where this table used to live.
+// Derived from winit's `platform_impl::windows::event` (Apache-2.0 notice in `shell2/windows/win_event.rs`).
 #[allow(clippy::too_many_lines)]
-// exhaustive keycode match table
-// The VK code is the documentation here: merging the arms that answer the same
-// VirtualKeyCode would hide WHICH codes reach it (the generic modifier codes vs
-// the sided ones), which is the distinction MWA-A2 was about.
+// Exhaustive keycode table (keep generic and side-specific modifier arms separate).
 #[allow(clippy::match_same_arms)]
 #[allow(clippy::wildcard_imports)] // the VK_* constant block, same as the X11 table's defines::*
-/// Map a Win32 `WM_APPCOMMAND` id onto the `VirtualKeyCode` that already
-/// names it.
-///
-/// The media and browser keys are ALREADY in `VirtualKeyCode` — `PlayPause`,
-/// `NextTrack`, `VolumeUp`, `WebBack` and the rest — so this needs no new
-/// vocabulary. What was missing is that Windows does not deliver those keys
-/// as `WM_KEYDOWN`: a keyboard's media row and a mouse's thumb buttons both
-/// arrive as `WM_APPCOMMAND`, an entirely separate message, and with no
-/// handler they reached `DefWindowProc` and vanished.
-///
-/// Returning an existing keycode rather than inventing an `AppCommand` event
-/// means an app binding `VirtualKeyCode::PlayPause` works on every platform,
-/// including the ones that DO route these as ordinary keys.
+/// Maps a Win32 `WM_APPCOMMAND` ID to a [`VirtualKeyCode`] so media and browser keys
+/// share keycode bindings across platforms.
 #[must_use]
 pub fn win32_appcommand_to_virtual_key(cmd: u16) -> Option<VirtualKeyCode> {
     // APPCOMMAND_* from winuser.h.
@@ -2494,11 +1767,8 @@ pub fn win32_vkey_to_virtual_key(vkey: i32, oem_char: Option<char>) -> Option<Vi
         VK_RCONTROL => Some(VirtualKeyCode::RControl),
         VK_LMENU => Some(VirtualKeyCode::LAlt),
         VK_RMENU => Some(VirtualKeyCode::RAlt),
-        // MWA-A2: WM_KEYDOWN/WM_KEYUP deliver the GENERIC modifier codes
-        // (VK_SHIFT/VK_CONTROL/VK_MENU) unless the caller runs MapVirtualKey
-        // on the scancode — dropping them meant ctrl_down() was NEVER true
-        // on Windows and every Ctrl shortcut was dead. Map generic → left
-        // variant (side doesn't matter for shortcut state).
+        // WM_KEYDOWN/WM_KEYUP emit generic modifier codes unless translated via MapVirtualKey;
+        // map them to the left variant for shortcut state.
         VK_SHIFT => Some(VirtualKeyCode::LShift),
         VK_CONTROL => Some(VirtualKeyCode::LControl),
         VK_MENU => Some(VirtualKeyCode::LAlt),
@@ -2622,9 +1892,7 @@ pub fn win32_vkey_to_virtual_key(vkey: i32, oem_char: Option<char>) -> Option<Vi
         VK_OEM_COMMA => Some(VirtualKeyCode::Comma),
         VK_OEM_MINUS => Some(VirtualKeyCode::Minus),
         VK_OEM_PERIOD => Some(VirtualKeyCode::Period),
-        // Windows does not distinguish these seven per layout: the code names
-        // a POSITION on the keyboard and only the active layout says which
-        // character sits there.
+        // These seven OEM codes identify physical key positions; resolve via the active layout character.
         VK_OEM_1 | VK_OEM_2 | VK_OEM_3 | VK_OEM_4 | VK_OEM_5 | VK_OEM_6 | VK_OEM_7 => {
             win32_oem_char_to_virtual_key(oem_char?)
         }
@@ -2633,12 +1901,9 @@ pub fn win32_vkey_to_virtual_key(vkey: i32, oem_char: Option<char>) -> Option<Vi
     }
 }
 
-/// The [`VirtualKeyCode`] for the character an active Windows layout puts on one
-/// of the seven `VK_OEM_1..VK_OEM_7` positions.
-///
-/// A character with no punctuation key of its own (`ü`, `ö`, `#` on a German
-/// layout) answers `None`: the engine has no code for it, and the text still
-/// reaches the app through `WM_CHAR`, which never consults this table.
+/// Resolves a character from the active Windows keyboard layout on `VK_OEM_1..VK_OEM_7`
+/// to a [`VirtualKeyCode`]; characters without a dedicated code (such as umlauts or `#`)
+/// return `None` and still arrive via `WM_CHAR`.
 #[must_use]
 pub fn win32_oem_char_to_virtual_key(oem_char: char) -> Option<VirtualKeyCode> {
     match oem_char {
@@ -2653,20 +1918,8 @@ pub fn win32_oem_char_to_virtual_key(oem_char: char) -> Option<VirtualKeyCode> {
     }
 }
 
-/// Write ONE pointer button transition into a [`MouseState`], together with the
-/// position it happened at.
-///
-/// Only the button that actually changed is touched: assigning all three from a
-/// `button == …` comparison clears the others, and pressing Right while Left is
-/// held then synthesizes a phantom `LeftMouseUp` that kills drags and text
-/// selections mid-gesture — the Wayland finding, which is why this is a shared
-/// helper rather than three hand-written assignments per backend.
-///
-/// `MouseButton::Other` (thumb back/forward, buttons 4/5) records only the
-/// position: [`MouseState`] has no field for them, so no backend derives a
-/// MouseDown/MouseUp from those buttons.
-///
-/// [`MouseState`]: azul_core::window::MouseState
+/// Updates [`MouseState`] for a single pointer button transition and cursor position without
+/// clearing other held buttons (`Other(3)`/`Other(4)` record thumb back/forward bits in `other_buttons_mask`).
 pub fn apply_pointer_button_state(
     mouse_state: &mut azul_core::window::MouseState,
     position: LogicalPosition,
@@ -2686,13 +1939,7 @@ pub fn apply_pointer_button_state(
         MouseButton::Left => mouse_state.left_down = is_down,
         MouseButton::Right => mouse_state.right_down = is_down,
         MouseButton::Middle => mouse_state.middle_down = is_down,
-        // The thumb pair. Every backend already decodes these into
-        // `Other(3)` / `Other(4)` — Win32 from XBUTTON1/2, macOS from
-        // `otherMouse*`, X11 from buttons 8/9 — and this match then dropped
-        // them on the floor, so a press reached callbacks as pointer motion
-        // and never as MouseDown/MouseUp. Recording the bits here fixes all
-        // three backends at once, because all three funnel through this
-        // helper.
+        // Map thumb back/forward buttons (`Other(3)`/`Other(4)`) across backends (Win32 XBUTTON1/2, macOS otherMouse*, X11 8/9).
         MouseButton::Other(n) => {
             let mask = match n {
                 MOUSE_BUTTON_BACK => MOUSE_OTHER_MASK_BACK,
@@ -2710,16 +1957,9 @@ pub fn apply_pointer_button_state(
     }
 }
 
-/// The buttons a window still holds down that the OS no longer does. `pressed` is the OS's
-/// mask of the buttons held now: bit 0 left, bit 1 right, bit 2 middle (AppKit's
-/// `pressedMouseButtons`).
-///
-/// A native menu runs its own tracking loop and takes every mouse event while it is up - the
-/// release that picked an item or closed it included - so a window that opened the menu on a
-/// press (a dropdown opens on focus, which a press gives) never hears that button go up. It
-/// keeps the button down, and the next move drags a text selection from the press. Once the
-/// menu returns, the shell releases these buttons through its own release path; a browser
-/// does the same after a `<select>` popup closes.
+/// Returns mouse buttons still marked pressed in `mouse_state` that are no longer down in
+/// the OS `pressed` bitmask (bit 0 left, bit 1 right, bit 2 middle), used after native
+/// menu loops swallow button-up events.
 #[must_use]
 pub fn buttons_released_meanwhile(
     mouse_state: &azul_core::window::MouseState,
@@ -2771,20 +2011,8 @@ mod buttons_released_meanwhile_tests {
     }
 }
 
-/// The `MouseButton` a `WM_XBUTTONDOWN` / `WM_XBUTTONUP` names, from its WPARAM.
-///
-/// Unlike every other `WM_*BUTTON*` message, the X-button messages carry the
-/// button in the HIGH word of `wParam` (`XBUTTON1` = 1 = thumb "back",
-/// `XBUTTON2` = 2 = thumb "forward") and the low word holds the modifier keys.
-/// Reading `wParam` whole therefore names the wrong button as soon as Shift or
-/// Ctrl is held.
-///
-/// Numbering follows AppKit's `buttonNumber` — 0 left, 1 right, 2 middle,
-/// 3 back, 4 forward — so the same physical thumb button reports the same
-/// `Other(n)` on macOS and Win32. (X11 reports its own button numbers, 8 and 9,
-/// and is not aligned with either.) `None` is a button no Windows version
-/// defines: the high word is documented as `XBUTTON1` or `XBUTTON2` and
-/// nothing else.
+/// Extracts the [`MouseButton`] from the high word of `WM_XBUTTONDOWN` / `WM_XBUTTONUP`
+/// `wParam` (the low word holds modifier flags), mapping `XBUTTON1`/`XBUTTON2` to `Other(3)`/`Other(4)`.
 #[must_use]
 pub fn win32_xbutton_to_mouse_button(wparam: usize) -> Option<azul_core::events::MouseButton> {
     use azul_core::events::MouseButton;
@@ -2799,26 +2027,9 @@ pub fn win32_xbutton_to_mouse_button(wparam: usize) -> Option<azul_core::events:
     }
 }
 
-/// Apply one Win32 key transition to a [`KeyboardState`].
-///
-/// `virtual_key` is `None` for a key `vkey_to_winit_vkey` has no entry for — a
-/// media key, the browser cluster, an OEM key on a non-US layout. The SCANCODE
-/// is written either way, which is the whole point: it names the PHYSICAL key
-/// and needs no translation table to be true. Gating its write on the
-/// translation (what the Win32 backend did) left every unmapped key missing
-/// from `pressed_scancodes` — and, because the release was gated away by the
-/// same test, a key that DID make it in could never come back out.
-///
-/// `current_virtual_keycode` is deliberately left ALONE for an unmapped key.
-/// `determine_all_events` derives `KeyUp` from `previous.is_some() &&
-/// current.is_none()`, so writing `None` there would fire a KeyUp for whatever
-/// key is still physically HELD the moment the user touches a key the table
-/// does not know — a spurious release in the middle of a two-key rollover.
-/// Nothing is derived from `pressed_scancodes`, so recording the physical key
-/// is purely additive: the pass sees a keyboard delta, consumes it, and emits
-/// no event.
-///
-/// [`KeyboardState`]: azul_core::window::KeyboardState
+/// Applies a Win32 key transition to [`KeyboardState`]. Always updates `pressed_scancodes`
+/// even when `virtual_key` is `None`, and preserves `current_virtual_keycode` for unmapped
+/// keys so two-key rollover does not emit a spurious `KeyUp`.
 pub fn apply_win32_key_state_change(
     keyboard_state: &mut azul_core::window::KeyboardState,
     virtual_key: Option<VirtualKeyCode>,
@@ -2845,18 +2056,8 @@ pub fn apply_win32_key_state_change(
     keyboard_state.sync_modifiers();
 }
 
-/// What KIND of pointer an XI2 slave device is, from its name.
-///
-/// X11 has no device-type field: `XIDeviceInfo.use_` only says master vs
-/// slave, pointer vs keyboard. The kind lives in the NAME, which the
-/// libinput/evdev drivers spell consistently enough to match on — a synaptics
-/// pad is "SynPS/2 Synaptics TouchPad", a ThinkPad nub is "TPPS/2 IBM
-/// TrackPoint", a Wacom tool is "... Pen stylus" or "... Pen eraser".
-///
-/// Matching is case-insensitive and on the whole name. `stylus` and `eraser`
-/// are checked rather than a bare "pen" because "pen" is a substring of
-/// ordinary words (and of "OpenMoko", "Pentablet-branded" mice); the Wacom
-/// naming always carries one of the two suffixes, so nothing is lost.
+/// Infers an XI2 slave device's `PointerSource` via case-insensitive name matching
+/// (checks `stylus`/`eraser` rather than `pen` to avoid substring false positives).
 pub fn pointer_source_from_device_name(name: &str) -> azul_core::events::PointerSource {
     use azul_core::events::PointerSource;
     let n = name.to_ascii_lowercase();
@@ -2878,27 +2079,13 @@ pub fn pointer_source_from_device_name(name: &str) -> azul_core::events::Pointer
     } else if n.contains("mouse") {
         PointerSource::Mouse
     } else {
-        // Not "Mouse" by default: an unrecognised name is genuinely unknown,
-        // and `Unknown` is a value this enum carries precisely so a guess is
-        // not required. Reporting `Mouse` would make "is this a touchpad?"
-        // answer confidently wrong on hardware nobody has tested.
+        // Return Unknown for unrecognized names instead of guessing Mouse.
         PointerSource::Unknown
     }
 }
 
-/// Classify a Win32 mouse message by the "extra info" the injector stamped on
-/// it.
-///
-/// Win32 has no per-event device field on the classic mouse messages. When a
-/// mouse message was SYNTHESIZED from a pen or a finger, the injector stamps
-/// `GetMessageExtraInfo` with `MI_WP_SIGNATURE` in the upper bits and a
-/// per-contact id in the low byte; a real mouse leaves it clear.
-///
-/// Lives here, rather than inline in the Win32 window proc, because the
-/// masking is the part that goes wrong and this is the only place it can be
-/// tested on a non-Windows host: the id in the low byte means an UNMASKED
-/// equality test against the signature matches only contact 0, so a second
-/// finger would report as a mouse.
+/// Classifies a Win32 mouse message from `GetMessageExtraInfo()` by masking the upper
+/// `MI_WP_SIGNATURE` bits while ignoring the low-byte per-contact ID.
 #[must_use]
 pub const fn win32_pointer_source_from_extra_info(
     extra: usize,
@@ -2908,7 +2095,7 @@ pub const fn win32_pointer_source_from_extra_info(
     const MI_WP_SIGNATURE: usize = 0xFF51_5700;
     /// Mask off the low byte (the contact id) before comparing.
     const SIGNATURE_MASK: usize = 0xFFFF_FF00;
-    /// Within a signed message, distinguishes TOUCH from PEN.
+    /// Within a signed message, distinguishes touch from pen.
     const MI_WP_TOUCH_FLAG: usize = 0x80;
 
     if (extra & SIGNATURE_MASK) == MI_WP_SIGNATURE {
@@ -2922,12 +2109,8 @@ pub const fn win32_pointer_source_from_extra_info(
     }
 }
 
-/// Everything the OS-side IME state is a function of: whether the window has
-/// the focus, WHICH node is being edited, and where the caret sits inside it.
-///
-/// A backend keeps the last one it pushed and re-pushes only on a change, so
-/// the sync can be called from every event pass and every frame without the
-/// caret-rect walk running 60 times a second for nothing.
+/// Comparable key of OS IME state (window focus, active editing node, and caret rect);
+/// backends cache it to skip redundant IME updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ImeSyncKey {
     /// The IME only engages for the focused window.
@@ -2938,11 +2121,8 @@ pub struct ImeSyncKey {
     pub cursor: Option<azul_core::selection::TextCursor>,
 }
 
-/// Read the live [`ImeSyncKey`] off a window.
-///
-/// Kept next to the key so every backend derives it from the same three
-/// sources. Focus has to be one of them: without it a blur would leave the key
-/// unchanged and the IME engaged for a window that no longer has the keyboard.
+/// Builds the current [`ImeSyncKey`] from window focus and `LayoutWindow` state so all
+/// backends derive it identically.
 #[must_use]
 pub fn ime_sync_key(window_focused: bool, layout_window: Option<&LayoutWindow>) -> ImeSyncKey {
     ImeSyncKey {
@@ -2956,15 +2136,8 @@ pub fn ime_sync_key(window_focused: bool, layout_window: Option<&LayoutWindow>) 
     }
 }
 
-/// App-global undo/redo manager handle, shared (Arc) between the App and every
-/// window. The actual mini-git manager only exists under the `json` feature;
-/// without it every method is a no-op so the type can be threaded unconditionally.
-///
-/// It is also the handle every window of the App is given at creation, so it carries the
-/// App's [`AppServices`] too: the queues between the platform and the windows (the
-/// notification mailbox, the gamepad states, the hotkey manager, ...). A window that is
-/// handed this handle joins the App's services (`LayoutWindow::join_app`); a handle made
-/// by [`SharedUndoManager::new`] starts a set of its own, which is what every test gets.
+/// App-wide undo/redo handle (`Arc`) shared across windows (no-op without the `json`
+/// feature), also carrying the app's [`AppServices`] queues.
 #[derive(Clone, Debug)]
 pub struct SharedUndoManager {
     #[cfg(feature = "json")]
@@ -3051,24 +2224,8 @@ impl Default for SharedUndoManager {
     }
 }
 
-/// A one-bit "somebody asked for this" request that survives being serviced.
-///
-/// A bare `bool` cannot distinguish "nobody asked" from "somebody asked while
-/// we were busy answering the last ask". That distinction is the whole problem
-/// here: every frame path in this shell ends by clearing the request it was
-/// serving, and the work in between runs USER CALLBACKS that can raise the very
-/// same request again. A bare `= false` at the end silently eats those.
-///
-/// So the bit travels with a monotonic generation counter:
-///
-/// ```ignore
-/// let seen = req.epoch();      // BEFORE the work
-/// do_the_work();               // may call req.raise()
-/// req.retire_unless_reraised(seen);  // clears ONLY what `seen` covered
-/// ```
-///
-/// The counter also means the only way to clear the bit is to name an epoch,
-/// which is much harder to do by accident than typing `= false`.
+/// Latching boolean paired with a monotonic generation counter so requests raised mid-work
+/// (e.g., during user callbacks) are preserved when the prior epoch retires via `retire_unless_reraised`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LatchedRequest {
     set: bool,
@@ -3085,9 +2242,7 @@ impl LatchedRequest {
         }
     }
 
-    /// Ask. Always bumps the generation, even if the bit was already set — the
-    /// counter's job is to record that an ask HAPPENED, not that the state
-    /// changed.
+    /// Sets the request bit and increments the generation counter even if already set.
     pub fn raise(&mut self) {
         self.set = true;
         self.generation = self.generation.wrapping_add(1);
@@ -3100,49 +2255,29 @@ impl LatchedRequest {
         self.set
     }
 
-    /// The epoch to capture BEFORE doing the work this request asked for.
+    /// Returns the current generation epoch to capture before servicing the request.
     #[must_use]
     pub fn epoch(&self) -> u64 {
         self.generation
     }
 
-    /// Retire the request — but only the one identified by `seen`. If the
-    /// counter moved while the work ran, somebody asked again and the bit
-    /// STAYS SET so the next turn of the loop services it.
+    /// Clears the request only if no newer `raise()` occurred since `seen`.
     pub fn retire_unless_reraised(&mut self, seen: u64) {
         if self.generation == seen {
             self.set = false;
         }
     }
 
-    /// Take the request outright: returns whether one was outstanding and
-    /// clears it unconditionally.
-    ///
-    /// ONLY for callers where no new request can arrive between the take and
-    /// the work — i.e. nothing in between runs a user callback. Anything that
-    /// goes through `regenerate_layout()` must use `epoch()` +
-    /// `retire_unless_reraised()` instead, because that path runs lifecycle
-    /// callbacks and they DO raise new requests.
+    /// Returns whether a request is pending and clears it unconditionally; callers that may
+    /// run callbacks mid-work must use `epoch()` + `retire_unless_reraised()` instead.
     #[must_use]
     pub fn take(&mut self) -> bool {
         std::mem::replace(&mut self.set, false)
     }
 }
 
-/// The pending "rebuild this window's DOM before the next frame" request.
-///
-/// The three pieces live together and are PRIVATE on purpose. A census of the
-/// previous shape — a bare `pub frame_needs_regeneration: bool` plus a bare
-/// `pub next_relayout_reason` beside it — found **91 places that set the bool
-/// against 18 that cleared it**, three of those clears unreachable and two
-/// doing no work at all. At that ratio a flag stops being a signal and becomes
-/// a hazard: every producer had to remember to also tag the reason, and every
-/// consumer had to remember not to erase a request raised while it rendered.
-///
-/// Now there is exactly one way in — [`CommonWindowState::request_regeneration`],
-/// which cannot be called without saying WHY — and the ways out all go through
-/// [`LatchedRequest`], so a `= false` that eats a mid-flight request is not
-/// expressible.
+/// Encapsulates pending DOM rebuild and relayout requests behind [`CommonWindowState::request_regeneration`]
+/// and [`LatchedRequest`] so reason tags and mid-flight requests stay consistent.
 #[derive(Debug, Clone, Copy)]
 pub struct RegenerationState {
     /// "The DOM must be rebuilt", latched so a render cannot eat a request
@@ -3152,55 +2287,98 @@ pub struct RegenerationState {
     /// `LayoutCallbackInfo::relayout_reason()`. Consumed (and reset to the
     /// implicit `RefreshDom`) by the `regenerate_layout()` call it describes.
     reason: azul_core::callbacks::RelayoutReason,
-    /// When `true`, layout is ALREADY up to date — an `incremental_relayout()`
-    /// re-ran layout on the existing `StyledDom` (restyle / runtime edit) in the
-    /// event arm, so the frame-generation path must SKIP the full
-    /// `regenerate_layout()` (which would re-invoke the user's `layout_callback`
-    /// and rebuild the `StyledDom`) and only rebuild + send the WebRender
-    /// transaction. All four desktop frame paths honor it — windows
-    /// (`WM_PAINT`), wayland (`generate_frame_if_needed`), macOS
-    /// (`build_atomic_txn`) and x11 (`render_and_present`) check it BEFORE the
-    /// plain regeneration request and take the transaction-only path.
+    /// Layout is already updated via `incremental_relayout()`; frame generation skips
+    /// `regenerate_layout()` and only sends the WebRender transaction.
     relayout_only: bool,
-    /// "The window size changed and layout must re-run on the EXISTING
-    /// `StyledDom` at the new size" — the resize fast path.
-    ///
-    /// Distinct from [`Self::relayout_only`] in both directions of time:
-    /// `relayout_only` means the incremental relayout ALREADY ran (the scroll /
-    /// restyle arms run it inline, then set the flag so the frame path only
-    /// sends the transaction); `resize_relayout` means it has NOT run yet —
-    /// the frame path runs it exactly once when it consumes the flag. That
-    /// deferral is the COALESCING: a mouse drag delivers one configure per
-    /// pixel (373 in a measured 5 s drag), and running the relayout inline per
-    /// configure would relayout at every intermediate size. Latching and
-    /// consuming per-frame means any number of configures between two frames
-    /// cost ONE relayout, at the latest size.
-    ///
-    /// Deliberately NOT raised through [`LatchedRequest`]/`request`: the
-    /// regeneration request means "rebuild the DOM", and the entire point of
-    /// this flag is that the DOM does NOT need rebuilding (no CSS breakpoint
-    /// crossed, no recorded window-size query answer flipped). A concurrent
-    /// REAL regeneration request (app callback returned `RefreshDom`, a
-    /// breakpoint-crossing resize) takes precedence in every frame path: the
-    /// full rebuild lays out at the current (new) size anyway, so this flag is
-    /// consumed and dropped alongside it.
+    /// Defers a size-only relayout of the existing `StyledDom` to run once per frame,
+    /// coalescing continuous drag-resize events; superseded by a pending full DOM rebuild.
     resize_relayout: bool,
-    /// A REAL rebuild (`request_regeneration`) is outstanding — as opposed to
-    /// the request bit being raised by `request_relayout_only` purely as a
-    /// frame signal. Every frame path tests `relayout_only` FIRST and retires
-    /// the request behind it, so without this distinction a rebuild that
-    /// arrived while a relayout-only request was still unconsumed was
-    /// serviced as a relayout of the DOM it was supposed to replace, and then
-    /// retired: the app's `RefreshDom` vanished. The live symptom was Enter in
-    /// AzWriter — the split's preview relayout (KeyDown pass) and the
-    /// `DocumentEdit` callback's `RefreshDom` (next pass) landed between two
-    /// frames whenever the compositor's frame callback was late, and the
-    /// paragraph never split on screen.
+    /// Distinguishes an actual DOM rebuild (`request_regeneration`) from a `request_relayout_only`
+    /// frame signal so frame paths do not retire a pending rebuild as relayout-only.
     rebuild_owed: bool,
-    /// The request generation at the last REAL rebuild ask, so a frame can
-    /// retire exactly the rebuild it observed (`rebuild_generation <= seen`)
-    /// and keep one raised mid-flight by a lifecycle callback.
+    /// Request generation of the most recent DOM rebuild ask, so frames only clear
+    /// `rebuild_owed` when `rebuild_generation <= seen`.
     rebuild_generation: u64,
+    /// WHERE the first request since the last layout pass was made (the caller of
+    /// [`CommonWindowState::request_regeneration`]): the producer of the pass that serves it.
+    /// A pass nobody expected (a second full layout right after the first picture) names its
+    /// producer in the startup timeline (`layout_begin ... by=file:line`) instead of a bare
+    /// `RefreshDom`, which every one of the 60-odd producers carries. `None` for the request a
+    /// window is born with, and after a pass consumed what was asked.
+    requested_at: Option<&'static core::panic::Location<'static>>,
+    /// WHOSE answer asked for the rebuild, when it was a callback's `Update::RefreshDom` (the first
+    /// such answer since the last layout pass): the node and event of an event callback, a timer, a
+    /// thread's write-back, a resumed request. Shown next to `requested_at` (`via=...`): the line
+    /// that raised the request is the same few lines for every callback of the app and of every widget.
+    asked_by: Option<RefreshAsker>,
+}
+
+/// Whose callback answered `Update::RefreshDom` and so asked for a rebuild of the DOM
+/// ([`CommonWindowState::note_refresh_asker`]): what the startup timeline prints as `via=...` for a
+/// layout pass that a callback, and not the shell, asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshAsker {
+    /// A callback of `node`, run for `event`.
+    Event {
+        /// The event the callback ran for.
+        event: azul_core::events::EventType,
+        /// The node whose callback answered.
+        node: azul_core::dom::DomNodeId,
+    },
+    /// The timer with this id.
+    Timer(usize),
+    /// A thread's write-back (or a message of its worker): the thread, and the node whose lifecycle callback started it
+    /// (`managers::thread_owner`) when it has one.
+    ThreadWriteback {
+        /// The thread that answered.
+        thread: azul_core::task::ThreadId,
+        /// The node that owns it.
+        owner: Option<azul_core::dom::DomNodeId>,
+    },
+    /// The callback of a resumed request (a picker, a permission, a keyring answer).
+    ResumedRequest,
+}
+
+/// What the startup timeline prints as the reason of a layout pass: the reason the request carries,
+/// where it is known the place that made the request (`by=<file>:<line>`) and, when a callback's
+/// answer asked for it, whose (`via=<event> on <node>`). `RefreshDom` alone is the tag of most of
+/// the producers and does not say which one asked.
+#[must_use]
+pub fn layout_pass_reason(
+    reason: azul_core::callbacks::RelayoutReason,
+    requested_at: Option<&'static core::panic::Location<'static>>,
+    via: Option<&str>,
+) -> String {
+    let by = requested_at.map_or_else(String::new, |at| format!(" by={}:{}", at.file(), at.line()));
+    let via = via.map_or_else(String::new, |via| format!(" via={via}"));
+    format!("{reason:?}{by}{via}")
+}
+
+/// How the timeline names the callback that asked for a rebuild: the event and the node of an event
+/// callback (`PermissionChanged on node 1234 (a Camera .photo)`: the node as the DOM lint names it),
+/// the timer's id, the thread's write-back.
+#[must_use]
+pub fn describe_refresh_asker(layout_window: Option<&LayoutWindow>, asker: RefreshAsker) -> String {
+    let node_of = |node: azul_core::dom::DomNodeId| {
+        node.node
+            .into_crate_internal()
+            .and_then(|node_id| {
+                layout_window?
+                    .layout_results
+                    .get(&node.dom)
+                    .map(|result| azul_layout::dom_lint::describe_node(&result.styled_dom, node_id))
+            })
+            .unwrap_or_else(|| format!("{node:?}"))
+    };
+    match asker {
+        RefreshAsker::Event { event, node } => format!("{event:?} on {}", node_of(node)),
+        RefreshAsker::Timer(id) => format!("timer {id}"),
+        RefreshAsker::ThreadWriteback { thread, owner } => match owner {
+            Some(owner) => format!("a thread's write-back ({thread:?}, started by {})", node_of(owner)),
+            None => format!("a thread's write-back ({thread:?})"),
+        },
+        RefreshAsker::ResumedRequest => String::from("a resumed request"),
+    }
 }
 
 impl RegenerationState {
@@ -3215,13 +2393,13 @@ impl RegenerationState {
             resize_relayout: false,
             rebuild_owed: true,
             rebuild_generation: 0,
+            requested_at: None,
+            asked_by: None,
         }
     }
 
-    /// A window whose first frame is driven by a platform paint message
-    /// (`WM_PAINT`, `drawRect:`, the first xdg `configure`) rather than by this
-    /// request. The reason stays `Initial` — whoever asks first is still asking
-    /// for the first layout.
+    /// Initial state for windows whose first frame is driven by a platform paint event
+    /// (`WM_PAINT`, `drawRect:`, xdg `configure`), keeping `RelayoutReason::Initial`.
     #[must_use]
     pub fn idle_initial() -> Self {
         Self {
@@ -3231,6 +2409,8 @@ impl RegenerationState {
             resize_relayout: false,
             rebuild_owed: false,
             rebuild_generation: 0,
+            requested_at: None,
+            asked_by: None,
         }
     }
 }
@@ -3243,30 +2423,13 @@ pub enum IncrementalRelayout {
     /// StyledDom: solver3's reconcile diffs the node fingerprints, which is
     /// what classifies paint-dirt for the partial present.
     Restyle,
-    /// The coalesced window-resize pass: the StyledDom is by construction the
-    /// same object with zero DOM/style dirt, so solver3 may keep its retained
-    /// tree as-is (`resize_only_hint`) instead of re-walking every node to
-    /// rediscover full reuse. ONLY for the `take_resize_relayout()` branches.
+    /// Coalesced window-resize pass on an unchanged `StyledDom`, allowing solver3 to reuse its
+    /// retained tree (`resize_only_hint`). Use only with `take_resize_relayout()`.
     Resize,
 }
 
-/// The theme a window starts in — the ONE place the theme sources meet at
-/// creation (theme-chain analysis 2026-09-12, item 5 / I7), in the order of
-/// `azul_layout::window::resolve_window_mode`, which makes the decision:
-///
-/// 1. `AZ_MODE=light|dark` pins it (a screenshot run must not follow the machine), exactly as it
-///    pins the cascade's context;
-/// 2. else the APP's mode (`app`: `AppConfig::mode`, or the last `CallbackInfo::set_mode`,
-///    as [`super::app_shared::AppShared::mode`] holds it) when it pins one;
-/// 3. else this window's own request, `WindowCreateOptions::theme`;
-/// 4. else what the OS probe said (`SystemStyle::theme`, discovered at startup — on
-///    macOS/Windows/Linux this IS the appearance probe; iOS and Android never write it, so they
-///    start from the default and adopt the device appearance the way they always did).
-///
-/// The shells' later theme probes (`adopt_probed_theme`, WM_THEMECHANGED,
-/// the portal watcher) keep following the OS from there, through
-/// [`CommonWindowState::adopt_desktop_theme`] - so the window's own request
-/// is a creation seed that lasts until the desktop next changes, as before.
+/// Resolves a window's initial light/dark theme via `azul_layout::window::resolve_window_mode`
+/// in precedence order: `AZ_MODE`, app mode, `WindowCreateOptions::theme`, then probed `SystemStyle::theme`.
 #[must_use]
 pub fn initial_window_theme(
     app: azul_core::window::OptionDarkLightMode,
@@ -3283,60 +2446,21 @@ pub fn initial_window_theme(
 pub struct CommonWindowState {
     /// LayoutWindow integration (for UI callbacks and display list)
     pub layout_window: Option<LayoutWindow>,
-    /// The live window state. PRIVATE, and the reason is the pair of invariants
-    /// nothing else can enforce:
-    ///
-    ///   * every write has to decide whether `sync_window_state()` should push it at the window
-    ///     system, and
-    ///   * every write to a field `determine_all_events` diffs owes the snapshot → mutate → pass
-    ///     shape.
-    ///
-    /// While it was `pub`, 166 sites wrote it directly (or through the
-    /// `&mut FullWindowState` the `PlatformWindow` trait used to hand out)
-    /// against 25 that went through [`Self::update_window_state`], so both
-    /// invariants were advisory.
-    /// Read it with [`Self::current_window_state`]; write it with
-    /// [`Self::update_window_state`] (the fields the sync diffs — `title`,
-    /// `size`, `position`, `flags`), [`Self::update_unsynced_state`] (the ones
-    /// it never looks at), or the three input accessors
-    /// ([`Self::mouse_state_mut`] and friends).
+    /// Live window state, kept private so mutations go through [`Self::update_window_state`],
+    /// [`Self::update_unsynced_state`], or input accessors (`mouse_state_mut` and friends)
+    /// to preserve OS-sync and event-diff invariants.
     current_window_state: FullWindowState,
     /// Explicitly defined background color for light theme from creation options
     pub background_color_light: azul_css::props::basic::OptionColorU,
     /// Explicitly defined background color for dark theme from creation options
     pub background_color_dark: azul_css::props::basic::OptionColorU,
-    /// The EVENT-DIFF baseline: the state the last completed
-    /// [`PlatformWindow::process_window_events`] pass consumed.
-    ///
-    /// `determine_all_events` derives WindowResize / WindowMove / DpiChanged /
-    /// every flag transition purely from `previous` vs `current`, so this field
-    /// has exactly ONE writer — the end of a pass (plus the pre-mutation
-    /// snapshot every injection site takes). It is NOT the OS sync baseline;
-    /// see [`Self::os_synced_state`].
+    /// Event-diff baseline consumed by the previous `process_window_events` pass
+    /// (distinct from [`Self::os_synced_state`]).
     pub previous_window_state: Option<FullWindowState>,
-    /// The OS-SYNC baseline: what the window system last confirmed it has.
-    ///
-    /// `sync_window_state()` pushes the diff between this and
-    /// `current_window_state` to the OS (`XMoveWindow` / `SetWindowPos` /
-    /// `setFrameTopLeftPoint` / …) and then advances it — see
-    /// [`Self::take_os_sync_diff`].
-    ///
-    /// It exists because `previous_window_state` cannot serve both roles:
-    /// suppressing an OS echo means "make the diff zero", and event
-    /// determination reads the same diff to decide whether a `Resized` /
-    /// `DpiChanged` / maximize transition happened. One field could satisfy
-    /// only one of the two, and the echo-suppression writer won — which is
-    /// why OS-reported resizes, DPI changes and frame-flag changes never
-    /// reached a single user callback on any backend.
-    ///
-    /// `None` until the window has been shown and the baseline seeded
-    /// (`mark_os_synced()`), which is also what makes the first frame a no-op.
+    /// OS-sync baseline confirmed by the window system, separate from `previous_window_state`
+    /// so echo suppression does not erase event-diff transitions. `None` until [`Self::mark_os_synced`].
     pub os_synced_state: Option<FullWindowState>,
-    // NOTE: there is deliberately NO `image_cache` here. The css-id image map
-    // has a single owner — `LayoutWindow::image_cache` — and a single writer,
-    // `LayoutWindow::apply_content_change` (the shell copy used to be mirrored
-    // at two mutation points and read by a different relayout path than the
-    // one the layout used: the two could disagree).
+    // No `image_cache` field here: `LayoutWindow::image_cache` is the single owner updated via `apply_content_change`.
     /// Renderer resources (GPU textures, etc.)
     pub renderer_resources: RendererResources,
     /// Shared font cache (shared across windows)
@@ -3345,19 +2469,32 @@ pub struct CommonWindowState {
     pub gl_context_ptr: OptionGlContextPtr,
     /// System style (shared across windows)
     pub system_style: Arc<azul_css::system::SystemStyle>,
+    /// The accessibility preferences the platform reported of the user's settings the last time
+    /// the style was adopted, BEFORE the environment's pins (`AZ_A11Y_*`) and this window's
+    /// override were laid over them: the base a changed override is applied to again.
+    pub detected_preferences: azul_css::accessibility::AccessibilityPreferences,
+    /// What this window was told to take for the user's accessibility settings, whatever the
+    /// platform reports (`CallbackInfo::set_accessibility_override`, the `set_system_accessibility`
+    /// e2e op): every field it knows replaces the detected one. Empty: the platform's word.
+    pub accessibility_override: azul_css::accessibility::AccessibilityPreferences,
+    /// The language the platform reported the last time the style was adopted, BEFORE this
+    /// window's override was laid over it: the base a changed override is applied to again, and
+    /// what a shell's next read of the language is compared with.
+    pub detected_language: azul_css::system::SystemLanguage,
+    /// What this window was told to take for the language the system reports, whatever the
+    /// platform says (`CallbackChange::SetSystemLanguageOverride`, the `set_system_language` e2e
+    /// op). `None`: the platform's word. Not the app's own choice of language
+    /// (`LayoutWindow::locale_override`), which outranks both.
+    pub language_override: Option<azul_css::system::SystemLanguage>,
     /// Shared application data (used by callbacks, shared across windows)
     pub app_data: Arc<RefCell<RefAny>>,
     /// App-global undo/redo manager, shared across all windows (owned by the App).
     /// A callback's `commit_undo_snapshot` / `undo_app_state` / `redo_app_state`
     /// drives this; undo/redo relayouts all windows.
     pub undo_manager: SharedUndoManager,
-    /// What the app chose and configured, shared by every window of it, owned by the App like
-    /// the undo manager: its mode and language (a window opened after a switch starts in them),
-    /// the natural-scrolling preference and the two config flags the platform layers read.
+    /// App-shared settings and preferences (mode, locale, natural scrolling, config flags).
     pub app: Arc<super::app_shared::AppShared>,
-    /// Hit-tester for fast asynchronous hit-testing (updated on layout changes).
-    /// `None` only during initialization on X11/Wayland before WebRender is set up.
-    /// Not used in CPU mode — see `cpu_hit_tester` instead.
+    /// Asynchronous WebRender hit-tester (`None` during X11/Wayland startup or in CPU mode; see `cpu_hit_tester`).
     pub hit_tester: Option<AsyncHitTester>,
     /// CPU-based hit tester for AZ_BACKEND=cpu mode.
     /// Rebuilt from layout results after each layout pass. Works without WebRender.
@@ -3373,77 +2510,47 @@ pub struct CommonWindowState {
     pub render_api: Option<WrRenderApi>,
     /// WebRender renderer (software or hardware depending on backend)
     pub renderer: Option<webrender::Renderer>,
-    /// The pending "rebuild this window's DOM" request — the flag, the reason
-    /// it carries, and the generation counter that keeps a mid-render request
-    /// alive. Its fields are PRIVATE; see [`RegenerationState`] for why, and go
-    /// through [`CommonWindowState::request_regeneration`] /
-    /// [`CommonWindowState::take_regeneration`] / the epoch pair.
+    /// Pending DOM rebuild/relayout state (see [`RegenerationState`]); access via
+    /// [`CommonWindowState::request_regeneration`] and related methods.
     pub regen: RegenerationState,
-    /// Whether a WebRender display list has ever been sent for this window.
-    /// Used to force a full display list build on the very first frame, even if
-    /// regenerate_layout() returns LayoutUnchanged (because create_window already
-    /// ran regenerate_layout for accessibility/font init).
+    /// Tracks whether a WebRender display list has been submitted so the first frame builds
+    /// one even if `regenerate_layout()` returns `LayoutUnchanged`.
     pub display_list_initialized: bool,
     /// Whether the display list was updated internally (e.g. by text editing)
     /// and needs to be sent to WebRender without a full DOM rebuild.
     pub display_list_dirty: bool,
-    /// A content change patched the display list in place (a video frame on
-    /// a visible tile, `ContentDirtyTier::Paint`): a frame is owed, but no
-    /// layout and no display-list rebuild. Backends whose repaint otherwise
-    /// re-runs layout (headless) consume it to paint only.
+    /// In-place display-list content patch (e.g., a video frame) needs a paint without layout or display-list rebuild.
     pub content_repaint_pending: bool,
-    /// Set while this shell applies the changes of callbacks whose result it
-    /// acts on afterwards (the user-event dispatch, the timers and threads):
-    /// a CSS or style write then lays nothing out itself, and the one
-    /// relayout (or display-list rebuild) the result asks for covers every
-    /// write (`LayoutWindow::apply_content_change_for_host`). Elsewhere (a
-    /// lifecycle callback after a rebuild, whose result is not acted on)
-    /// each write lays the window out at once.
+    /// Defers immediate content-change layout while dispatching callbacks whose
+    /// `ProcessEventResult` will run a single combined layout afterward.
     pub defer_content_layout: bool,
-    /// Whether the accessibility tree needs to be rebuilt and sent to the OS.
-    /// Set on focus change, DOM rebuild, text edit — NOT on every mouse move.
+    /// Whether the accessibility tree needs to be rebuilt and sent to the OS (set on focus
+    /// change, DOM rebuild, or text edit; not on mouse move).
     pub a11y_dirty: bool,
-    /// When this window was created and last gained the keyboard focus, on
-    /// the process-wide activation clock. Read by `desktop::app_events` to
-    /// pick the window a tray click, notification click or global hotkey
-    /// runs against (the most recently focused, else the oldest); stamped by
-    /// [`Self::note_focus_gained`] from every backend's focus-in handler.
+    /// Creation and last-focus activation timestamps used by `desktop::app_events` to target
+    /// app-level events; updated by [`Self::note_focus_gained`].
     pub app_order: azul_layout::managers::app_target::WindowActivationOrder,
-    /// The DESKTOP's light / dark, as the platform last reported it - not
-    /// necessarily what the window shows (`current_window_state.theme`), which
-    /// is this resolved against the app's mode.
-    ///
-    /// Kept because a pinned app must still know the desktop: switching back
-    /// to "follow the system" has to land on the desktop's CURRENT theme at
-    /// once, with no desktop event to wait for. Seeded from the probed
-    /// `SystemStyle::theme`; written only through
-    /// [`Self::adopt_desktop_theme`], which every shell's appearance probe
-    /// reports through.
+    /// Last OS-reported desktop theme (retained even when the app pins a mode so switching
+    /// back to system theme takes effect immediately; written via [`Self::adopt_desktop_theme`]).
     desktop_theme: azul_core::window::DarkLightMode,
-    /// The clear colour WebRender was last told
-    /// ([`Self::sync_renderer_clear_color`]); `None` before the first frame.
+    /// Last clear color passed to WebRender via [`Self::sync_renderer_clear_color`],
+    /// or `None` before the first frame.
     renderer_clear_color: Option<azul_css::props::basic::ColorU>,
-    /// The APP raised `flags.close_requested` (`CallbackInfo::close_window`,
-    /// the CSD titlebar's close button) and no close-protocol pass has run
-    /// for it yet: the backend's loop owes it one
-    /// ([`PlatformWindow::confirm_app_close`]) before it may act on the flag.
-    /// A close the window manager asked for runs the protocol at once and
-    /// never sets this.
+    /// App raised `flags.close_requested` and still owes one [`PlatformWindow::confirm_app_close`]
+    /// pass before closing (WM-initiated closes run the protocol immediately).
     close_unconfirmed: bool,
-    /// A scripted E2E run owns this window's animation clock
-    /// (`debug_server::scripted_run_owns_the_clock`, read when the window
-    /// opens): the wall-clock CSS animation driver is never armed, and
-    /// animations move only with the scenario's `tick_animations`, as in the
-    /// in-process runner.
+    /// Whether a callback called `prevent_default()` on the keyboard pass that ran last
+    /// ([`PlatformWindow::press_back`] reads it: the app took the key).
+    pub key_default_prevented: bool,
+    /// The keyboard pass that runs now is the system's BACK ([`PlatformWindow::press_back`] sets it for the
+    /// pass): the app's handlers hear its Escape, the key's own default actions do not run.
+    pub back_pass: bool,
+    /// True when an E2E script owns the animation clock so wall-clock animation drivers stay disarmed.
     pub scripted_animation_clock: bool,
-    /// A press outside this window's window-based menus closed them
-    /// ([`PlatformWindow::dismiss_menu_windows`]) and was spent there; its
-    /// RELEASE is owed to the menus too, so it reaches nothing under the
-    /// pointer either (EVENTS7).
+    /// An outside press dismissed this window's fallback menus, so its matching release must also be swallowed.
     menu_release_owed: bool,
-    /// The items picked in the window-drawn menus this window opened, which this window
-    /// runs as its own ([`PlatformWindow::run_menu_picks`]). Every menu it opens - and their
-    /// submenus - carries a clone (`desktop::menu::show_menu`).
+    /// Menu items picked in child window-drawn menus, executed on this owner window via
+    /// [`PlatformWindow::run_menu_picks`].
     pub menu_picks: crate::desktop::menu::MenuPicks,
     /// The platform id of the window that owns this one (`WindowCreateOptions::owned`),
     /// 0 for a window nobody owns. The owner's close asks this window to close.
@@ -3451,58 +2558,25 @@ pub struct CommonWindowState {
 }
 
 impl CommonWindowState {
-    /// Ask for this window's DOM to be rebuilt before the next frame, and say
-    /// WHY.
-    ///
-    /// This is the ONLY way to raise the request. The reason is not optional
-    /// because it used to be a second, separate field that producers kept
-    /// forgetting: a resize handler that set the flag but not the tag left the
-    /// user's `layout()` callback seeing a phantom `RefreshDom` and unable to
-    /// tell a breakpoint change from an app-state change.
-    ///
-    /// `RefreshDom` is the IMPLICIT tag — "something changed, rebuild" — and the
-    /// tag most call sites carry. It deliberately does NOT overwrite a more
-    /// specific reason (`Initial`, `Resize`, `ModeChange`, `RouteChange`) that
-    /// another producer already queued for the same, not-yet-serviced
-    /// regeneration. That is exactly what the old two-field code did by simply
-    /// not touching `next_relayout_reason`, and losing it would mean a plain
-    /// redraw request arriving after a resize could downgrade the resize.
-    /// Release the WebRender renderer the way WebRender requires.
-    ///
-    /// `Renderer::deinit(self)` is NOT optional and is NOT a `Drop`. Its own
-    /// comment says why:
-    ///
-    /// ```text
-    /// //Note: this is a fake frame, only needed because texture deletion is
-    /// // require to happen inside a frame
-    /// self.device.begin_frame();
-    /// ```
-    ///
-    /// azul never called it — `grep -rn '\.deinit()'` over dll/, layout/ and
-    /// core/ returned nothing — so every window dropped its `Renderer`
-    /// implicitly and released textures and depth targets outside a frame. In a
-    /// DEBUG build that trips `SharedDepthTarget::drop`'s
-    /// `debug_assert!(thread::panicking() || self.refcount == 0)`
-    /// (webrender/core/src/device/gl.rs:1019) and the process dies; that
-    /// assertion is `#[cfg(debug_assertions)]`, so a release build stays quiet
-    /// and leaks instead.
-    ///
-    /// Idempotent: takes the renderer out, so a second call is a no-op. Safe to
-    /// call from both `close()` and `Drop`.
+    /// Releases the WebRender renderer inside a frame via `Renderer::deinit` (idempotent;
+    /// safe from both `close()` and `Drop`, avoiding `SharedDepthTarget::drop` assertion panics in debug builds).
     pub fn deinit_renderer(&mut self) {
         if let Some(renderer) = self.renderer.take() {
             renderer.deinit();
         }
     }
 
+    #[track_caller]
     pub fn request_regeneration(&mut self, reason: azul_core::callbacks::RelayoutReason) {
+        // The FIRST ask since the last pass is the producer of the pass that serves it; a later ask
+        // for the same pass is merged into it and does not move the blame.
+        if self.regen.requested_at.is_none() {
+            self.regen.requested_at = Some(core::panic::Location::caller());
+        }
         self.regen.request.raise();
         self.regen.rebuild_owed = true;
         self.regen.rebuild_generation = self.regen.request.epoch();
-        // A rebuild supersedes a pending relayout-only request: the full
-        // path lays the new DOM out anyway, and leaving the flag up would let
-        // the frame path take the relayout-only branch and retire this
-        // request unserviced (see `RegenerationState::rebuild_owed`).
+        // A full rebuild supersedes any pending relayout-only flag (see RegenerationState::rebuild_owed).
         self.regen.relayout_only = false;
         if reason != azul_core::callbacks::RelayoutReason::RefreshDom {
             self.regen.reason = reason;
@@ -3522,35 +2596,52 @@ impl CommonWindowState {
         self.regen.reason
     }
 
+    /// Where the pending regeneration was first asked for (`file:line` of the caller of
+    /// [`Self::request_regeneration`]), without consuming it; `None` for the request a window is
+    /// born with and when nothing was asked since the last pass. The startup timeline prints it
+    /// with every layout pass, so a pass nobody expected names who asked for it.
+    #[must_use]
+    pub fn regeneration_requested_at(&self) -> Option<&'static core::panic::Location<'static>> {
+        self.regen.requested_at
+    }
+
+    /// A callback answered `Update::RefreshDom`: remember whose answer it was, for the layout pass
+    /// that serves it. The first answer since the last pass is the one kept, as for
+    /// [`Self::regeneration_requested_at`]; a pass consumes it.
+    pub fn note_refresh_asker(&mut self, asker: RefreshAsker) {
+        if self.regen.asked_by.is_none() {
+            self.regen.asked_by = Some(asker);
+        }
+    }
+
+    /// Whose callback answered the `RefreshDom` the pending regeneration serves, without consuming
+    /// it; `None` when the shell asked for it itself.
+    #[must_use]
+    pub const fn regeneration_asker(&self) -> Option<RefreshAsker> {
+        self.regen.asked_by
+    }
+
     /// Consume the reason for the `regenerate_layout()` call about to run, and
     /// reset it to the implicit `RefreshDom` so a later untagged regeneration
     /// does not inherit a stale `Resize`/`RouteChange`.
     pub fn take_relayout_reason(&mut self) -> azul_core::callbacks::RelayoutReason {
+        // The pass this serves has consumed what was asked: the next ask names its own producer.
+        self.regen.requested_at = None;
+        self.regen.asked_by = None;
         std::mem::replace(
             &mut self.regen.reason,
             azul_core::callbacks::RelayoutReason::RefreshDom,
         )
     }
 
-    /// The regeneration epoch to capture BEFORE rendering.
+    /// Returns the regeneration epoch to capture before rendering.
     #[must_use]
     pub fn regen_epoch(&self) -> u64 {
         self.regen.request.epoch()
     }
 
-    /// Retire a regeneration request — but ONLY the one that was observed.
-    ///
-    /// Every backend used to end its frame with a bare
-    /// `frame_needs_regeneration = false`, which erased anything raised while
-    /// that frame was being produced. And things ARE raised then:
-    /// `regenerate_layout` runs user lifecycle callbacks, and a callback
-    /// returning `Update::RefreshDom` routes through `process_window_events` into
-    /// `request_regeneration`. The symptom is a widget that seeds derived
-    /// state on mount showing its pre-seed DOM until some unrelated later event
-    /// happens to force another pass.
-    ///
-    /// Pass the epoch captured before the work. If the counter moved, somebody
-    /// asked again mid-flight and the request STAYS SET.
+    /// Retires the regeneration request observed at `seen`, keeping it active if a mid-flight
+    /// callback (such as a lifecycle hook) raised a new request.
     pub fn clear_regeneration_unless_reraised(&mut self, seen: u64) {
         self.regen.request.retire_unless_reraised(seen);
         // The rebuild this frame observed is serviced; one asked mid-flight
@@ -3561,35 +2652,17 @@ impl CommonWindowState {
         }
     }
 
-    /// Take the regeneration request outright — returns whether one was
-    /// pending and clears it.
-    ///
-    /// ONLY for consumers with no mid-flight window: nothing between the take
-    /// and the work may run a user callback. A path that calls
-    /// `regenerate_layout()` MUST use [`Self::regen_epoch`] +
-    /// [`Self::clear_regeneration_unless_reraised`] instead — that path runs
-    /// lifecycle callbacks and they raise new requests.
+    /// Takes and unconditionally clears any pending regeneration request (only safe when no
+    /// user callback can run between taking and work; otherwise use [`Self::regen_epoch`] +
+    /// [`Self::clear_regeneration_unless_reraised`]).
     #[must_use]
     pub fn take_regeneration(&mut self) -> bool {
         self.regen.rebuild_owed = false;
         self.regen.request.take()
     }
 
-    /// Ask for the "layout is already up to date on the EXISTING StyledDom"
-    /// fast path: re-run layout on that DOM, do NOT rebuild it.
-    ///
-    /// This ALSO raises the ordinary regeneration request, and that is not
-    /// redundant — it is the fix for a real stall. The frame gates
-    /// (`X11::poll_event`, wayland's `frame_done_callback`) ask "is a frame
-    /// owed?" by testing the regeneration request, so a lone `relayout_only`
-    /// was invisible to them: the work sat queued until some unrelated event
-    /// happened to redraw. Every frame path checks `relayout_only_pending()`
-    /// FIRST, so raising both cannot cause a spurious DOM rebuild.
-    ///
-    /// The converse must hold too: while a REAL rebuild is owed, the flag is
-    /// NOT raised — the frame path would take the relayout-only branch and
-    /// retire the rebuild unserviced. The rebuild re-lays-out everything the
-    /// relayout would have.
+    /// Requests relayout on the existing `StyledDom` without rebuilding the DOM. Also raises
+    /// the latched frame signal (unless `rebuild_owed` is set) so backend frame loops wake up.
     pub fn request_relayout_only(&mut self) {
         if !self.regen.rebuild_owed {
             self.regen.relayout_only = true;
@@ -3603,8 +2676,7 @@ impl CommonWindowState {
         self.regen.relayout_only
     }
 
-    /// Is a DOM REBUILD owed (not just a relayout of the existing one)?
-    /// Read-only.
+    /// Returns `true` if a full DOM rebuild (rather than a relayout-only pass) is pending.
     #[must_use]
     pub fn rebuild_owed(&self) -> bool {
         self.regen.rebuild_owed
@@ -3622,17 +2694,8 @@ impl CommonWindowState {
         core::mem::take(&mut self.close_unconfirmed)
     }
 
-    /// Ask for the RESIZE fast path: the window size changed, no CSS
-    /// breakpoint was crossed and no recorded window-size query answer flipped,
-    /// so `layout()` provably cannot produce a different DOM — re-run layout
-    /// on the EXISTING `StyledDom` at the new size instead.
-    ///
-    /// Latched, consumed once per frame by [`Self::take_resize_relayout`] —
-    /// see `RegenerationState::resize_relayout` for why that deferral (the
-    /// coalescing of one-configure-per-pixel drags into one relayout per
-    /// frame) is the point. Callers must ALSO schedule a frame through their
-    /// backend's own mechanism (`request_redraw` / needs_redraw / invalidate);
-    /// this flag deliberately does not raise the DOM-rebuild request.
+    /// Schedules a coalesced resize relayout on the existing `StyledDom` (consumed once per
+    /// frame by [`Self::take_resize_relayout`]); callers must still trigger a platform redraw.
     pub fn request_resize_relayout(&mut self) {
         self.regen.resize_relayout = true;
     }
@@ -3649,25 +2712,9 @@ impl CommonWindowState {
         core::mem::take(&mut self.regen.resize_relayout)
     }
 
-    /// Decide how a size change regenerates, and request it.
-    ///
-    /// THE resize policy (user ruling, 2026-08-08): a resize NEVER re-invokes
-    /// the app's `layout()` — except when it could observably change what that
-    /// callback returns, which is exactly:
-    ///
-    ///   1. a recorded window-size query answer flips (`window_width_less_than` & co.) (the
-    ///      sanctioned imperative channel — see `LayoutCallbackInfo::window_width_less_than` &
-    ///      co.),
-    ///   2. a `CSS_BREAKPOINTS` threshold or the orientation is crossed (the declarative `@media`
-    ///      channel), or
-    ///   3. there is nothing to reuse (no previous layout).
-    ///
-    /// Everything else takes `resize -> relayout (existing StyledDom, warm
-    /// solver3 caches) -> new display list -> repaint`, coalesced to one
-    /// relayout per frame.
-    ///
-    /// Returns `true` when the FULL path was requested, so callers that log or
-    /// branch further can tell which way it went.
+    /// Schedules a full DOM rebuild when recorded size queries, CSS breakpoints, orientation,
+    /// or missing layout require it; otherwise schedules a coalesced resize relayout.
+    /// Returns `true` if a full rebuild was requested.
     pub fn request_regeneration_for_resize(
         &mut self,
         old_logical: azul_core::geom::LogicalSize,
@@ -3690,7 +2737,7 @@ impl CommonWindowState {
         old_logical: azul_core::geom::LogicalSize,
         new_logical: azul_core::geom::LogicalSize,
     ) -> bool {
-        // Nothing to reuse: the first layout has not happened.
+        // First layout has not run yet.
         let Some(layout_window) = self.layout_window.as_ref() else {
             return true;
         };
@@ -3707,26 +2754,8 @@ impl CommonWindowState {
 }
 
 impl CommonWindowState {
-    /// Seed a window's common state from the `FullWindowState` it is created
-    /// with. Everything a backend cannot know yet — the renderer, the hit
-    /// tester, the document/namespace ids — starts empty and is assigned
-    /// afterwards through the `pub` fields; `layout_window` and `regen` are the
-    /// two the backends always override.
-    ///
-    /// This exists because `current_window_state` is private, so the 22-field
-    /// struct literal each backend used to write is no longer expressible
-    /// outside this module. Both baselines start `None`: `previous` because no
-    /// pass has run, `os_synced` because nothing has been shown yet — which is
-    /// what makes the first `sync_window_state()` a no-op instead of a burst of
-    /// redundant geometry calls (see [`Self::mark_os_synced`]).
-    ///
-    /// `requested_theme` is `WindowCreateOptions::theme`: the app's explicit
-    /// light/dark request for this window, `None` = follow the system. The
-    /// window's theme is SEEDED here, once for every backend, from
-    /// [`initial_window_theme`] (under the mode of `app`) — until this existed each shell copied
-    /// `options.window_state.theme` (the `LightMode` default) and a window on
-    /// a dark desktop started light, was re-cascaded dark a poll later, and
-    /// `WindowCreateOptions::theme` had no reader at all.
+    /// Creates common window state from `current_window_state`, seeding the initial theme via
+    /// [`initial_window_theme`]. Both `previous_window_state` and `os_synced_state` start as `None`.
     #[must_use]
     pub fn new(
         current_window_state: FullWindowState,
@@ -3739,14 +2768,7 @@ impl CommonWindowState {
         undo_manager: SharedUndoManager,
         app: Arc<super::app_shared::AppShared>,
     ) -> Self {
-        // A window built from `SystemStyle::default()` carries
-        // `Platform::Unknown`, which `OsCondition::from_system_platform` maps to
-        // `Any` — matching NO `@os(...)` arm, so every OS-conditional UA rule
-        // quietly takes its fallback. That is invisible at runtime: the app
-        // renders, just with the wrong platform's scrollbars, metrics and
-        // palette. Android and iOS both shipped that way. Nothing structural
-        // stops a seventh backend from doing it again, so say so loudly here —
-        // the one place every backend goes through.
+        // Guard against SystemStyle::default() (Platform::Unknown), which causes @os(...) rules to fall back silently.
         debug_assert!(
             !(system_style.platform == azul_css::system::Platform::Unknown
                 && azul_css::system::Platform::current() != azul_css::system::Platform::Unknown),
@@ -3759,6 +2781,10 @@ impl CommonWindowState {
         current_window_state.mode =
             initial_window_theme(app.mode(), requested_theme, system_style.mode);
         let desktop_theme = system_style.mode;
+        // What the app's start discovered (and pinned from the environment): the base the
+        // window's own override is laid over.
+        let detected_preferences = system_style.preferences;
+        let detected_language = system_style.language.clone();
         // Newer than every window the App has made, never focused.
         let app_order = azul_layout::managers::app_target::WindowActivationOrder::for_new_window(
             &undo_manager.services().activation_clock,
@@ -3774,6 +2800,10 @@ impl CommonWindowState {
             fc_cache,
             gl_context_ptr: OptionGlContextPtr::None,
             system_style,
+            detected_preferences,
+            accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
+            detected_language,
+            language_override: None,
             app_data,
             undo_manager,
             app,
@@ -3794,6 +2824,8 @@ impl CommonWindowState {
             desktop_theme,
             renderer_clear_color: None,
             close_unconfirmed: false,
+            key_default_prevented: false,
+            back_pass: false,
             scripted_animation_clock: super::debug_server::scripted_run_owns_the_clock(),
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
@@ -3801,8 +2833,7 @@ impl CommonWindowState {
         }
     }
 
-    /// The desktop's light / dark as the platform last reported it (see the
-    /// field). What the window SHOWS is `current_window_state().theme`.
+    /// Returns the last OS-reported desktop theme (the window's displayed theme is `current_window_state().theme`).
     #[must_use]
     pub const fn desktop_theme(&self) -> azul_core::window::DarkLightMode {
         self.desktop_theme
@@ -3826,24 +2857,8 @@ impl CommonWindowState {
         azul_layout::window::resolve_window_mode(self.app_mode(), self.desktop_theme)
     }
 
-    /// THE seam every shell's appearance probe reports through (macOS
-    /// `adopt_probed_theme`, the Linux portal / XSETTINGS watcher,
-    /// `WM_THEMECHANGED`, iOS, Android, headless `set_system_theme`): the
-    /// desktop is now `desktop`.
-    ///
-    /// Records it, and answers the theme this window must now show when that
-    /// differs from the one it shows - `None` when there is nothing to write:
-    ///
-    /// * the desktop did not move (a poll re-asserting it): nothing. This is also what keeps a
-    ///   window's own `WindowCreateOptions::theme` until the desktop next changes, instead of
-    ///   until the first poll;
-    /// * the app pins its mode: the desktop is remembered (so "follow the system" can return to
-    ///   it at once) but the window does not move.
-    ///
-    /// The caller owns the write (snapshot, `ws.theme = ..`, the event pass),
-    /// exactly as before; [`Self::desktop_theme`] read BEFORE this call says
-    /// whether the desktop moved at all (a pinned window still owes the
-    /// re-discovered style).
+    /// Records a newly probed `desktop` theme and returns the mode this window should display
+    /// if it changed (returns `None` when unchanged or pinned by the app).
     pub fn adopt_desktop_theme(
         &mut self,
         desktop: azul_core::window::DarkLightMode,
@@ -3856,38 +2871,171 @@ impl CommonWindowState {
         (target != self.current_window_state.mode).then_some(target)
     }
 
-    /// Write the light / dark this window SHOWS, and move a background the
-    /// mode derived along with it ([`Self::move_mode_background`]).
-    ///
-    /// The write for a mode change under an unchanged system style - the
-    /// app's colour-scheme switch and the device-appearance adopters that do
-    /// not re-discover the style. The caller still owns the event baseline
-    /// (snapshot before, pass after), exactly as for any other write.
+    /// `style` as this window takes it: what the platform reported of the user's accessibility
+    /// settings is remembered as the base ([`Self::detected_preferences`]), and the
+    /// environment's pins (`AZ_A11Y_*`, read once at the app's start) and then this window's
+    /// override ([`Self::accessibility_override`]) are laid over it. The same `Arc` when nothing
+    /// is laid over.
+    pub fn style_with_accessibility_pins(
+        &mut self,
+        style: Arc<azul_css::system::SystemStyle>,
+    ) -> Arc<azul_css::system::SystemStyle> {
+        self.detected_preferences = style.preferences;
+        self.detected_language = style.language.clone();
+        self.pinned_style(style)
+    }
+
+    /// `style` with the pins laid over its preferences and this window's language override over
+    /// its language (the base is NOT updated).
+    fn pinned_style(
+        &self,
+        style: Arc<azul_css::system::SystemStyle>,
+    ) -> Arc<azul_css::system::SystemStyle> {
+        let pin = self
+            .app
+            .settings()
+            .css
+            .accessibility
+            .overlaid(&self.accessibility_override);
+        let pinned = azul_css::system::SystemStyle::with_preferences_overlaid(style, &pin);
+        match &self.language_override {
+            Some(language) if pinned.language != *language => {
+                let mut said = (*pinned).clone();
+                said.language = language.clone();
+                Arc::new(said)
+            }
+            _ => pinned,
+        }
+    }
+
+    /// The languages that give a language the platform reports its right-to-left-ness: the app's
+    /// own (`AppConfig::localization.known_languages`), and the language the window has now (a
+    /// window that has no layout yet still keeps the direction it started with). What a shell
+    /// resolves a tag against ([`azul_css::system::SystemLanguage::from_platform_tag`]) and what a
+    /// re-discovery of the style is handed.
+    #[must_use]
+    pub fn languages_known(&self) -> Vec<azul_css::system::SystemLanguage> {
+        let mut known: Vec<azul_css::system::SystemLanguage> = self
+            .layout_window
+            .as_ref()
+            .map(|lw| lw.known_languages.as_ref().to_vec())
+            .unwrap_or_default();
+        let held = &self.system_style.language;
+        if !held.id.as_str().is_empty() && !known.iter().any(|language| language.id == held.id) {
+            known.push(held.clone());
+        }
+        known
+    }
+
+    /// The held style with what the PLATFORM last reported where the pins and the override are laid
+    /// over it (the accessibility preferences and the language): the style a shell changes ONE
+    /// thing of and hands to [`PlatformWindow::adopt_system_style`]. Taking the held style as it
+    /// stands would record the pinned values as the platform's own, and a dropped override would
+    /// leave them behind.
+    #[must_use]
+    pub fn platform_style(&self) -> azul_css::system::SystemStyle {
+        let mut style = (*self.system_style).clone();
+        style.set_preferences(self.detected_preferences);
+        style.language = self.detected_language.clone();
+        style
+    }
+
+    /// Replaces (or, with `reset`, first drops) this window's accessibility override and answers
+    /// the style the window shows under it: the held style with the platform's last report as
+    /// its preferences, the environment's pins and the new override laid over it. The caller
+    /// adopts it ([`PlatformWindow::adopt_effective_style`]).
+    pub fn restyled_for_accessibility_override(
+        &mut self,
+        preferences: &azul_css::accessibility::AccessibilityPreferences,
+        reset: bool,
+    ) -> Arc<azul_css::system::SystemStyle> {
+        self.accessibility_override = if reset {
+            *preferences
+        } else {
+            self.accessibility_override.overlaid(preferences)
+        };
+        self.pinned_style(Arc::new(self.platform_style()))
+    }
+
+    /// Replaces (or, with an empty `locale`, drops) this window's override of the language the
+    /// system reports and answers the style the window shows under it: the held style with the
+    /// platform's last report as its preferences and language, the environment's pins and the
+    /// overrides laid over it. `locale` is resolved against the app's `known` languages (their
+    /// right-to-left-ness); one that names no language drops the override, like an empty one. The
+    /// caller adopts the style ([`PlatformWindow::adopt_effective_style`]).
+    pub fn restyled_for_language_override(
+        &mut self,
+        locale: &str,
+        known: &[azul_css::system::SystemLanguage],
+    ) -> Arc<azul_css::system::SystemStyle> {
+        self.language_override = azul_css::system::SystemLanguage::from_platform_tag(locale, known);
+        self.pinned_style(Arc::new(self.platform_style()))
+    }
+
+    /// The window background material a window gets when `requested` is what the app asked for: the
+    /// requested one, and `Opaque` while the user has the transparency effects off (Mica, acrylic,
+    /// vibrancy and the like are exactly those). The shells apply it where they apply the material.
+    #[must_use]
+    pub fn effective_background_material(
+        &self,
+        requested: azul_core::window::WindowBackgroundMaterial,
+    ) -> azul_core::window::WindowBackgroundMaterial {
+        if self.system_style.preferences.reduced_transparency.is_on() {
+            azul_core::window::WindowBackgroundMaterial::Opaque
+        } else {
+            requested
+        }
+    }
+
+    /// Updates the window's displayed light/dark mode and refreshes any mode-derived background
+    /// via [`Self::move_mode_background`].
     pub fn write_shown_mode(&mut self, mode: azul_core::window::DarkLightMode) {
         self.update_unsynced_state(|ws| ws.mode = mode);
         let held = Arc::clone(&self.system_style);
         self.move_mode_background(&held);
     }
 
-    /// THE helper that moves a MODE-DERIVED `background_color` with the
-    /// mode: when the window's background is one `derived_from` derives for a
-    /// mode ([`super::mode_background`] - the app's per-mode background, or
-    /// the system palette's), it becomes the one the CURRENT style derives for
-    /// the mode the window shows now. A background the app set is the app's
-    /// decision and stays; `None` (a material, an offscreen canvas) stays
-    /// `None`.
+    /// A second window of the app is pushed over `below` on a shell with one surface: what the system
+    /// told the window on screen about the surface - the bars, the cutout and the keyboard - is the
+    /// surface's, and the new window has it from its first layout. (Its size, density, mode and display
+    /// are the options' the shell fills in before it makes the window: `views.rs` of the shell.)
+    pub fn adopt_surface_of(&mut self, below: &Self) {
+        if let (Some(layout_window), Some(below_window)) =
+            (self.layout_window.as_mut(), below.layout_window.as_ref())
+        {
+            layout_window.safe_area_insets = below_window.safe_area_insets.clone();
+            layout_window.display_features = below_window.display_features.clone();
+        }
+    }
+
+    /// The window that was under a view is on screen again, `closed` being the view that was on top: the
+    /// system told THAT window what happened to the surface meanwhile (a turn of the phone, another
+    /// density, the bars, the night mode, the language), and this window takes it over - the size and
+    /// density, the bars and the cutout, the mode it shows and the style it follows. Returns whether the
+    /// mode or the style moved: the window is then restyled, not only built again.
     ///
-    /// Either mode's derivation counts, so it does not matter whether the
-    /// mode was written before this runs (the desktop adopters write it, run
-    /// the event pass, and only then hand `adopt_system_style` the new
-    /// style) or is written together with it ([`Self::write_shown_mode`]).
-    /// `derived_from` is the style the background was derived from: the held
-    /// one for a mode-only change, the OLD one when a new style arrives.
-    ///
-    /// The seed at creation is the same derivation
-    /// (`common::resolve_initial_background_color`). Before this existed only
-    /// a desktop style change moved the background, and only between the two
-    /// desktop palettes: an app pin left the canvas in the desktop's colours.
+    /// The caller owns the event baseline (snapshot before, pass after): the new size is an event of
+    /// this window.
+    pub fn take_over_surface_of(&mut self, closed: &Self) -> bool {
+        let (size, mode) = {
+            let state = closed.current_window_state();
+            (state.size, state.mode)
+        };
+        let style_moved = *self.system_style != *closed.system_style;
+        self.update_window_state(WindowStateSource::Os, |state| state.size = size);
+        let mode_moved = self.current_window_state().mode != mode;
+        if mode_moved {
+            self.write_shown_mode(mode);
+        }
+        if style_moved {
+            self.system_style = Arc::clone(&closed.system_style);
+        }
+        self.adopt_surface_of(closed);
+        mode_moved || style_moved
+    }
+
+    /// Updates `background_color` when it matches a color derived from `derived_from` for
+    /// either mode, leaving explicit app-set backgrounds and `None` untouched.
     pub fn move_mode_background(&mut self, derived_from: &azul_css::system::SystemStyle) {
         use azul_core::window::DarkLightMode;
         use azul_css::props::basic::OptionColorU;
@@ -3913,9 +3061,8 @@ impl CommonWindowState {
         }
     }
 
-    /// THE clear colour ([`super::window_clear_color`]) of this window as a
-    /// desktop shows it: its background, else the system window background
-    /// of the mode it shows; transparent for a background material.
+    /// Returns the window's clear color ([`super::window_clear_color`]) from its background,
+    /// system window background, or transparent for materials.
     #[must_use]
     pub fn clear_color(&self) -> azul_css::props::basic::ColorU {
         let ws = &self.current_window_state;
@@ -3931,16 +3078,8 @@ impl CommonWindowState {
         )
     }
 
-    /// Keep WebRender clearing to [`Self::clear_color`]. Every GPU shell calls
-    /// this right before `Renderer::render`; it answers the colour, for a
-    /// shell that clears its own backbuffer too.
-    ///
-    /// The renderer's clear colour used to be chosen once, at creation, from
-    /// the creation options - so a mode change repainted every widget and
-    /// left the canvas around them in the old mode. When the colour moves the
-    /// whole frame is redrawn (`force_redraw`): a partial present repaints
-    /// only the damaged rectangles, and the old canvas would stand
-    /// everywhere else - the CPU compositor's `clear_color_changed` rule.
+    /// Updates WebRender's clear color to match [`Self::clear_color`] before rendering,
+    /// forcing a full redraw when it changes so partial-present buffers do not retain stale background pixels.
     pub fn sync_renderer_clear_color(&mut self) -> azul_css::props::basic::ColorU {
         let color = self.clear_color();
         if self.renderer_clear_color != Some(color) {
@@ -3955,16 +3094,8 @@ impl CommonWindowState {
         color
     }
 
-    /// The light / dark the window's NATIVE chrome (the macOS titlebar and
-    /// frame: `NSWindow.appearance`) has to be forced into; `None` = inherit
-    /// the desktop's.
-    ///
-    /// Forced whenever the window's mode does not simply follow the desktop:
-    /// an app or `AZ_MODE` pin is active - the desktop may flip under it
-    /// later and the chrome has to stay with the window - or the window shows
-    /// another mode than the desktop's (its own `WindowCreateOptions::theme`
-    /// seed). Otherwise it inherits, and a desktop flip reaches the chrome
-    /// with no work here.
+    /// Returns the native chrome appearance override (e.g., macOS `NSWindow.appearance`),
+    /// or `None` to inherit the desktop appearance when following the system.
     #[must_use]
     pub fn native_chrome_mode(&self) -> Option<azul_core::window::DarkLightMode> {
         use azul_core::window::DarkLightMode;
@@ -3978,27 +3109,20 @@ impl CommonWindowState {
         (pinned || shown != self.desktop_theme).then_some(shown)
     }
 
-    /// The OS just gave this window the keyboard focus. Called from every
-    /// backend's focus-in handler (`windowDidBecomeKey`, X11 `FocusIn`,
-    /// Wayland `wl_keyboard.enter` and its key-press inference, Win32
-    /// `WM_SETFOCUS`), next to its `window_focused = true`. Stamps the
-    /// activation clock that decides where app-level events run.
+    /// Stamps the process-wide activation clock when a backend receives keyboard focus so
+    /// app-level events target the most recently focused window.
     pub fn note_focus_gained(&mut self) {
         self.app_order
             .note_focused(&self.undo_manager.services().activation_clock);
     }
 
-    /// Give this window its `LayoutWindow`, which joins the App behind this window's
-    /// `undo_manager` first (`LayoutWindow::join_app`): it uses the App's queues and takes its
-    /// place in the App's global hotkeys from its first callback on. Every backend installs its
-    /// layout window through here, right after building it.
+    /// Installs `layout_window` after joining it to the app's shared services via `LayoutWindow::join_app`.
     pub fn set_layout_window(&mut self, mut layout_window: LayoutWindow) {
         layout_window.join_app(self.undo_manager.services());
         self.layout_window = Some(layout_window);
     }
 
-    /// Everything a layout pass needs from here, as disjoint borrows — see
-    /// [`LayoutPassBorrows`].
+    /// Returns disjoint mutable borrows needed for a layout pass (see [`LayoutPassBorrows`]).
     pub fn layout_borrows(&mut self) -> LayoutPassBorrows<'_> {
         LayoutPassBorrows {
             layout_window: self.layout_window.as_mut(),
@@ -4014,30 +3138,8 @@ impl CommonWindowState {
         }
     }
 
-    /// Re-run layout on the EXISTING StyledDom — no DOM rebuild, the user's
-    /// layout callback is NOT invoked — and then run the finalize tail that
-    /// no relayout may skip.
-    ///
-    /// THE TAIL IS THE POINT. Layout results the hit-tester does not know
-    /// about are worse than no relayout: the window *looks* right, but every
-    /// click and wheel over a node that moved goes to whatever used to be
-    /// there. That was the "scroll area is dead after a resize until I click
-    /// a widget" and the AzMap "+" bug: the coalesced resize fast path on
-    /// macOS and X11 called the bare layout function and nothing rebuilt the
-    /// CPU hit-tester until the next FULL `regenerate_layout()`. Windows,
-    /// Wayland and headless happened to rebuild it themselves — so the bug
-    /// only existed on the platforms the tests do not run on.
-    ///
-    /// The bare functions (`common::layout::incremental_relayout` and
-    /// `_for_resize`) are now `pub(super)`: a backend cannot reach them, so
-    /// an incremental relayout without this tail does not compile.
-    ///
-    /// A window without a layout window (still initialising) is a no-op,
-    /// like the call sites this replaced.
-    ///
-    /// Private to `common`: backends call
-    /// [`PlatformWindow::incremental_relayout_dispatching`], which adds the
-    /// lifecycle-event delivery (`NodeResized`) on top.
+    /// Re-runs layout on the existing `StyledDom` and rebuilds the CPU hit-tester so hit targets
+    /// stay current; backends call [`PlatformWindow::incremental_relayout_dispatching`] to also deliver `NodeResized`.
     pub(in crate::desktop::shell2::common) fn incremental_relayout(
         &mut self,
         kind: IncrementalRelayout,
@@ -4067,11 +3169,8 @@ impl CommonWindowState {
         Ok(())
     }
 
-    /// Drain the queued `VirtualView` re-invocations (see
-    /// [`super::layout::drain_virtual_view_updates`]) — re-invoke each view in
-    /// place AND rebuild the CPU hit-tester when any child DOM was rebuilt.
-    /// Returns whether any view was rebuilt. Every CPU frame path calls this
-    /// before it paints; the GPU paths drain inside `generate_frame`.
+    /// Drains queued `VirtualView` updates via [`super::layout::drain_virtual_view_updates`]
+    /// and rebuilds the CPU hit-tester if any child DOM changed.
     pub fn drain_virtual_view_updates(&mut self) -> bool {
         match self.layout_window.as_mut() {
             Some(lw) => super::layout::drain_virtual_view_updates(lw, self.cpu_hit_tester.as_mut()),
@@ -4079,10 +3178,8 @@ impl CommonWindowState {
         }
     }
 
-    /// This window's frame interval in ns: `LayoutWindow::frame_interval_nanos`
-    /// (the refresh rate of the monitor the window is on, capped by
-    /// `RendererOptions::max_frame_rate`), or the fallback rate before the
-    /// layout window exists. What every shell's own frame pump reads.
+    /// Returns the target frame interval in nanoseconds from `LayoutWindow::frame_interval_nanos`
+    /// (capped by `max_frame_rate`), or the default fallback interval.
     #[must_use]
     pub fn frame_interval_nanos(&self) -> u64 {
         self.layout_window.as_ref().map_or_else(
@@ -4097,18 +3194,8 @@ impl CommonWindowState {
         std::time::Duration::from_nanos(self.frame_interval_nanos())
     }
 
-    /// Rebuild the CPU hit-tester from the current layout results.
-    ///
-    /// CPU backend only: under WebRender the field is `None` and the
-    /// WebRender hit-tester is refreshed by the next display-list
-    /// transaction. Called by [`Self::incremental_relayout`] and by every
-    /// backend's full `regenerate_layout()` tail — the hit-tester is a CACHE
-    /// of `layout_results`, and a cache that outlives the layout it was
-    /// built from sends input to nodes that are no longer there.
-    /// [`Self::rebuild_cpu_hit_tester`] at the tail of a regenerate, except
-    /// after a `LayoutUnchanged` one: its exits leave `layout_results` as the
-    /// hit tester was built from, and building it again for the same tree
-    /// was 12 % of an unchanged rebuild of a window.
+    /// Rebuilds the CPU hit-tester cache when `result` is not `LayoutUnchanged`
+    /// (skipping ~12% rebuild overhead on unchanged frames).
     pub fn rebuild_cpu_hit_tester_after(
         &mut self,
         result: &super::layout::LayoutRegenerateResult,
@@ -4128,40 +3215,16 @@ impl CommonWindowState {
         }
     }
 
-    /// Read the live window state.
-    ///
-    /// The field itself is private: every write goes through
-    /// [`Self::update_window_state`] (the fields `sync_window_state()` diffs)
-    /// or [`Self::update_unsynced_state`] (the fields it never looks at).
+    /// Returns a shared reference to the live window state (mutations go through
+    /// [`Self::update_window_state`] or [`Self::update_unsynced_state`]).
     #[must_use]
     pub fn current_window_state(&self) -> &FullWindowState {
         &self.current_window_state
     }
 
-    /// Apply a window-state mutation, tagged with its [`WindowStateSource`].
-    ///
-    /// This is the single entry point for changing `current_window_state` in a
-    /// way `sync_window_state()` is aware of:
-    ///   * [`App`](WindowStateSource::App) — mutates `current` only, so the `current` vs
-    ///     `os_synced_state` diff makes `sync_window_state()` push it to the OS
-    ///     (`XMoveWindow`/`SetWindowPos`/…).
-    ///   * [`Os`](WindowStateSource::Os) — the change is *already applied* by the OS, so this
-    ///     mutates `current` AND advances the OS-sync baseline (`os_synced_state`) in lockstep,
-    ///     leaving a zero diff so it is never echoed. Echoing OS-reported geometry is what drifted
-    ///     the window on reparenting WMs (F4).
-    ///
-    /// It NEVER writes `previous_window_state`. It used to, back when one field
-    /// was both baselines, and that is precisely what killed the events: the
-    /// OS reports a resize, the echo suppression zeroes the previous→current
-    /// diff, and `determine_all_events` — which derives WindowResize /
-    /// WindowMove / DpiChanged / the frame-flag transitions from exactly that
-    /// diff — sees nothing to report. `Resized` was dead on all four backends,
-    /// `DpiChanged` on Windows and Wayland, maximize/fullscreen/miniaturize on
-    /// Wayland and macOS. Advancing the event baseline is the sole business of
-    /// `process_window_events`.
-    ///
-    /// `apply` may run against both states, so pass a pure field assignment with
-    /// no side effects.
+    /// Mutates `current_window_state` tagged with its [`WindowStateSource`]: `App` updates only
+    /// `current` for `sync_window_state()`, while `Os` updates `os_synced_state` in lockstep to
+    /// suppress echo without touching `previous_window_state`.
     pub fn update_window_state(
         &mut self,
         source: WindowStateSource,
@@ -4175,62 +3238,35 @@ impl CommonWindowState {
         }
     }
 
-    /// The live pointer state, for a handler translating a platform mouse
-    /// event into it.
-    ///
-    /// One of the three narrow doors that replace the old
-    /// `get_current_window_state_mut()`: a platform handler holds this across
-    /// its whole body (and often hands it to a shared `apply_*` helper), which
-    /// a closure cannot do while the handler still needs the window. Narrow
-    /// because it reaches ONLY an input sub-state — `sync_window_state()` never
-    /// diffs one, so no baseline decision is being skipped. The EVENT diff is a
-    /// different matter and still owed: see [`Self::update_unsynced_state`].
+    /// Returns mutable access to the primary `MouseState` (never diffed by `sync_window_state()`,
+    /// though callers still owe an event pass).
     pub fn mouse_state_mut(&mut self) -> &mut azul_core::window::MouseState {
         &mut self.current_window_state.mouse_state
     }
 
-    /// The live state of pointer seat `seat_id` (9b-ii) - [`Self::mouse_state_mut`]
-    /// for the primary, the seat's own entry otherwise, created on first use.
-    /// The narrow-door reasoning above applies unchanged: an input sub-state,
-    /// never diffed by `sync_window_state()`.
+    /// Returns mutable access to the `MouseState` for `seat_id` (delegates to
+    /// [`Self::mouse_state_mut`] for the primary seat).
     pub fn pointer_seat_mut(&mut self, seat_id: u64) -> &mut azul_core::window::MouseState {
         self.current_window_state.pointer_seat_mut(seat_id)
     }
 
-    /// One seat's live keyboard state (9b-ii-a-i); the primary's for seat 0.
+    /// Returns mutable access to `seat_id`'s `KeyboardState` (the primary's for seat 0).
     pub fn keyboard_seat_mut(&mut self, seat_id: u64) -> &mut azul_core::window::KeyboardState {
         self.current_window_state.keyboard_seat_mut(seat_id)
     }
 
-    /// The live keyboard state — see [`Self::mouse_state_mut`].
+    /// Returns mutable access to the primary `KeyboardState` (see [`Self::mouse_state_mut`]).
     pub fn keyboard_state_mut(&mut self) -> &mut azul_core::window::KeyboardState {
         &mut self.current_window_state.keyboard_state
     }
 
-    /// The live touch state — see [`Self::mouse_state_mut`].
+    /// Returns mutable access to `TouchState` (see [`Self::mouse_state_mut`]).
     pub fn touch_state_mut(&mut self) -> &mut azul_core::window::TouchState {
         &mut self.current_window_state.touch_state
     }
 
-    /// Apply a change to the parts of the window state `sync_window_state()`
-    /// never diffs — `window_focused`, `theme`, `monitor_id`, `ime_position`,
-    /// `layout_callback`, `active_route`, and multi-field input updates.
-    ///
-    /// Deliberately NOT [`update_window_state`](Self::update_window_state) with
-    /// [`Os`](WindowStateSource::Os): that advances `os_synced_state` too, and
-    /// doing so here would claim these fields are part of the OS-sync contract
-    /// when nothing ever pushes them at the window system. There is no echo to
-    /// suppress, so there is no baseline to advance.
-    ///
-    /// What it does NOT excuse is the EVENT diff: these fields are exactly what
-    /// `determine_all_events` reads, so a caller still owes the
-    /// snapshot → mutate → pass shape (or a `discard_input_delta` if it
-    /// consumed the input itself). [`check_input_delta_consumed`] enforces that
-    /// separately.
-    ///
-    /// Writing an OS-synced field through here would silently skip the baseline
-    /// decision, so under the validation gate that is an assertion, not a
-    /// convention.
+    /// Mutates fields not tracked by `sync_window_state()` (such as `window_focused`, `theme`,
+    /// `ime_position`, or input states); asserts under validation that OS-synced fields are unchanged.
     pub fn update_unsynced_state<R>(&mut self, apply: impl FnOnce(&mut FullWindowState) -> R) -> R {
         let before = self
             .app
@@ -4249,13 +3285,8 @@ impl CommonWindowState {
         out
     }
 
-    /// Snapshot the EVENT-DIFF baseline from a plain `CommonWindowState`.
-    ///
-    /// Same contract and same check as
-    /// [`PlatformWindow::snapshot_window_state_baseline`], for the handful of
-    /// ingress points that only ever get handed the common state (the
-    /// system-theme adopters, which take `&mut CommonWindowState` so one body
-    /// serves every window on the backend).
+    /// Snapshots `current_window_state` into `previous_window_state` after checking for
+    /// unconsumed deltas (mirroring [`PlatformWindow::snapshot_window_state_baseline`]).
     pub fn snapshot_window_state_baseline(&mut self, site: &str) {
         check_input_delta_consumed(
             self.app.settings().shell.validation_enabled(),
@@ -4266,14 +3297,8 @@ impl CommonWindowState {
         self.previous_window_state = Some(self.current_window_state.clone());
     }
 
-    /// Seed / advance the OS-sync baseline to the current state.
-    ///
-    /// Call it once the window exists and its state is known to match what the
-    /// window system has (right after creation, or after a sync that pushed
-    /// everything). Until it has been called at least once,
-    /// [`Self::take_os_sync_diff`] answers `None` and no geometry is pushed —
-    /// which is what makes the first frame a no-op instead of a burst of
-    /// redundant `SetWindowPos` calls.
+    /// Seeds or advances `os_synced_state` to `current_window_state` once the OS window matches
+    /// it, keeping [`Self::take_os_sync_diff`] a no-op until then.
     pub fn mark_os_synced(&mut self) {
         self.os_synced_state = Some(self.current_window_state.clone());
     }
@@ -4284,17 +3309,8 @@ impl CommonWindowState {
         self.os_synced_state.as_ref()
     }
 
-    /// THE accessor every `sync_window_state()` opens with: `(baseline,
-    /// current)` to diff, with the baseline advanced to `current` in the same
-    /// call.
-    ///
-    /// Advancing here rather than at the end of each backend's sync is
-    /// deliberate — a baseline that some backend forgets to advance re-pushes
-    /// the same geometry every single frame, and that failure is invisible
-    /// until a WM answers the redundant push with a configure event. Returns
-    /// `None` before the baseline is seeded (see [`Self::mark_os_synced`]), so
-    /// the classic `None => return, // first frame, nothing to sync` arm still
-    /// reads the same.
+    /// Returns `(baseline, current)` for `sync_window_state()` and advances `os_synced_state`
+    /// to `current`, or `None` before [`Self::mark_os_synced`].
     pub fn take_os_sync_diff(&mut self) -> Option<(FullWindowState, FullWindowState)> {
         let baseline = self.os_synced_state.take()?;
         let current = self.current_window_state.clone();
@@ -4311,9 +3327,7 @@ impl CommonWindowState {
     ) -> azul_core::hit_test::FullHitTest {
         use azul_core::window::CursorPosition;
 
-        // A3-window-49: boxes that were moved where they lie (a label dragged by its
-        // `left` / `top`: no layout pass, so nothing built the tester again) are hit where
-        // they are now.
+        // Rebuild hit-tester if boxes moved via in-place CSS transforms/offsets without a layout pass.
         if self
             .layout_window
             .as_mut()
@@ -4332,37 +3346,17 @@ impl CommonWindowState {
             None => return azul_core::hit_test::FullHitTest::empty(focused_node),
         };
 
-        // ONE hit tester. WebRender's used to answer here whenever a GPU
-        // backend had one, and the two producers DISAGREED: they resolve
-        // different coordinate spaces (the WR path is off by padding + border)
-        // and neither adds the box's own scroll offset — so a click and a
-        // caret placement could land on different nodes depending only on the
-        // render backend, which is not a thing an app can reason about.
-        //
-        // The layout-based tester is the one the engine already trusts
-        // everywhere it has no choice: headless, Android, iOS, and every CPU
-        // window. Making it the only one removes the disagreement rather than
-        // arbitrating it, and hit testing stops depending on the renderer at
-        // all. `cpu_hit_tester` is therefore allocated and rebuilt on EVERY
-        // backend now, GPU included — it used to be `None` there.
-        // CPU path: layout-based hit tester
+        // Hit-test via the unified layout-based `cpu_hit_tester` across all render backends.
         if let Some(cpu_ht) = self.cpu_hit_tester.as_mut() {
             // SAFETY: neither layout_results nor the managers are modified by
             // hit testing
             let lw = unsafe { &*layout_results_ptr };
-            // A view that panned or scrolled since the tester was built had
-            // its item's `content_offset` re-pointed in place (no layout, so
-            // no rebuild of the tester): its child's boxes are hit where the
-            // item puts them NOW. One item read per child dom.
+            // Refresh child VirtualView offsets updated in place without a layout pass.
             cpu_ht.sync_view_placements(&lw.layout_results);
             let resolve = |d: DomId, n: NodeId| lw.scroll_manager.get_current_offset(d, n);
             // Same map the CPU raster paints reference frames from.
             let resolve_tf = |d: DomId, n: NodeId| lw.gpu_state_manager.painted_transform_of(d, n);
-            // The stamps of the maps `resolve_tf` reads: while a dom's are
-            // what they were, each of its reference frames has the matrix it
-            // had, and the tester's kept bounds of where every turned label
-            // is painted still hold (2,118 matrix look-ups per pointer move
-            // in a city map otherwise).
+            // Pass transform-cache stamps so unchanged DOMs skip recomputing rotated bounds.
             let frame_stamps = |d: DomId| {
                 lw.gpu_state_manager
                     .get_cache(d)
@@ -4387,14 +3381,8 @@ impl CommonWindowState {
     }
 }
 
-/// Generates all 28 PlatformWindow getter/setter implementations
-/// by delegating to `self.$field` (a `CommonWindowState` field).
-///
-/// Usage: `impl_platform_window_getters!(common);`
-/// where `common` is the field name on the platform struct.
-///
-/// Each getter borrows only its own field via `self.$field.xxx`, so the compiler
-/// sees independent borrows and split borrows work naturally.
+/// Generates `PlatformWindow` getter/setter methods by delegating per-field borrows to
+/// `self.$field` (`CommonWindowState`).
 #[macro_export]
 macro_rules! impl_platform_window_getters {
     ($field:ident) => {
@@ -4442,10 +3430,7 @@ macro_rules! impl_platform_window_getters {
             &mut self.$field
         }
         fn get_scrollbar_drag_state(&self) -> Option<&ScrollbarDragState> {
-            // The held thumb lives on the layout window, where the press
-            // router (`azul_layout::press_router`) sets and clears it and a
-            // DOM rebuild remaps it - one drag for the physical and the
-            // scripted pointer alike.
+            // Held thumb state lives on LayoutWindow (shared with scripted and E2E paths).
             self.$field
                 .layout_window
                 .as_ref()
@@ -4504,57 +3489,28 @@ macro_rules! impl_platform_window_getters {
     };
 }
 
-/// Trait that platform-specific window types must implement to use the unified event system.
-///
-/// This trait provides **default implementations** for all complex cross-platform logic.
-/// Platform implementations only need to implement the simple getter methods (27 methods).
-///
-/// ## Required Methods (Simple Getters - 27 total)
-///
-/// Platforms must implement these methods to expose their internal state:
-/// - Layout window access (`get_layout_window`, `get_layout_window_mut`)
-/// - Window state access (`get_current_window_state`, `get_previous_window_state`, etc.)
-/// - Resource access (`get_image_cache_mut`, `get_renderer_resources_mut`, etc.)
-/// - Hit testing state (`get_hit_tester`, `get_scrollbar_drag_state`, etc.)
-/// - Frame regeneration — provided, not required: `request_regeneration(reason)`
-/// - Raw window handle (`get_raw_window_handle`)
-/// - **Callback preparation (`prepare_callback_invocation`)** - Returns all borrows needed for
-///   callbacks
-///
-/// ## Provided Methods (Complete Logic - All Cross-Platform!)
-///
-/// These methods have default implementations with the full cross-platform logic:
-/// - `dispatch_events_propagated()` - **FULLY CROSS-PLATFORM!** W3C event dispatch using
-///   `propagate_event()` + `prepare_callback_invocation()`
-/// - `process_window_events()` - Main event processing with recursion
-/// - `apply_user_change()` - Apply individual callback changes
-/// - `route_pointer_press()` / `route_pointer_move()` / `end_scrollbar_drag()` -
-///   the press router (`LayoutWindow::route_press` & co.) plus the pointer
-///   bookkeeping every backend owes a press a scrollbar took
-///
-/// ## Platform Implementation Checklist
-///
-/// To integrate a new platform:
-/// 1. Implement the 26 required getter methods
-/// 2. Import the trait: `use crate::desktop::shell2::common::event::PlatformWindow;`
-/// 3. Call `self.process_window_events(0)` after updating window state
-/// 4. Done! All event processing is now unified.
+/// What a window did with the system's BACK ([`PlatformWindow::press_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackOutcome {
+    /// The app, a popup or a pushed view took it: the shell stays.
+    Consumed,
+    /// Nothing took it: the shell leaves as the system does.
+    Leave,
+}
+
+/// Cross-platform window trait providing default implementations for event processing,
+/// W3C dispatch, and scrollbar press routing over per-backend state getters
+/// (see `impl_platform_window_getters!`).
 pub trait PlatformWindow {
-    // REQUIRED: Simple Getter Methods (Platform Must Implement)
+    // Required: Simple Getter Methods
 
     // Layout Window Access
 
     /// Get mutable access to the layout window
     fn get_layout_window_mut(&mut self) -> Option<&mut LayoutWindow>;
 
-    /// Publish a payload to the system clipboard, ON THIS WINDOW.
-    ///
-    /// Routing by window id costs the Wayland backend a registry lookup that
-    /// turns a raw pointer back into `&mut WaylandWindow` - and every one of
-    /// these calls already happens inside a `&mut` method of that same
-    /// window, so the two alias. A window that has itself in hand hands
-    /// itself over instead; the default is for the platforms whose clipboard
-    /// is process-wide and needs no window at all.
+    /// Writes a clipboard payload via this window (overridden by backends such as Wayland
+    /// that route through the window rather than a process-wide registry).
     fn write_clipboard_payload(
         &mut self,
         payload: &crate::desktop::shell2::common::clipboard::ClipboardPayload,
@@ -4562,8 +3518,7 @@ pub trait PlatformWindow {
         set_system_clipboard(self.registry_window_id(), payload)
     }
 
-    /// Read the system clipboard, ON THIS WINDOW. See
-    /// [`Self::write_clipboard_payload`].
+    /// Reads the system clipboard via this window (see [`Self::write_clipboard_payload`]).
     fn read_clipboard_payload(&mut self) -> Option<crate::desktop::shell2::common::clipboard::ClipboardPayload> {
         get_system_clipboard(self.registry_window_id())
     }
@@ -4573,14 +3528,8 @@ pub trait PlatformWindow {
 
     // Window State Access
 
-    /// Get the current window state.
-    ///
-    /// There is deliberately no `_mut` counterpart: a `&mut FullWindowState`
-    /// handed to a backend is a door around both the OS-sync baseline and the
-    /// event-diff guard. Writes go through
-    /// [`CommonWindowState::update_window_state`] (fields `sync_window_state()`
-    /// diffs) or [`CommonWindowState::update_unsynced_state`] (fields it never
-    /// looks at), reached via [`Self::get_common_mut`].
+    /// Returns the live window state (mutations go through [`CommonWindowState::update_window_state`]
+    /// or [`CommonWindowState::update_unsynced_state`] via [`Self::get_common_mut`]).
     fn get_current_window_state(&self) -> &FullWindowState;
 
     /// Get the previous window state (if available)
@@ -4589,29 +3538,11 @@ pub trait PlatformWindow {
     /// Set the previous window state
     fn set_previous_window_state(&mut self, state: FullWindowState);
 
-    /// THE window-close protocol. Every backend routes its close through this.
-    ///
-    /// A close from the window manager is a REQUEST, not an order: flip
-    /// `close_requested` false -> true, run a pass so `EventType::WindowClose`
-    /// fires, and report whether the flag survived. A callback that cleared it
-    /// has VETOED the close, and the window must stay open.
-    ///
-    /// This exists because all four backends got it wrong in four different
-    /// ways: X11 had no protocol at all (a bare `is_open = false`, so the
-    /// title-bar X discarded unsaved work with no callback and no veto),
-    /// Wayland skipped it on compositor loss, Win32 relied on the previous
-    /// pass having left the baselines equal instead of snapshotting, and macOS
-    /// ran its copy TWICE for one user close. Backends now decide only what to
-    /// DO with the verdict, not how to reach it.
-    ///
-    /// A close the APP raised (`CallbackInfo::close_window`, the CSD
-    /// titlebar's close button) arrives with the flag already UP - and its
-    /// transition maybe never consumed. Snapshotting that as the baseline left
-    /// no false -> true transition for the pass to see, so `WindowClose` never
-    /// fired and nothing could veto a close the app's own code asked for. The
-    /// flag is lowered and that state taken as the baseline instead.
+    /// Runs the shared window-close protocol: lowers any pre-raised `close_requested`,
+    /// snapshots the baseline, flips `close_requested` to `true`, dispatches `WindowClose`,
+    /// and reports whether no callback vetoed.
     fn request_window_close(&mut self, site: &str) -> WindowCloseOutcome {
-        // The protocol runs now: nothing is owed any more.
+        // Clear the unconfirmed-close flag once the protocol runs.
         let _ = self.get_common_mut().take_close_unconfirmed();
         if self.get_current_window_state().flags.close_requested {
             self.get_common_mut()
@@ -4642,15 +3573,8 @@ pub trait PlatformWindow {
         WindowCloseOutcome { confirmed, result }
     }
 
-    /// [`Self::request_window_close`] against the DOM the app's state
-    /// describes NOW: a rebuild the app's last callback asked for (and no
-    /// frame has built yet) is built first. A save that finished on a thread
-    /// marks the document clean, asks for a new DOM and closes in ONE
-    /// writeback; judged by the stale DOM, its "unsaved" `CloseGuard` held
-    /// the close and asked again. For the backends' loops and their
-    /// window-manager close handlers - NOT for paths inside
-    /// `regenerate_layout` (the transient mailbox), which would rebuild from
-    /// inside a rebuild.
+    /// Runs [`Self::request_window_close`] after flushing any pending DOM rebuild so close
+    /// guards inspect current app state (for top-level loops only, not inside `regenerate_layout`).
     fn run_close_protocol(&mut self, site: &str) -> WindowCloseOutcome {
         if self.get_common_mut().rebuild_owed() {
             let seen = self.get_common_mut().regen_epoch();
@@ -4667,20 +3591,8 @@ pub trait PlatformWindow {
         self.request_window_close(site)
     }
 
-    /// THE backend-loop half of the close protocol for a close the APP
-    /// raised (`CallbackInfo::close_window`, the CSD titlebar's close button
-    /// - see `CommonWindowState::close_unconfirmed`): it runs
-    /// [`Self::run_close_protocol`] once, so the app's
-    /// `WindowEventFilter::CloseRequested` callbacks (and `CloseGuard`) hear
-    /// it and can veto, exactly as for the window manager's close. Every
-    /// backend calls this from its loop BEFORE it acts on
-    /// `flags.close_requested`: after it the flag stands only if nobody
-    /// vetoed. `None` when no app close is owed (the flag, if up, is a
-    /// confirmed or a non-refusable close).
-    ///
-    /// The pass's own result (a vetoing callback that rebuilt its DOM: the
-    /// "Save changes?" question) is raised as a regeneration, which every
-    /// backend's frame gate reads.
+    /// Confirms an app-initiated close (`CommonWindowState::close_unconfirmed`) by running
+    /// [`Self::run_close_protocol`] before the backend loop closes the window; returns `None` if already confirmed.
     fn confirm_app_close(&mut self, site: &str) -> Option<WindowCloseOutcome> {
         if !self.get_common_mut().close_unconfirmed() {
             return None;
@@ -4693,18 +3605,8 @@ pub trait PlatformWindow {
         Some(outcome)
     }
 
-    /// Snapshot the EVENT-DIFF baseline, then mutate `current_window_state`,
-    /// then run `process_window_events` — in that order. THE call every
-    /// platform event handler opens with.
-    ///
-    /// It exists so the three-step protocol has one name instead of a
-    /// copy-pasted `let s = self.get_current_window_state().clone();
-    /// self.set_previous_window_state(s);` in every handler on four backends,
-    /// and so the R2 check below has one place to live.
-    ///
-    /// Only for TOP-LEVEL handlers (a platform event just arrived). Do not
-    /// call it from inside a pass: mid-pass the previous→current delta is the
-    /// live input being consumed, and the check would rightly object.
+    /// Snapshots `current_window_state` into `previous_window_state` before top-level input
+    /// mutation, asserting no unconsumed delta remains.
     fn snapshot_window_state_baseline(&mut self, site: &str) {
         check_input_delta_consumed(
             self.app_settings().shell.validation_enabled(),
@@ -4716,42 +3618,21 @@ pub trait PlatformWindow {
         self.set_previous_window_state(current);
     }
 
-    /// CREATION-TIME seed of the event-diff baseline, for
-    /// `apply_initial_window_state()` and the geometry read-back that follows
-    /// it — the points where the window is being BUILT and no pass has ever
-    /// run.
-    ///
-    /// Unchecked on purpose. Everything creation writes into
-    /// `current_window_state` (the frame flags it just applied, the position
-    /// the window manager answered with) is state, not input: there is no
-    /// callback yet to lose it, so [`check_input_delta_consumed`] has nothing
-    /// true to say and would only report the construction itself. Every OTHER
-    /// baseline advance must go through
-    /// [`Self::snapshot_window_state_baseline`] or
-    /// [`Self::discard_input_delta`].
+    /// Unchecked creation-time baseline seed for initial window construction before any event pass has run.
     fn seed_window_state_baseline(&mut self, _site: &str) {
         let current = self.get_current_window_state().clone();
         self.set_previous_window_state(current);
     }
 
-    /// SANCTIONED SWALLOW: a handler consumed an input itself and the delta
-    /// must NOT become an event — the scrollbar-thumb drag (routed around the
-    /// event system by design) and a key eaten by an open popup are the two
-    /// legitimate cases. Advances the event-diff baseline so
-    /// [`check_input_delta_consumed`] does not read the mutation as a lost
-    /// event. Greppable by name; every call site is an explicit, audited
-    /// exception to the snapshot→mutate→pass contract.
+    /// Advances `previous_window_state` without dispatching events when the shell intentionally
+    /// consumes an input (e.g., scrollbar drag or popup dismissal).
     fn discard_input_delta(&mut self, _site: &str) {
         let current = self.get_current_window_state().clone();
         self.set_previous_window_state(current);
     }
 
-    /// SANCTIONED SWALLOW of the KEYBOARD half of the pending delta only: a
-    /// key some shell-level rule already acted on (an Escape that closed a
-    /// popup, a key forwarded to the popup that holds the keyboard) must not
-    /// also become this window's KeyDown / KeyUp - while a pointer or window
-    /// transition in the same delta still does. Same audit rule as
-    /// [`Self::discard_input_delta`]: every call site is an explicit exception.
+    /// Advances only the keyboard portion of `previous_window_state` when the shell consumes
+    /// a key (e.g., popup dismissal) while keeping pointer/window deltas.
     fn consume_keyboard_delta(&mut self, _site: &str) {
         let Some(mut previous) = self.get_previous_window_state().clone() else {
             return;
@@ -4762,18 +3643,8 @@ pub trait PlatformWindow {
         self.set_previous_window_state(previous);
     }
 
-    /// The keystroke a native command stands for, pressed and released
-    /// through the ordinary key passes (EVENTS7): `keys` held - modifiers
-    /// first, the key itself last - and one pass (the key handlers, then the
-    /// key's default action, which a `prevent_default` vetoes), then released
-    /// and another pass.
-    ///
-    /// A native menu item is the equivalent of its keystroke (macOS Edit >
-    /// Undo is Cmd+Z). Run as that keystroke, a command picked with the
-    /// pointer gives the app's key handlers the same first say the key gives
-    /// them - an editor that owns its undo history takes Undo - where applying
-    /// the engine's text undo directly ran it behind the editor's back. A
-    /// modifier the user already holds stays held; the key itself comes up.
+    /// Synthesizes a modifier+key press and release sequence through normal key passes so
+    /// native menu commands respect key handlers and `prevent_default`, keeping pre-held modifiers down.
     fn press_shortcut_keys(
         &mut self,
         keys: &[azul_core::window::VirtualKeyCode],
@@ -4814,6 +3685,58 @@ pub trait PlatformWindow {
         }
         let up = self.process_window_events(0);
         down.max(up)
+    }
+
+    /// The system's BACK (Android's Back key or gesture, a pushed view's back swipe): what the window does with
+    /// it, in this order - the ONE entry every platform and the e2e use:
+    ///
+    /// 1. The key goes to the app first, as an Escape through the ordinary key passes
+    ///    ([`Self::press_shortcut_keys`]): the handlers hear it. Escape's own default action
+    ///    (clear the focus) does not run for BACK: a control or a field that has the focus does not
+    ///    swallow the key, and the window it leaves does not lose its focus. With a popup on top (a
+    ///    window with one surface shows its popups inside itself) the keyboard scoping lets only the
+    ///    top popup hear it, and an `outside` / `escape` popup the engine closes itself.
+    /// 2. It was TAKEN when a popup is open (a dialog that does not close on Escape still holds
+    ///    BACK), when a callback called `prevent_default()` (an app that closes its own page on
+    ///    Escape), or when a callback moved the focus (a page that hands it on).
+    /// 3. Else the top pushed view - a second window of the app on a window with one surface -
+    ///    goes ([`Self::pop_view`]).
+    /// 4. Else [`BackOutcome::Leave`]: nothing in the app took it, the shell leaves as the system
+    ///    does (Android: the task moves to the back).
+    ///
+    /// Returns the outcome and what the key passes asked of the frame (the caller follows it).
+    fn press_back(&mut self) -> (BackOutcome, ProcessEventResult) {
+        let overlays_open = self.get_layout_window().is_some_and(|lw| {
+            lw.transient_windows
+                .open_windows()
+                .iter()
+                .any(|w| w.overlay.is_some())
+        });
+        let focus_before = self
+            .get_layout_window()
+            .and_then(|lw| lw.focus_manager.get_focused_node().copied());
+        self.get_common_mut().key_default_prevented = false;
+        self.get_common_mut().back_pass = true;
+        let result = self.press_shortcut_keys(&[azul_core::window::VirtualKeyCode::Escape], "back");
+        self.get_common_mut().back_pass = false;
+        let prevented = self.get_common_mut().key_default_prevented;
+        let focus_after = self
+            .get_layout_window()
+            .and_then(|lw| lw.focus_manager.get_focused_node().copied());
+        if overlays_open || prevented || focus_before != focus_after {
+            return (BackOutcome::Consumed, result);
+        }
+        if self.pop_view() {
+            return (BackOutcome::Consumed, result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow));
+        }
+        (BackOutcome::Leave, result)
+    }
+
+    /// A window with ONE surface shows a second window of the app as a view pushed over this one: close the top
+    /// one (the app's `CloseRequested` callbacks may veto, as for a window of its own). `false` when there is no
+    /// view above this window. The default: none.
+    fn pop_view(&mut self) -> bool {
+        false
     }
 
     // Resource Access
@@ -4864,9 +3787,7 @@ pub trait PlatformWindow {
 
     // Hit Testing
 
-    /// The hit tester. Always present now — it is the only one, on every
-    /// backend and render mode (it used to be `None` in GPU mode, where
-    /// WebRender's answered instead).
+    /// Returns the unified layout-based hit tester.
     fn get_cpu_hit_tester(&self) -> Option<&azul_layout::headless::CpuHitTester>;
 
     /// Get the last hovered node
@@ -4902,21 +3823,8 @@ pub trait PlatformWindow {
 
     // Frame Regeneration
 
-    /// Arm the caret / selection tween driver (~16ms) if a display-list build
-    /// left a tween in flight (`LayoutWindow::apply_text_tweens` publishes the
-    /// flag). The timer self-terminates via its RefAny'd flag when the tween
-    /// finishes, so there is no matching stop call to keep in sync.
-    ///
-    /// A tween starts wherever a display list is built with the caret at a
-    /// new rect, and its FIRST frame paints the caret at the PREVIOUS rect
-    /// (t = 0, for continuity) — so every such site must arm the driver, or
-    /// the caret is left standing where it was: the `process_window_events`
-    /// tail (platform input), the timer pass (an app timer, the E2E
-    /// harness's ops, the VirtualView drain) and the frame path's
-    /// `regenerate_layout` (a RefreshDom rebuild that moves the caret, e.g.
-    /// the ack of a structural edit). Only the first was covered: after
-    /// Enter in AzWriter the caret stayed on the line it came from until the
-    /// next key event happened to arm the driver.
+    /// Arms the ~16 ms caret/selection tween timer whenever a display-list build starts a tween
+    /// (the timer self-terminates on completion).
     fn arm_caret_tween_timer_if_needed(&mut self) {
         use azul_core::task::CARET_TWEEN_TIMER_ID;
         let needs_tween_timer = self
@@ -4940,14 +3848,8 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Arm the scroll physics timer if the shared `ScrollInputQueue` holds
-    /// input nobody is draining. The queue is fed from more places than the
-    /// platform wheel handlers (which arm the timer themselves): caret-into-
-    /// view glides, `scroll_to_animated` from a callback, and the
-    /// `CallbackChange::WheelInput` ingress — any of which can run inside a
-    /// timer pass or a frame-path rebuild, where no wheel handler follows.
-    /// Same self-termination as wheel scrolling: the physics timer exits
-    /// when idle, so there is no matching stop call.
+    /// Arms the scroll physics timer if `ScrollInputQueue` has queued input from callbacks,
+    /// caret glides, or wheel events (self-terminates when idle).
     fn arm_scroll_physics_timer_if_needed(&mut self) {
         use azul_core::task::SCROLL_MOMENTUM_TIMER_ID;
         let needs_scroll_timer = self
@@ -4980,18 +3882,8 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Arm every framework-owned animation driver whose work is pending —
-    /// the ONE site a pass ends with, whatever kind of pass it was.
-    ///
-    /// The drivers (caret tween, scroll physics) are ordinary timers that
-    /// self-terminate, so "is one running?" is the only state, and any code
-    /// path that leaves work behind (a tween in flight, an undrained scroll
-    /// input) must be followed by this call or that work waits for the next
-    /// unrelated input event. Four kinds of pass can leave such work:
-    /// platform input (`process_window_events`), the timer/thread pass (app
-    /// timers, the E2E harness, the VirtualView drain), and the frame path's
-    /// `regenerate_layout` (both return paths). Each of those calls this —
-    /// never one of the two helpers on its own.
+    /// Repaces frame-rate drivers and arms any framework animation timers (caret tween,
+    /// scroll physics, CSS animations) with pending work.
     fn arm_animation_drivers_if_needed(&mut self) {
         self.repace_frame_drivers();
         self.arm_caret_tween_timer_if_needed();
@@ -4999,11 +3891,8 @@ pub trait PlatformWindow {
         self.arm_css_animation_timer_if_needed();
     }
 
-    /// Re-register every RUNNING frame-paced driver whose interval is no
-    /// longer this window's frame interval (`LayoutWindow::
-    /// frame_drivers_off_pace`): the window moved to a monitor with another
-    /// refresh rate, or the rate / `max_frame_rate` changed. Same state, new
-    /// cadence; the OS timer of that id is replaced by `start_timer`.
+    /// Re-registers running frame-paced timers whose interval no longer matches
+    /// `frame_drivers_off_pace` (e.g., after moving monitors or changing `max_frame_rate`).
     fn repace_frame_drivers(&mut self) {
         let off_pace = self
             .get_layout_window()
@@ -5034,10 +3923,8 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Arm the CSS animation frame driver while a transition or keyframe
-    /// track is in flight. Without it, only the WebRender frame path ever
-    /// advanced CSS animations; on the CPU renderer a declared `animation`
-    /// sat on its start value and a switch froze after its first toggle.
+    /// Arms the CSS animation frame timer while transitions or keyframe tracks are active
+    /// (needed on CPU as well as WebRender backends).
     fn arm_css_animation_timer_if_needed(&mut self) {
         use azul_core::task::CSS_ANIMATION_TIMER_ID;
         // A scripted E2E run owns the animation clock: its animations move
@@ -5046,9 +3933,7 @@ pub trait PlatformWindow {
         if self.get_common_mut().scripted_animation_clock {
             return;
         }
-        // Which animations can be seen NOW: the pass that just ran may have
-        // scrolled one back into view (its next tick must step it) or
-        // minimized the window. A culled animation arms nothing.
+        // Refresh animation culling first so scrolled-out or hidden tracks do not arm the timer.
         self.refresh_animation_culling();
         let needs = self.get_layout_window().is_some_and(|lw| {
             lw.needs_animation_frame() && !lw.timers.contains_key(&CSS_ANIMATION_TIMER_ID)
@@ -5067,17 +3952,11 @@ pub trait PlatformWindow {
         }
     }
 
-    /// One frame of the CSS animation driver: advance by the WALL CLOCK
-    /// (`tick_animations_now`, whose last-tick stamp the WebRender frame path
-    /// shares, so a GPU window driven by both never runs faster than real
-    /// time), schedule the work the applied values need, and disarm the
-    /// driver once nothing is left to move (the settled value still gets
-    /// this frame).
+    /// Advances CSS animations and keyframe tracks by wall-clock time via `tick_animations_now`,
+    /// returning needed frame work and disarming the timer once all animations settle.
     fn advance_css_animations_now(&mut self) -> ProcessEventResult {
         use azul_core::task::CSS_ANIMATION_TIMER_ID;
-        // Never armed under a scripted run (see
-        // `arm_css_animation_timer_if_needed`); a driver that was, steps
-        // nothing - the scenario owns the clock.
+        // Scripted E2E runs drive animations explicitly rather than via wall-clock ticks.
         if self.get_common_mut().scripted_animation_clock {
             return ProcessEventResult::DoNothing;
         }
@@ -5087,12 +3966,7 @@ pub trait PlatformWindow {
                 return ProcessEventResult::DoNothing;
             };
             let now = azul_core::task::Instant::now();
-            // Not every pass is a frame. The marker counts as fired whenever
-            // it is registered, and X11 and Wayland run this pass on every
-            // loop turn, not only when the driver's timerfd fires — each of
-            // those passes used to step the glide and relayout the window.
-            // A pass between two frames leaves the stamp alone and the driver
-            // armed, so the next frame takes the whole step.
+            // Poll loops (X11/Wayland) may invoke this between frames; skip until the next step is due.
             if !lw.css_animation_step_due(&now) {
                 return ProcessEventResult::DoNothing;
             }
@@ -5113,10 +3987,7 @@ pub trait PlatformWindow {
             return ProcessEventResult::DoNothing;
         }
 
-        // The keyframe tracks (`-azul-animation-in` on a mounted node,
-        // `-azul-animation-out` on a zombie) for THIS frame. They may invoke
-        // component animation functions; their changes apply like timer
-        // changes, exactly as the WebRender frame path samples them.
+        // Sample `-azul-animation-in` / `-azul-animation-out` tracks once per frame.
         let mut result = ProcessEventResult::DoNothing;
         if self
             .get_layout_window()
@@ -5143,10 +4014,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // What this frame owes - relayout, display-list rebuild or a bare
-        // repaint (values patched in place or bound by key: a transform
-        // tween, a spinner's rotation and fade) - decided once, in the layout
-        // window, for every frame driver.
+        // Classify required work (relayout, display-list rebuild, or repaint) and disarm if settled.
         let work = self.take_animation_frame_work();
         // A settled step still owes this frame, so the final value reaches
         // the screen; only then does the driver go idle.
@@ -5154,10 +4022,8 @@ pub trait PlatformWindow {
         result.max(work)
     }
 
-    /// [`LayoutWindow::take_animation_frame_work`] for this window, and the
-    /// paint-only flag a repaint frame raises: the backends whose bare
-    /// repaint would otherwise re-run layout (headless `service_frame`) paint
-    /// it from the layout as it stands, as the desktop shells present it.
+    /// Collects pending animation frame work from `LayoutWindow` and marks paint-only frames
+    /// so headless `service_frame` paints without re-running layout.
     fn take_animation_frame_work(&mut self) -> ProcessEventResult {
         let work = match self.get_layout_window_mut() {
             Some(lw) => lw.take_animation_frame_work(),
@@ -5169,7 +4035,7 @@ pub trait PlatformWindow {
         work
     }
 
-    /// Stop the CSS animation driver once nothing is left to move.
+    /// Stops the CSS animation timer once no animations remain active.
     fn disarm_css_animation_timer_if_idle(&mut self) {
         use azul_core::task::CSS_ANIMATION_TIMER_ID;
         let idle = match self.get_layout_window_mut() {
@@ -5188,33 +4054,8 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Deliver the text notifications a pass left in the layout window — the
-    /// second thing every pass ends with, next to
-    /// [`Self::arm_animation_drivers_if_needed`].
-    ///
-    /// Two queues, both filled by the commit paths themselves:
-    ///
-    /// - TEXT-EDIT notifications: edits committed OUTSIDE the text-input record pipeline
-    ///   (deletions, multi-cursor paste, the Enter line break) dispatch their `Input` event here,
-    ///   so widget mirrors observe every committed edit, not only insertions.
-    /// - TEXT-CHANGED notifications: every text node whose committed content changed (typed
-    ///   characters included — `Input` fires BEFORE a typed character lands) dispatches
-    ///   `TextChanged` here, after the commit, so a model that reads `get_unsynced_text_edits` from
-    ///   the callback sees the new text.
-    ///
-    /// Why a pass-end law and not a tail of `process_window_events`: the
-    /// commit paths run in more than one kind of pass. A `CreateTextInput`
-    /// change from an app timer, a thread writeback or the E2E harness
-    /// commits inside `process_timers_and_threads`, which never reached the
-    /// event pass's tail — the typed text landed, `TextChanged` never fired,
-    /// and a live label bound to it stayed at its initial value. The drain
-    /// must follow every pass that can commit text; that is the platform
-    /// input pass and the timer/thread pass (the frame path's
-    /// `regenerate_layout` cannot commit text).
-    ///
-    /// Returns the strongest result the dispatched callbacks asked for; an
-    /// `Update::RefreshDom` reply is folded into
-    /// `ShouldRegenerateDomCurrentWindow` exactly as a user callback's is.
+    /// Dispatches queued `Input` (out-of-pipeline edits such as deletions, paste, Enter) and
+    /// `TextChanged` (post-commit text updates) notifications after passes that can commit text.
     fn dispatch_text_notifications(&mut self) -> ProcessEventResult {
         use azul_core::{
             callbacks::Update,
@@ -5262,50 +4103,20 @@ pub trait PlatformWindow {
         result
     }
 
-    /// Rebuild the DOM and lay it out ONCE. Implemented per backend.
-    ///
-    /// Do NOT call this directly from a frame path — call
-    /// [`PlatformWindow::regenerate_layout`], which additionally runs the
-    /// lifecycle callbacks this pass queued and honours their refresh requests.
+    /// Rebuilds the DOM and lays it out once (per-backend implementation).
+    /// Call [`PlatformWindow::regenerate_layout`] from frame paths so lifecycle callbacks run.
     fn regenerate_layout_once(
         &mut self,
     ) -> Result<crate::desktop::shell2::common::layout::LayoutRegenerateResult, String>;
 
-    /// Rebuild the DOM, then keep rebuilding while lifecycle callbacks ask for it.
-    ///
-    /// `dispatch_pending_lifecycle_events` returns `true` when a callback
-    /// returned something other than `Update::DoNothing`, and its contract is
-    /// that the caller regenerates again. Every backend used to call it at the
-    /// end of its own `regenerate_layout` and throw the answer away with
-    /// `let _ =`, so a callback that seeds derived state on mount and asks for a
-    /// refresh — a common pattern — had that request dropped ON EVERY PLATFORM.
-    /// The UI only caught up when an unrelated later event forced another pass.
-    ///
-    /// The loop lives HERE, not at the seven call sites, because the obvious
-    /// local fix does not work: those calls were made from INSIDE each backend's
-    /// `regenerate_layout`, so `if dispatch() { self.regenerate_layout() }` would
-    /// recurse. Splitting the single pass out as `regenerate_layout_once` makes
-    /// the nesting structurally impossible — the once-variant no longer dispatches
-    /// anything — and gives all seven backends the fix from one place.
-    ///
-    /// Bounded by [`MAX_LIFECYCLE_REGEN_PASSES`]: a callback that refreshes
-    /// unconditionally would otherwise spin forever. Exhaustion is a bug in the
-    /// callback, so it is logged and recorded in `FrameReport::hit_depth_cap`
-    /// rather than passed over in silence.
+    /// Rebuilds the DOM and loops up to [`MAX_LIFECYCLE_REGEN_PASSES`] while lifecycle
+    /// callbacks request refreshes (`Update::RefreshDom`), logging if the cap is hit.
     fn regenerate_layout(
         &mut self,
     ) -> Result<crate::desktop::shell2::common::layout::LayoutRegenerateResult, String> {
         use azul_layout::window::MAX_LIFECYCLE_REGEN_PASSES;
 
-        // Timed at WINDOW category, deliberately NOT Layout.
-        //
-        // Everything inside `regenerate_layout` logs under LogCategory::Layout,
-        // and Layout is the category you are forced to silence (`AZ_LOG=debug,
-        // -layout`) because it emitted 482 547 lines on a three-resize run. So
-        // the single most important number for diagnosing a slow resize — how
-        // long a relayout takes and how many passes it needed — was only
-        // available in the one configuration too noisy to run. This span is
-        // outside that category on purpose.
+        // Log under Window rather than Layout so timing diagnostics stay visible when Layout logs are muted.
         let _span = crate::log_span!(
             crate::desktop::shell2::common::debug_server::LogCategory::Window,
             "regenerate_layout",
@@ -5316,8 +4127,17 @@ pub trait PlatformWindow {
         // the reason the pending request carries is the one this pass consumes.
         let startup = self.get_app_shared().startup_handle();
         let layout_no = if startup.enabled() {
-            let reason = format!("{:?}", self.get_common_mut().regeneration_reason());
-            startup.layout_begin(&reason)
+            let (reason, requested_at, asker) = {
+                let common = self.get_common_mut();
+                (
+                    common.regeneration_reason(),
+                    common.regeneration_requested_at(),
+                    common.regeneration_asker(),
+                )
+            };
+            let via =
+                asker.map(|asker| describe_refresh_asker(self.get_layout_window(), asker));
+            startup.layout_begin(&layout_pass_reason(reason, requested_at, via.as_deref()))
         } else {
             0
         };
@@ -5333,12 +4153,16 @@ pub trait PlatformWindow {
             // Popups first: a dismissal queues its `Dismissed` lifecycle event,
             // which the drain below then delivers in this same call.
             self.sync_transient_windows();
+            // The overlay that opened this pass takes the keyboard.
+            self.autofocus_overlays();
             // An inline-docked panel dropped onto another zone (or torn off /
             // docked back) re-grafts the layout tree: that is a layout change
             // of its own, whether or not its `Docked` handler asked for one.
-            let docks_changed = self
-                .get_layout_window()
-                .is_some_and(|lw| lw.transient_docks_changed());
+            // ... and an overlay that opened, closed or moved (a one-surface window shows its
+            // popups inside the page) is a layout change of its own.
+            let docks_changed = self.get_layout_window().is_some_and(|lw| {
+                lw.transient_docks_changed() || lw.transient_overlays_changed()
+            });
             let lifecycle_wants_pass = self.dispatch_pending_lifecycle_events();
             if !lifecycle_wants_pass && !docks_changed {
                 self.refill_a11y_tree_unless_refreshed(a11y_updates_before);
@@ -5362,9 +4186,13 @@ pub trait PlatformWindow {
                 startup.layout_end(layout_no, passes, "");
                 return Ok(result);
             }
-            // The startup timeline (`AZ_STARTUP=1`) says why this layout runs again.
+            // The startup timeline (`AZ_STARTUP=1`) says why this layout runs again, and whose callback asked.
+            let asker = self.get_common_mut().regeneration_asker();
+            let via = asker.map_or_else(String::new, |asker| {
+                format!(" via={}", describe_refresh_asker(self.get_layout_window(), asker))
+            });
             startup.mark_with("layout_extra_pass", || {
-                format!("#{layout_no} lifecycle_refresh={lifecycle_wants_pass} docks_changed={docks_changed}")
+                format!("#{layout_no} lifecycle_refresh={lifecycle_wants_pass} docks_changed={docks_changed}{via}")
             });
             result = self.regenerate_layout_once()?;
             passes += 1;
@@ -5385,10 +4213,7 @@ pub trait PlatformWindow {
         }
         self.arm_animation_drivers_if_needed();
         self.sync_capability_pump_timer();
-        // Hitting the cap means the lifecycle loop never converged — every one
-        // of these passes is a FULL relayout, so this is the difference between
-        // a resize costing one layout and costing MAX_LIFECYCLE_REGEN_PASSES of
-        // them. Warn rather than note: it is a defect, not a statistic.
+        // Warn when lifecycle refreshes fail to converge within MAX_LIFECYCLE_REGEN_PASSES.
         crate::log_warn!(
             crate::desktop::shell2::common::debug_server::LogCategory::Window,
             "[regenerate_layout] hit the lifecycle cap: {passes} FULL relayouts in {:.2}ms \
@@ -5405,12 +4230,8 @@ pub trait PlatformWindow {
         self.get_layout_window().map(|lw| lw.a11y_tree_updates)
     }
 
-    /// [`Self::refill_a11y_tree_after_regeneration`], only for a regeneration
-    /// that ran NO accessibility pass since `updates_before` (A11YPATCH8 left
-    /// 1). Every layout pass ends with `LayoutWindow::update_a11y_tree` (the
-    /// layout tail), so after one the tree is current and parked for the
-    /// flush that follows, and a second pass walked every exposed node for an
-    /// update that could only come back empty.
+    /// Rebuilds the accessibility tree via [`Self::refill_a11y_tree_after_regeneration`] only
+    /// if the layout pass did not already update it since `updates_before`.
     fn refill_a11y_tree_unless_refreshed(&mut self, updates_before: Option<u64>) {
         let updates_now = self.a11y_tree_updates();
         if updates_now.is_none() || updates_now == updates_before {
@@ -5418,31 +4239,8 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Rebuild the accessibility tree into `a11y_manager.last_tree_update`
-    /// after a DOM regeneration, so the per-backend push paths have something
-    /// to push.
-    ///
-    /// The push side has existed on every desktop backend for a while: the
-    /// x11/wayland/windows post-layout tails and all four
-    /// `flush_a11y_tree_update` overrides `take()` the slot and hand it to
-    /// their accesskit adapter. But the FILL side —
-    /// [`azul_layout::window::LayoutWindow::update_a11y_tree`], whose own doc
-    /// says "called after full layout AND after display-list-only
-    /// regeneration" — was only ever called from macOS's `a11y_dirty`-gated
-    /// tick. On the other backends the slot stayed `None` after the initial
-    /// adapter activation, every `take()` came back empty, and the tree the
-    /// screen reader saw stayed frozen at the FIRST state forever, no matter
-    /// how often the DOM was rebuilt. Filling it here — in the one shared
-    /// regeneration path every backend's frame code calls — is what makes the
-    /// existing drains actually carry updates.
-    ///
-    /// Cost: one pass over the exposed nodes per DOM rebuild (the same cost
-    /// macOS already paid per rebuild via its dirty-gated tick).
-    ///
-    /// The caller follows this with [`Self::flush_a11y_tree_update`] so a
-    /// TIMER-driven rebuild reaches the adapter immediately too — without
-    /// that, a regeneration with no subsequent input event left the update
-    /// parked until the next `process_window_events` pass happened to flush.
+    /// Rebuilds `a11y_manager.last_tree_update` after DOM regeneration so backends have an
+    /// updated accessibility tree ready for [`Self::flush_a11y_tree_update`].
     #[cfg(feature = "a11y")]
     fn refill_a11y_tree_after_regeneration(&mut self) {
         if let Some(lw) = self.get_layout_window_mut() {
@@ -5454,12 +4252,8 @@ pub trait PlatformWindow {
     #[cfg(not(feature = "a11y"))]
     fn refill_a11y_tree_after_regeneration(&mut self) {}
 
-    /// Rebuild the a11y tree after scrolling — at most every 100ms while a
-    /// scroll is in flight (`A11yManager::scroll_rebuild_due`). The fast
-    /// scroll path never re-lays out, so without this the delivered tree
-    /// kept its pre-scroll bounds forever. Called at the end of every event
-    /// pass and from each shell's frame tick, so the final position of a
-    /// glide lands within one interval of the last offset change.
+    /// Rebuilds the accessibility tree after scrolling at most once per 100 ms while a scroll
+    /// is active so screen-reader node bounds stay current.
     #[cfg(feature = "a11y")]
     fn rebuild_a11y_after_scroll_if_due(&mut self) {
         const MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -5474,73 +4268,20 @@ pub trait PlatformWindow {
     #[cfg(not(feature = "a11y"))]
     fn rebuild_a11y_after_scroll_if_due(&mut self) {}
 
-    /// Resize the PLATFORM surface (swapchain / shm buffers / GL drawable) to
-    /// match `current_window_state.size`.
-    ///
-    /// Compositor-driven resizes already do this from their own configure
-    /// handler. This exists for the other direction: a resize the APPLICATION
-    /// initiates, via `CallbackChange::ModifyWindowState` — an E2E scenario, a
-    /// plugin, or any app calling `modify_window_state` with new dimensions.
-    ///
-    /// Without it the engine relayouts at the new size while the platform
-    /// surface keeps the old one, and the compositor is handed undersized
-    /// content for an oversized window: blank where the buffer does not reach.
-    /// That was a real bug, and it only
-    /// showed up on the programmatic path, because the mouse path never comes
-    /// through here.
-    ///
-    /// Default is a NO-OP, which is correct for any backend where the window
-    /// system owns the surface size and reports it back through a configure
-    /// event. A backend that owns its own surface MUST override this — and
-    /// override it rather than leaving the default, because an empty impl and
-    /// an unimplemented one are indistinguishable at the call site.
-    ///
-    /// # Per-backend audit (2026-08-07) — the default is DELIBERATE, not unchecked
-    ///
-    /// The commit that introduced this said X11/Windows/macOS "have not been
-    /// checked and may have the same bug". They have now been checked, by
-    /// reading each backend's `sync_window_state()`:
-    ///
-    /// | backend | programmatic resize reaches the OS by | override needed |
-    /// |---|---|---|
-    /// | Wayland | nothing — `sync_window_state` has NO size branch | **yes, overridden** |
-    /// | X11 | `sync_window_state` → `XResizeWindow` (x11/mod.rs) | no |
-    /// | Windows | `sync_window_state` → `SetWindowPos` (windows/mod.rs) | no |
-    /// | macOS | `sync_window_state` → `setContentSize` (macos/mod.rs) | no |
-    /// | Android / iOS | the system owns the surface; `sync_window_state` is `{}` | no |
-    /// | headless | no platform surface exists | no |
-    ///
-    /// The asymmetry is real rather than an oversight: on X11/Windows/macOS the
-    /// platform call resizes the WINDOW, and the drawable is then resized by the
-    /// resulting `ConfigureNotify` / `WM_SIZE` / `windowDidResize`. Wayland has
-    /// no such round trip — the client allocates its own `wl_shm` buffers — so
-    /// it is the one backend where the application-initiated path has to do the
-    /// work itself.
-    ///
-    /// If you add a backend that allocates its own swapchain, override this.
+    /// Resizes the platform surface to match `current_window_state.size` for app-initiated resizes.
+    /// Default is a no-op because X11/Windows/macOS resize via OS configure/paint round-trips;
+    /// backends allocating their own swapchain buffers (Wayland `wl_shm`) must override.
     fn resize_platform_surface(&mut self, _width: i32, _height: i32) {}
 
-    /// Ask for the DOM to be rebuilt before the next frame, saying WHY.
-    ///
-    /// Delegates to [`CommonWindowState::request_regeneration`] — the single
-    /// entry point. There is deliberately no counterpart that just *clears* the
-    /// request: consumers either take it with a stated epoch
-    /// (`regen_epoch()` + `clear_regeneration_unless_reraised()`) or, when no
-    /// user callback can run in between, with
-    /// [`CommonWindowState::take_regeneration`].
+    /// Requests a DOM rebuild before the next frame with `reason` via [`CommonWindowState::request_regeneration`].
+    #[track_caller]
     fn request_regeneration(&mut self, reason: azul_core::callbacks::RelayoutReason) {
         self.get_common_mut().request_regeneration(reason);
     }
 
-    /// Rebuild the DOM NOW for `reason`, retiring only the request this call
-    /// satisfies.
-    ///
-    /// For the handful of event arms that relayout synchronously instead of
-    /// queueing a frame (the X11 ConfigureNotify / DPI paths). Doing it by hand
-    /// meant either forgetting the reason tag or leaving the request set for a
-    /// second, redundant regeneration on the next frame; a lifecycle callback
-    /// that asks for another rebuild during this one still survives, because
-    /// the epoch is captured before the work.
+    /// Synchronously rebuilds the DOM now for `reason`, retiring only the epoch captured before
+    /// layout so mid-flight lifecycle refreshes remain pending.
+    #[track_caller]
     fn regenerate_now(
         &mut self,
         reason: azul_core::callbacks::RelayoutReason,
@@ -5556,16 +4297,8 @@ pub trait PlatformWindow {
     /// Mark that the display list was updated internally and needs sending to WebRender
     fn mark_display_list_dirty(&mut self);
 
-    /// The event result of a content change.
-    ///
-    /// A REBUILT display list is marked dirty (the GPU backends resend only a
-    /// dirty one). A display list PATCHED in place (`Paint`: a video frame on
-    /// a visible tile) is not: marking it made the next frame regenerate the
-    /// whole list from the layout tree and send WebRender a full transaction
-    /// for every video frame. The frame it owes is a repaint - the CPU
-    /// backends' display-list diff damages exactly the tile, and the GPU
-    /// backends' lightweight transaction uploads the frame into the tile's
-    /// stable image key. `PaintHidden` (nobody can see the tile) owes nothing.
+    /// Maps a [`ContentDirtyTier`] to a [`ProcessEventResult`], avoiding `display_list_dirty`
+    /// on in-place `Paint` patches (e.g., video tiles) so frames repaint without rebuilding the display list.
     fn content_change_result(
         &mut self,
         tier: Option<azul_layout::overlay::ContentDirtyTier>,
@@ -5587,12 +4320,8 @@ pub trait PlatformWindow {
     /// Check and clear the display_list_dirty flag
     fn take_display_list_dirty(&mut self) -> bool;
 
-    /// Ask for the next frame to take the "layout is already up to date on the
-    /// EXISTING StyledDom" path — re-run layout on it, do NOT rebuild the DOM.
-    ///
-    /// See [`CommonWindowState::request_relayout_only`]: this also raises the
-    /// ordinary regeneration request so the frame gates can see that work is
-    /// owed.
+    /// Schedules a relayout on the existing `StyledDom` without rebuilding the DOM (also raises
+    /// the latched frame signal via [`CommonWindowState::request_relayout_only`]).
     fn request_relayout_only(&mut self) {
         self.get_common_mut().request_relayout_only();
     }
@@ -5605,87 +4334,33 @@ pub trait PlatformWindow {
 
     // Callback Invocation Preparation
 
-    /// Borrow all resources needed for `invoke_single_callback` in one call.
-    ///
-    /// This method returns a struct with individual field borrows, allowing the borrow
-    /// checker to see that we're borrowing distinct fields rather than `&mut self` multiple times.
-    ///
-    /// ## Returns
-    /// * `InvokeSingleCallbackBorrows` - All borrowed resources needed for callback invocation
+    /// Returns disjoint field borrows needed by `invoke_single_callback`.
     fn prepare_callback_invocation(&mut self) -> InvokeSingleCallbackBorrows<'_>;
 
-    // REQUIRED: Timer Management (Platform-Specific Implementation)
+    // Required: Timer Management (Platform-Specific)
 
-    /// Start a timer with the given ID and interval.
-    ///
-    /// When the timer fires, the platform should tick timers in the layout window
-    /// and trigger event processing to invoke timer callbacks.
-    ///
-    /// ## Platform Implementation Notes
-    ///
-    /// - **Windows**: Use `SetTimer(hwnd, timer_id, interval_ms, NULL)`
-    /// - **macOS**: Use `NSTimer::scheduledTimerWithTimeInterval` with userInfo containing timer_id
-    /// - **X11**: Add timer to internal manager, use select() timeout to check expiration
-    /// - **Wayland**: Create timerfd with timerfd_create(), add to event loop poll
-    ///
-    /// ## Parameters
-    /// * `timer_id` - Unique timer identifier (from TimerId.id)
-    /// * `timer` - Timer configuration with interval and callback info
+    /// Starts a platform timer for `timer_id` (Win32 `SetTimer`, macOS `NSTimer`, X11 timer
+    /// manager, Wayland `timerfd`); on expiration, backends tick timers and process events.
     fn start_timer(&mut self, timer_id: usize, timer: azul_layout::timer::Timer);
 
-    /// Stop a timer with the given ID.
-    ///
-    /// ## Platform Implementation Notes
-    ///
-    /// - **Windows**: Use `KillTimer(hwnd, timer_id)`
-    /// - **macOS**: Call `[timer invalidate]` on stored NSTimer
-    /// - **X11**: Remove timer from internal manager
-    /// - **Wayland**: Close timerfd with close(fd)
-    ///
-    /// ## Parameters
-    /// * `timer_id` - Timer identifier to stop
+    /// Stops the platform timer for `timer_id`.
     fn stop_timer(&mut self, timer_id: usize);
 
-    // REQUIRED: Thread Management (Platform-Specific Implementation)
+    // Required: Thread Management (Platform-Specific)
 
-    /// Start the thread polling timer (typically 16ms interval).
-    ///
-    /// This timer should check all active threads for completed work and trigger
-    /// event processing if any threads have finished.
-    ///
-    /// ## Platform Implementation Notes
-    ///
-    /// - **Windows**: Use `SetTimer(hwnd, 0xFFFF, 16, NULL)` with reserved ID 0xFFFF
-    /// - **macOS**: Use `NSTimer::scheduledTimerWithTimeInterval` with 0.016 interval
-    /// - **X11**: Add 16ms timeout to select() when threads exist
-    /// - **Wayland**: Create 16ms timerfd for thread polling
+    /// Starts the ~16 ms thread-polling timer (reserved ID `0xFFFF` on Win32).
     fn start_thread_poll_timer(&mut self);
 
-    /// Stop the thread polling timer.
-    ///
-    /// Called when the last thread is removed from the thread pool.
-    ///
-    /// ## Platform Implementation Notes
-    ///
-    /// - **Windows**: Use `KillTimer(hwnd, 0xFFFF)`
-    /// - **macOS**: Call `[timer invalidate]` on thread_timer_running
-    /// - **X11**: Stop using 16ms timeout in select()
-    /// - **Wayland**: Close thread polling timerfd
+    /// Stops the thread-polling timer when no active threads require polling.
     fn stop_thread_poll_timer(&mut self);
 
-    /// Whether this window's threads need a poll each frame
-    /// (`LayoutWindow::thread_poll_needed`): where the backend installed a thread wake,
-    /// a worker wakes the loop itself, and the poll runs only for workers that asked for
-    /// frame ticks or are winding down.
+    /// Returns `true` if active threads require frame-level polling (`LayoutWindow::thread_poll_needed`).
     fn thread_poll_needed(&self) -> bool {
         self.get_layout_window()
             .is_some_and(azul_layout::window::LayoutWindow::thread_poll_needed)
     }
 
-    /// Starts or stops the thread poll timer when a change to this window's threads
-    /// (an add, a stop, a retirement, a hand-over) changed whether they need it;
-    /// `was_needed` is [`Self::thread_poll_needed`] from before the change. Only on
-    /// the edge: on X11 and Wayland a start asks for a rebuild.
+    /// Starts or stops the thread poll timer on transitions relative to `was_needed`.
     fn sync_thread_poll_timer(&mut self, was_needed: bool) {
         let needed = self.thread_poll_needed();
         if needed && !was_needed {
@@ -5695,44 +4370,25 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Add threads to the thread pool.
-    ///
-    /// Threads are stored in `layout_window.threads` and polled periodically by
-    /// the thread polling timer to check for completion.
-    ///
-    /// ## Parameters
-    /// * `threads` - Threads to add to the pool
+    /// Adds `threads` to `layout_window.threads` for completion polling.
     fn add_threads(
         &mut self,
         threads: BTreeMap<azul_core::task::ThreadId, azul_layout::thread::Thread>,
     );
 
-    /// Remove threads from the thread pool.
-    ///
-    /// ## Parameters
-    /// * `thread_ids` - Thread IDs to remove
+    /// Removes finished or canceled threads matching `thread_ids` from the pool.
     fn remove_threads(
         &mut self,
         thread_ids: &std::collections::BTreeSet<azul_core::task::ThreadId>,
     );
 
-    // REQUIRED: Window Creation (Platform-Specific Implementation)
+    // Required: Window Creation (Platform-Specific)
 
-    /// Queue a new window to be created by the event loop.
-    ///
-    /// Pushes the `WindowCreateOptions` onto `self.pending_window_creates`.
-    /// The event loop (in `run.rs`) pops from this queue after each event
-    /// iteration and creates the platform window.
-    ///
-    /// ## Parameters
-    /// * `options` - Configuration for the new window
+    /// Queues `WindowCreateOptions` on `pending_window_creates` for the event loop to instantiate.
     fn queue_window_create(&mut self, options: azul_layout::window_state::WindowCreateOptions);
 
-    /// This window's key in the backend's window registry — what a child
-    /// passes as `WindowCreateOptions::parent_window_id`. Every backend keys
-    /// its registry by the native handle the raw window handle carries
-    /// (`NSWindow*`, `HWND`, the X11 window id, the `wl_surface*`), so the
-    /// default derives it; headless has no registry and reports 0.
+    /// Returns this window's key in the backend window registry (derived from `RawWindowHandle`;
+    /// returns `0` on headless).
     fn registry_window_id(&self) -> u64 {
         use azul_core::window::RawWindowHandle;
         match self.get_raw_window_handle() {
@@ -5744,21 +4400,12 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Ask every OTHER window of this app to regenerate its layout and
-    /// redraw. Backends implement it by walking their registry — the same
-    /// fan-out they do for `Update::RefreshDomAllWindows`. It is how a parent
-    /// wakes the popups it wrote a mailbox for, and how a popup wakes its
-    /// parent after dismissing itself. Headless has nobody to wake.
+    /// Requests layout regeneration and redraw on every other open window (e.g., for
+    /// `Update::RefreshDomAllWindows` or parent-popup synchronization).
     fn request_regeneration_all_windows(&mut self) {}
 
-    /// Rebuild EVERY window of the app for the app theme - and the end
-    /// user's rice - as they stand now: this one at once (`ThemeChange`,
-    /// its incremental caches dropped: they hold a tree and a display list
-    /// built for the old look), the others through the registry walk
-    /// ([`Self::request_regeneration_all_windows`]), each of which adopts in
-    /// `common::layout::regenerate_layout` because its `app_theme` or
-    /// `rice_generation` lags. THE path of `CallbackInfo::set_theme` and of
-    /// an `AZ_RICING=watch` reload (`desktop::app_events`).
+    /// Resets incremental caches on this window and asks all windows to rebuild for an app
+    /// theme or live-rice change (`AZ_RICING=watch`).
     fn rebuild_all_windows_for_app_theme(&mut self) -> ProcessEventResult {
         self.request_regeneration_all_windows();
         if let Some(lw) = self.get_layout_window_mut() {
@@ -5768,43 +4415,23 @@ pub trait PlatformWindow {
         ProcessEventResult::ShouldRegenerateDomCurrentWindow
     }
 
-    /// Make this window pass mouse events straight through to whatever is
-    /// behind it (macOS `setIgnoresMouseEvents:`). Used for a live drag proxy
-    /// — a torn panel following the parent's cursor — so the parent keeps the
-    /// gesture. Default: no-op (headless, or a backend without click-through).
+    /// Sets whether mouse events pass through this window (used for drag proxies; macOS
+    /// `setIgnoresMouseEvents:`).
     fn set_window_mouse_transparent(&mut self, _transparent: bool) {}
 
-    /// Does this backend deliver keys to a focus-TAKING popup BY ITSELF, so
-    /// that a key this (parent) window receives while one is open is really
-    /// meant for the parent? macOS and Win32 make that popup the key / active
-    /// window; Wayland's parent forwards every key to such an `active_popup`
-    /// in `handle_key` before the shared pass ever sees it. Default `false`:
-    /// the popup never gets the keyboard (X11 override-redirect, headless),
-    /// so the shared rule in [`Self::forward_keys_to_popup`] hands it over.
-    ///
-    /// A popup that LEAVES focus on its invoker (a combobox's list) is never
-    /// the key window on any backend, whatever this answers: its navigation
-    /// keys always come through the parent (`parent_key_route`).
+    /// Returns `true` if the backend routes keys directly to focus-taking popups (macOS/Win32
+    /// active windows, Wayland `active_popup`). Non-focus-taking list popups always route
+    /// navigation keys through the parent via [`Self::forward_keys_to_popup`].
     fn popups_route_keys_natively(&self) -> bool {
         false
     }
 
-    /// Run the pass of every popup this window just forwarded a key to,
-    /// where this backend can reach the popup's window (X11, macOS and
-    /// Win32: the registry; Wayland: its `active_popup`; headless: its
-    /// children). The default reaches none: such a popup replays the key on
-    /// its own next pass.
+    /// Runs the event pass for popups that received forwarded keys from this window (where the
+    /// backend can reach them directly rather than waiting for the popup's next pass).
     fn deliver_forwarded_keys(&mut self) {}
 
-    /// Close every window-based MENU this window opened - the whole chain
-    /// (a menu and the submenus it opened) - because the user left them: a
-    /// press landed in this window, outside them, or an Escape reached it.
-    /// Returns whether any were open.
-    ///
-    /// Default: none to close. macOS and Win32 menus are native and close
-    /// themselves; X11 and Wayland dismiss their fallback menus through the
-    /// menu's own pointer / seat grab, before this window ever sees the
-    /// press. Headless has no grab, so its owner closes them (EVENTS7).
+    /// Dismisses any fallback window-based menus opened by this window and returns whether
+    /// any were open (native menus and X11/Wayland grabs dismiss themselves).
     fn dismiss_menu_windows(&mut self) -> bool {
         false
     }
@@ -5844,11 +4471,98 @@ pub trait PlatformWindow {
         }
     }
 
-    /// `<transient-window>`, parent side: this window is going away, so the
-    /// popups it opened go with it (`common::transient::close_parent`) - a
-    /// popup's own popup has no other parent to close it. Every backend's
-    /// close path calls it before the window is gone; idempotent (a second
-    /// call finds nothing open).
+    /// A window with one surface shows its popups inside itself: a popup you work in (a dialog,
+    /// a picker) takes the keyboard when it appears, as the popup window did in its own window
+    /// ([`LayoutWindow::overlay_autofocus_target`]). Run after the pass that laid the overlay out.
+    fn autofocus_overlays(&mut self) {
+        let Some(target) = self
+            .get_layout_window_mut()
+            .and_then(LayoutWindow::overlay_autofocus_target)
+        else {
+            return;
+        };
+        let (old_focus, visible) = self
+            .get_layout_window()
+            .map(|lw| {
+                (
+                    lw.focus_manager.get_focused_node().copied(),
+                    lw.focus_manager.focus_is_visible,
+                )
+            })
+            .unwrap_or((None, false));
+        let result = self.apply_system_change(&SystemChange::SetFocus {
+            new_focus: Some(target),
+            old_focus,
+            visible,
+        });
+        if !matches!(result, ProcessEventResult::DoNothing) {
+            self.mark_display_list_dirty();
+        }
+    }
+
+    /// Does this window have ONE surface - a phone, or a desktop window put on a phone display
+    /// (`WindowFlags::display_preset`)? Then it cannot open another window: its popups and dialogs
+    /// are shown inside it, over the page ([`LayoutWindow::overlay_bounds`]), so are its menus
+    /// ([`LayoutWindow::open_menu_overlay`]), and a second window of the app is a view pushed over
+    /// it that fills the surface.
+    fn has_one_surface(&self) -> bool {
+        let state = self.get_current_window_state();
+        self.get_layout_window()
+            .is_some_and(|lw| lw.effective_presentation(state).is_one_surface())
+    }
+
+    /// Opens `menu` inside this window if it has one surface ([`Self::has_one_surface`]):
+    /// it hangs from `anchor` (the control's rect), or from `at` when it was opened at a point. The
+    /// menu is part of the page the next regeneration builds, so one is asked for. Returns whether
+    /// the window took the menu; `false` leaves it to the shell.
+    fn open_menu_inside_window(
+        &mut self,
+        menu: &azul_core::menu::Menu,
+        at: LogicalPosition,
+        anchor: Option<azul_core::geom::LogicalRect>,
+    ) -> bool {
+        if !self.has_one_surface() {
+            return false;
+        }
+        let window = self.get_current_window_state().size.dimensions;
+        let anchor = anchor.unwrap_or_else(|| {
+            azul_core::geom::LogicalRect::new(at, azul_core::geom::LogicalSize::zero())
+        });
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.open_menu_overlay(menu, anchor, window);
+        }
+        self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+        true
+    }
+
+    /// A window that shows its menus inside itself shows the context menu of the node under the
+    /// pointer there: the secondary press (the `ContextMenu` request the engine makes of a right
+    /// release, the menu key and the accessibility action) and the long press of a finger ask for
+    /// it. `None`: nothing was asked, or the shell shows menus its own way.
+    fn open_context_menu_overlay(
+        &mut self,
+        events: &[azul_core::events::SyntheticEvent],
+    ) -> Option<ProcessEventResult> {
+        use azul_core::events::EventType;
+
+        if !events
+            .iter()
+            .any(|e| matches!(e.event_type, EventType::ContextMenu | EventType::LongPress))
+            || !self.has_one_surface()
+        {
+            return None;
+        }
+        let at = self
+            .get_current_window_state()
+            .mouse_state
+            .cursor_position
+            .get_position()?;
+        let (_owner, menu) = self.get_layout_window()?.context_menu_under_pointer()?;
+        self.open_menu_inside_window(&menu, at, None)
+            .then_some(ProcessEventResult::ShouldRegenerateDomCurrentWindow)
+    }
+
+    /// Closes transient popups owned by this window when it closes (idempotent).
     fn close_transient_windows(&mut self) {
         let Some(lw) = self.get_layout_window_mut() else {
             return;
@@ -5858,17 +4572,11 @@ pub trait PlatformWindow {
         }
     }
 
-    /// A close of this window is owed: the backend's loop carries it out at
-    /// its safe point, outside every callback of the window. A loop that can
-    /// be parked while a run-loop callout raises the request (a timer tick, a
-    /// draw) must come around for it. The default does nothing: those loops
-    /// check every window for a close in the same turn that ran its events.
+    /// Notifies backends whose run loops may remain parked that a close was requested asynchronously.
     fn close_owed(&mut self) {}
 
-    /// The app asks this window to close (`CallbackInfo::close_window`, here
-    /// or in one of its popups): a REQUEST, like the window manager's - the
-    /// backend's loop runs the close protocol for it (`confirm_app_close`)
-    /// after this frame, so the app's CloseRequested callbacks can veto it.
+    /// Initiates an app-requested close (`CallbackInfo::close_window`), deferring the close
+    /// protocol (`confirm_app_close`) until after the current frame so `CloseRequested` callbacks can veto.
     fn request_close_by_app(&mut self) {
         if !self.get_current_window_state().flags.close_requested {
             self.get_common_mut().close_unconfirmed = true;
@@ -5877,10 +4585,8 @@ pub trait PlatformWindow {
             .update_window_state(WindowStateSource::App, |ws| {
                 ws.flags.close_requested = true;
             });
-        // The raised flag is the app's request, owed to the close protocol
-        // (which lowers it, takes its own baseline and raises it again), not
-        // input for the next pass: the baseline carries it too, or the next
-        // snapshot reads it as an unconsumed delta.
+        // Sync previous_window_state with the raised flag so the next snapshot does not
+        // report it as an unconsumed delta before confirm_app_close lowers and re-raises it.
         if let Some(mut previous) = self.get_previous_window_state().clone() {
             previous.flags.close_requested = true;
             self.set_previous_window_state(previous);
@@ -5888,14 +4594,8 @@ pub trait PlatformWindow {
         self.close_owed();
     }
 
-    /// Give the OS the window's shape: `rects` (physical pixels of the
-    /// frame just presented) cover every pixel that IS the window; outside
-    /// them clicks fall through and, where the OS draws shapes (X11 /
-    /// Windows), nothing is drawn. An empty `rects` means "the whole frame
-    /// is transparent": backends keep the previous shape rather than vanish.
-    /// Called after a CPU present while `WindowFlags::shape_from_alpha` is
-    /// set, only when the shape changed. macOS needs no call - a non-opaque
-    /// window hit-tests by its alpha - so the default is a no-op.
+    /// Applies the window hit/alpha shape `rects` (in physical pixels) after a CPU present
+    /// when `WindowFlags::shape_from_alpha` is set (no-op on macOS, which hit-tests alpha directly).
     fn apply_window_shape(&mut self, _rects: &[azul_layout::cpurender::ShapeRect]) {}
 
     /// Start the OS's own eyedropper for `request_id` (macOS: the system
@@ -5909,17 +4609,13 @@ pub trait PlatformWindow {
         false
     }
 
-    /// Read the screen for the eyedropper's loupe window. `None` when the
-    /// platform cannot (or the user declined - Wayland asks through the
-    /// portal). The default reads nothing.
+    /// Captures the screen for the eyedropper loupe window, or returns `None` if unavailable/declined.
     fn capture_screen_for_eyedropper(&mut self) -> Option<crate::desktop::eyedropper::Screenshot> {
         None
     }
 
-    /// Run every queued `pick_screen_color`: the native sampler where there
-    /// is one, else a screenshot in a fullscreen loupe window; a request
-    /// neither can serve is answered "cancelled" so the asking callback is
-    /// not left waiting.
+    /// Services queued `pick_screen_color` requests via the native sampler or fullscreen loupe,
+    /// reporting cancellation if neither is available.
     fn dispatch_eyedropper_requests(&mut self) {
         // The app's channel: the picks its windows queued, and where the answers are parked.
         let Some(channel) = self
@@ -5949,10 +4645,8 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Does applying a new `position` through `sync_window_state` actually
-    /// move this window? `true` everywhere a window can be placed; a Wayland
-    /// popup (no `xdg_popup.reposition` at the bound protocol version) says
-    /// `false`, and the tear-off drag then tracks the pointer arithmetically.
+    /// Returns whether applying `position` via `sync_window_state` moves the window (`false`
+    /// for Wayland popups lacking `xdg_popup.reposition`, where tear-off drags track the pointer directly).
     fn window_follows_position_changes(&self) -> bool {
         true
     }
@@ -5989,16 +4683,8 @@ pub trait PlatformWindow {
         }
     }
 
-    /// `<transient-window>`, popup side: this popup is about to close (the
-    /// parent closed it, or it dismissed itself). Its focused control hears
-    /// `FocusLost` first - Blur, then the bubbling FocusOut - exactly as if
-    /// focus had moved away, because to the user it has: a closing window
-    /// takes its `FocusManager` with it and no Blur ever reached the node.
-    /// The picker's hex field commits on focus loss, so a typed colour was
-    /// dropped by a click back into the parent. A close is not a cancel.
-    ///
-    /// A callback that asked for a refresh refreshes every window: the popup
-    /// only mirrors the parent's subtree, and it is going away.
+    /// Dispatches `Blur` and `FocusOut` to a closing popup's focused node so inputs commit on
+    /// close, and refreshes all windows if a callback requests a DOM update.
     fn blur_focus_before_close(&mut self) {
         use azul_core::{
             callbacks::Update,
@@ -6042,28 +4728,18 @@ pub trait PlatformWindow {
         }
     }
 
-    /// This window's native web views (`common::webview`), created on first
-    /// use. `None`: this shell has none - its windows tell the engine so
-    /// (`WebViewPlatform`), and the engine fails every `<webview>` with the
-    /// reason. The shells with a backend (headless, macOS) override this.
+    /// Returns this window's native webview backend, creating it on first use (`None` if unsupported).
     fn webview_backend(&mut self) -> Option<&mut dyn super::webview::WebViewBackend> {
         None
     }
 
-    /// One turn of the web views (`common::webview::pump`): placements and
-    /// ops to the backend, its reports (and the debug server's simulated
-    /// ones) to the views' callbacks, the answers back. A shell with a
-    /// backend runs it once per loop turn; what it returns is what the
-    /// callbacks asked for (a rebuild is already requested).
+    /// Pumps pending webview placements, operations, and callbacks via [`super::webview::pump`].
     fn pump_webviews(&mut self) -> ProcessEventResult {
         super::webview::pump(self)
     }
 
-    /// A pointer event for a composited `<webview>` page, called by a
-    /// compositing shell (Linux) right after its hit test at `at`: routed
-    /// to the page it is aimed at (`LayoutWindow::route_webview_pointer`)
-    /// and handed to the backend at once. The window's own events for the
-    /// web view's node still run; returns whether a page took it.
+    /// Routes a pointer event from a compositing shell (Linux) to the `<webview>` page at `at`;
+    /// returns whether a page handled it.
     fn route_webview_pointer(
         &mut self,
         at: LogicalPosition,
@@ -6078,10 +4754,8 @@ pub trait PlatformWindow {
         routed
     }
 
-    /// A key for the composited `<webview>` page that has the keyboard
-    /// focus, in the shell's own codes (a keysym and a keycode on Linux).
-    /// `true`: the page took it, and the shell leaves it out of the
-    /// window's own key handling.
+    /// Routes a native key event to the focused `<webview>` page; returns `true` if the page
+    /// consumed it and the window should skip its own key handling.
     fn route_webview_key(&mut self, native_key: u32, native_scan: u32, pressed: bool) -> bool {
         let modifiers = self.get_current_window_state().keyboard_state.modifiers;
         let routed = self.get_layout_window_mut().is_some_and(|lw| {
@@ -6103,9 +4777,7 @@ pub trait PlatformWindow {
         };
         let current = self.get_current_window_state().clone();
 
-        // The release of the press that closed this window's menus is the
-        // menus' too (see the parent side below): spent here, it reaches
-        // nothing under the pointer.
+        // Swallow the matching release of a press that dismissed this window's menus.
         if self.get_common_mut().menu_release_owed
             && super::transient::fresh_release(&previous, &current)
         {
@@ -6119,11 +4791,7 @@ pub trait PlatformWindow {
             .get_layout_window()
             .is_some_and(|lw| lw.app_services.eyedropper.in_flight_anywhere());
         if let Some(cause) = popup_dismiss_cause(&previous, &current, pick_in_flight) {
-            // A window-based MENU (a fallback / headless menu window) has no
-            // mailbox and no parent node to post to: it just closes, and its
-            // owner takes the rest of the chain down with it. It used to stay
-            // open - `popup_dismiss_cause` answered for it, the close below
-            // waited for a mailbox it never has.
+            // Fallback window-based menus have no parent mailbox; close directly so the owner tears down the chain.
             let is_window_menu = super::transient::mailbox_of(&current).is_none()
                 && current.flags.window_type == azul_core::window::WindowType::Menu;
             if post_dismissed(&current) || is_window_menu {
@@ -6131,17 +4799,10 @@ pub trait PlatformWindow {
                     super::debug_server::LogCategory::Window,
                     "[transient] popup dismissing itself: {cause:?}"
                 );
-                // The dismissing input (the Escape press / the focus-loss
-                // transition) is CONSUMED by the popup — the documented "key
-                // eaten by an open popup" swallow. Without this,
-                // `request_window_close`'s baseline snapshot reads the very
-                // delta that caused the dismissal as an unconsumed input and
-                // the debug validator aborts (`transient.dismissed:
-                // keyboard_state`). The parent still hears the key through its
-                // OWN window state; only this closing popup's copy is spent.
+                // Swallow the dismissing Escape/deactivation delta on the popup so request_window_close
+                // does not trigger AZ_VALIDATE; the parent keeps its own window state.
                 self.discard_input_delta("transient.dismissed");
-                // Escape CLOSES, it does not cancel: a value typed into the
-                // popup commits on the way out, like a light dismiss.
+                // Escape closes rather than cancels so focused edits commit before close.
                 self.blur_focus_before_close();
                 let _ = self.request_window_close("transient.dismissed");
                 self.request_regeneration_all_windows();
@@ -6159,20 +4820,13 @@ pub trait PlatformWindow {
             return;
         }
 
-        // The parent side for window-based MENUS this window owns: they
-        // light-dismiss like an `outside` popup - a fresh press here is
-        // outside them, an Escape that reached their owner leaves them - but
-        // the click that leaves a menu does nothing else (a native menu eats
-        // it, X11's grab does): the press is spent, its release owed.
-        // An open dialog window (`anchor="dialog"`) is modal: its parent is inert (HTML: the
-        // rest of the document is), so a press here reaches nothing, and the release that
-        // follows is owed to it too. The dialog holds the keyboard already
-        // (`forward_keys_to_popup`).
+        // Dismiss fallback menus on outside press or Escape, and keep modal-dialog parents inert
+        // (swallowing the press and its matching release).
         let modal_dialog_open = self.get_layout_window().is_some_and(|lw| {
             lw.transient_windows.open_windows().iter().any(|w| {
                 w.placement.anchor == azul_core::transient::TransientAnchor::Dialog
                     && w.torn.is_none()
-                    && !w.is_inline()
+                    && !w.has_no_surface()
             })
         });
         if modal_dialog_open && super::transient::fresh_press(&previous, &current) {
@@ -6201,19 +4855,16 @@ pub trait PlatformWindow {
 
         let (by_press, by_escape, by_deactivation) = match self.get_layout_window_mut() {
             Some(lw) => (
-                dismiss_outside_on_press(&previous, &current, lw),
-                super::transient::dismiss_on_escape(&previous, &current, lw),
+                dismiss_outside_on_press(&previous, &current, lw)
+                    | super::transient::dismiss_overlays_on_press(&previous, &current, lw),
+                super::transient::dismiss_on_escape(&previous, &current, lw)
+                    | super::transient::dismiss_overlay_on_escape(&previous, &current, lw),
                 super::transient::dismiss_list_popups_on_deactivation(&previous, &current, lw),
             ),
             None => (false, false, false),
         };
         if by_escape {
-            // The Escape that closed the popups is SPENT - the parent-side
-            // twin of the popup's own `discard_input_delta` above. Left in the
-            // delta, the same KeyDown also ran the parent's default action,
-            // `ClearFocus`: the invoker blurred in this pass and was focused
-            // again by the owed restore in the next (X11, where the popup
-            // never has the keyboard and every Escape lands here).
+            // Consume the Escape key delta on the parent so it does not also trigger ClearFocus.
             self.consume_keyboard_delta("transient.escape_dismissed");
         }
         let dismissed_any = by_press || by_escape || by_deactivation;
@@ -6229,22 +4880,9 @@ pub trait PlatformWindow {
         }
     }
 
-    /// `<transient-window>`, parent side: ONE KEYBOARD-ROUTING RULE for every
-    /// backend. While a focus-taking popup is open it holds the keyboard
-    /// (`LayoutWindow::transient_keyboard_owner`), so a keyboard transition
-    /// that reached THIS window is the popup's: it goes into the popup's
-    /// mailbox, with the text it typed, and this window's own pass does not
-    /// see it - no spatial navigation off the invoker, no default action, no
-    /// text typed into the invoker. Its focus stays on the invoker.
-    ///
-    /// A backend whose focus-taking popups get the keyboard natively opts out
-    /// for those ([`Self::popups_route_keys_natively`]); on X11 the popup is
-    /// override-redirect and never does, which is report 2 (arrows did
-    /// nothing in the colour picker). An open LIST popup (a combobox's
-    /// options) is never the key window anywhere: its navigation keys are
-    /// forwarded on every backend and everything else stays with the field
-    /// ([`super::transient::parent_key_route`]). Returns whether a key was
-    /// forwarded.
+    /// Forwards keyboard transitions from a parent window to an open popup mailbox: all keys
+    /// for focus-taking popups (unless `popups_route_keys_natively()` is true), and list
+    /// navigation keys for combobox list popups ([`super::transient::parent_key_route`]).
     fn forward_keys_to_popup(&mut self) -> bool {
         use azul_layout::managers::text_input::TextInputSource;
 
@@ -6260,10 +4898,8 @@ pub trait PlatformWindow {
                 _ => return false,
             }
         };
-        // A popup that holds the keyboard takes every key. An open LIST
-        // popup (a combobox's options) leaves focus with its invoker, so it
-        // takes only the keys that walk and pick from a list; the rest keep
-        // editing the field. One rule, `parent_key_route`.
+        // Focus-taking popups consume every key; list popups leave focus on the invoker and
+        // take only list navigation keys.
         let (owner, list) = {
             let Some(lw) = self.get_layout_window() else {
                 return false;
@@ -6288,9 +4924,7 @@ pub trait PlatformWindow {
             (ParentKeyRoute::ListPopup, _, Some(m)) => (m, false),
             _ => return false,
         };
-        // The text this key typed was recorded against THIS window's focused
-        // node (the invoker) by the backend's key handler: move it over. (A
-        // list navigation key types none.)
+        // Transfer pending keyboard text from the parent's focused node to the popup's mailbox.
         let text = self.get_layout_window_mut().filter(|_| whole_keyboard).and_then(|lw| {
             let mut typed = String::new();
             lw.text_input_manager.pending_changesets.retain_mut(|q| {
@@ -6325,29 +4959,10 @@ pub trait PlatformWindow {
         true
     }
 
-    // REQUIRED: Menu Display (Platform-Specific Implementation)
+    // Required: Menu Display (Platform-Specific)
 
-    /// Show a menu at the specified position.
-    ///
-    /// This method is called when a callback uses `info.open_menu()` or `info.open_menu_at()`.
-    /// The platform should display the menu either as a native menu or a fallback DOM-based menu
-    /// depending on the window's `use_native_context_menus` flag.
-    ///
-    /// ## Platform Implementation Notes
-    ///
-    /// - **macOS**: Use NSMenu with popUpMenuPositioningItem or show fallback window
-    /// - **Windows**: Use TrackPopupMenu or show fallback window
-    /// - **X11**: Create GTK popup menu or show fallback window
-    /// - **Wayland**: Use xdg_popup protocol or show fallback window
-    ///
-    /// ## Parameters
-    /// * `menu` - The menu structure to display
-    /// * `position` - The position where the menu should appear (logical coordinates)
-    /// `anchor` is the rect of the node the menu was opened for (parent-window
-    /// logical coordinates), when there is one. A backend that can express a
-    /// minimum width should make the menu AT LEAST that wide - that is what
-    /// makes a drop-down read as native - and flip it against that rect rather
-    /// than against a bare point.
+    /// Displays a menu at `position` (native menu or fallback DOM window per `use_native_context_menus`);
+    /// `anchor` gives the trigger node's logical rect in parent coordinates for minimum width and flipping.
     fn show_menu_from_callback(
         &mut self,
         menu: &azul_core::menu::Menu,
@@ -6355,69 +4970,23 @@ pub trait PlatformWindow {
         anchor: Option<azul_core::geom::LogicalRect>,
     );
 
-    // REQUIRED: Tooltip Display (Platform-Specific Implementation)
+    // Required: Tooltip Display (Platform-Specific)
 
-    /// Show a tooltip with `text` for `anchor`, the box in this window (window-logical
-    /// coordinates) it explains: a control, or the pointer.
-    ///
-    /// Called when a callback uses `info.show_tooltip()` or `info.show_tooltip_at()`, and
-    /// when a titled node has been hovered for the hover delay. The backend measures the
-    /// text - wrapped at `azul_layout::placement::TOOLTIP_MAX_WIDTH` - and places the
-    /// tooltip by `FloatingPlacement::tooltip(anchor)` on the screen the anchor is on:
-    /// with `floating_frame` against that screen's work area, or on Wayland through the
-    /// compositor's positioner. Below the anchor, above it where there is no room.
-    ///
-    /// ## Platform Implementation Notes
-    ///
-    /// - **Windows**: TOOLTIPS_CLASS (it measures and wraps), placed with TTM_TRACKPOSITION
-    /// - **macOS**: a borderless panel with a wrapping NSTextField that measures the text
-    /// - **X11**: an override-redirect window showing the CPU-drawn text
-    /// - **Wayland**: an `xdg_popup` without a grab showing the CPU-drawn text
+    /// Displays a tooltip with `text` anchored to `anchor` (wrapped at `TOOLTIP_MAX_WIDTH` and
+    /// positioned via `FloatingPlacement::tooltip(anchor)` or Wayland's compositor positioner).
     fn show_tooltip_from_callback(&mut self, text: &str, anchor: azul_core::geom::LogicalRect);
 
-    /// Hide the currently displayed tooltip.
-    ///
-    /// This method is called when a callback uses `info.hide_tooltip()`.
-    /// The platform should hide any currently displayed tooltip.
-    ///
-    /// ## Platform Implementation Notes
-    ///
-    /// - **Windows**: Use TTM_TRACKACTIVATE with FALSE
-    /// - **macOS**: Call [popover close]
-    /// - **X11**: Unmap the tooltip window
-    /// - **Wayland**: Destroy the tooltip surface
+    /// Hides any currently displayed tooltip.
     fn hide_tooltip_from_callback(&mut self);
 
-    /// How this window's logical content space lies on the screen: the top-left
-    /// of its content area in screen units (physical px on Windows and X11, points
-    /// on macOS) and the screen units per logical px. Everything that places a
-    /// floating surface opened from this window - a menu, a popover, a tooltip -
-    /// brings the screens into the window's space and its result back out through
-    /// this. `None` where the backend knows no screen coordinates (Wayland, which
-    /// places popups itself, headless, mobile).
+    /// Returns this window's content-area origin and scale in screen units for placing floating
+    /// popups, or `None` on backends without screen coordinates (Wayland, headless, mobile).
     fn window_to_screen(&self) -> Option<azul_layout::placement::WindowToScreen> {
         None
     }
 
-    /// Handle a request to begin an interactive window move.
-    ///
-    /// On Wayland: calls `xdg_toplevel_move(toplevel, seat, serial)` to let the
-    /// compositor manage the window move. This is the only way to move windows on Wayland.
-    /// On other platforms: no-op (use `set_window_position` via `ModifyWindowState` instead).
-    ///
-    /// Hand a title-bar drag to the window manager AND close the gesture
-    /// session that started it.
-    ///
-    /// Both halves are mandatory. The WM takes its own pointer grab, so the
-    /// `ButtonRelease` that ends the drag goes to IT and never comes back
-    /// here - the session opened by the press would stay open forever, and
-    /// the next press on the bar was folded into that stale session instead
-    /// of starting a new gesture. Dragging then worked only every OTHER
-    /// attempt (measured on Mint XFCE at a fixed x: y=4 dragged, y=10 dead,
-    /// y=14 dragged, y=18 dead, ...), which reads to a user as "only some
-    /// parts of the title bar are draggable". The backends already clear the
-    /// button flags at the hand-off for exactly this reason; the session is
-    /// the piece they missed.
+    /// Ends the active gesture session and hands the title-bar drag to the window manager
+    /// (required because the WM grab swallows the matching `ButtonRelease`).
     fn hand_drag_to_window_manager(&mut self) {
         if let Some(lw) = self.get_layout_window_mut() {
             lw.gesture_drag_manager.end_current_session();
@@ -6425,43 +4994,12 @@ pub trait PlatformWindow {
         self.handle_begin_interactive_move();
     }
 
-    /// REQUIRED, deliberately: this had a `{}` default and it silently ate
-    /// two backends. X11 and Win32 both WROTE the method - `x11/mod.rs` and
-    /// `windows/mod.rs` each have a full `_NET_WM_MOVERESIZE` /
-    /// `WM_NCLBUTTONDOWN` implementation - but put it in their INHERENT
-    /// `impl` block instead of their `impl PlatformWindow`, so the call in
-    /// `dispatch_events_propagated` resolved to this default, dragging a
-    /// window by its client-drawn titlebar did nothing on both, and the dead
-    /// code sat there looking correct. With no default, a backend that
-    /// forgets does not compile.
+    /// Starts a native WM-managed interactive window move (required trait method with no default).
     fn handle_begin_interactive_move(&mut self);
 
-    /// Drop the pointer lock because the window lost focus.
-    ///
-    /// Every backend needs this and none of them can skip it, but for
-    /// DIFFERENT reasons, which is why it routes through the same release path
-    /// rather than each arm clearing the flag itself:
-    ///
-    /// * Win32 releases the `ClipCursor` clip itself on deactivation, so the flag becomes a lie the
-    ///   moment focus goes. Worse, `ShowCursor` is a COUNTER: clearing the flag without running the
-    ///   release would leave the cursor hidden for the whole PROCESS, with no matching show left to
-    ///   run.
-    /// * macOS keeps `CGAssociateMouseAndMouseCursorPosition(false)` in force, so the user would be
-    ///   left with a frozen, invisible cursor in another application.
-    /// * X11 holds the grab until it is explicitly released, so an unfocused window would keep the
-    ///   pointer confined.
-    ///
-    /// Wayland calls it too (9d-ii-c): a persistent constraint would otherwise
-    /// re-activate by itself when focus returns, which is the one thing the
-    /// ruling forbids, so the constraint is destroyed on keyboard leave like
-    /// every other backend's grab. (`zwp_locked_pointer_v1.unlocked` still
-    /// covers a lock the compositor ends on its own.)
-    ///
-    /// This does NOT re-acquire on focus return - USER RULING 2026-09-03: the
-    /// flag going false is emitted to the app as `PointerLockChange` by the
-    /// state diff, and an app that wants the lock back (a game on alt-tab
-    /// return) requests it again from `WindowFocusReceived`. A drawing app is
-    /// never re-captured behind the user's back.
+    /// Releases pointer lock on focus loss through `handle_set_pointer_lock(false)` so backends
+    /// balance OS state (e.g., Win32 `ShowCursor` counter, macOS cursor association, X11 grab,
+    /// Wayland constraint destruction) without silently re-locking on focus return.
     fn release_pointer_lock_on_focus_loss(&mut self) {
         if !self.get_current_window_state().mouse_state.is_cursor_locked {
             return;
@@ -6473,22 +5011,10 @@ pub trait PlatformWindow {
             });
     }
 
-    /// Confine + hide the pointer (or release it), returning whether the lock
-    /// is ACTUALLY held afterwards.
-    ///
-    /// The return value is not decoration: `XGrabPointer` can fail because
-    /// another client already holds the pointer, and a platform with no
-    /// pointer-lock concept at all (Android, iOS) can only answer "no". The
-    /// caller stores what this returns rather than what was asked for, because
-    /// `RawMouseMotion` is gated on the flag — claiming a lock that was
-    /// refused would deliver relative motion while the cursor still roams.
-    ///
-    /// Default: refuse. A backend that has not implemented the grab must
-    /// report `false` for `locked == true`, never a silent success.
+    /// Confines and hides (or releases) the pointer, returning whether the lock is actually held
+    /// (`RawMouseMotion` is gated on the returned state; default returns `false`).
     fn handle_set_pointer_lock(&mut self, _locked: bool) -> bool {
-        // False either way, and correct either way: this reports whether a
-        // lock IS HELD afterwards, so a backend with no grab answers "no" to a
-        // lock request, and a release leaves no lock held on any backend.
+        // Default implementation holds no pointer lock.
         false
     }
 
@@ -6497,18 +5023,10 @@ pub trait PlatformWindow {
     /// modified window state via `ModifyWindowState`.
     fn sync_window_state(&mut self);
 
-    // PROVIDED: Exhaustive Callback Change Processing (Cross-Platform)
+    // Provided: Exhaustive Callback Change Processing (Cross-Platform)
 
-    /// The C-API `DeleteBackward` / `DeleteForward` arms, routed onto the SAME
-    /// path Backspace and Delete take.
-    ///
-    /// They used to call `text3::edit::delete_backward` / `delete_forward`
-    /// against the primary CURSOR only. A Range selection was therefore
-    /// invisible to them — the C API could not delete a selection at all, it
-    /// deleted one grapheme next to the selection's cursor — nothing was
-    /// recorded for undo (the keyboard path records a `DeleteText` operation
-    /// with styled pre/post snapshots), and the caret kept blinking through
-    /// the edit. `delete_selection` is that keyboard path.
+    /// Routes C-API `DeleteBackward` / `DeleteForward` changes through `delete_selection` so
+    /// range selections, undo history, and caret blink behave identically to keyboard deletes.
     fn apply_capi_delete(
         &mut self,
         dom_id: DomId,
@@ -6531,12 +5049,7 @@ pub trait PlatformWindow {
         ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
     }
 
-    /// Process a single user-initiated callback change.
-    ///
-    /// This is the SINGLE place where all `CallbackChange` variants are handled.
-    /// Adding a new variant causes a compile error here — no silent bugs.
-    ///
-    /// Single exhaustive match over all `CallbackChange` variants.
+    /// Applies a single user-initiated [`CallbackChange`] via an exhaustive match.
     fn apply_user_change(
         &mut self,
         change: &azul_layout::callbacks::CallbackChange,
@@ -6567,10 +5080,7 @@ pub trait PlatformWindow {
                         layout_window.tick_animations(dt);
                     }
                 }
-                // Sample the tracks for THIS tick — may invoke COMPONENT
-                // animation functions; their changes apply like timer
-                // changes. Idempotent per tick (guarded), so the present
-                // path's own sampling cannot double-invoke.
+                // Sample keyframe tracks once per tick (guarded against duplicate invocation).
                 let track_changes = {
                     let borrows = self.prepare_callback_invocation();
                     let system_callbacks = ExternalSystemCallbacks::rust_internal();
@@ -6591,26 +5101,11 @@ pub trait PlatformWindow {
                 for change in &track_changes {
                     extra = extra.max(self.apply_user_change(change));
                 }
-                // A settled step still owes one frame, so the final (identity)
-                // transform actually reaches the screen. The same decision as
-                // the real driver's (`take_animation_frame_work`): a
-                // layout-affecting transition relayouts, values patched in
-                // place or bound by key only repaint.
+                // Settled steps still owe one final frame to render the identity transform.
                 return extra.max(self.take_animation_frame_work());
             }
 
-            // NOT YET EXECUTED ON THE DESKTOP SHELL.
-            //
-            // `E2eSession` — which owns the continuation slot a script has to
-            // be resumed through — is not reachable from here, so there is
-            // nowhere to hand this yet. Logged at ERROR and dropped, NOT
-            // swallowed: a scripting API that accepts a script, returns
-            // success and runs nothing is indistinguishable from one that
-            // works, which is the whole reason this arm is loud.
-            // No executor yet, so nothing can be running to cancel. Silent
-            // because `stop_e2e_json` is documented as a no-op for unknown
-            // handles — unlike Execute, this arm is not hiding a dropped
-            // request.
+            // Not executed on the desktop shell (`E2eSession` is unreachable here); StopE2eJson is a documented no-op.
             CallbackChange::StopE2eJson { .. } => ProcessEventResult::DoNothing,
 
             CallbackChange::ExecuteE2eJson { .. } => {
@@ -6629,23 +5124,14 @@ pub trait PlatformWindow {
             // === Window State ===
             CallbackChange::ModifyWindowState { state } => {
                 let mut old_state = self.get_current_window_state().clone();
-                // A callback that RAISES the close flag (the CSD titlebar's
-                // close button) asks for a close, like `close_window`.
+                // Raising `close_requested` (e.g., from a CSD close button) schedules close confirmation.
                 if state.flags.close_requested && !old_state.flags.close_requested {
                     self.get_common_mut().close_unconfirmed = true;
                     self.close_owed();
                 }
 
-                // THE PRESS ROUTER, for a scripted pointer (`DebugEvent::MouseDown`,
-                // a `click` op, any callback that pushes a button): the same
-                // scrollbar-first arbitration a physical press gets in the
-                // shells (`route_pointer_press`). Whatever the scrollbar layer
-                // takes is folded into `old_state`, the baseline the pass
-                // below diffs against, so a press on a bar does not ALSO
-                // become a MouseDown on the content under it - the scripted
-                // twin of the shells' `discard_input_delta`. Without this an
-                // AZ_E2E script could never reproduce a press a scrollbar took
-                // on the device.
+                // Route scripted pointer transitions through the scrollbar press router first and fold
+                // scrollbar-consumed changes into `old_state` so they do not also fire document events.
                 let pointer_to_scrollbar = old_state.mouse_state != state.mouse_state
                     && self.route_pointer_transition(&mut old_state.mouse_state, &state.mouse_state);
 
@@ -6655,44 +5141,25 @@ pub trait PlatformWindow {
                     || old_state.mouse_state.right_down
                     || old_state.mouse_state.middle_down;
 
-                // A pushed light / dark is the WINDOW's own choice: an
-                // AZ_MODE pin and the app's mode still outrank it (the one
-                // decision, `resolve_window_mode`). It used to be compared
-                // here and never written, so the `ModeChange` rebuild it
-                // requested ran `layout()` under the OLD mode.
+                // Resolve pushed light/dark mode against `AZ_MODE` and app mode via `resolve_window_mode`.
                 let theme = azul_layout::window::resolve_window_mode(
                     self.get_common_mut().app_mode(),
                     state.mode,
                 );
                 let theme_changed = old_state.mode != theme;
-                // The other cursors (9b-ii): same treatment as the primary,
-                // or an app-pushed seat change would neither copy nor diff.
+                // Propagate non-primary seat diffs just like primary mouse state.
                 let seats_changed = old_state.pointer_seats != state.pointer_seats;
                 let keyboard_state_changed = old_state.keyboard_state != state.keyboard_state
                     || old_state.keyboard_seats != state.keyboard_seats;
-                // WINDOW-LEVEL transitions. `event_determination` derives
-                // WindowFocusIn / WindowFocusOut / WindowMove / WindowResize
-                // purely from current-vs-previous FullWindowState — which is
-                // exactly what the platform handlers rely on (WM_SETFOCUS,
-                // X11 FocusIn, ConfigureNotify, WM_DPICHANGED all just mutate
-                // the state and run the diff pass). Until now this handler
-                // neither COPIED `window_focused` nor ran the diff pass for a
-                // window-level change, so `modify_window_state()` could not
-                // focus, blur, move or rescale a window at all.
+                // Detect window-level transitions (focus, position, size) via the standard diff pass.
                 let focus_changed = old_state.window_focused != state.window_focused
                     || old_state.flags.has_focus != state.flags.has_focus;
                 let position_changed = old_state.position != state.position;
                 let size_changed = old_state.size.dimensions != state.size.dimensions;
-                // Copied out now: `old_state` is MOVED into
-                // set_previous_window_state below, and the resize decision
-                // further down needs the pre-change dimensions.
+                // Copy pre-change dimensions before `old_state` is moved into `set_previous_window_state`.
                 let old_dims = old_state.size.dimensions;
                 let dpi_changed = old_state.size.dpi != state.size.dpi;
-                // Touch was missing from BOTH the copy below and this gate, so
-                // a callback that pushed a modified `touch_state` through
-                // `modify_window_state` changed nothing and ran no pass. The
-                // headless E2E port of this handler had the same hole, which is
-                // what made every touch op inert.
+                // Include touch state transitions in the state-diff gate.
                 let touch_state_changed = old_state.touch_state != state.touch_state;
                 
                 let anything_changed = mouse_state_changed
@@ -6704,10 +5171,7 @@ pub trait PlatformWindow {
                     || dpi_changed
                     || touch_state_changed;
 
-                // Save previous state BEFORE modifying (for synthetic event
-                // detection). A push the scrollbar took whole advances it too:
-                // its delta is spent, and a baseline left behind would read it
-                // as an unconsumed input at the next snapshot.
+                // Save baseline before modifying state (also advance if scrollbar consumed the transition).
                 if anything_changed || pointer_to_scrollbar {
                     self.set_previous_window_state(old_state);
                 }
@@ -6743,16 +5207,10 @@ pub trait PlatformWindow {
 
                 let mut result = ProcessEventResult::ShouldReRenderCurrentWindow;
 
-                // A size OR scale change invalidates every rasterised pixel:
-                // same thing WM_DPICHANGED / the X11 DPI path do
-                // (a regeneration request tagged RelayoutReason::Resize).
+                // Size or DPI changes invalidate rasterized pixels and require layout.
 
                 if size_changed || dpi_changed {
-                    // The engine relayouts because of the line below; the
-                    // PLATFORM surface has to be told separately. A
-                    // compositor-driven resize does this from its configure
-                    // handler and never reaches here, so this call is what
-                    // covers application-initiated resizes.
+                    // Notify the platform surface for app-initiated resizes (compositor resizes handle this at configure).
                     let (w, h) = (
                         state.size.dimensions.width as i32,
                         state.size.dimensions.height as i32,
@@ -6773,10 +5231,7 @@ pub trait PlatformWindow {
                         );
                         self.resize_platform_surface(w, h);
                     } else {
-                        // A zero/negative size reaching here means the caller
-                        // built a window state the platform cannot represent.
-                        // Silently skipping it is how "the window never
-                        // resized" turns into an unexplained blank region.
+                        // Log non-positive resize dimensions that the platform surface cannot represent.
                         crate::log_warn!(
                             crate::desktop::shell2::common::debug_server::LogCategory::Window,
                             "[resize] REFUSED a {w}x{h} platform resize — the engine will still \
@@ -6784,14 +5239,10 @@ pub trait PlatformWindow {
                         );
                     }
                     if dpi_changed {
-                        // A DPI change rescales every rasterised pixel AND
-                        // changes text metrics — never the fast path.
+                        // DPI changes rescale rasterized pixels and alter text metrics; skip the resize fast path.
                         self.request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
                     } else {
-                        // Resize policy: layout() is NOT re-invoked unless a
-                        // recorded window-size query answer flips or a CSS
-                        // breakpoint / orientation is crossed. See
-                        // request_regeneration_for_resize.
+                        // Follow the resize policy via `request_regeneration_for_resize`.
                         let full = self
                             .get_common_mut()
                             .request_regeneration_for_resize(old_dims, state.size.dimensions);
@@ -6811,12 +5262,7 @@ pub trait PlatformWindow {
                     }
                 }
 
-                // Theme changed by the APP. (An OS theme change arrives as a
-                // system-style change and is handled in `adopt_system_style`.)
-                // Every `@theme` rule, the UA text colour and the widgets' dark
-                // twins resolve against the WINDOW's theme, so this is the same
-                // full pass a system theme change takes; without it an in-app
-                // switch flipped the window chrome and nothing else.
+                // App-initiated theme mode change: run the same restyle/rebuild decision as an OS mode switch.
                 if theme_changed {
                     result = result.max(self.mode_change_tier());
                 }
@@ -6847,10 +5293,7 @@ pub trait PlatformWindow {
                     }
                 }
 
-                // Run the state-diff pass ONCE for whatever changed. This is the
-                // single path that turns a state delta into synthetic events
-                // (MouseDown/Up, KeyDown/Up, WindowFocusIn/Out, WindowMove,
-                // WindowResize) and dispatches the user callbacks bound to them.
+                // Run the state-diff pass once for all modified window and input fields.
                 if anything_changed {
                     let nested = self.process_window_events(0);
                     result = result.max(nested);
@@ -6863,9 +5306,7 @@ pub trait PlatformWindow {
                 let mut result = ProcessEventResult::DoNothing;
                 for queued_state in states {
                     let mut old_state = self.get_current_window_state().clone();
-                    // THE PRESS ROUTER for each queued state, as in
-                    // `ModifyWindowState`: the `click` op queues move / down /
-                    // up, and a down on a scrollbar is the scrollbar's.
+                    // Route each queued state through the scrollbar press router first.
                     let pointer_to_scrollbar = old_state.mouse_state != queued_state.mouse_state
                         && self.route_pointer_transition(
                             &mut old_state.mouse_state,
@@ -6924,12 +5365,7 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::CloseWindow => {
-                // A callback that ran in a transient popup asked to close "the
-                // window": the window its node belongs to. The popup only shows
-                // a subtree of its owner's DOM - a refresh it asks for is the
-                // owner's too - so the close goes to the owner, whose next sync
-                // takes it (`SyncOutcome::close_owner`). It closed the popup: a
-                // CloseGuard's "Don't Save" left the guarded window open.
+                // Forward close requests from a transient popup to its owner window (`SyncOutcome::close_owner`).
                 if super::transient::post_close_owner(self.get_current_window_state()) {
                     self.request_regeneration_all_windows();
                 } else {
@@ -6940,10 +5376,7 @@ pub trait PlatformWindow {
 
             // === Focus ===
             CallbackChange::SetSeatFocusTarget { seat_id, target } => {
-                // `CallbackInfo::set_focus_for_seat` (9b-ii-a-i-d): resolve
-                // against THAT seat's current focus (Next / Previous walk from
-                // it) and move only its entry. No deferral before the first
-                // layout: a seat exists only once input arrived.
+                // Resolve target against the specified seat's current focus (no pre-layout deferral).
                 use azul_layout::managers::focus_cursor::{resolve_focus_target, FocusResolution};
                 let Some(lw) = self.get_layout_window_mut() else {
                     return ProcessEventResult::DoNothing;
@@ -6996,18 +5429,7 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::SetFocusTarget { target } => {
-                // Resolve ONCE, and distinguish "matched nothing" from "there
-                // is no layout to match against yet". A failed resolution must
-                // also be AUDIBLE: `.ok().flatten()` used to swallow both the
-                // Err(warning) and the matched-nothing case, and a dropped
-                // programmatic focus is indistinguishable from a working no-op
-                // (the 2026-08-11 caret hunt burned a day on exactly this
-                // silence).
-                //
-                // The two-call version this replaces asked the same question
-                // twice and read `Ok(None)` as "clear focus" — which, before
-                // the first layout, is what silently swallowed every
-                // `set_focus` issued from a create callback.
+                // Resolve once, logging misses while preserving focus, and deferring pre-layout targets.
                 use azul_layout::managers::focus_cursor::FocusResolution;
 
                 let resolution = if let Some(lw) = self.get_layout_window_mut() {
@@ -7042,8 +5464,7 @@ pub trait PlatformWindow {
                         );
                         None
                     }
-                    // A MISS is not a clear: an unmatched selector or an empty
-                    // tab order must not destroy the current focus/caret.
+                    // Unmatched target must not clear the existing focus or caret.
                     Ok(FocusResolution::NotFound) => {
                         crate::log_debug!(
                             crate::desktop::shell2::common::debug_server::LogCategory::Window,
@@ -7053,11 +5474,7 @@ pub trait PlatformWindow {
                         return ProcessEventResult::DoNothing;
                     }
                     Ok(FocusResolution::Deferred) => {
-                        // No layout yet: the target is queued on the focus
-                        // manager and re-resolved by the next
-                        // finalize_pending_focus_changes(). Touching focus here
-                        // — in either direction — is what made a create-callback
-                        // set_focus vanish.
+                        // Queue pre-layout focus target for `finalize_pending_focus_changes()`.
                         crate::log_debug!(
                             crate::desktop::shell2::common::debug_server::LogCategory::Window,
                             "[SetFocusTarget] focus target queued until first layout: {:?}",
@@ -7076,13 +5493,7 @@ pub trait PlatformWindow {
                     }
                 };
 
-                // The node that is ABOUT to lose it. `SystemChange::SetFocus`
-                // reads this and restyles both ends; this path - the public
-                // `set_focus()` / `focus_next()` / `clear_focus()` API - wrote
-                // the manager and stopped there, so the old node kept `:focus`
-                // in the styled DOM and the new one never got it until some
-                // later full rebuild reseeded both. Two rings at once, from
-                // one call.
+                // Capture `old_focus` so both ends are restyled (matching `SystemChange::SetFocus`).
                 let old_focus = self
                     .get_layout_window()
                     .and_then(|lw| lw.focus_manager.get_focused_node().copied());
@@ -7098,13 +5509,7 @@ pub trait PlatformWindow {
 
                         let ws = lw.current_window_state.clone();
                         let action = lw.handle_focus_change_for_cursor_blink(Some(new_focus), &ws);
-                        // Finalize the W3C flag-and-defer contenteditable
-                        // focus NOW, exactly as the e2e runner does — the
-                        // handler only sets the PENDING flag, and nothing
-                        // else in the shell ever finalized it: the blink
-                        // timer ticked forever with no cursor and no caret
-                        // was ever painted for programmatic focus
-                        // (2026-08-11 caret hunt).
+                        // Finalize pending contenteditable focus immediately so the caret and blink timer initialize.
                         lw.finalize_pending_focus_changes();
                         Some(action)
                     } else {
@@ -7155,8 +5560,7 @@ pub trait PlatformWindow {
                             azul_layout::CursorBlinkTimerAction::NoChange => {}
                         }
                     }
-                    // Same law as the focus branch: the node that LOST focus
-                    // has to stop being painted as focused.
+                    // Restyle the node that lost focus.
                     let restyled = self
                         .get_layout_window_mut()
                         .map_or(ProcessEventResult::DoNothing, |lw| {
@@ -7238,9 +5642,7 @@ pub trait PlatformWindow {
             CallbackChange::AddTimer { timer_id, timer } => {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.timers.insert(*timer_id, timer.clone());
-                    // A new timer under this id: an old owner no longer
-                    // speaks for it (the dispatcher binds a node's own after
-                    // this, `managers::thread_owner`).
+                    // Clear any stale node ownership for this timer ID before binding a new one.
                     lw.thread_owners.forget_timer(timer_id);
                 }
                 self.start_timer(timer_id.id, timer.clone());
@@ -7262,11 +5664,7 @@ pub trait PlatformWindow {
                 thread,
                 owner,
             } => {
-                // A thread a callback in a transient popup started is the
-                // OWNER's (the popup only shows the owner's subtree, and it
-                // may close before the thread ends): the owner adopts it on
-                // its next sync (`SyncOutcome::threads`). A node's own thread
-                // stays with the node.
+                // Threads spawned inside a transient popup are adopted by its owner unless bound to a node.
                 if owner.is_none()
                     && super::transient::post_owner_thread(
                         self.get_current_window_state(),
@@ -7285,9 +5683,7 @@ pub trait PlatformWindow {
                 ProcessEventResult::DoNothing
             }
 
-            // The app stops a thread: it is told `TerminateThread` and stays in the
-            // window, polled as before, until it has finished; its last write-backs
-            // still run. Nothing here waits for the worker.
+            // Signal thread termination without blocking; final writebacks drain once the worker finishes.
             CallbackChange::StopThread { thread_id } => {
                 let was_needed = self.thread_poll_needed();
                 if let Some(lw) = self.get_layout_window_mut() {
@@ -7298,8 +5694,7 @@ pub trait PlatformWindow {
                 ProcessEventResult::DoNothing
             }
 
-            // The engine retires a thread that has finished or was detached, so the
-            // drop below joins nothing that still runs.
+            // Retire finished/detached threads without joining still-running workers.
             CallbackChange::RemoveThread { thread_id } => {
                 let was_needed = self.thread_poll_needed();
                 if let Some(lw) = self.get_layout_window_mut() {
@@ -7311,11 +5706,7 @@ pub trait PlatformWindow {
 
             // === Content Modifications ===
             CallbackChange::ChangeNodeAccessibilityState { node_id, states } => {
-                // Widgets publish role and state when they BUILD. That is only
-                // correct if every state change rebuilds, and many do not — the
-                // accordion toggles with set_css_property and Update::DoNothing,
-                // so a build-time `Expanded` would keep announcing "expanded"
-                // after the section closed, with no way for the user to notice.
+                // Update runtime accessibility states directly so toggles without DOM rebuilds notify screen readers.
                 let dom_id = node_id.dom;
                 let Some(nid) = node_id.node.into_crate_internal() else {
                     return ProcessEventResult::DoNothing;
@@ -7379,26 +5770,8 @@ pub trait PlatformWindow {
                     None => return ProcessEventResult::DoNothing,
                 };
 
-                // The DOM text AND what the user typed over it: the app's
-                // text wins, as `input.value = ..` does (a form reset, a
-                // clear button) - `LayoutWindow::set_node_text`, shared with
-                // the headless E2E runner.
-                //
-                // NO-OP SHORT CIRCUIT (inside it): re-setting the
-                // byte-identical string used to drop the ENTIRE incremental
-                // shaped-text cache and re-shape every run in the DOM for a
-                // write that changed nothing — and produced no damage, so
-                // nothing could ever observe the waste. (Unless the user typed
-                // there: then the DOM agrees and the screen does not.)
-                //
-                // NO cache reset: the relayout's reconcile fingerprints each
-                // node's CONTENT, so the changed text misses its cached
-                // shaping and only its paragraph is shaped again; the warm
-                // layout and the display list survive, and the list is
-                // patched where the text changed (the E2E runner's arm does
-                // the same). A reset here would lay the whole window out cold
-                // for every label update - a clock, a video's time four times
-                // a second.
+                // Update text via `LayoutWindow::set_node_text` (no-op if unchanged; avoids resetting
+                // incremental layout caches so only the modified paragraph re-shapes).
                 if let Some(lw) = self.get_layout_window_mut() {
                     if !lw.set_node_text(dom_id, internal_node_id, text) {
                         return ProcessEventResult::DoNothing;
@@ -7408,9 +5781,7 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::RecordDocumentEdit { changeset } => {
-                // RECORD phase only — nothing is mutated; the app reads the
-                // changeset (get_document_edit_clone), applies it to its own
-                // model and regenerates.
+                // Record structural edit only; the app reads the changeset, updates its model, and regenerates.
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.record_document_edit(changeset.clone());
                 }
@@ -7459,11 +5830,8 @@ pub trait PlatformWindow {
                 update_type: _,
                 dirty_rect,
             } => {
-                // The ONE content chokepoint: overlay write + journal + in-place
-                // display-list patch (paint tier — the DL diff sees the ImageRef
-                // identity change) or incremental-cache reset (relayout tier,
-                // when the intrinsic size changed). The StyledDom is NEVER
-                // mutated and the DL is NEVER rebuilt for a same-size swap.
+                // Apply image change via overlay + journal: patches the display list in place for
+                // same-size swaps without mutating `StyledDom`, or resets incremental cache on size changes.
                 let tier = self.get_layout_window_mut().map(|lw| {
                     lw.apply_content_change(azul_layout::overlay::ContentChange::Image {
                         dom_id: *dom_id,
@@ -7493,9 +5861,7 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
-            // The window's material light: its material backgrounds render
-            // again, its light-following shadows are made anew, and the
-            // frame shows them. The same light again is nothing.
+            // Re-render material backgrounds and shadows if the window's material light changed.
             CallbackChange::SetMaterialLight { light } => {
                 let changed = self
                     .get_layout_window_mut()
@@ -7507,10 +5873,7 @@ pub trait PlatformWindow {
                 }
             }
 
-            // The app's ONE light: published first, so a window opened from
-            // now on starts with it; this window adopts it at once, the
-            // others through the registry walk (each one also adopts at its
-            // next frame, wherever the walk cannot reach).
+            // Publish the app-wide light first so new windows inherit it, then update this and other open windows.
             CallbackChange::SetAppLight { light } => {
                 if !azul_core::light::set_app_light(*light) {
                     return ProcessEventResult::DoNothing;
@@ -7530,11 +5893,7 @@ pub trait PlatformWindow {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.media_player_manager.apply(*node, *op);
                 }
-                // The transition is queued on the manager; the EventProvider
-                // drain turns it into Play/Pause/Ended/TimeUpdate/
-                // VolumeChange/MediaError on the next pass. Nothing needs
-                // repainting on account of the state change alone — whatever
-                // the app draws from it, it draws from its own callback.
+                // EventProvider drains the queued transition on the next pass; no repaint needed here alone.
                 ProcessEventResult::DoNothing
             }
 
@@ -7559,21 +5918,11 @@ pub trait PlatformWindow {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.scroll_manager.settle_scroll_gesture();
                 }
-                // The transition is queued on the manager; the EventProvider
-                // drain turns it into ScrollEnd on the next pass, so nothing
-                // needs repainting on account of this alone.
+                // EventProvider drains `ScrollEnd` on the next pass; no repaint needed here alone.
                 ProcessEventResult::DoNothing
             }
 
-            // A re-render of a view is a re-invoke of ITS callback at the next
-            // frame: every shell drains the queue before the frame is built
-            // (`drain_virtual_view_updates`; the GPU shells take the full
-            // transaction while one is pending), and the view's child list is the
-            // one that changes. The HOST's list does not, so the frame is a
-            // repaint: `ShouldUpdateDisplayListCurrentWindow` made macOS
-            // regenerate the root's list from the layout tree again before the
-            // frame, then translate and send it - every item of the window, for
-            // each time a panned map left its margin.
+            // Re-invoking a VirtualView only updates its child display list; repaint the host window without rebuilding the root list.
             CallbackChange::UpdateVirtualView { dom_id, node_id } => {
                 if let Some(lw) = self.get_layout_window_mut() {
                     let mut updates = BTreeMap::new();
@@ -7613,12 +5962,7 @@ pub trait PlatformWindow {
                 node_id,
                 properties,
             } => {
-                // The content chokepoint (one impl for this host AND the e2e
-                // runner): inline-vec sync + retained-cascade restyle + DL
-                // rebuild + the shared paint-vs-relayout tier. In a dispatch
-                // whose result this shell acts on (`defer_content_layout`)
-                // the write lays nothing out itself: the one relayout (or
-                // display-list rebuild) run on the result covers all writes.
+                // Apply CSS property change via `ContentChange::NodeCss`, deferring layout while `defer_content_layout` is set.
                 let for_host = self.get_common_mut().defer_content_layout;
                 let tier = self.get_layout_window_mut().map(|lw| {
                     let change = azul_layout::overlay::ContentChange::NodeCss {
@@ -7660,11 +6004,7 @@ pub trait PlatformWindow {
                 node_id,
                 style,
             } => {
-                // The content chokepoint again (one impl for this host AND the
-                // e2e runner): the node's inline style replaced, re-cascaded,
-                // the DL rebuilt, the shared paint-vs-relayout tier - laid out
-                // once on the result where this shell acts on it
-                // (`defer_content_layout`).
+                // Apply inline style replacement via `ContentChange::NodeStyle`, deferring layout while `defer_content_layout` is set.
                 let for_host = self.get_common_mut().defer_content_layout;
                 let tier = self.get_layout_window_mut().map(|lw| {
                     let change = azul_layout::overlay::ContentChange::NodeStyle {
@@ -7729,16 +6069,7 @@ pub trait PlatformWindow {
                 materialized,
                 virtual_rect,
             } => {
-                // #28 (a): reconfigure a VirtualView's geometry (USER design;
-                // guide/en/dom/virtual-views.md) WITHOUT re-invoking its
-                // callback — exactly the two stores a normal invoke writes
-                // (VirtualViewManager + ScrollManager), minus the child
-                // relayout. Each rect: Some = set, None = keep.
-                //
-                // The streaming case this exists for — a background
-                // exact-pagination pass correcting the document extent — sets
-                // `virtual_rect` only: the scrollbar re-scales and not one
-                // pixel moves (`LayoutWindow::apply_virtual_view_geometry`).
+                // Update VirtualView clip/virtual geometry without re-invoking its callback (`Some` sets, `None` keeps).
                 if let Some(internal_node_id) = node_id.into_crate_internal() {
                     if let Some(lw) = self.get_layout_window_mut() {
                         lw.apply_virtual_view_geometry(
@@ -7771,11 +6102,7 @@ pub trait PlatformWindow {
 
             // === Image/Font Cache ===
             CallbackChange::AddImageToCache { id, image } => {
-                // Single authority: the LayoutWindow's ImageCache (the shell
-                // copy and its mirroring are deleted). The chokepoint returns
-                // the DL-rebuild tier — the old handler returned `DoNothing`,
-                // so a css-id registration only became visible on the next
-                // UNRELATED relayout.
+                // Register image in `LayoutWindow::image_cache` and request a display-list rebuild.
                 let tier = self.get_layout_window_mut().map(|lw| {
                     lw.apply_content_change(azul_layout::overlay::ContentChange::ImageById {
                         id: id.clone(),
@@ -7822,8 +6149,14 @@ pub trait PlatformWindow {
                     cursor,
                     *anchor,
                 );
-                self.show_menu_from_callback(menu, pos, *anchor);
-                ProcessEventResult::ShouldReRenderCurrentWindow
+                // A window with one surface has no second window and no native menu for it: the
+                // engine shows the menu over the page, which the regeneration builds.
+                if self.open_menu_inside_window(menu, pos, *anchor) {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    self.show_menu_from_callback(menu, pos, *anchor);
+                    ProcessEventResult::ShouldReRenderCurrentWindow
+                }
             }
 
             CallbackChange::CapturePointer { node, seat_id } => {
@@ -7844,8 +6177,7 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::SetTransientWindowOpen { node, open } => {
-                // Only this window's root dom hangs popups; a node id from a
-                // popup's own dom (or any child dom) means nothing here.
+                // Only the root DOM owns transient popups; child DOM node IDs are invalid here.
                 let Some(node_id) = node.node.into_crate_internal() else {
                     return ProcessEventResult::DoNothing;
                 };
@@ -7857,19 +6189,8 @@ pub trait PlatformWindow {
                     );
                     return ProcessEventResult::DoNothing;
                 }
-                // A widget handler running INSIDE a transient popup window (the
-                // combobox option click, a picker's day cell) closes "its" popup
-                // by naming the node it walked up to — but in the popup's
-                // extracted dom that node is the popup's own ROOT (the former
-                // `<transient-window>` node arrives here as a plain div), not a
-                // transient node this window hangs anything off. When the named
-                // node is not a `<transient-window>` of THIS dom, `open == false`
-                // and this window IS a transient popup, the request means "close
-                // the popup I am in": mirror the Escape dismissal — post
-                // `dismissed` to the parent's mailbox, close this window, and
-                // wake every window so the parent's next pass dismisses the node
-                // and fires `Dismissed` on it (where the widget's parent-side
-                // handler applies the selection to the field).
+                // When called from inside a popup window targeting its own root, mirror Escape dismissal
+                // (post `dismissed` to parent mailbox, close popup, and wake windows to fire `Dismissed`).
                 let is_transient_node_here = self.get_layout_window().is_some_and(|lw| {
                     lw.layout_results
                         .get(&DomId::ROOT_ID)
@@ -7902,13 +6223,7 @@ pub trait PlatformWindow {
                     }
                     return ProcessEventResult::DoNothing;
                 }
-                // FOCUS RETURN: remember where focus is as the popup opens,
-                // and put it back when the popup closes. Done HERE, at the one
-                // seam every transient window opens through, so no widget has
-                // to remember it - and none can forget. Without it a popup was
-                // a one-way trip for the keyboard: Tab to a swatch, open its
-                // picker, dismiss it, and focus was nowhere, so the next Tab
-                // restarted from the top of the document.
+                // Save current focus on popup open so closing restores it at this single seam.
                 let focus_now = self
                     .get_layout_window()
                     .and_then(|lw| lw.focus_manager.get_focused_node().copied());
@@ -7937,10 +6252,7 @@ pub trait PlatformWindow {
                 );
                 if let Some((target, was_visible)) = restore_to.filter(|_| changed) {
                     let old_focus = focus_now;
-                    // Hand the RING back too, not just the focus: a picker
-                    // opened with Enter/Space and dismissed with Esc must land
-                    // on a visibly-focused swatch, or the keyboard user loses
-                    // their place (device report, 2026-09-01).
+                    // Restore both focus and `:focus-visible` ring visibility when closing.
                     let r = self.apply_system_change(&SystemChange::SetFocus {
                         new_focus: Some(target),
                         old_focus,
@@ -7955,6 +6267,28 @@ pub trait PlatformWindow {
                 }
                 if changed {
                     // The popup set is reconciled after a layout pass.
+                    self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
+            // A control INSIDE an overlay (a popup this window shows inside itself) closes "its
+            // window": the user dismissing it, as the OS's close box did for a window of its own.
+            CallbackChange::DismissTransientWindow { node } => {
+                let Some(node_id) = node.node.into_crate_internal() else {
+                    return ProcessEventResult::DoNothing;
+                };
+                if node.dom != DomId::ROOT_ID {
+                    return ProcessEventResult::DoNothing;
+                }
+                let dismissed = self
+                    .get_layout_window_mut()
+                    .is_some_and(|lw| lw.dismiss_transient_window(node_id).is_some());
+                if dismissed {
+                    // The `Dismissed` event is queued and the focus owed back; both are paid by the
+                    // next pass.
                     self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
                     ProcessEventResult::ShouldRegenerateDomCurrentWindow
                 } else {
@@ -7988,9 +6322,7 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::PickScreenColor => {
-                // Issued on THIS window's manager so the answer routes back
-                // here; dispatched right away (the loupe is queued, or the
-                // system sampler starts) rather than on the next pump.
+                // Queue eyedropper request on this window's manager and push to app services immediately.
                 if let Some(lw) = self.get_layout_window_mut() {
                     let id = lw.eyedropper_manager.begin_request(&lw.app_services.eyedropper);
                     lw.app_services.eyedropper.push_request(
@@ -8049,12 +6381,7 @@ pub trait PlatformWindow {
                 node_id,
                 cursor,
             } => {
-                // Same route as every MoveCursor{Left,Right,…} arm. Setting the
-                // cursor straight on the multi-cursor state skipped the display
-                // list rebuild `handle_cursor_movement` does, so a programmatic
-                // move repainted the OLD caret position. `extend_selection` is
-                // false because this variant carries an absolute cursor, not a
-                // movement.
+                // Route through `handle_cursor_movement` (`extend_selection = false`) so the display list rebuilds.
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.handle_cursor_movement(*dom_id, *node_id, *cursor, false);
                 }
@@ -8128,10 +6455,7 @@ pub trait PlatformWindow {
 
             // === Clipboard ===
             CallbackChange::SetCopyContent { target: _, content } => {
-                // A user On::Copy callback overrode the clipboard content. Commit it
-                // to the OS clipboard now: the old `sync_clipboard` flush path was
-                // never called by any run loop, so this is the only place the
-                // override reaches the system pasteboard.
+                // Commit `On::Copy` override directly to the OS clipboard.
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.clipboard_manager.set_copy_content(content.clone());
                 }
@@ -8162,9 +6486,7 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::PasteFromClipboard => {
-                // An app's own Paste command (an editor's Paste button): what
-                // the OS clipboard holds takes the arm below, as a Ctrl+V's
-                // paste would. Nothing on the clipboard pastes nothing.
+                // Read and apply the OS clipboard payload just like Ctrl+V.
                 let pasted = self
                     .read_clipboard_payload()
                     .as_ref()
@@ -8178,13 +6500,7 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::Paste { content } => {
-                // The e2e `paste` op (`CallbackInfo::simulate_paste`): the
-                // deferred clipboard block of `process_window_events` for a
-                // Ctrl+V, with the content handed in instead of read from the
-                // OS clipboard. Stage it (a `Paste` callback reads it through
-                // `get_clipboard_content`), dispatch `Paste` at the focus, and
-                // unless a callback vetoed it run the engine's paste and land
-                // what it recorded. The e2e runner's `apply_paste` is this arm.
+                // Stage injected paste content, dispatch `Paste`, and apply unless vetoed (used by E2E `apply_paste`).
                 use azul_layout::window::PasteOutcome;
 
                 let target = self
@@ -8230,8 +6546,7 @@ pub trait PlatformWindow {
                                 ProcessEventResult::ShouldIncrementalRelayout
                             }
                         });
-                        // A plain paste RECORDS its text; a Ctrl+V lands it
-                        // with the rest of its pass, an op has no pass after.
+                        // Land recorded paste text immediately since scripted ops have no trailing pass.
                         let landed = lw.apply_pending_text_and_reveal();
                         result = result.max(landed.event_result());
                     }
@@ -8298,10 +6613,7 @@ pub trait PlatformWindow {
             CallbackChange::SetCursorVisibility { visible } => {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.text_edit_manager.blink.set_visibility(*visible);
-                    // The tween driver rides this change: a FOCUS-RING glide
-                    // runs without an editing session, so fall back to the
-                    // tween's own dom (else the ring tween would stall after
-                    // the first frame).
+                    // Fall back to the tween's DOM ID when the blink driver drives a focus-ring glide without an edit session.
                     let dom = lw
                         .text_edit_manager
                         .get_editing_dom_id()
@@ -8330,17 +6642,7 @@ pub trait PlatformWindow {
                         lw.text_edit_manager.blink.set_visibility(true);
                     }
                     changed = lw.text_edit_manager.blink.is_visible != before;
-                    // Regenerate only when visibility actually flipped. While
-                    // the user is typing, `should_blink` is false and the
-                    // caret is pinned visible — the old unconditional rebuild
-                    // made every 500ms blink tick a FULL display-list
-                    // regeneration (a fresh Arc, so even the damage diff's
-                    // ptr_eq skip never fired) for a frame that changed
-                    // nothing.
-                    // The carets are shown or hidden in the list IN PLACE
-                    // (`apply_caret_visibility_in_place`): the blink is a repaint of
-                    // one rect, not a rebuild of every item of the DOM; a list
-                    // that cannot be patched is rebuilt.
+                    // Only update the display list when blink visibility actually flips, patching carets in place when possible.
                     if changed {
                         if let Some(dom_id) = lw.text_edit_manager.get_editing_dom_id() {
                             patched = lw.apply_caret_visibility_in_place(dom_id).is_some();
@@ -8403,11 +6705,7 @@ pub trait PlatformWindow {
 
             // === Text Input ===
             CallbackChange::WheelInput { delta_x, delta_y } => {
-                // The platform wheel ingress, minus the platform: the same
-                // call the X11 / Wayland / macOS / Windows handlers make with
-                // the hardware delta. It queues the input against the
-                // innermost scrollable node under the hover hit test and the
-                // physics timer (armed at the end of this pass) applies it.
+                // Route synthetic wheel input through `ScrollInputQueue` for physics-timer smoothing.
                 use azul_layout::managers::{
                     hover::InputPointId,
                     scroll_state::{ScrollInputDevice, ScrollInputSource},
@@ -8420,9 +6718,7 @@ pub trait PlatformWindow {
                             *delta_x,
                             *delta_y,
                             ScrollInputSource::WheelDiscrete,
-                            // A physical wheel click: the physics glides to
-                            // an ABSOLUTE target of delta * wheel_multiplier,
-                            // so the end position is exact and repeatable.
+                            // Mouse wheel clicks glide to an exact `delta * wheel_multiplier` target.
                             ScrollInputDevice::MouseWheel,
                             &lw.hover_manager,
                             &InputPointId::Mouse,
@@ -8498,9 +6794,7 @@ pub trait PlatformWindow {
                     }
                 }
 
-                // A callback veto (preventDefault / TextInputValid::No) kills
-                // the recorded edit — clearing it also stops the NEXT pass's
-                // unconditional apply from landing it late.
+                // Clear any vetoed edit record so the next pass does not apply it.
                 if text_prevented {
                     if let Some(lw) = self.get_layout_window_mut() {
                         lw.text_input_manager.clear_changeset();
@@ -8526,12 +6820,7 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::SetPointerLock { locked } => {
-                // Ask the platform FIRST: a grab can be refused (another
-                // client already holds one, the window is not viewable), and
-                // reporting a lock that does not exist is worse than reporting
-                // none — `RawMouseMotion` is gated on this flag, so a false
-                // positive means delivering relative motion while the cursor
-                // is still free to wander out of the window.
+                // Query the OS grab result first because `RawMouseMotion` must only fire when the lock is actually held.
                 let granted = self.handle_set_pointer_lock(*locked);
                 let ks = self.get_current_window_state().mouse_state.is_cursor_locked;
                 if ks != granted {
@@ -8544,10 +6833,7 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::SetSystemAudioTakeover { active } => {
-                // The platform answers NOW when it can (iOS `setActive`,
-                // Android's immediate grant/refusal, desktop's nothing-to-do)
-                // and later through its own channel when it cannot (Android's
-                // delayed grant): both land as `SystemAudioChange` events.
+                // Request OS audio takeover (immediate on iOS, async on Android, no-op on desktop).
                 use azul_core::media_session::SystemAudioChange;
                 let answer = self.get_layout_window().and_then(|lw| {
                     crate::desktop::extra::media_keys::set_system_audio_takeover(
@@ -8572,10 +6858,7 @@ pub trait PlatformWindow {
                 ProcessEventResult::DoNothing
             }
 
-            // === Window activation ===
-            // The same platform call the MPRIS `Raise` drain makes (see the
-            // WINDOW RAISE block in `process_window_events`), asked for by the
-            // app itself - typically from a global hotkey's callback.
+            // Raise window via `window_activation::raise_window` (shared with MPRIS `Raise`).
             CallbackChange::RaiseWindow => {
                 let handle = self.get_raw_window_handle();
                 if !crate::desktop::extra::window_activation::raise_window(handle) {
@@ -8591,10 +6874,7 @@ pub trait PlatformWindow {
                 ProcessEventResult::DoNothing
             }
 
-            // === Global hotkeys ===
-            // Forget the sticky failure; the loop's next hotkey pump syncs,
-            // asks the OS again, and re-runs the `layout()` passes that read
-            // the status once the answer arrives.
+            // Clear sticky hotkey failure so the next pump retries registration and updates `layout()` status.
             CallbackChange::RetryGlobalHotkey { hotkey } => {
                 if let Some(lw) = self.get_layout_window() {
                     lw.global_hotkeys.shared().retry(*hotkey);
@@ -8691,10 +6971,9 @@ pub trait PlatformWindow {
                             let _ = position; // only append-as-last-child is representable
                         }
                     }
-                    // The tree changed shape: the incremental layout cache (keyed
-                    // on the DOM pointer) would otherwise reuse the old tree.
+                    // Reset incremental layout cache because the tree structure changed.
                     lw.layout_cache.reset_incremental();
-                    // The stored display list still describes the OLD tree.
+                    // Rebuild display list for the modified DOM.
                     lw.regenerate_display_list_for_dom(*dom_id);
                 }
                 ProcessEventResult::ShouldIncrementalRelayout
@@ -8725,10 +7004,7 @@ pub trait PlatformWindow {
                                 hierarchy.as_container_mut()[prev].next_sibling =
                                     NodeId::into_raw(&next_sib);
                             } else if let Some(p) = parent {
-                                // This node was the first child — update parent's first-child
-                                // (last_child field actually stores first_child pointer in
-                                //  sibling-based encoding... we need to handle this via
-                                //  just tombstoning the hierarchy entry)
+                                // First-child deletion: parent first-child update needs hierarchy tombstoning.
                             }
                             if let Some(next) = next_sib {
                                 hierarchy.as_container_mut()[next].previous_sibling =
@@ -8750,11 +7026,7 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldIncrementalRelayout
             }
 
-            // The names AND the cascade they select: `LayoutWindow::set_node_ids_and_classes`,
-            // shared with the headless E2E runner. This arm used to write the names and
-            // nothing else, so the rules of the new class never applied (a colour-only
-            // class swap showed nothing) while the layout ran for nothing. The classes a
-            // node already has are no change: no relayout is owed for them.
+            // Update node IDs/classes and restyle via `LayoutWindow::set_node_ids_and_classes` (no-op if unchanged).
             CallbackChange::SetNodeIdsAndClasses {
                 dom_id,
                 node_id,
@@ -8770,10 +7042,7 @@ pub trait PlatformWindow {
                 }
             }
 
-            // A roving tab stop moved (a composite widget's arrow key). The
-            // Tab order is collected from the node data on every Tab press,
-            // so writing the flag is the whole change - nothing to lay out
-            // or repaint.
+            // Tab order is collected from node data on Tab press, so updating `tab_index` needs no layout or repaint.
             CallbackChange::SetNodeTabIndex {
                 dom_id,
                 node_id,
@@ -8846,31 +7115,11 @@ pub trait PlatformWindow {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.gesture_drag_manager.inject_native_gesture(*gesture);
                 }
-                // The latched gesture only becomes a SyntheticEvent inside an
-                // event pass (`determine_all_events` consults the gesture
-                // manager: an injected DoubleClick raises `E::DoubleClick` at
-                // the hovered node), and the same pass clears the latch. Run
-                // that pass NOW — the contract every state-raising change
-                // follows (ModifyWindowState, QueueWindowStateSequence): a
-                // change delivers its events before the next change applies.
-                // This used to return ShouldRegenerateDomCurrentWindow and
-                // rely on "some later pass" reading the latch — which, until
-                // pass-end delta consumption was enforced, happened to be the
-                // STALE re-detection pass (the same defect that double-fired
-                // MouseUp). With that fixed, nothing guaranteed delivery at
-                // all: an injected DoubleClick sat latched until an unrelated
-                // event pass fired it at whatever was hovered much later.
+                // Run `process_window_events` immediately so latched gestures (e.g., DoubleClick) dispatch before the next change.
                 self.process_window_events(0)
             }
 
-            // === Accessibility action (screen-reader request) ===
-            //
-            // The out-of-band twin of the per-backend
-            // `process_accessibility_actions()` pump: same
-            // `LayoutWindow::process_accessibility_action`, same synthetic-event
-            // dispatch. Routed through the shared
-            // `dispatch_accessibility_actions` so this arm and the seven frame
-            // pumps cannot disagree about what an action does.
+            // Out-of-band accessibility action routed through shared `dispatch_accessibility_actions`.
             CallbackChange::PerformAccessibilityAction {
                 dom_id,
                 node_id,
@@ -8879,19 +7128,12 @@ pub trait PlatformWindow {
                 #[cfg(feature = "a11y")]
                 {
                     self.dispatch_accessibility_actions(vec![(*dom_id, *node_id, action.clone())]);
-                    // UNCONDITIONAL, matching every backend's unconditional
-                    // `request_redraw()` after a batch: Focus / Blur / the
-                    // Scroll* family / SetTextSelection change manager state and
-                    // map to NO callback, so their affected-node map is empty
-                    // while the screen has genuinely gone stale.
+                    // Always redraw because actions like Focus/Scroll modify manager state without triggering callbacks.
                     ProcessEventResult::ShouldReRenderCurrentWindow
                 }
                 #[cfg(not(feature = "a11y"))]
                 {
-                    // Not "nothing happened" — the build genuinely cannot
-                    // perform the action, and a caller that asked for one must
-                    // hear about it rather than read a silent DoNothing as
-                    // success.
+                    // Log warning when `a11y` feature is disabled so ignored actions are not silent.
                     log_warn!(
                         super::debug_server::LogCategory::EventLoop,
                         "[azul] PerformAccessibilityAction on dom {} node {} ignored: this build \
@@ -8905,10 +7147,7 @@ pub trait PlatformWindow {
                 }
             }
 
-            // === App-global Undo / Redo (mini-git over the app state) ===
-            // Both are OUTWARD effects the shell performs after the pass,
-            // not state the layout owns — queued here, drained by the
-            // platform backend. Neither repaints anything.
+            // Queue outward haptic/sound effects for post-pass platform drain; neither triggers a repaint.
             CallbackChange::PlayHaptic { request } => {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.haptic_manager.play_request(*request);
@@ -8940,8 +7179,7 @@ pub trait PlatformWindow {
                 ProcessEventResult::DoNothing
             }
             CallbackChange::SetRemoteSelections { owner, selections } => {
-                // A remote caret changes PIXELS and nothing else - no layout,
-                // no focus, no text. Repaint rather than relayout.
+                // Remote carets only change pixels; repaint without relayout.
                 let changed = self.get_layout_window_mut().is_some_and(|lw| {
                     lw.text_edit_manager
                         .multi_cursor
@@ -8993,12 +7231,7 @@ pub trait PlatformWindow {
                 }
             }
             CallbackChange::SetLocale { locale } => {
-                // The guide's contract ("Changing Locale"): the strings are
-                // re-localized in place and `layout()` does NOT run again -
-                // unless the last `layout()` read the locale or the direction
-                // (`get_locale` / `is_rtl`) and that input moved, in which case
-                // its DOM is stale and has to be rebuilt. The choice is the
-                // app's: a window built afterwards (a dialog) starts in it.
+                // Publish app locale and re-localize in place, rebuilding the DOM only if `layout()` depended on locale/RTL.
                 self.get_app_shared().set_locale(Some(locale.as_str()));
                 let rebuild = match self.get_layout_window_mut() {
                     Some(lw) => {
@@ -9021,22 +7254,15 @@ pub trait PlatformWindow {
                 }
             }
             CallbackChange::SetMode { mode } => {
-                // The mode is the APP's: published first, so every window
-                // built from now on starts in it (`LayoutWindow::new`,
-                // `initial_window_theme`), then every other open window
-                // adopts it through its own trigger, then this one.
+                // Publish app mode first for new windows, update other open windows, then update this window.
                 self.get_app_shared().set_mode(*mode);
                 self.adopt_app_mode_in_other_windows();
 
                 let Some(target) = self.mirror_app_mode() else {
-                    // Pinned to what this window already shows: nothing to
-                    // repaint here.
+                    // Pinned to the current mode; no repaint needed here.
                     return ProcessEventResult::DoNothing;
                 };
-                // Mid-pass, so the shape of `ModifyWindowState`, not of a
-                // top-level handler: the baseline is the state as it stands,
-                // the theme write is the delta, the nested pass turns it into
-                // `ThemeChanged`.
+                // Snapshot baseline mid-pass so `write_shown_mode` produces a `ThemeChanged` event.
                 let old_state = self.get_current_window_state().clone();
                 self.set_previous_window_state(old_state);
                 // The canvas moves with the mode when the mode derived it.
@@ -9045,25 +7271,36 @@ pub trait PlatformWindow {
 
                 self.mode_change_tier().max(nested)
             }
+            CallbackChange::SetAccessibilityOverride { preferences, reset } => {
+                // This window's own: the platform's report stays the base
+                // (`CommonWindowState::detected_preferences`), the override is laid over it, and
+                // the window adopts the result like any other change of the system's style - a
+                // restyle (a text scale re-solves every size), a rebuild only where `layout()`
+                // read the preferences.
+                let style = self
+                    .get_common_mut()
+                    .restyled_for_accessibility_override(preferences, *reset);
+                if !self.adopt_effective_style(style) {
+                    ProcessEventResult::DoNothing
+                } else if self.get_common_mut().regeneration_pending() {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::ShouldIncrementalRelayout
+                }
+            }
+            CallbackChange::SetSystemLanguageOverride { locale } => {
+                // This window's own: the platform's report stays the base
+                // (`CommonWindowState::detected_language`), the override is laid over it, and the
+                // window adopts the result like any other change of the system's style - the text
+                // translated again in place, a rebuild only where `layout()` read the locale, and
+                // nothing at all while the app chose its own language (`set_locale`).
+                self.adopt_language_override(locale.as_str())
+            }
             CallbackChange::SetTheme { theme } => {
-                // The APP theme, not the light / dark mode: a theme may change a
-                // widget's STRUCTURE (flora wraps nodes flat does not), so a
-                // switch is always a DOM REBUILD, never a restyle.
-                //
-                // The choice is the app's: published first, so every window
-                // built from now on starts in it. Every window - this one
-                // and, through the registry walk, the others - is then asked
-                // for a rebuild, and `common::layout::regenerate_layout` is
-                // where a window ADOPTS the new theme: it sees its DOM was
-                // built under another theme than the app's, takes the app's,
-                // and tags the pass `ThemeChange` whatever tag its request
-                // carried (the walk asks with a plain `RefreshDom`). One
-                // place, so a window the walk cannot reach (a backend without
-                // a registry) still adopts at its next rebuild.
+                // App theme changes can alter widget structure, so publish globally and flag every
+                // window for DOM rebuild (`common::layout::regenerate_layout` adopts the new theme).
                 azul_core::app_theme::set_app_theme(theme.as_str());
-                // Against what the app now RESOLVES to, not the name asked
-                // for: under `AZ_THEME` the environment's theme outranks the
-                // switch, and every window already shows it.
+                // Compare against resolved app theme (`AZ_THEME` can override the requested name).
                 let already = self
                     .get_layout_window()
                     .is_some_and(|lw| lw.app_theme == azul_core::app_theme::app_theme());
@@ -9075,14 +7312,9 @@ pub trait PlatformWindow {
         }
     }
 
-    // PROVIDED: Exhaustive System Change Processing (Cross-Platform)
+    // Provided: Exhaustive System Change Processing (Cross-Platform)
 
-    /// Process a single framework-determined system change.
-    ///
-    /// This is the SINGLE place where all `SystemChange` variants are handled.
-    /// Adding a new variant causes a compile error here — no silent bugs.
-    ///
-    /// Returns the `ProcessEventResult` indicating what level of re-render is needed.
+    /// Applies a single framework-determined [`SystemChange`] via an exhaustive match.
     fn apply_system_change(&mut self, change: &SystemChange) -> ProcessEventResult {
         match change {
             // === Text Selection ===
@@ -9093,24 +7325,14 @@ pub trait PlatformWindow {
                 let external = ExternalSystemCallbacks::rust_internal();
                 let current_instant = (external.get_system_time_fn.cb)();
                 let duration_since_event = current_instant.duration_since(timestamp);
-                // `as_millis_u64` converts a Tick span at the nominal frame rate.
-                // The hand-rolled match this replaces returned the raw tick count
-                // for the Tick arm — a FRAME count handed to a routine that reads
-                // it as milliseconds — and answered 0 for every System span on
-                // no_std.
+                // Convert `Duration` via `as_millis_u64` (handles both Tick and SystemTimeDiff).
                 let current_time_ms = duration_since_event.as_millis_u64();
                 if let Some(layout_window) = self.get_layout_window_mut() {
-                    // A SELECTION HANDLE under the press (U2-a) starts a handle
-                    // drag INSTEAD of a click: the click would collapse the
-                    // selection, which removes the very handle the user is
-                    // reaching for. No-op unless the engine paints handles.
+                    // Selection handle press starts a handle drag rather than collapsing the selection.
                     if layout_window.begin_selection_handle_drag(*position) {
                         return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
                     }
-                    // The lists the press changed are rebuilt by the layout window itself (and
-                    // none for a caret that paints nothing): the frame only presents them. The
-                    // display-list tier made macOS rebuild the window's own list on top, and
-                    // the runner too - thousands of items for a press on a label of a view.
+                    // Selection changes rebuild only the touched DOM's display list inside `layout_window`.
                     if layout_window
                         .process_mouse_click_for_selection(*position, current_time_ms)
                         .is_some()
@@ -9142,10 +7364,7 @@ pub trait PlatformWindow {
                     return ProcessEventResult::DoNothing;
                 }
                 if let Some(layout_window) = self.get_layout_window_mut() {
-                    // A held handle follows the finger (U2-a); the ordinary
-                    // anchor-to-pointer drag would re-anchor at the press
-                    // point, which is the handle, not the selection's other
-                    // end.
+                    // Held selection handles track the pointer directly rather than re-anchoring at the press point.
                     if layout_window.selection_handle_drag_active() {
                         return if layout_window.process_selection_handle_drag(*current_position) {
                             ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
@@ -9171,7 +7390,7 @@ pub trait PlatformWindow {
                 seat_id,
             } => {
                 if let Some(layout_window) = self.get_layout_window_mut() {
-                    // The op acts on the KEY SEAT's caret (9b-ii-a-i-d-ii-b).
+                    // Apply selection op to the specified key seat's caret.
                     if layout_window.apply_selection_op_for_seat(*seat_id, *target, op) {
                         return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
                     }
@@ -9182,10 +7401,7 @@ pub trait PlatformWindow {
             // === Keyboard Shortcuts ===
             SystemChange::CopyToClipboard => {
                 if let Some(layout_window) = self.get_layout_window() {
-                    // MWA-C-text_edit: use the DOM that actually holds the
-                    // editing session — the DomId-0 hardcode copied nothing
-                    // when the contenteditable lived in a VirtualView /
-                    // iframe child DOM.
+                    // Copy from the active editing DOM rather than assuming `DomId::ROOT_ID`.
                     let dom_id = layout_window
                         .text_edit_manager
                         .get_editing_dom_id()
@@ -9218,16 +7434,9 @@ pub trait PlatformWindow {
 
             SystemChange::CutToClipboard { target } => {
                 let mut affected = false;
-                // Hoisted: the layout-window borrow below is mutable, and the
-                // copy has to name the window it came from (Wayland routes the
-                // selection on it).
-                // The cut is copy-then-delete, and the copy has to leave the
-                // layout window's borrow before it runs: publishing goes
-                // through the WINDOW now, not through a registry lookup that
-                // would alias it.
+                // Extract clipboard payload before mutably borrowing the window to write it (Wayland routes via window).
                 let payload = self.get_layout_window_mut().and_then(|layout_window| {
-                    // MWA-C-text_edit: editing DOM, not hardcoded DomId 0
-                    // (see CopyToClipboard above).
+                    // Cut from the active editing DOM (see `CopyToClipboard` above).
                     let dom_id = layout_window
                         .text_edit_manager
                         .get_editing_dom_id()
@@ -9265,19 +7474,14 @@ pub trait PlatformWindow {
             }
 
             SystemChange::PasteFromClipboard => {
-                // Read BEFORE borrowing the layout window: a Wayland paste
-                // reads THIS window's `wl_data_offer`, so it goes through the
-                // window, which cannot be borrowed twice.
+                // Read clipboard before borrowing `layout_window` (Wayland reads through `self`).
                 let pasted = self
                     .read_clipboard_payload()
                     .as_ref()
                     .and_then(payload_to_clipboard_content);
                 if let Some(layout_window) = self.get_layout_window_mut() {
                     if let Some(clipboard_content) = pasted {
-                        // The default paste - over a document selection, the
-                        // smart paste, the text at every caret - is the
-                        // layout window's, shared with the headless tests
-                        // (`LayoutWindow::paste_clipboard_content`).
+                        // Delegate paste handling to `LayoutWindow::paste_clipboard_content`.
                         use azul_layout::window::PasteOutcome;
                         return match layout_window.paste_clipboard_content(&clipboard_content) {
                             PasteOutcome::Nothing => ProcessEventResult::DoNothing,
@@ -9346,14 +7550,7 @@ pub trait PlatformWindow {
                 target,
                 shortcut,
             } => {
-                // A NON-primary seat's shortcut (9b-ii-a-i-d-ii-b-i) acts on
-                // ITS caret and ITS node - the primary's session is never
-                // read or moved. Copy / Cut take the seat's selected text as
-                // plain text (no styled runs: the seat's selection is a byte
-                // range on one node); Paste records at the seat's caret and
-                // the pass's changeset apply lands it; Undo / Redo work the
-                // node's stack like the primary's and put the SEAT's caret
-                // where the edit found it.
+                // Non-primary seat shortcuts act only on that seat's caret and node without touching primary state.
                 use azul_core::events::KeyboardShortcut;
                 // Hoisted past the mutable layout-window borrow: a Wayland
                 // copy or paste is routed on the window that asked.
@@ -9369,10 +7566,7 @@ pub trait PlatformWindow {
                         }
                     }
                     KeyboardShortcut::Copy | KeyboardShortcut::Cut => {
-                        // The seat's selection with its runs' formatting
-                        // (9b-ii-a-i-d-ii-b-iii), as the primary's copy carries.
-                        // Extracted, then published with the borrow dropped -
-                        // the publish goes through THIS window.
+                        // Extract formatted seat selection before publishing via `self`.
                         let payload = self
                             .get_layout_window_mut()
                             .and_then(|lw| lw.seat_selected_content_for_clipboard(*seat_id))
@@ -9469,10 +7663,7 @@ pub trait PlatformWindow {
             }
 
             SystemChange::AddCursorAtClick { position } => {
-                // Ctrl+Click: add a cursor at the clicked position.
-                // Delegates to process_mouse_click_for_selection which will
-                // set multi_cursor to a single cursor. We then convert it to
-                // "add" mode by saving the old cursors and re-adding them.
+                // Ctrl+Click: run `process_mouse_click_for_selection` then merge back the prior cursors.
                 if let Some(layout_window) = self.get_layout_window_mut() {
                     // Save existing multi-cursor selections
                     let old_selections = layout_window
@@ -9487,11 +7678,7 @@ pub trait PlatformWindow {
                         .as_ref()
                         .map(|mc| mc.block);
 
-                    // This will reset multi_cursor to a single cursor at click position.
-                    // `time_ms` is vestigial: multi-click detection moved into
-                    // `gesture_drag_manager.detect_click_count()` and the callee
-                    // no longer reads the parameter at all, so no clock is sampled
-                    // here (the timestamp this arm used to compute was dead).
+                    // `time_ms` is unused because multi-click count now lives on `gesture_drag_manager`.
                     layout_window.process_mouse_click_for_selection(*position, 0);
 
                     // Now add back the old cursors
@@ -9561,10 +7748,7 @@ pub trait PlatformWindow {
 
             SystemChange::InitDragVisualState => {
                 if let Some(layout_window) = self.get_layout_window_mut() {
-                    // Set the :dragging pseudo-state. What follows the pointer
-                    // (the drag image a DragStart names, else the dragged
-                    // node) is keyed by the first move,
-                    // `LayoutWindow::update_drag_visual`.
+                    // Raise `:dragging` on the dragged node; `update_drag_visual` sets the drag image on first move.
                     if let Some(ctx) = layout_window.gesture_drag_manager.get_drag_context() {
                         if let Some(node_drag) = ctx.as_node_drag() {
                             let dom_id = node_drag.dom_id;
@@ -9752,27 +7936,10 @@ pub trait PlatformWindow {
                 let mut result = ProcessEventResult::ShouldReRenderCurrentWindow;
 
                 let timer_action = if let Some(layout_window) = self.get_layout_window_mut() {
-                    // A change of MODALITY alone still changes the pixels: the
-                    // focus ring is emitted from `focus_is_visible` when the
-                    // display list is built, so returning the "same node, now
-                    // indicated" case as a plain re-render would re-present a
-                    // list with no ring in it. This is the case a popup's
-                    // Escape hits - focus never left the invoker, only its
-                    // indication came back.
+                    // Track visibility change so even same-node focus-ring modality switches rebuild the display list.
                     let visibility_changed =
                         layout_window.focus_manager.focus_is_visible != *visible;
-                    // `:focus-visible` ARRIVES WITH THE CHANGE, and is applied
-                    // BEFORE the restyle below - because the restyle is what
-                    // regenerates the display list, and the focus ring is
-                    // emitted by that regeneration (`apply_text_tweens`).
-                    // Setting the flag afterwards, which the keyboard route
-                    // used to do, built the frame with the ring still off: Tab
-                    // moved focus and nothing was ringed until the NEXT repaint
-                    // happened to come along (a click, a resize). Every route
-                    // that is not a keyboard walk passes `false`, so focus
-                    // arriving by a pointer, `autofocus` or a programmatic
-                    // `set_focus` is silently non-indicated instead of
-                    // inheriting whatever the last keyboard move left behind.
+                    // Apply `:focus-visible` modality before restyling so the rebuilt display list emits the ring.
                     layout_window
                         .focus_manager
                         .set_focused_node_with_visibility(*new_focus, *visible);
@@ -9793,20 +7960,13 @@ pub trait PlatformWindow {
                     let timer_action = layout_window
                         .handle_focus_change_for_cursor_blink(*new_focus, &window_state);
 
-                    // Bug A fix: Use apply_focus_restyle return value so :focus
-                    // styling is applied immediately (not just on next resize)
-                    // Compared as DOM + node: node N of the root and node N of a
-                    // VirtualView's DOM are different nodes.
+                    // Restyle old and new focus nodes (compared as `DomNodeId` to distinguish DOMs).
                     if old_focus != new_focus {
                         let restyle_result =
                             apply_focus_restyle(layout_window, *old_focus, *new_focus);
                         result = result.max(restyle_result);
                     } else if visibility_changed {
-                        // Same node, different indication (a Tab that lands
-                        // on the node a click focused): the node's
-                        // `:focus-visible` flips, and the ring lives in the
-                        // display list, so rebuild it before asking for the
-                        // present.
+                        // Same node with flipped `:focus-visible` modality: rebuild the display list for the ring.
                         if let Some(focus_node) = *new_focus {
                             let seen = match (
                                 focus_node.node.into_crate_internal(),
@@ -9862,10 +8022,7 @@ pub trait PlatformWindow {
                 new_focus,
                 old_focus,
             } => {
-                // A non-primary seat's focus (9b-ii-a-i-d): its entry moves and
-                // the node scrolls into view. No restyle, caret, blink timer
-                // or soft keyboard - those follow the primary's focus until
-                // the text-edit session is per seat (9b-ii-a-i-d-ii).
+                // Move non-primary seat focus and scroll into view (primary caret/blink/keyboard remain untouched).
                 match self.get_layout_window_mut() {
                     Some(layout_window) if old_focus != new_focus => {
                         layout_window
@@ -9880,8 +8037,7 @@ pub trait PlatformWindow {
                                 now,
                             );
                         }
-                        // `:seat-focus` (9b-ii-a-i-d-iii-a): the seat's own
-                        // pseudo-class, restyled like the primary's `:focus`.
+                        // Restyle `:seat-focus` across affected DOMs.
                         let r = apply_seat_focus_restyle(layout_window, *old_focus, *new_focus);
                         r.max(ProcessEventResult::ShouldReRenderCurrentWindow)
                     }
@@ -9902,15 +8058,7 @@ pub trait PlatformWindow {
             }
 
             SystemChange::FinalizePendingFocusChanges => {
-                // A `set_focus` issued before the first layout (a create
-                // callback, most commonly) is parked on the focus manager and
-                // recovered here. It is drained BEFORE the gate below, not
-                // inside `finalize_pending_focus_changes`, for two reasons:
-                // that call only happens when `needs_cursor_initialization()`
-                // is already set — which a deferred target does not set — and
-                // only the shell can arm a real OS blink timer. The engine can
-                // put the `Timer` in its own map, which is all a headless / E2E
-                // host needs and nothing a desktop shell does.
+                // Drain deferred pre-layout focus target first and start its OS blink timer.
                 let deferred_blink = self
                     .get_layout_window_mut()
                     .and_then(LayoutWindow::drain_deferred_focus_target);
@@ -9922,15 +8070,7 @@ pub trait PlatformWindow {
                     self.start_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id, timer);
                 }
 
-                // ...and the case the drain above CANNOT report: the layout
-                // tail (`common::layout::regenerate_layout` ->
-                // `finalize_pending_focus_changes`) already ran the same
-                // destructive drain and seeded the blink timer into the engine
-                // map itself. This arm then saw `None` and armed no OS timer,
-                // so on any startup where focus was deferred until the first
-                // layout there was no blink at all - measured on KDE Plasma
-                // Wayland, where the caret never blinked once while X11
-                // (whose target resolved immediately) armed timer 1 at 1200 ms.
+                // Also start any blink timer already seeded into the engine map by the initial layout tail.
                 let unarmed = self
                     .get_layout_window_mut()
                     .and_then(LayoutWindow::take_unarmed_blink_timer);
@@ -9938,13 +8078,7 @@ pub trait PlatformWindow {
                     self.start_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id, timer);
                 }
 
-                // A caret session created here CHANGES the display list (the
-                // CursorRect item), but the click pass only ever asked for a
-                // re-present and `TextEditManager::display_list_dirty` is read
-                // by no frame path - so the caret appeared only when the next
-                // blink tick happened to rebuild (and never, once that tick
-                // stopped rebuilding no-change frames). Remember the session
-                // creation and demand a display-list update below.
+                // New caret sessions add a `CursorRect` to the display list and require a display-list update.
                 let mut session_created = false;
                 let timer_creation_needed =
                     if let Some(layout_window) = self.get_layout_window_mut() {
@@ -10008,8 +8142,7 @@ pub trait PlatformWindow {
                                 .multi_cursor
                                 .as_ref()
                                 .map(|mc| {
-                                    // The LOCAL user's range (U3): a peer's
-                                    // selection must not arm Cut for this user.
+                                    // Check only the local user's ranges so peer selections do not enable Cut.
                                     mc.local_selections().any(|s| {
                                         matches!(
                                             &s.selection,
@@ -10027,11 +8160,7 @@ pub trait PlatformWindow {
                             return ProcessEventResult::DoNothing;
                         };
 
-                    // The input this change follows (a click, a caret or
-                    // selection op, cut / paste / undo / redo / select-all)
-                    // asks for its result to be shown, and it is shown NOW -
-                    // which consumes the request, so the next layout does not
-                    // perform it a second time.
+                    // Reveal the cursor/selection for this input now, consuming the pending request.
                     layout_window.reveal_for_input(request);
                     return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
                 }
@@ -10053,13 +8182,7 @@ pub trait PlatformWindow {
             }
 
             SystemChange::ScrollCursorIntoViewAfterTextInput => {
-                // The canonical reveal, not a second one - and only the one
-                // an input ASKED for. The shell's own tail no longer emits
-                // this (`LayoutWindow::apply_pending_text_and_reveal`), but a
-                // custom post-filter may, on any pass: performing the pending
-                // `RevealRequest` (a landed edit issues one) rather than
-                // revealing unconditionally keeps such a filter from dragging
-                // the view back to the caret on every wheel pass.
+                // Honor pending `RevealRequest`s for custom post-filters without scrolling on unrelated passes.
                 if let Some(layout_window) = self.get_layout_window_mut() {
                     if layout_window.perform_pending_reveal(false) {
                         return ProcessEventResult::ShouldReRenderCurrentWindow;
@@ -10118,17 +8241,9 @@ pub trait PlatformWindow {
         }
     }
 
-    // PROVIDED: Hit Testing (Cross-Platform Implementation)
+    // Provided: Hit Testing (Cross-Platform)
 
-    /// Update hit test at given position and store in hover manager.
-    ///
-    /// This method performs WebRender hit testing at the given logical position
-    /// and updates the HoverManager with the results. This is needed for:
-    /// - Normal mouse movement events (platform calls this)
-    /// - Synthetic mouse events from debug API
-    ///
-    /// ## Parameters
-    /// * `position` - The logical position to hit test at
+    /// Updates the hover manager with a layout-based hit test at `position`.
     fn update_hit_test_at(&mut self, position: LogicalPosition) {
         use azul_layout::managers::hover::InputPointId;
 
@@ -10143,11 +8258,7 @@ pub trait PlatformWindow {
         }
     }
 
-    /// [`Self::update_hit_test_at`] for a NON-PRIMARY pointer seat (9b-ii):
-    /// the same hit test, filed under the seat's own hover history so
-    /// `determine_all_events` can target that cursor's events at the node
-    /// under that cursor. Folds `PRIMARY_POINTER_SEAT` back into the primary
-    /// path, so a caller need not special-case it.
+    /// Updates the hover manager for a non-primary pointer seat (folds `PRIMARY_POINTER_SEAT` to [`Self::update_hit_test_at`]).
     fn update_seat_hit_test_at(&mut self, seat_id: u64, position: LogicalPosition) {
         use azul_layout::managers::hover::InputPointId;
         let input_id = InputPointId::for_seat(seat_id);
@@ -10162,36 +8273,9 @@ pub trait PlatformWindow {
         }
     }
 
-    // PROVIDED: Callback Invocation (Cross-Platform Implementation)
+    // Provided: Callback Invocation (Cross-Platform)
 
-    /// Invoke callbacks for a given target and event filter.
-    ///
-    /// This method is now **provided** (cross-platform) because all required state
-    /// is accessible through trait getter methods. No platform-specific code needed!
-    ///
-    /// ## Workflow
-    /// 1. Collect callbacks from NodeData based on target (Node or RootNodes)
-    /// 2. Filter callbacks by event type
-    /// 3. Build an event chain from target node up to root (JS-style bubbling)
-    /// 4. Invoke callbacks in bubbling order, stopping if stopPropagation() is called
-    /// Dispatch events using W3C Capture→Target→Bubble propagation model.
-    ///
-    /// This replaces the old `invoke_callbacks()` method with proper W3C event propagation:
-    /// - **HoverEventFilter**: Capture→Target→Bubble through DOM tree via `propagate_event()`
-    /// - **FocusEventFilter**: Fires on focused node only (no propagation)
-    /// - **WindowEventFilter**: Fires on ALL nodes with matching callback (brute-force)
-    ///
-    /// ## Arguments
-    /// * `events` - SyntheticEvents to dispatch (already filtered to user events)
-    ///
-    /// ## Returns
-    /// * `ProcessEventResult` - The maximum framework-determined processing level from applied
-    ///   changes
-    /// * `Update` - The maximum update level requested by all invoked callbacks
-    /// * `bool` - Whether any callback called preventDefault()
-    /// The deepest node under the point where the current drag gesture was
-    /// PRESSED - the drag's source element. `None` when no gesture session
-    /// is running.
+    /// Returns the deepest node under the current drag gesture's press position, or `None` if no gesture is active.
     fn drag_source_node(&mut self) -> Option<azul_core::dom::DomNodeId> {
         let start = self.drag_press_position()?;
         let hit = self.get_common_mut().perform_hit_test(start);
@@ -10237,15 +8321,7 @@ pub trait PlatformWindow {
         )
     }
 
-    /// Does this node — or an ancestor — declare `-azul-app-region: drag`?
-    ///
-    /// The property does NOT cascade, deliberately: a drag region names the
-    /// element that is draggable, and inheriting it would make every label and
-    /// icon inside a title bar drag the window. But a press usually lands on a
-    /// CHILD of the bar (the title text), so the lookup walks up until it finds
-    /// a declaration. A child that declares `no-drag` — a close button — stops
-    /// the walk at itself and is never treated as draggable, which is exactly
-    /// the escape hatch Electron's `no-drag` provides.
+    /// Returns `true` if `target` or an ancestor declares `-azul-app-region: drag` (stopped by `no-drag` on a descendant).
     fn node_is_window_drag_region(&self, target: azul_core::dom::DomNodeId) -> bool {
         use azul_css::props::style::transform::StyleAppRegion;
 
@@ -10298,41 +8374,18 @@ pub trait PlatformWindow {
             styled_dom::NodeHierarchyItem,
         };
 
-        // `-azul-app-region: drag` — Electron's rule, enforced by the FRAMEWORK
-        // rather than by a callback the app has to remember to attach.
-        //
-        // A DragStart landing on a node that declares `drag` hands the gesture
-        // to the WINDOW MANAGER (X11 _NET_WM_MOVERESIZE, Wayland
-        // xdg_toplevel.move, Windows WM_NCLBUTTONDOWN/HTCAPTION, macOS
-        // performWindowDragWithEvent:) and a DoubleClick on one toggles
-        // maximize/restore, exactly as a native title bar does.
-        //
-        // Checked on the node the event TARGETS, walking up to its ancestors:
-        // the property does not cascade, but a press usually lands on a child
-        // of the bar — the text inside it — and the bar is what declared the
-        // region. Walking up is how a click on the title text still drags,
-        // while a button that sets `no-drag` stops the walk at itself.
-        //
-        // In a `<transient-window>` the drag is the TEAR-OFF drag instead:
-        // the window's own pipeline moves it with the pointer and reports
-        // the drop to the parent (see `common::transient`). A popup has no
-        // window manager to hand the gesture to.
+        // Handle `-azul-app-region: drag` (window drag on DragStart, maximize toggle on DoubleClick,
+        // or transient tear-off drag inside `<transient-window>`).
         for ev in events {
             use azul_core::events::EventType;
-            // An INLINE-docked panel's grip being dragged in this (parent)
-            // window: the panel has no window to move, so the drag only
-            // decides on release - same container: nothing; another zone:
-            // grafted there; the open: torn off into a toplevel there.
+            // An inline-docked panel grip updates the drag proxy during Drag and decides placement on DragEnd.
             let inline_tear_active = self
                 .get_layout_window()
                 .is_some_and(|lw| lw.inline_tear.is_some());
             if inline_tear_active {
                 match ev.event_type {
                     EventType::Drag => {
-                        // Slide the frameless proxy so the grip stays under the
-                        // cursor. The parent owns the gesture (the mouse went
-                        // down here), so the parent writes the child window's
-                        // origin every frame; the child just honours it.
+                        // Move the child proxy window from the parent so the grip tracks the cursor.
                         if let Some(cursor) = self
                             .get_current_window_state()
                             .mouse_state
@@ -10417,11 +8470,7 @@ pub trait PlatformWindow {
             if !(is_drag_start || is_double) {
                 continue;
             }
-            // A DragStart targets the node under the pointer NOW - after the
-            // drag threshold, by which time a fast press on a thin title strip
-            // has already left it. The region is the one that was PRESSED
-            // (W3C: `dragstart` fires on the source element), so hit-test the
-            // gesture's start position; the current target is the fallback.
+            // Classify DragStart against the press-point node (`drag_source_node`) rather than current hover.
             let target = if is_drag_start {
                 self.drag_source_node().unwrap_or(ev.target)
             } else {
@@ -10448,10 +8497,9 @@ pub trait PlatformWindow {
                     continue;
                 }
                 if super::transient::mailbox_of(self.get_current_window_state()).is_some() {
-                    continue; // a popup without tearoff: the strip does nothing
+                    continue; // popups without tearoff ignore the drag strip
                 }
-                // A grip inside an inline-docked panel: tear THAT off, not
-                // the window it is docked in.
+                // Inline-docked panel grip: tear off the panel rather than the host window.
                 let panel = target
                     .node
                     .into_crate_internal()
@@ -10486,14 +8534,7 @@ pub trait PlatformWindow {
                 } else {
                     azul_core::window::WindowFrame::Maximized
                 };
-                // `flags` is an OS-SYNCED field (see `os_synced_fields`), so
-                // this has to go through `update_window_state`, which advances
-                // the baseline and lets `sync_window_state` actually send the
-                // `_NET_WM_STATE` request. The old call was
-                // `update_unsynced_state`, whose own assert forbids exactly
-                // this write - so a debug build (or any run with AZ_VALIDATE)
-                // PANICKED on a titlebar double-click, and release builds
-                // changed the belief without telling the window manager.
+                // `flags` is OS-synced (see `os_synced_fields`), so update via `update_window_state`.
                 self.get_common_mut()
                     .update_window_state(WindowStateSource::App, |ws| ws.flags.frame = next);
             }
@@ -10505,21 +8546,16 @@ pub trait PlatformWindow {
             dom_id: DomId,
             node_id: NodeId,
             callback_data: CoreCallbackData,
-            /// Which event this callback answers. A `preventDefault` is a veto
-            /// of THIS event's default action, not of everything else the
-            /// pass happened to carry.
+            /// Event type this callback handles (`preventDefault` vetoes only this event).
             event_type: azul_core::events::EventType,
-            /// The pointer seat of the event this callback answers (9b-ii-b):
-            /// a `capture_pointer` it pushes binds to THIS seat.
+            /// Pointer seat for this event; `capture_pointer` calls bind to this seat.
             seat_id: u64,
             /// Which of the pass's events (its index in `events`) this
             /// callback answers: propagation is controlled per event.
             event_index: usize,
         }
 
-        // ===================================================================
         // Phase 1: Build dispatch plan (read-only access to layout_window)
-        // ===================================================================
         let planned_callbacks: Vec<PlannedInvocation> = {
             let layout_window = match self.get_layout_window() {
                 Some(lw) => lw,
@@ -10536,14 +8572,7 @@ pub trait PlatformWindow {
                 for filter in &event_filters {
                     match filter {
                         EventFilter::Hover(_) => {
-                            // W3C propagation: Capture → Target → Bubble, along
-                            // the path core plans for both dispatchers (this and
-                            // the e2e runner's): past a `VirtualView` page's root
-                            // it goes on at the page's host in the parent dom, so
-                            // a double-click on a tile's progress bar reaches the
-                            // tile. A key also reaches the hovered node's path
-                            // (`key_event_pointer_target`): what a `Hover` key
-                            // filter promises.
+                            // W3C Capture -> Target -> Bubble propagation across DOMs (continuing from a VirtualView root to its host).
                             let layout_results = &layout_window.layout_results;
                             let virtual_views = &layout_window.virtual_view_manager;
                             let reached = azul_core::events::hover_callbacks_along_paths(
@@ -10568,23 +8597,8 @@ pub trait PlatformWindow {
                             }
                         }
                         EventFilter::Focus(_) => {
-                            // Focus events fire on the focused node only - of
-                            // the SEAT that produced the event (9b-ii-a-i-d):
-                            // a second seat's keys go to its own focus.
-                            //
-                            // EXCEPT the focus TRANSITION itself, which names
-                            // its node: `Blur` / `FocusOut` / `Change` are aimed
-                            // at the node that just LOST focus, `Focus` /
-                            // `FocusIn` at the one that gained it. By the time
-                            // they are dispatched the focus manager already
-                            // points at the new node, so planning them on
-                            // "whatever is focused now" sent FocusLost to the
-                            // NEW node (which has no such handler) and never to
-                            // the old one: a widget's `on_focus_lost` hook never
-                            // ran, and the `RefreshDom` it returned never
-                            // happened. A key or typed text is aimed at the
-                            // focused node by event determination, so there
-                            // the seat's focus and the target agree.
+                            // Target focus events to the originating seat's focus, except focus-transition
+                            // events (`Blur`, `FocusOut`, `Change`, `Focus`, `FocusIn`) which name their own node.
                             let event_seat = azul_layout::managers::hover::seat_of_event(event);
                             let seat_focus = if is_focus_transition(event.event_type) {
                                 Some(event.target)
@@ -10617,23 +8631,31 @@ pub trait PlatformWindow {
                             }
                         }
                         EventFilter::Window(window_filter) => {
-                            // Window events fire on ALL nodes with matching
-                            // callback - found through the list every styled
-                            // DOM keeps of its window listeners, not by a walk
-                            // over every node of every DOM for every event of
-                            // every pass (a pointer move is one, a hover change
-                            // five: see `nodes_listening_to_window_events`).
-                            //
-                            // When the listener hears THIS event: the pointer
-                            // crossing a page makes a `MouseLeave` for every
-                            // element that lost the hover, and a window
-                            // listener is for the pointer leaving the window.
+                            // Dispatch window events to registered nodes from `nodes_with_window_callbacks` when `window_listener_hears` matches.
                             if !azul_core::events::window_listener_hears(*window_filter, event) {
                                 continue;
                             }
+                            // Keys: on a window with one surface the popups are IN this window,
+                            // and who hears a key is the engine's call (the top overlay holds the
+                            // keyboard; a closed one hears nothing).
+                            let is_key = matches!(
+                                window_filter,
+                                azul_core::events::WindowEventFilter::TextInput
+                                    | azul_core::events::WindowEventFilter::VirtualKeyDown
+                                    | azul_core::events::WindowEventFilter::VirtualKeyUp
+                            );
                             for (dom_id, lr) in &layout_window.layout_results {
                                 let ndc = lr.styled_dom.node_data.as_container();
                                 for node_id in nodes_listening_to_window_events(&lr.styled_dom) {
+                                    if is_key
+                                        && !layout_window.key_listener_hears(
+                                            *dom_id,
+                                            node_id,
+                                            self.get_current_window_state(),
+                                        )
+                                    {
+                                        continue;
+                                    }
                                     if let Some(nd) = ndc.get(node_id) {
                                         for cb in nd.get_callbacks().as_ref().iter() {
                                             if cb.event == *filter {
@@ -10655,13 +8677,7 @@ pub trait PlatformWindow {
                             }
                         }
                         EventFilter::External(_) | EventFilter::Application(_) => {
-                            // Application AND External events: same as window
-                            // (fire on all matching nodes). External is media
-                            // playback state (11c) — reported by a player, not
-                            // hit-tested, so there is no target node to
-                            // propagate through; the event's `target` still
-                            // names the media node for callbacks that serve
-                            // more than one player.
+                            // Fire Application/External events (e.g., media state) on all matching nodes.
                             for (dom_id, lr) in &layout_window.layout_results {
                                 let ndc = lr.styled_dom.node_data.as_container();
                                 for node_idx in 0..ndc.len() {
@@ -10687,10 +8703,7 @@ pub trait PlatformWindow {
                             }
                         }
                         EventFilter::Component(_) => {
-                            // Lifecycle events (Mount/Unmount/Update/Resize) carry the
-                            // target node in `event.target`; fire the callback on that
-                            // node only. No propagation, no bubbling — this mirrors how
-                            // the diff emits one SyntheticEvent per affected node.
+                            // Lifecycle events (Mount/Unmount/Update/Resize) fire only on `event.target` with no propagation.
                             let dom_id = event.target.dom;
                             let Some(node_id) = event.target.node.into_crate_internal() else {
                                 continue;
@@ -10722,9 +8735,7 @@ pub trait PlatformWindow {
             planned
         };
 
-        // ===================================================================
         // Phase 2: Invoke planned callbacks (mutable access)
-        // ===================================================================
         if planned_callbacks.is_empty() {
             return (ProcessEventResult::DoNothing, Update::DoNothing, false, false);
         }
@@ -10732,30 +8743,21 @@ pub trait PlatformWindow {
         let borrows = self.prepare_callback_invocation();
         let mut all_updates: Vec<Update> = Vec::new();
         let mut all_changes: Vec<azul_layout::callbacks::CallbackChange> = Vec::new();
-        // Timers a node's lifecycle callback started, bound to that node once
-        // the changes are applied (applying `AddTimer` forgets an old owner).
+        // Lifecycle-started timers to bind to their owner node after `AddTimer` applies.
         let mut node_timers: Vec<(azul_core::task::TimerId, azul_core::dom::DomNodeId)> =
             Vec::new();
         let mut any_prevent_default = false;
-        // WHICH event was vetoed, not merely that something was. A pass can
-        // carry a wheel and a key at once, and a key handler's
-        // `preventDefault` must not eat the scroll the wheel earned.
+        // Track `preventDefault` per event type so vetoing a key does not cancel a simultaneous wheel scroll.
         let mut prevented_event_types: alloc::collections::BTreeSet<azul_core::events::EventType> =
             alloc::collections::BTreeSet::new();
 
-        // Track propagation control flags (W3C semantics), PER EVENT: a pass
-        // carries several (a release: MouseUp, Click, DoubleClick), and a click
-        // handler's stopPropagation ends the CLICK's propagation, not the
-        // double-click's. Stopping the whole pass left AzDrive's drive tile
-        // unopenable - its click stops at the tile, the pane around it takes
-        // clicks too (E2E sweep, 2026-10-06).
-        //  - stop_propagation: remaining handlers on the *same* node still fire, but handlers on
-        //    different nodes are skipped.
-        //  - stop_immediate_propagation: no further handlers of the event fire.
+        // Track W3C propagation flags per event index (stop_propagation skips other nodes; stop_immediate_propagation halts all remaining handlers).
         let mut propagation_stopped = false;
         let mut propagation_stopped_node: Option<(DomId, NodeId)> = None;
         let mut immediately_stopped = false;
         let mut current_event: Option<usize> = None;
+        // The first callback of this dispatch that answered a refresh: the window's next layout pass names it.
+        let mut first_refresher: Option<RefreshAsker> = None;
 
         for planned in planned_callbacks {
             if current_event != Some(planned.event_index) {
@@ -10797,6 +8799,12 @@ pub trait PlatformWindow {
             );
 
             all_updates.push(update);
+            if first_refresher.is_none() && update != Update::DoNothing {
+                first_refresher = Some(RefreshAsker::Event {
+                    event: planned.event_type,
+                    node: hit_node,
+                });
+            }
 
             // Check propagation control in the changes
             let mut should_stop_immediate = false;
@@ -10818,11 +8826,7 @@ pub trait PlatformWindow {
                 }
             }
 
-            // Accumulate changes for later application. A pointer capture
-            // binds to the seat whose event this callback answered (9b-ii-b);
-            // the callback itself cannot know it. Likewise a thread one of a
-            // node's LIFECYCLE callbacks started binds to that node, and is
-            // told to stop when the node unmounts (`managers::thread_owner`).
+            // Bind pointer captures to the event's seat and lifecycle threads/timers to the target node.
             let binds_threads = azul_layout::managers::thread_owner::binds_threads_to_node(
                 &planned.callback_data.event,
             );
@@ -10861,7 +8865,7 @@ pub trait PlatformWindow {
                 propagation_stopped_node = Some((planned.dom_id, planned.node_id));
             }
 
-            // stopImmediatePropagation: nothing more of this event
+            // stopImmediatePropagation: skip all remaining handlers for this event.
             if should_stop_immediate {
                 immediately_stopped = true;
             }
@@ -10869,6 +8873,9 @@ pub trait PlatformWindow {
 
         // Drop borrows before calling apply_user_change on self
         drop(borrows);
+        if let Some(asker) = first_refresher {
+            self.get_common_mut().note_refresh_asker(asker);
+        }
 
         // Apply all accumulated user changes, tracking max ProcessEventResult
         let mut changes_result = ProcessEventResult::DoNothing;
@@ -10902,30 +8909,9 @@ pub trait PlatformWindow {
         )
     }
 
-    // PROVIDED: Input Recording for Gesture Detection
+    // Provided: Input Recording for Gesture Detection
 
-    /// Record input sample for gesture detection.
-    ///
-    /// Call this from platform event handlers to feed input data into the gesture manager:
-    /// - On mouse button down: Start new session
-    /// - On mouse move (while button down): Record movement
-    /// - On mouse button up: End session
-    ///
-    /// The gesture manager will analyze these samples to detect:
-    /// - Drags (movement beyond threshold)
-    /// - Double-clicks (two clicks within time/distance)
-    /// - Long-presses (button held down without much movement)
-    ///
-    /// ## Parameters
-    /// - `position`: Current mouse position in logical coordinates
-    /// - `button_state`: Button state bitfield (BUTTON_STATE_LEFT / RIGHT / MIDDLE)
-    /// - `is_button_down`: Whether a button was just pressed (starts new session)
-    /// - `is_button_up`: Whether a button was just released (ends session)
-    /// Open, feed and close the gesture sessions of every NON-PRIMARY seat
-    /// from the diff between the previous and the current `pointer_seats`
-    /// (9b-ii-b-i): a press edge opens the seat's session, a move while a
-    /// button is down feeds it, a release edge (or the seat vanishing with
-    /// a button down) ends it. Platform-independent by construction.
+    /// Opens, feeds, and closes gesture sessions for non-primary pointer seats from the `pointer_seats` state diff.
     fn feed_seat_gesture_sessions(&mut self) {
         use azul_core::window::{CursorPosition, WindowPosition};
 
@@ -11009,19 +8995,10 @@ pub trait PlatformWindow {
         is_button_up: bool,
         platform_screen_position: Option<LogicalPosition>,
     ) {
-        // Capture window position BEFORE borrowing layout_window mutably
+        // Capture window position before mutably borrowing `layout_window`.
         let window_position = self.get_current_window_state().position;
 
-        // Compute screen-absolute cursor position for stable drag delta.
-        //
-        // If the platform provides a native screen-absolute position
-        // (e.g. Win32 GetCursorPos, X11 x_root/y_root), use that directly.
-        // Otherwise, compute as window_pos + cursor_local_pos.
-        //
-        // This is stable during window drags because even though the window
-        // moves (changing cursor_local), the sum always equals the true screen
-        // position. The screen-space delta between first and last sample is
-        // therefore immune to the feedback loop that causes "jiggling".
+        // Compute screen-absolute cursor position (preferring native coords when supplied) so window-drag deltas do not jiggle.
         let screen_position = if let Some(native_screen_pos) = platform_screen_position {
             // Platform provided native screen coords (e.g. GetCursorPos on Win32,
             // x_root/y_root on X11) - these are always correct regardless of DPI.
@@ -11083,16 +9060,8 @@ pub trait PlatformWindow {
         manager.clear_old_sessions(current_time);
     }
 
-    /// THE GESTURE SESSIONS for a scripted pointer: what every backend's mouse
-    /// handler does with a device press, move and release
-    /// ([`Self::record_input_sample`]), for a primary-pointer change a callback
-    /// pushed (`ModifyWindowState` / `QueueWindowStateSequence` - the debug
-    /// server's `mouse_down` / `mouse_move` / `mouse_up` / `click` /
-    /// `double_click` ops). `was_down`: a button was held before the change.
-    /// Without it no input session existed for a script, so `detect_drag`
-    /// never saw one: no `DragStart`, no node drag and drop (E2E-C: AzTasks'
-    /// planned month and board, AzShow's slide sorter), and a held-button move
-    /// was only a text-selection drag.
+    /// Feeds primary-pointer gesture sessions for scripted state changes (`ModifyWindowState` / `QueueWindowStateSequence`);
+    /// `was_down` indicates whether a button was already pressed before this change.
     fn record_scripted_pointer_sample(&mut self, was_down: bool) {
         let (position, buttons, is_down) = {
             let ms = &self.get_current_window_state().mouse_state;
@@ -11124,30 +9093,10 @@ pub trait PlatformWindow {
         );
     }
 
-    // PROVIDED: Event Processing (Cross-Platform Implementation)
+    // Provided: Event Processing (Cross-Platform)
 
-    /// Record accessibility action and return affected nodes.
-    ///
-    /// Similar to `record_input_sample()` for gestures, this method takes an incoming
-    /// accessibility action from assistive technologies (screen readers), applies
-    /// necessary state changes to managers (scroll, focus, cursor, selection), and
-    /// returns information about which nodes were affected.
-    ///
-    /// ## Workflow
-    /// 1. Apply manager state changes (focus, scroll, cursor, selection)
-    /// 2. Generate synthetic EventFilters for callback actions
-    /// 3. Return map of affected nodes with events and dirty flags
-    ///
-    /// ## Parameters
-    /// * `dom_id` - DOM containing the target node
-    /// * `node_id` - Target node for the action
-    /// * `action` - Accessibility action from screen reader
-    ///
-    /// ## Returns
-    /// * `BTreeMap<DomNodeId, (Vec<EventFilter>, bool)>` - Map of:
-    ///   - Key: Affected node
-    ///   - Value: (Synthetic events to dispatch, needs_relayout flag)
-    ///   - Empty map = action not applicable or nothing changed
+    /// Applies an accessibility action from assistive technology to layout managers and returns
+    /// a map of affected nodes to `(event_filters, needs_relayout)`.
     #[cfg(feature = "a11y")]
     fn record_accessibility_action(
         &mut self,
@@ -11172,12 +9121,7 @@ pub trait PlatformWindow {
         layout_window.process_accessibility_action(dom_id, node_id, action, now)
     }
 
-    /// Dispatch the synthetic events an accessibility action produced
-    /// (`process_accessibility_action`'s affected-nodes map) through the
-    /// normal propagated-callback machinery. Every backend used to drop this
-    /// map on the floor — a screen reader's activation (AT-SPI `do_action`,
-    /// UIA Invoke, NSAccessibility press) was accepted on the bus, decoded to
-    /// the correct node, and then never invoked any callback.
+    /// Dispatches the synthetic events produced by `process_accessibility_action` through normal propagation.
     #[cfg(feature = "a11y")]
     fn dispatch_accessibility_events(
         &mut self,
@@ -11213,10 +9157,7 @@ pub trait PlatformWindow {
             };
             for f in filters {
                 let (event_type, data) = match f {
-                    // The Default action's filter (`process_accessibility_action`):
-                    // activation, the one `Click` every widget listens on - the same
-                    // synthetic event Enter / Space dispatch. Skipping it made a
-                    // screen reader's "press" run no callback anywhere.
+                    // Map the Default accessibility action to Click so screen-reader activation triggers widgets.
                     EventFilter::Hover(HoverEventFilter::Click) => (EventType::Click, mouse_data()),
                     EventFilter::Hover(HoverEventFilter::MouseUp)
                     | EventFilter::Focus(FocusEventFilter::MouseUp) => {
@@ -11244,24 +9185,8 @@ pub trait PlatformWindow {
         update
     }
 
-    /// Apply a batch of already-decoded accessibility actions and dispatch the
-    /// callbacks they map to.
-    ///
-    /// This is the body of every backend's inherent `process_accessibility_actions`
-    /// once that backend has polled its own action source. It was copy-pasted
-    /// four times (windows / macos / x11 / wayland) before iOS, Android and
-    /// headless needed a fifth, sixth and seventh copy — and a copy that drifts
-    /// is how "the callback map was dropped and screen-reader activation did
-    /// nothing" shipped in the first place. One body, seven callers.
-    ///
-    /// Returns `true` when at least one action produced affected nodes.
-    ///
-    /// That is NOT "the caller owes a redraw" — every caller redraws
-    /// unconditionally after a non-empty batch, because Focus, Blur, the
-    /// `Scroll*` family, `ScrollIntoView` and `SetTextSelection` all change
-    /// manager state and map to no callback, so they return an EMPTY affected
-    /// set while the screen has genuinely gone stale. The flag is for callers
-    /// that want to know whether any callback path was reachable at all.
+    /// Applies a batch of decoded accessibility actions and dispatches their callbacks; returns
+    /// whether any action produced affected nodes (callers redraw on any non-empty batch).
     #[cfg(feature = "a11y")]
     fn dispatch_accessibility_actions(
         &mut self,
@@ -11298,9 +9223,7 @@ pub trait PlatformWindow {
             }
             anything_changed = true;
             self.get_common_mut().display_list_dirty = true;
-            // Invoke the callbacks the action mapped to (synthetic MouseUp for
-            // the Default/click action, etc.) — dropping this map is exactly
-            // the bug that made screen-reader activation a no-op.
+            // Dispatch callbacks mapped from the action (e.g., synthetic Click/MouseUp).
             let update = self.dispatch_accessibility_events(&affected);
             if !matches!(update, azul_core::callbacks::Update::DoNothing) {
                 // The callback asked for a refresh (e.g. RefreshDom from a zoom
@@ -11315,35 +9238,14 @@ pub trait PlatformWindow {
         anything_changed
     }
 
-    /// Run an incremental relayout (see [`CommonWindowState::incremental_relayout`]:
-    /// layout on the existing StyledDom + the CPU hit-tester rebuild) AND
-    /// deliver the lifecycle events that pass produced — today that is
-    /// `Resize` (`NodeResized`) for every subscribed node whose box changed.
-    ///
-    /// Does this backend's MENU BAR fire its accelerators natively? AppKit
-    /// turns a menu item's chord into a key equivalent and runs the item
-    /// before the key ever reaches the view, so the shared dispatch must
-    /// leave the menu bar alone there (it would fire twice). Context menus
-    /// are never native-accelerated anywhere and always go through
-    /// [`Self::dispatch_menu_accelerators`]. Default: no.
+    /// Returns `true` if the backend's menu bar handles accelerators natively (e.g., AppKit key
+    /// equivalents); context menus always use [`Self::dispatch_menu_accelerators`].
     fn native_menu_bar_accelerators(&self) -> bool {
         false
     }
 
-    /// SHARED MENU-ACCELERATOR DISPATCH. Called once per event pass: if a key
-    /// just went down (the keyboard state's `current_virtual_keycode` changed
-    /// from the previous pass), look for a menu item whose accelerator
-    /// matches the chord — the root DOM's menu bar (unless the backend's
-    /// menu bar is natively accelerated), then the context menus of the
-    /// focused node and its ancestors — and run its callback like a click
-    /// on it would. Returns what the callback asked for, so the pass result
-    /// carries it - `Some` when an item ran (its chord is then the menu's,
-    /// see the caller), `None` when nothing matched.
-    ///
-    /// Before this, a menu item's chord was display-only everywhere but the
-    /// macOS menu bar: AzPaint's Ctrl+O / Ctrl+S did nothing on Windows and
-    /// Linux. The chord rule itself is `azul_core::menu::accelerator_matches`
-    /// (`[LWin, S]` = Cmd+S on a Mac, Ctrl+S elsewhere, exact modifiers).
+    /// Dispatches matching keyboard accelerators against the root DOM menu bar (unless handled
+    /// natively) and ancestor context menus on key-down, returning `Some` if an item ran.
     fn dispatch_menu_accelerators(&mut self) -> Option<ProcessEventResult> {
         use azul_core::dom::{DomId, NodeId};
 
@@ -11371,14 +9273,7 @@ pub trait PlatformWindow {
             let from_bar = if native_bar {
                 None
             } else {
-                // SCAN for the node carrying the menu bar — it is NOT always
-                // the root: on Linux `inject_software_menubar` wraps the
-                // user's DOM in `Html [menubar widget, user body]`, so the
-                // body that owns `.get_menu_bar()` sits several nodes deep.
-                // A `NodeId::ZERO` lookup found nothing there and every
-                // menu-bar accelerator was dead exactly on the platforms the
-                // shared dispatch exists for (the headless test caught it on
-                // ubuntu CI while passing on macOS, where nothing wraps).
+                // Scan DOM nodes for the menu bar because software-menubar wrapping places it below `NodeId::ZERO`.
                 nodes
                     .internal
                     .iter()
@@ -11417,20 +9312,8 @@ pub trait PlatformWindow {
         callback.map(|cb| self.invoke_menu_callback(cb, MenuInvocation::Accelerator))
     }
 
-    /// Run the items the user picked in the window-drawn menus THIS window
-    /// opened (`CommonWindowState::menu_picks`), as this window's own: the
-    /// same [`Self::invoke_menu_callback`] a native menu's item goes through
-    /// (macOS `handle_menu_action`). A window-drawn menu is a window of its
-    /// own that closes as the item is picked, so the item's callback must not
-    /// run in it: what it does to "the window" - a field's text, the title,
-    /// focus, scroll, a timer, a thread, a rebuild - is this window's
-    /// (`desktop::menu::MenuPicks`).
-    ///
-    /// Every backend's loop calls this for every window it drives, after the
-    /// menus' input was dispatched and before it waits: the headless
-    /// `pump_children`, the X11 / Wayland and Win32 loops in `run.rs`, and
-    /// macOS's `drain_loop_work` (its fallback menus). Returns the strongest
-    /// result the picks asked for; the caller asks for the frame.
+    /// Executes menu callbacks picked in child fallback menus ([`CommonWindowState::menu_picks`])
+    /// in the context of this owner window.
     fn run_menu_picks(&mut self) -> ProcessEventResult {
         let picks = self.get_common_mut().menu_picks.take();
         let mut result = ProcessEventResult::DoNothing;
@@ -11457,21 +9340,8 @@ pub trait PlatformWindow {
         result
     }
 
-    /// Run a menu item's callback with a full `CallbackInfo` — exactly what
-    /// a click on the item does on every backend — and apply what it asked
-    /// for (window-state changes, a DOM rebuild). One implementation for the
-    /// native menu handlers (macOS tags, Win32 command ids, GNOME actions),
-    /// the items picked in window-drawn menus ([`Self::run_menu_picks`])
-    /// and the shared accelerator dispatch.
-    ///
-    /// `how` decides who owns the window-state baseline afterwards. A NATIVE
-    /// activation arrives outside any input pass — there is no pending input
-    /// delta — so the baseline is advanced here, like after a click. An
-    /// ACCELERATOR runs INSIDE `process_window_events`, before the DOM
-    /// dispatch, and the very key that fired it is the delta that pass is
-    /// about to consume: snapshotting here tripped `AZ_VALIDATE`
-    /// ("unconsumed input delta at menu.accelerator") and, without the
-    /// validator, would have deleted the key-down for the DOM.
+    /// Invokes a menu item's callback via `CallbackInfo` and applies its changes; advances the
+    /// window-state baseline only for `Native` invocations (accelerator passes consume their own delta).
     fn invoke_menu_callback(
         &mut self,
         callback: azul_core::menu::CoreMenuCallback,
@@ -11523,9 +9393,7 @@ pub trait PlatformWindow {
         if update == Update::RefreshDomAllWindows
             || result == ProcessEventResult::ShouldRegenerateDomAllWindows
         {
-            // A menu item's action mutates SHARED app state: every other
-            // window (a popup's parent, say) must re-layout too, not only
-            // the one the menu belonged to.
+            // Menu callbacks mutate shared app state, so refresh all other open windows.
             result = result.max(ProcessEventResult::ShouldRegenerateDomAllWindows);
             self.request_regeneration_all_windows();
         }
@@ -11548,17 +9416,8 @@ pub trait PlatformWindow {
         result
     }
 
-    /// The relayout-only paths (restyle, runtime edit, the coalesced window
-    /// resize) never reconciled, so nothing drained the lifecycle queue after
-    /// them; a `NodeResized` callback would have run at the NEXT full
-    /// rebuild, against stale geometry. A callback that asks for a rebuild
-    /// gets it right here, through the bounded lifecycle loop of
-    /// [`Self::regenerate_layout`]: a request merely latched for later would
-    /// be retired by the relayout-only frame branch that follows every one
-    /// of these call sites.
-    ///
-    /// `CommonWindowState::incremental_relayout` is private to `common` so a
-    /// backend cannot take the relayout without this delivery.
+    /// Runs [`CommonWindowState::incremental_relayout`] and dispatches resulting lifecycle events
+    /// (`NodeResized`), regenerating immediately if any callback requests a DOM refresh.
     fn incremental_relayout_dispatching(
         &mut self,
         kind: IncrementalRelayout,
@@ -11572,39 +9431,152 @@ pub trait PlatformWindow {
         Ok(())
     }
 
-    /// Adopt a freshly discovered [`SystemStyle`], choosing between a full DOM
-    /// rebuild and a restyle of the existing one.
+    /// Adopt a freshly discovered [`SystemStyle`]: the preferences it reports are the new base
+    /// the environment's pins and this window's override are laid over
+    /// ([`CommonWindowState::style_with_accessibility_pins`]), and the result is adopted
+    /// ([`Self::adopt_effective_style`]). Returns whether anything changed at all.
     ///
-    /// THE theme-switch policy, and the twin of
-    /// [`CommonWindowState::request_regeneration_for_resize`]. An appearance
-    /// change is not one event — the light/dark polarity flips, or the accent
-    /// colour moves, or the UI font grows, or only the icon theme is swapped —
-    /// and whether it can change what the app's `layout()` RETURNS depends
-    /// entirely on what that callback read. Only the callback knows, so it
-    /// says so: `LayoutCallbackInfo::depends_on_system_style`, drained into
-    /// `LayoutWindow::recorded_style_dependencies`.
-    ///
-    /// * The change touches a declared facet (or the callback declared nothing, which is every app
-    ///   written before that API existed) — `RelayoutReason::ModeChange`, the full rebuild.
-    /// * It does not — RESTYLE: the existing `StyledDom` is re-solved against the new style, so
-    ///   `system-*` colours, `@theme` conditions and the scrollbar's OS geometry all re-resolve,
-    ///   while `layout()`, the cascade, icon resolution and CSD injection are all skipped. The
-    ///   incremental caches are dropped first: they hold a display list and a solved tree built
-    ///   against the OLD palette, and reusing those is exactly the "theme switched, half the window
-    ///   stayed light" bug.
-    ///
-    /// Returns whether anything changed at all — `false` means the two styles
-    /// are equal and the caller owes neither pass nor repaint.
+    /// THE funnel of every change of the system's style - the platform's observers, the
+    /// re-discoveries, the mobile shells' readers all end here.
     fn adopt_system_style(&mut self, new_style: Arc<azul_css::system::SystemStyle>) -> bool {
+        let new_style = self.get_common_mut().style_with_accessibility_pins(new_style);
+        self.adopt_effective_style(new_style)
+    }
+
+    /// The platform reported these accessibility preferences (a shell's read of UIKit, of the
+    /// Android framework, of the workspace): when they are not what it reported the last time,
+    /// the window adopts the style that carries them ([`Self::adopt_system_style`], so the pins
+    /// and the window's override are laid over them). Returns whether anything changed.
+    ///
+    /// THE entry of a shell that reads the preferences on its own schedule (a poll, a
+    /// notification, a resume) and has nothing else of the style to say.
+    fn adopt_reported_preferences(
+        &mut self,
+        reported: azul_css::accessibility::AccessibilityPreferences,
+    ) -> bool {
+        if self.get_common_mut().detected_preferences == reported {
+            return false;
+        }
+        let mut style = self.get_common_mut().platform_style();
+        style.set_preferences(reported);
+        self.adopt_system_style(Arc::new(style))
+    }
+
+    /// The platform reported this language (a shell's read of the phone's configuration, of
+    /// `NSLocale`, of the user's locale name): when it is not the one it reported the last time,
+    /// the window adopts the style that carries it ([`Self::adopt_system_style`]). The engine
+    /// does the rest: the laid-out text is translated again in place, or `layout()` runs again
+    /// where it read the locale, unless the app chose its own language. Returns whether
+    /// anything changed.
+    fn adopt_reported_language(&mut self, reported: azul_css::system::SystemLanguage) -> bool {
+        if self.get_common_mut().detected_language == reported {
+            return false;
+        }
+        let mut style = self.get_common_mut().platform_style();
+        style.language = reported;
+        self.adopt_system_style(Arc::new(style))
+    }
+
+    /// [`Self::adopt_reported_preferences`] from a shell's own schedule (a poll, a notification, a
+    /// resume), at TOP level: when the platform's report moved, the window adopts it and the event
+    /// pass that tells its listeners (`WindowEventFilter::SystemStyleChanged`) follows at once -
+    /// an idle window has no other pass to carry the event. Answers the pass's result for the
+    /// shell to route, `None` when nothing moved.
+    ///
+    /// NEVER from inside a pass (a callback's change goes through
+    /// `CallbackChange::SetAccessibilityOverride`; the notice it raises is told by the window's
+    /// next pass).
+    fn adopt_reported_preferences_and_tell(
+        &mut self,
+        reported: azul_css::accessibility::AccessibilityPreferences,
+    ) -> Option<ProcessEventResult> {
+        self.adopt_reported_and_tell(reported, None)
+    }
+
+    /// [`Self::adopt_reported_preferences_and_tell`] for a shell that reads the language as well
+    /// (`language`: `None` where this read did not look at it, or the platform names none): the
+    /// two reports are adopted as ONE change of the style and ONE pass tells it - the phone's
+    /// language and its text size moving together is one `SystemStyleChanged`, not two.
+    fn adopt_reported_and_tell(
+        &mut self,
+        preferences: azul_css::accessibility::AccessibilityPreferences,
+        language: Option<azul_css::system::SystemLanguage>,
+    ) -> Option<ProcessEventResult> {
+        // Contract shape (snapshot -> mutate -> pass): the adoption is the mutation. Only when the
+        // platform's report moved - a poll that finds nothing costs nothing.
+        let common = self.get_common_mut();
+        let preferences_moved = common.detected_preferences != preferences;
+        let language_moved = language
+            .as_ref()
+            .is_some_and(|reported| common.detected_language != *reported);
+        if !preferences_moved && !language_moved {
+            return None;
+        }
+        let mut style = common.platform_style();
+        style.set_preferences(preferences);
+        if let Some(language) = language {
+            style.language = language;
+        }
+        self.snapshot_window_state_baseline("adopt_reported");
+        if !self.adopt_system_style(Arc::new(style)) {
+            return None;
+        }
+        Some(self.process_window_events(0))
+    }
+
+    /// [`Self::adopt_reported_language`] from a shell's own schedule, at TOP level, with the pass
+    /// that tells the window's `SystemStyleChanged` listeners (see
+    /// [`Self::adopt_reported_preferences_and_tell`]). `None` when the language did not move.
+    fn adopt_reported_language_and_tell(
+        &mut self,
+        reported: azul_css::system::SystemLanguage,
+    ) -> Option<ProcessEventResult> {
+        let preferences = self.get_common_mut().detected_preferences;
+        self.adopt_reported_and_tell(preferences, Some(reported))
+    }
+
+    /// The window takes the system's language to be `locale` (a tag), whatever the platform
+    /// reports (`CallbackChange::SetSystemLanguageOverride`), and answers what the pass that
+    /// called must do about it: nothing, a restyle, or a rebuild of the DOM where `layout()` read
+    /// the locale. An empty `locale` puts the platform's language back.
+    fn adopt_language_override(&mut self, locale: &str) -> ProcessEventResult {
+        let known: Vec<azul_css::system::SystemLanguage> = self
+            .get_layout_window()
+            .map(|lw| lw.known_languages.as_ref().to_vec())
+            .unwrap_or_default();
+        if !locale.trim().is_empty()
+            && azul_css::system::SystemLanguage::from_platform_tag(locale, &known).is_none()
+        {
+            log_warn!(
+                crate::desktop::shell2::common::debug_server::LogCategory::Layout,
+                "[system_language] \"{locale}\" names no language: the override is dropped"
+            );
+        }
+        let style = self
+            .get_common_mut()
+            .restyled_for_language_override(locale, &known);
+        if !self.adopt_effective_style(style) {
+            ProcessEventResult::DoNothing
+        } else if self.get_common_mut().regeneration_pending() {
+            ProcessEventResult::ShouldRegenerateDomCurrentWindow
+        } else {
+            ProcessEventResult::ShouldIncrementalRelayout
+        }
+    }
+
+    /// The window background material has to be applied again: the user switched the transparency
+    /// effects on or off, and the material a window shows is the requested one or `Opaque`
+    /// ([`CommonWindowState::effective_background_material`]). A shell that has such a material
+    /// (macOS vibrancy, Windows Mica and acrylic, a Wayland blur) overrides it; the others have
+    /// nothing to apply.
+    fn reapply_background_material(&mut self) {}
+
+    /// Adopts a new [`SystemStyle`] that already carries the pins, choosing between a full DOM rebuild
+    /// (when `layout()` declared a dependency on changed facets) and a restyle of the existing `StyledDom`
+    /// after resetting incremental caches; returns whether anything changed.
+    fn adopt_effective_style(&mut self, new_style: Arc<azul_css::system::SystemStyle>) -> bool {
         let old_style = Arc::clone(&self.get_common_mut().system_style);
-        // The WINDOW theme is what the cascade follows, so the window-theme
-        // delta is the trigger — not `SystemStyle` equality. The two
-        // disagree exactly when it matters: a dark desktop at startup
-        // (`discover()` already dark, `ws.theme` written dark by the first
-        // poll, the rediscovered style equal to the held one) used to return
-        // here with nothing restyled. The shells write `ws.theme` and
-        // snapshot the baseline before calling this, so the delta is
-        // readable from the baseline.
+        // Trigger on the window theme delta in the event baseline rather than `SystemStyle` equality alone.
         let theme_delta = {
             let common = self.get_common_mut();
             common
@@ -11616,16 +9588,7 @@ pub trait PlatformWindow {
             return false;
         }
 
-        // Decided BEFORE the new style is installed — the question is about
-        // the transition, and both ends of it have to still be readable.
-        //
-        // A light / dark flip ALONE (the app's `set_mode`, or the desktop's
-        // mode reaching a window whose style did not change) is paint-only
-        // (I6): it rebuilds the DOM only when the last `layout()` READ the
-        // mode (`get_mode` / `get_system_style`) - the `depends_on_locale`
-        // rule. A system-style change is weighed by what `layout()` declared
-        // it reads, as before; a desktop light / dark flip is still a full
-        // rebuild there unless the app pins its mode.
+        // Determine full-rebuild vs restyle before installing `new_style`; pure mode flips rebuild only if `layout()` read mode/style.
         let style_changed = *old_style != *new_style;
         let needs_full = self.get_layout_window().is_none_or(|lw| {
             (theme_delta && lw.mode_change_needs_new_dom())
@@ -11634,28 +9597,20 @@ pub trait PlatformWindow {
         });
 
         self.get_common_mut().system_style = Arc::clone(&new_style);
+        // The transparency effects switched: the window's own material is the requested one or opaque.
+        if old_style.preferences.reduced_transparency != new_style.preferences.reduced_transparency {
+            self.reapply_background_material();
+        }
 
-        // A background the mode derived (the creation seed, or the app's
-        // per-mode one) is re-derived for the mode the window shows, from the
-        // NEW style; one the app set stays. The window's OWN mode picks it,
-        // like it picks the cascade - not the system style's theme.
+        // Re-derive mode-dependent window background from the new style while preserving app-set backgrounds.
         self.get_common_mut().move_mode_background(&old_style);
 
         if let Some(lw) = self.get_layout_window_mut() {
-            // `regenerate_layout` pushes the style into the LayoutWindow on
-            // its own; the restyle path below does not go through it, and a
-            // LayoutWindow still holding the old style would re-solve into
-            // the very palette we are leaving.
+            // Sync the new system style into `LayoutWindow` directly for the restyle branch.
             lw.set_system_style(Arc::clone(&new_style));
         }
 
-        // Both branches drop the incremental caches: they hold a display list
-        // and a solved tree built against the OLD style. The restyle below
-        // re-solves the existing StyledDom; the full rebuild gets a NEW one
-        // from `layout()`, whose cascade epoch can equal the old one's (both
-        // counted from 0), so the patch gate could splice the old list into
-        // it. AzWriter's live dark->light switch did exactly that: the page
-        // sheets painted over the ribbon and 23 chrome items went missing.
+        // Reset incremental caches on both branches so stale solved trees/display lists are not reused across styles.
         if let Some(lw) = self.get_layout_window_mut() {
             lw.layout_cache.reset_incremental();
         }
@@ -11665,10 +9620,7 @@ pub trait PlatformWindow {
                 .request_regeneration(azul_core::callbacks::RelayoutReason::ModeChange);
             return true;
         }
-        // The OS language moved but the DOM does not depend on it (or this
-        // would be the full rebuild above): only the strings change. Re-
-        // translate them in place before the restyle re-solves the layout -
-        // a no-op while the app has chosen its own locale (`set_locale`).
+        // Re-translate text in place when only the OS language changed and the DOM does not depend on it.
         if old_style.language != new_style.language {
             if let Some(lw) = self.get_layout_window_mut() {
                 let _ = lw.relocalize_laid_out_text();
@@ -11693,13 +9645,7 @@ pub trait PlatformWindow {
         true
     }
 
-    /// What a mode change of THIS window costs, once `ws.theme` holds the
-    /// new light / dark - THE trigger's decision (I7), as in
-    /// `adopt_system_style` for a theme delta with an unchanged style:
-    /// paint-only unless `layout()` read the mode. The incremental caches
-    /// hold a display list and a solved tree painted in the OLD mode; they
-    /// are dropped either way. One decision for the app's switch
-    /// (`SetMode`) and a pushed state (`ModifyWindowState`).
+    /// Returns the update tier for a mode change on this window after resetting incremental caches.
     fn mode_change_tier(&mut self) -> ProcessEventResult {
         let rebuild = self
             .get_layout_window()
@@ -11715,11 +9661,7 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Mirror the app's mode (`CommonWindowState::app`) into this
-    /// window and answer the light / dark the window must now show, when that
-    /// differs from the one it shows (`None`: nothing to write). The decision
-    /// is `CommonWindowState::resolved_window_mode` - the desktop's light /
-    /// dark under the app's mode and `AZ_MODE`.
+    /// Mirrors the app's mode into this window and returns the resolved light/dark mode if it changed.
     fn mirror_app_mode(&mut self) -> Option<azul_core::window::DarkLightMode> {
         let mode = self.get_app_shared().mode();
         let common = self.get_common_mut();
@@ -11730,16 +9672,8 @@ pub trait PlatformWindow {
         (target != common.current_window_state().mode).then_some(target)
     }
 
-    /// This window adopts the app's mode - the path for a window whose OWN
-    /// event pass is not running (every window but the one whose callback
-    /// switched): snapshot, `ws.theme` write, the event pass that dispatches
-    /// `ThemeChanged`, then the ONE trigger (I7),
-    /// [`Self::adopt_system_style`], which re-styles the retained DOM or -
-    /// when `layout()` read the mode - asks for a rebuild. The same three
-    /// steps as the macOS appearance notification.
-    ///
-    /// Returns whether the window's light / dark moved (the caller owes a
-    /// redraw).
+    /// Adopts the app's mode on an inactive window (snapshots baseline, writes mode, runs event
+    /// pass for `ThemeChanged`, and calls [`Self::adopt_system_style`]); returns whether mode changed.
     fn adopt_app_mode(&mut self) -> bool {
         let Some(target) = self.mirror_app_mode() else {
             return false;
@@ -11752,16 +9686,8 @@ pub trait PlatformWindow {
         true
     }
 
-    /// [`Self::adopt_app_mode`] for a window that must not run a pass NOW
-    /// because it owns - or is owned by - the window whose callback is on
-    /// the stack (a Wayland `xdg_popup` and its parent): the light / dark is
-    /// written and the pass is only REQUESTED, as a rebuild tagged
-    /// `ModeChange` at the window's next frame. No `ThemeChanged` event is
-    /// dispatched there (the delta is discarded: its pass cannot run from
-    /// here).
-    ///
-    /// Returns whether the window's light / dark moved (the caller owes a
-    /// redraw).
+    /// Like [`Self::adopt_app_mode`] for windows in a parent/popup stack that cannot run an
+    /// event pass immediately: writes the mode and queues a `ModeChange` rebuild for the next frame.
     fn adopt_app_mode_deferred(&mut self) -> bool {
         let Some(target) = self.mirror_app_mode() else {
             return false;
@@ -11776,25 +9702,13 @@ pub trait PlatformWindow {
         true
     }
 
-    /// Every OTHER open window of the app adopts its mode
-    /// ([`Self::adopt_app_mode`] on each, plus a redraw). Backends with
-    /// several windows walk their registry, like
-    /// [`Self::request_regeneration_all_windows`]; the default is nobody
-    /// (headless, iOS and Android run one window).
+    /// Propagates the app's mode to all other open windows (backends with registries walk them).
     fn adopt_app_mode_in_other_windows(&mut self) {}
 
-    /// Every OTHER open window adopts the app's light
-    /// (`LayoutWindow::adopt_app_light`) and redraws. Backends with several
-    /// windows walk their registry like [`Self::adopt_app_mode_in_other_windows`];
-    /// the default is nobody - and a window the walk misses adopts the light
-    /// at its next frame anyway.
+    /// Propagates the app's light settings to all other open windows.
     fn adopt_app_light_in_other_windows(&mut self) {}
 
-    /// Stop the OS timers of nodes that unmounted (`managers::thread_owner`):
-    /// a timer one of a node's lifecycle callbacks started - the map's tile
-    /// sweep - stops with the node. The window already dropped them from its
-    /// timer map at the unmount; this stops the platform timer that would
-    /// still wake the loop for them.
+    /// Stops OS timers owned by nodes that unmounted during layout (`managers::thread_owner`).
     fn stop_timers_of_unmounted_nodes(&mut self) {
         let stopped = self
             .get_layout_window_mut()
@@ -11805,18 +9719,8 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Drain `LayoutWindow.pending_lifecycle_events` and dispatch each event.
-    ///
-    /// Reconciliation (see `common::layout::regenerate_layout`) queues
-    /// Mount / Unmount / Update / Resize `SyntheticEvent`s for affected nodes.
-    /// This method pops the queue and routes them through `dispatch_events_propagated`,
-    /// which handles `EventFilter::Component(_)` by invoking callbacks on the
-    /// event's target node (no capture/bubble phases — lifecycle events are
-    /// single-target).
-    ///
-    /// Call this after `regenerate_layout` completes so callbacks observe a
-    /// consistent post-layout DOM. Returning `true` means at least one callback
-    /// reported `Update::Refresh(Dom)` and the caller should regenerate again.
+    /// Drains `LayoutWindow.pending_lifecycle_events` (Mount/Unmount/Update/Resize) after layout
+    /// and returns `true` if any callback requested a DOM refresh.
     fn dispatch_pending_lifecycle_events(&mut self) -> bool {
         // The rebuild that queued these events also unmounted nodes: their
         // timers stop before anything else runs.
@@ -11841,14 +9745,13 @@ pub trait PlatformWindow {
             }
         }
 
-        // BeforeUnmount callbacks were resolved against the OLD node data at
-        // diff time, so we already have a `(CoreCallbackData, SyntheticEvent)`
-        // pair for each one. Invoke directly via `invoke_single_callback` —
-        // there is no DOM lookup to perform (the OLD NodeId is stale by now).
+        // `BeforeUnmount` callbacks carry pre-resolved `(CoreCallbackData, SyntheticEvent)` pairs
+        // because the old `NodeId` is stale after reconciliation.
         if !unmount_invocations.is_empty() {
             let borrows = self.prepare_callback_invocation();
             let mut all_changes: Vec<azul_layout::callbacks::CallbackChange> = Vec::new();
-            for (callback_data, _event) in &unmount_invocations {
+            let mut unmount_asker: Option<RefreshAsker> = None;
+            for (callback_data, event) in &unmount_invocations {
                 let mut callback =
                     azul_layout::callbacks::Callback::from_core(callback_data.callback.clone());
                 let (changes, update) = borrows.layout_window.invoke_single_callback(
@@ -11864,10 +9767,17 @@ pub trait PlatformWindow {
                 );
                 if !matches!(update, azul_core::callbacks::Update::DoNothing) {
                     any_refresh = true;
+                    unmount_asker.get_or_insert(RefreshAsker::Event {
+                        event: event.event_type,
+                        node: event.target,
+                    });
                 }
                 all_changes.extend(changes);
             }
             drop(borrows);
+            if let Some(asker) = unmount_asker {
+                self.get_common_mut().note_refresh_asker(asker);
+            }
             for change in &all_changes {
                 let _ = self.apply_user_change(change);
             }
@@ -11876,11 +9786,7 @@ pub trait PlatformWindow {
         any_refresh
     }
 
-    /// Play the haptic requests the callbacks asked for (`CallbackInfo::play_haptic`).
-    ///
-    /// Called at the end of the OUTERMOST event pass and at the end of a timer / thread turn
-    /// ([`Self::process_timers_and_threads`]): a request made by a timer callback (a fling's
-    /// momentum, an animation) has no event pass after it, and waited for the next click.
+    /// Drains queued haptic requests at the end of the outermost event pass or timer/thread turn.
     fn drain_haptics(&mut self) {
         let pending = self
             .get_layout_window_mut()
@@ -11892,20 +9798,14 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Whether this window hands system sounds and haptics to the OS. A headless window only
-    /// RECORDS them: its `SoundManager` holds what `assert_sound` reads, and nothing is played.
+    /// Returns `true` if this window dispatches system sounds and haptics to the OS (headless
+    /// windows only record them in `SoundManager`).
     fn plays_system_sounds(&self) -> bool {
         true
     }
 
-    /// Decide the system sounds the callbacks of this pass asked for and play the ones that play.
-    ///
-    /// `CallbackInfo::play_system_sound()` queued them in the window's `SoundManager`; this is
-    /// the end of the outermost pass. The manager decides each request (the route of the
-    /// platform, the app's mute, the OS's switches, the pacing: the same sound again within its
-    /// minimum interval, and an event sound as the third identical one in a row, are dropped),
-    /// records every request with the reason it did not play, and returns the ones to play.
-    /// `AZ_SOUNDS=off` records and plays none, `AZ_SOUNDS=log` prints one line per request.
+    /// Evaluates queued sound requests through `SoundManager` (mute, OS switches, pacing, and
+    /// `AZ_SOUNDS` settings) and plays admitted sounds at the end of the outermost pass.
     fn drain_system_sounds(&mut self) {
         use azul_core::sound::{SoundOutcome, SoundPlatform};
 
@@ -11967,31 +9867,10 @@ pub trait PlatformWindow {
         }
     }
 
-    /// Process all window events using the state-diffing system.
-    ///
-    /// Main entry point for processing window events.
-    ///
-    /// This is the **main entry point** for event processing. Call this after updating
-    /// the current window state with platform events.
-    ///
-    /// ## Workflow
-    /// 1. Compare current vs previous window state to detect events
-    /// 2. Use `dispatch_events()` to determine which callbacks to invoke
-    /// 3. Invoke callbacks and collect results
-    /// 4. Handle callback results (regenerate DOM, update display list, etc.)
-    /// 5. Recurse if needed (DOM was regenerated)
-    ///
-    /// ## Returns
-    /// * `ProcessEventResult` - Tells the platform what action to take (redraw, close, etc.)
-    ///
-    /// ## Implementation
-    /// Recursively processes events with depth limiting (max 5 levels) to prevent
-    /// infinite loops from callbacks that regenerate the DOM.
+    /// Processes window events by diffing `current_window_state` against `previous_window_state`,
+    /// dispatching matching callbacks, applying changes, and recursing up to `MAX_EVENT_RECURSION_DEPTH`.
     fn process_window_events(&mut self, depth: usize) -> ProcessEventResult {
-        // Observability wrapper (E2E): record how much work this event took, so
-        // that an invalidation loop TRIPS AN ASSERTION instead of being silently
-        // capped at MAX_EVENT_RECURSION_DEPTH and log_warn'd. The counters are
-        // sticky until `reset_frame_counters`.
+        // Record recursion/frame work metrics for E2E invalidation-loop diagnostics.
         #[allow(clippy::cast_possible_truncation)]
         let depth_u32 = depth as u32;
         if let Some(lw) = self.get_layout_window_mut() {
@@ -12000,20 +9879,10 @@ pub trait PlatformWindow {
             r.relayout_iterations = r.relayout_iterations.max(depth_u32 + 1);
         }
 
-        // Focus the two blocks below move is applied THROUGH `apply_system_change`,
-        // which reports how much of the frame it invalidated. Dropping that
-        // report (which both blocks used to do) meant the popup autofocused and
-        // then sat there un-rendered until some other input forced a pass - the
-        // ring "only appeared once you clicked" (device report, 2026-09-01).
+        // Propagate `apply_system_change` repaint/relayout results from the popup focus blocks below.
         let mut restored = ProcessEventResult::DoNothing;
 
-        // FOCUS OWED BACK BY A DISMISSAL. Escape, an outside press, or a
-        // popup closing itself never reach the explicit
-        // `SetTransientWindowOpen{open:false}` seam - the widget only hears
-        // `Dismissed` - so the engine records the debt at dismissal time and
-        // pays it here, on the parent's next pass. Without it, dismissing a
-        // colour picker with Escape left focus (and the ring) NOWHERE, and the
-        // next Tab restarted from the top of the document.
+        // Restore focus owed to the parent after a popup dismissal (Escape, outside press, or self-close).
         if let Some((target, was_visible)) = self
             .get_layout_window_mut()
             .and_then(|lw| lw.transient_windows.take_pending_focus_restore())
@@ -12021,15 +9890,14 @@ pub trait PlatformWindow {
             let old_focus = self
                 .get_layout_window()
                 .and_then(|lw| lw.focus_manager.get_focused_node().copied());
-            // ONLY IF FOCUS WOULD OTHERWISE BE LOST. A popup returns focus to
-            // its invoker when the user dismissed it with Escape - focus never
-            // left the invoker, so this is really about handing the RING back.
-            // It must NOT fight a dismissal the user made by CLICKING SOMEWHERE
-            // ELSE: that press has already put focus where the user pointed,
-            // and yanking it back to the swatch a frame later is both wrong and
-            // baffling (it also re-arms Space on a control the user has left).
-            // Same rule as HTML popover's "focus behavior on close".
-            let focus_moved_away = old_focus.is_some_and(|f| f != target);
+            // Restore focus only if the user has not already moved focus elsewhere (matches HTML popover close behavior).
+            // Focus that sat INSIDE an overlay the user closed (a popup shown inside this window) was not moved by
+            // the user: it is lost with the overlay, and goes back.
+            let lost_with_overlay = match (old_focus, self.get_layout_window_mut()) {
+                (Some(f), Some(lw)) => lw.focus_is_inside_dismissed_overlay(f),
+                _ => false,
+            };
+            let focus_moved_away = old_focus.is_some_and(|f| f != target) && !lost_with_overlay;
             if focus_moved_away {
                 focus_trace!(
                     self.focus_trace(),
@@ -12043,9 +9911,7 @@ pub trait PlatformWindow {
                     visible: was_visible,
                 });
                 restored = restored.max(r);
-                // Focus never left the invoker, so the SetFocus above changed
-                // no node and rebuilt nothing - but the popup that suppressed
-                // the invoker's ring is gone now: hand the ring back.
+                // Refresh the focus ring when focus remained on the invoker while the popup was open.
                 if old_focus == Some(target)
                     && self
                         .get_layout_window_mut()
@@ -12067,26 +9933,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // AUTOFOCUS A POPUP. A transient window is a separate OS window, so
-        // Tab cannot walk into it from the parent (its content DOM is out of
-        // the parent's focus scope, by design). That makes it keyboard-dead
-        // unless focus STARTS inside it: a colour picker opened from a swatch
-        // had no focused control, so arrows and Tab did nothing until the
-        // user clicked (device report, 2026-09-01).
-        //
-        // `mailbox_of` is what marks this window AS a popup. Focus the first
-        // tab stop of its own order, once - after that focus is Some and this
-        // is inert. Deferred through the focus manager, so a popup whose
-        // first layout has not landed yet is handled by the same
-        // park-and-retry path programmatic focus already uses.
-        //
-        // Only a popup that TAKES focus: a combobox's list leaves it on the
-        // field (WAI-ARIA combobox), so typing keeps editing the field.
-        //
-        // And ONCE per popup (P2-11): "focus is None" is also what a click on
-        // nothing inside the popup leaves behind, and re-arming on it put the
-        // plane - ringed, with the modality inherited at creation - back
-        // under a pointer user's click.
+        // Autofocus the first tab stop of a newly opened focus-taking popup once (list popups keep focus on their invoker).
         if super::transient::mailbox_of(self.get_current_window_state()).is_some()
             && super::transient::popup_takes_focus(self.get_current_window_state())
             && !super::transient::popup_autofocused(self.get_current_window_state())
@@ -12126,12 +9973,7 @@ pub trait PlatformWindow {
                 });
                 focus_trace!(self.focus_trace(), "popup autofocus: target={target:?}");
                 if let Some(target) = target {
-                    // MODALITY INHERITANCE. A popup the user CLICKED open must
-                    // not ring what it autofocuses; one opened with Enter/Space
-                    // must, or the popup looks dead to the keyboard. The
-                    // opener's modality rides across the window boundary in the
-                    // mailbox, and goes in WITH the focus change so the frame
-                    // that change builds already carries the ring.
+                    // Propagate `:focus-visible` modality from the opener across the popup boundary.
                     let inherit = super::transient::opened_with_visible_focus(
                         self.get_current_window_state(),
                     );
@@ -12150,26 +9992,16 @@ pub trait PlatformWindow {
             }
         }
 
-        // A list popup (no autofocus) never takes focus at all: its invoker
-        // keeps it (WAI-ARIA combobox), and the list's own window key handler
-        // moves its ACTIVE option on the navigation keys the parent forwards.
+        // List popups keep focus on the invoker and drive their active option via parent-forwarded navigation keys.
 
         let mut result = self.process_window_events_inner(depth).max(restored);
 
-        // FORWARDED KEYS, popup side: replay every key the parent received
-        // while this popup held the keyboard (`forward_keys_to_popup`), each
-        // as its own pass - the keyboard state the parent had after the
-        // transition becomes ours, so the diff yields exactly the KeyDown /
-        // KeyUp the popup would have seen as the key window, aimed at its
-        // own focused control (the autofocus above has already run).
+        // Replay keys forwarded by the parent while this popup held keyboard ownership, each as a standalone pass.
         if depth == 0 {
             let forwarded =
                 super::transient::take_forwarded_keys(self.get_current_window_state());
             for key in forwarded {
-                // The pass above ran; its delta is spent (the consumption
-                // below would do exactly this), so the next diff is the key's
-                // - starting from the key the PARENT's diff started from, so
-                // an auto-repeat is a fresh KeyDown here too.
+                // Seed the previous key from the parent's diff so auto-repeat triggers a fresh KeyDown here.
                 let mut spent = self.get_current_window_state().clone();
                 spent.keyboard_state.current_virtual_keycode = key.previous_key;
                 self.set_previous_window_state(spent);
@@ -12190,38 +10022,16 @@ pub trait PlatformWindow {
             }
         }
 
-        // A callback that ran INSIDE a transient popup and asked for a
-        // refresh must refresh the PARENT: the popup only mirrors the
-        // parent's subtree (see `common::transient`), so re-laying the popup
-        // out alone would show the old content. The parent's pass then
-        // pushes the new subtree back into the popup's mailbox.
+        // Refresh all windows when a callback inside a transient popup requests a DOM rebuild so its owner updates.
         if result == ProcessEventResult::ShouldRegenerateDomCurrentWindow
             && super::transient::mailbox_of(self.get_current_window_state()).is_some()
         {
             result = ProcessEventResult::ShouldRegenerateDomAllWindows;
         }
 
-        // CONSUME the state delta this pass just processed. The
-        // previous→current diff is a one-shot: without this, the delta
-        // survives the pass, and the NEXT pass — a redraw tick, a
-        // wait_frame pump, the regeneration pass after a callback returned
-        // RefreshDom, anything that calls process_window_events() without
-        // changing state first — re-detects the SAME transition and
-        // re-dispatches its events. One physical mouse release invoked a
-        // Hover(MouseUp) callback twice that way (every toggle callback
-        // self-cancelled); a held KeyDown or a WindowResize could repeat
-        // likewise. It runs AFTER the pass (not at determination time)
-        // because callbacks legitimately read the pre-pass state through
-        // CallbackInfo::get_previous_window_state() during dispatch.
-        //
-        // Every event-injection site (the platform handlers, the headless
-        // arms, ModifyWindowState, QueueWindowStateSequence) advances
-        // previous BEFORE mutating current and immediately runs its own
-        // pass, so consuming here never eats an unprocessed delta — it
-        // makes "a completed pass leaves no live delta behind" an invariant
-        // of this function instead of a convention every caller must
-        // remember. The depth-cap early-out is exempt: that pass never ran
-        // determination, so its delta must stay for the next regular pass.
+        // Consume the state delta after dispatch (except at the recursion depth cap) so subsequent
+        // redraws or recursive passes do not re-emit the same transition (`CallbackInfo::get_previous_window_state`
+        // reads the pre-pass state during dispatch).
         if depth < MAX_EVENT_RECURSION_DEPTH {
             let consumed = self.get_current_window_state().clone();
             self.set_previous_window_state(consumed);
@@ -12236,44 +10046,26 @@ pub trait PlatformWindow {
         // scroll_to_animated) that no platform wheel handler will drain.
         self.arm_animation_drivers_if_needed();
 
-        // OUT-OF-BAND MEDIA KEYS (Linux MPRIS). The desktop grabs the media
-        // row on every mainstream Linux desktop, so `XF86AudioPlay` never
-        // reaches the window as a keysym and arrives on a D-Bus thread
-        // instead. Drained HERE rather than in the capability pump because
-        // emitting a key needs a PASS, and the pump only has the
-        // `LayoutWindow`.
-        //
-        // Delivered as an ordinary key press AND release together, exactly as
-        // the Win32 `WM_APPCOMMAND` arm does: neither transport has a release,
-        // and leaving the key latched would make it look held forever.
+        // Drain out-of-band media keys (Linux MPRIS) as paired press+release key events.
         if depth == 0 {
             let window = self.get_raw_window_handle();
             let exposed = self.get_app_shared().expose_system_media_controls();
             if let Some(lw) = self.get_layout_window() {
                 crate::desktop::extra::media_keys::ensure_started(window, exposed, &lw.app_services);
             }
-            // SEEKS (9h-i-a-i-a) ride the same drain: into the media session
-            // manager, whose `EventProvider` impl turns each into a
-            // `MediaControl` event at the root on this pass. And the other
-            // direction: a position jump the app reported is announced to
-            // the desktop (MPRIS `Seeked`) so its scrubber re-syncs.
+            // Drain media-key seek requests into `MediaSessionManager` on this pass.
             if let Some(lw) = self.get_layout_window_mut() {
                 for request in lw.app_services.media_keys.drain_media_controls() {
                     lw.media_session_manager.push_request(request);
                 }
             }
-            // SESSION CHANGES (the screen locked, the machine sleeps), from
-            // the platform's observers: each window reads the app's log
-            // for itself and the change is a `SessionChange` event at its
-            // root on this pass.
+            // Read process-wide session changes (screen lock/sleep) into `device_event_manager`.
             if let Some(lw) = self.get_layout_window_mut() {
                 crate::desktop::extra::session::ensure_started(&lw.app_services.session);
                 lw.device_event_manager
                     .read_session_log(&lw.app_services.session);
             }
-            // SYSTEM AUDIO CHANGES (9h-i-a-i-d-i) ride the same drain: an iOS
-            // interruption or an Android focus change becomes a
-            // `SystemAudioChange` event on this pass.
+            // Drain system audio interruption/focus changes into `media_session_manager`.
             if let Some(lw) = self.get_layout_window_mut() {
                 for change in lw.app_services.media_keys.drain_system_audio_changes() {
                     lw.media_session_manager.push_system_audio_change(change);
@@ -12304,39 +10096,17 @@ pub trait PlatformWindow {
             }
         }
 
-        // HAPTICS. `CallbackInfo::play_haptic()` -> `CallbackChange::PlayHaptic`
-        // -> `HapticManager::play()` was a complete chain with NO drain on any
-        // platform, so every request ever made just accumulated in a Vec that
-        // nothing read — the public API did nothing, everywhere, and the queue
-        // grew for the lifetime of the window.
-        //
-        // Drained HERE, at the outermost pass only, because the queue's
-        // coalescing is adjacent-dedup: it collapses a per-frame drag callback
-        // to one tick, which only works if the drain is less frequent than the
-        // callback. Draining inside the recursion (depth > 0) would flush
-        // between two callbacks of the SAME pass and the device would buzz
-        // continuously instead of ticking once — the exact failure the
-        // coalescing exists to prevent.
+        // Drain queued haptics at depth 0 only so adjacent-dedup coalesces within a single pass.
         if depth == 0 {
             self.drain_haptics();
         }
 
-        // SYSTEM SOUNDS. `CallbackInfo::play_system_sound()` -> `CallbackChange::PlaySound` ->
-        // `SoundManager::play()`, drained at the OUTERMOST pass only for the reason the haptics
-        // are: the manager merges identical neighbours of one pass, which only works when the
-        // drain is less frequent than the callbacks. The platform call stays out of the recursion.
+        // Drain queued system sounds at depth 0 only so neighbor deduplication runs across the pass.
         if depth == 0 {
             self.drain_system_sounds();
         }
 
-        // WINDOW RAISE (9h-i-a-ii). A desktop's media widget clicking MPRIS
-        // `Raise` arrives on the D-Bus thread, where activating a window is
-        // not something that can be done - so the request is parked and taken
-        // HERE, by the window it names.
-        //
-        // Keyed by `registry_window_id` rather than drained wholesale: a
-        // two-window app would otherwise have whichever window reached this
-        // first answer a request meant for the other, which is a coin flip.
+        // Drain MPRIS `Raise` requests targeted at this window's `registry_window_id`.
         if depth == 0 {
             let id = self.registry_window_id();
             if self
@@ -12345,9 +10115,7 @@ pub trait PlatformWindow {
             {
                 let handle = self.get_raw_window_handle();
                 if !crate::desktop::extra::window_activation::raise_window(handle) {
-                    // A REFUSAL IS AN ANSWER, not a failure to retry: Windows
-                    // declines unless the app already owns the foreground, and
-                    // Wayland declines by design. Saying so beats silence.
+                    // Log OS policy declines (e.g., Windows foreground lock, Wayland) rather than failing silently.
                     log_warn!(
                         super::debug_server::LogCategory::EventLoop,
                         "[azul] window raise declined by the platform for window {}",
@@ -12357,19 +10125,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // SOFT KEYBOARD (10a-iv). ONE drain for BOTH the focus-driven raise
-        // and the app's explicit `request_soft_keyboard`, which used to be two
-        // separate paths: the shell called `set_soft_keyboard_visible`
-        // directly from the blink-timer arms while the app's request was
-        // drained per platform. Two writers to one piece of OS state with no
-        // ordering between them - an app that focused a field and then asked
-        // for the keyboard to stay down raced its own request.
-        //
-        // Now both write the same pending flag and LAST WINS, which makes the
-        // app's call an override of the focus default rather than a coin flip.
-        // Drained at depth 0 for the same reason the haptics are: the platform
-        // call belongs outside the recursion, and one raise per pass is right
-        // however many focus changes happened inside it.
+        // Drain the combined soft-keyboard queue at depth 0 (last writer wins between focus and app requests).
         if depth == 0 {
             let request = self
                 .get_layout_window_mut()
@@ -12379,16 +10135,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // MEDIA SESSION. `CallbackInfo::set_now_playing()` ->
-        // `CallbackChange::SetNowPlaying` -> `MediaSessionManager::set()`, and
-        // then the same missing last step the haptic queue had: nothing read
-        // it. The MPRIS and `MPRemoteCommandCenter` backends existed but served
-        // a hardcoded "stopped, no track", so an app that IS a media player had
-        // the state and no way to publish it (9h-i-a-i).
-        //
-        // Drained at the OUTERMOST pass only, like the haptics, and for a
-        // related reason: `take_if_dirty` coalesces, so draining inside the
-        // recursion would announce twice for one user action.
+        // Drain dirty media-session metadata at depth 0 so `take_if_dirty` coalesces across the pass.
         if depth == 0 {
             let announce = self
                 .get_layout_window_mut()
@@ -12407,18 +10154,8 @@ pub trait PlatformWindow {
             }
         }
 
-        // RESUMABLE-API COMPLETIONS. A callback in this pass that called
-        // `FileDialog::open_file(.., data, on_result)` (or any other request
-        // function) has its result queued, never invoked re-entrantly; the
-        // outermost pass delivers it now, so the resume runs in the same
-        // frame as the click that asked for it. Outermost only: the pump
-        // itself applies changes through `apply_user_change`, which can run
-        // nested passes, and those must not drain the queue mid-delivery.
-        //
-        // A resume's rebuild is already RAISED, for every window, by
-        // `invoke_completed_requests` (this pass's caller may drop the result
-        // below - a popup's close protocol does); the result only lets this
-        // pass's own frame take it.
+        // Deliver resumable-API completions at depth 0 so nested passes inside `apply_user_change`
+        // do not re-entrantly drain the queue.
         if depth == 0 {
             if let Some((resume_result, resume_update)) = self.invoke_completed_requests() {
                 result = result.max(resume_result);
@@ -12435,7 +10172,7 @@ pub trait PlatformWindow {
         result
     }
 
-    /// The real body of [`Self::process_window_events`] — see that method.
+    /// Inner implementation of [`Self::process_window_events`].
     fn process_window_events_inner(&mut self, depth: usize) -> ProcessEventResult {
         // `AZ_FOCUS_TRACE`, asked once: the layout window is borrowed for most of this pass.
         let focus_trace_on = self.focus_trace();
@@ -12451,14 +10188,7 @@ pub trait PlatformWindow {
             return ProcessEventResult::DoNothing;
         }
 
-        // MWA-A1: drain the async capability channels (gamepad / sensors /
-        // geolocation / permission / biometric / keyring) BEFORE event
-        // determination, so pending-event flags raised by the drain feed
-        // THIS pass — a pad press or GPS fix becomes its event with no
-        // +1-pass latency. Then re-sync the pump timer to the current
-        // subscription set (armed only while some source needs unsolicited
-        // wake-ups; see common/capability_pump.rs — timer-only by design,
-        // no pump thread exists).
+        // Drain async capability channels before event determination so new inputs fire on this pass.
         if depth == 0 {
             if let Some(lw) = self.get_layout_window_mut() {
                 super::capability_pump::pump(lw);
@@ -12474,14 +10204,11 @@ pub trait PlatformWindow {
                 let _ = crate::desktop::lifecycle::deliver(self);
             }
             self.process_transient_dismissal();
-            // AFTER the dismissal: an Escape that closed the popup here has
-            // no popup left to be forwarded to (and was consumed there).
+            // Run after dismissal so an Escape that closed the popup is not forwarded.
             self.forward_keys_to_popup();
         }
 
-        // The user's gesture (a click, a tap, a key press) is what lets a permission that may
-        // ask them go out (`PermissionManager::admit`): noted before the callbacks of this
-        // pass run, so the layout pass a callback causes finds it.
+        // Record user-gesture admission before callbacks run so resulting layout passes observe it.
         let gesture = {
             let current = self.get_current_window_state();
             let previous = self.get_previous_window_state().as_ref().unwrap_or(current);
@@ -12495,12 +10222,7 @@ pub trait PlatformWindow {
 
         // Get previous state (or use current as fallback for first frame)
         let has_previous = self.get_previous_window_state().is_some();
-        // SECOND SEATS' GESTURE SESSIONS (9b-ii-b-i) are fed from the
-        // window-state diff of `pointer_seats`, so every backend that
-        // publishes a seat gets drag / double-click / long-press for it
-        // without its own wiring; the primary's sessions are fed by the
-        // backends' own `record_input_sample` calls as before. Before the
-        // state borrows below: it needs the manager mutably.
+        // Feed non-primary pointer seat gesture sessions from `pointer_seats` diffs before borrowing state.
         self.feed_seat_gesture_sessions();
 
         let previous_state = self
@@ -12510,7 +10232,6 @@ pub trait PlatformWindow {
 
         let current_state = self.get_current_window_state();
 
-        // DEBUG: Print state comparison for mouse buttons
 
         // Get gesture manager for gesture detection (if available)
         let gesture_manager = self.get_layout_window().map(|lw| &lw.gesture_drag_manager);
@@ -12523,10 +10244,7 @@ pub trait PlatformWindow {
         let file_drop_manager = self.get_layout_window().map(|w| &w.file_drop_manager);
         let hover_manager = self.get_layout_window().map(|w| &w.hover_manager);
 
-        // Get EventProvider managers (text input, sensors, gamepad,
-        // geolocation, permission, biometric, keyring — the last four added
-        // by MWA-A1/A1b so async capability outcomes become events instead
-        // of silently updating manager state).
+        // Collect EventProvider managers (text, sensors, gamepad, geolocation, permission, biometric, keyring).
         let providers_ref = self.get_layout_window().map(|w| {
             (
                 &w.text_input_manager,
@@ -12537,40 +10255,33 @@ pub trait PlatformWindow {
                 &w.biometric_manager,
                 &w.keyring_manager,
                 &w.eyedropper_manager,
-                // Wired by the input arc: scroll phase (ScrollStart/ScrollEnd),
-                // IME composition (CompositionStart/Update/End) and hotplug
-                // (Device/Monitor Connected/Disconnected). Each has a filter,
-                // a planning arm and a matcher arm; without being in this
-                // slice the provider is simply never polled and the whole
-                // chain stays invisible.
+                // Include scroll-phase, text-edit, and device-event providers.
                 &w.scroll_manager,
                 &w.text_edit_manager,
                 &w.device_event_manager,
-                // The dial (DialRotate/DialClick). Its state was readable
-                // through `get_dial_state()` and had no event; being absent
-                // from THIS slice is what would keep the new filters
-                // unreachable, exactly as the note above says.
+                // Include gesture-drag provider (DialRotate/DialClick).
                 &w.gesture_drag_manager,
-                // Media seeks (9h-i-a-i-a): same rule, same slice.
+                // Include media-session provider.
                 &w.media_session_manager,
-                // Media playback state (11c): the six media events had no
-                // player to fire from at all; being absent from THIS slice is
-                // what would keep the new filters unreachable.
+                // Include media-player playback provider.
                 &w.media_player_manager,
             )
         });
 
-        // C11: the pending STRUCTURAL edit's push notification — an owned
-        // snapshot provider (target + id + notified flag), emitting one
-        // DocumentEdit event per changeset. Marked delivered right after
-        // determination below.
+        // Snapshot pending structural edit notification (`DocumentEdit`).
         let document_edit_provider = self
             .get_layout_window()
             .map(|w| w.document_edit_event_provider());
+        // The system's style changed since the last pass (an accessibility option, the accent, the
+        // fonts): a snapshot of the notice (it is `Copy`), cleared below once collected.
+        let system_style_provider = self.get_layout_window().map(|w| w.system_style_notice);
 
         // Build list of EventProvider managers
         let mut event_providers: Vec<&dyn azul_core::events::EventProvider> = Vec::new();
         if let Some(p) = document_edit_provider.as_ref() {
+            event_providers.push(p as &dyn azul_core::events::EventProvider);
+        }
+        if let Some(p) = system_style_provider.as_ref() {
             event_providers.push(p as &dyn azul_core::events::EventProvider);
         }
         if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player)) =
@@ -12651,76 +10362,27 @@ pub trait PlatformWindow {
             }
         }
 
-        // PRESS-TARGET CAPTURE: the node a button was pressed on gets that
-        // button's release even when the pointer released elsewhere (or the
-        // window lost focus and the OS handler cleared the button). See
-        // `HoverManager::apply_press_target_capture` — this is THE fix for the
-        // "stuck input" family; widgets no longer need "leave = release".
+        // Pointer captures, one body for every shell and the e2e runner (`LayoutWindow::apply_input_captures`): the
+        // capture a node asked for (`capture_pointer`) first, then the press-target capture, so the holder of the
+        // pointer hears the release once.
         if let Some(lw) = self.get_layout_window_mut() {
-            let layout_results = &lw.layout_results;
-            let in_release_path =
-                |press: azul_core::dom::DomNodeId, release: azul_core::dom::DomNodeId| -> bool {
-                    // Is `press` the release target or one of its DOM ancestors
-                    // (i.e. already on the release's propagation path)?
-                    if press.dom != release.dom {
-                        return false;
-                    }
-                    let (Some(press_node), Some(mut current)) = (
-                        press.node.into_crate_internal(),
-                        release.node.into_crate_internal(),
-                    ) else {
-                        return false;
-                    };
-                    let Some(lr) = layout_results.get(&release.dom) else {
-                        return false;
-                    };
-                    let hierarchy = lr.styled_dom.node_hierarchy.as_container();
-                    loop {
-                        if current == press_node {
-                            return true;
-                        }
-                        match hierarchy.get(current).and_then(|n| n.parent_id()) {
-                            Some(parent) => current = parent,
-                            None => return false,
-                        }
-                    }
-                };
-            lw.hover_manager
-                .apply_press_target_capture(&mut synthetic_events, &in_release_path);
-        }
-
-        // Pointer capture: while a node holds the pointer, moves and the
-        // release go to IT, not to whatever the hit test found. The capture
-        // ends with the release (W3C `setPointerCapture` semantics).
-        // PER SEAT (9b-ii-b): only the capturing seat's events are retargeted,
-        // and only that seat's release ends the capture - the rule and its
-        // test live in `hover::apply_pointer_capture`.
-        if let Some(captured) = self.get_layout_window().and_then(|lw| lw.pointer_capture) {
-            let released = azul_layout::managers::hover::apply_pointer_capture(
-                &mut synthetic_events,
-                captured,
-            );
-            if released {
-                if let Some(lw) = self.get_layout_window_mut() {
-                    lw.pointer_capture = None;
-                }
-            }
+            lw.apply_input_captures(&mut synthetic_events);
         }
 
         // Clear the sensor/gamepad pending-event flags now that this pass has
         // collected their events (the immutable event_providers borrow ended
         // above). One SensorChanged/GamepadInput fires per change, not per frame.
         if let Some(w) = self.get_layout_window_mut() {
-            // C11: the DocumentEdit notification (if any) was collected by THIS
-            // pass's determination and will be dispatched below — one event per
-            // changeset. From here on, a re-render without an ack rejects the
-            // edit (drop honored in layout_new_generation).
+            // Mark `DocumentEdit` notified once collected so unacked rebuilds reject the edit.
             if synthetic_events
                 .iter()
                 .any(|e| e.event_type == azul_core::events::EventType::DocumentEdit)
             {
                 w.mark_document_edit_notified();
             }
+            // `SystemStyleChange` is one event per change: collected by this pass, so the next
+            // one starts silent.
+            w.system_style_notice.clear_pending_event();
             // A drag move, a drop and a cancelled drag are one event each: the
             // re-runs of this pass (a callback rebuilt the DOM) must not emit
             // them again. The dropped files stay readable for the callbacks.
@@ -12737,10 +10399,7 @@ pub trait PlatformWindow {
             // transition left queued would re-emit its event on every pass
             // for the life of the window.
             w.media_player_manager.clear_pending_event();
-            // The three providers wired by the input arc. Each drains its own
-            // queue: `get_pending_events` takes `&self`, so a phase left
-            // pending would re-emit on every pass for the life of the gesture
-            // or composition.
+            // Drain one-shot pending events from scroll, composition, and device providers.
             w.scroll_manager.pending_scroll_phase.clear();
             let _ = w.text_edit_manager.take_pending_composition();
             let _ = w.text_edit_manager.take_pending_seat_compositions();
@@ -12756,13 +10415,7 @@ pub trait PlatformWindow {
             // Barrel gestures are one-shot: leaving them latched would
             // re-fire PenSqueeze on every pass for the life of the window.
             let _ = w.gesture_drag_manager.take_pen_barrel_gestures();
-            // The injected native gesture (macOS magnify/rotate, debug-server
-            // injection) is NOT cleared here: the PinchIn/PinchOut callbacks
-            // this pass is about to dispatch read it live through
-            // `CallbackInfo::get_pinch()`. It is cleared right after the
-            // dispatch below, next to the wheel delta — the same rule.
-            // MWA-B12: a LongPress was just emitted for this hold — mark it
-            // so it doesn't re-fire on every later pass of the same session.
+            // Native gestures stay alive until post-dispatch cleanup (`CallbackInfo::get_pinch()`); mark LongPress invoked.
             if synthetic_events
                 .iter()
                 .any(|e| e.event_type == azul_core::events::EventType::LongPress)
@@ -12771,15 +10424,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // MENU ACCELERATORS: a key that just went down may be a menu item's
-        // chord (see `dispatch_menu_accelerators`). Runs before the DOM
-        // dispatch, like AppKit's key equivalents - and like them it TAKES the
-        // key: a chord a menu item ran never reaches the DOM's key handlers
-        // or the key's default action (AppKit does not send the view the
-        // key-down of a performed key equivalent; the Windows accelerator
-        // table turns it into a command). Delivered as well, an app that
-        // binds Mod+Z in its menu bar and in its key handler undid twice off
-        // macOS (AzPhoto, 2026-10-06). The key-up still arrives, as there.
+        // Dispatch menu accelerators before DOM key handlers (mirrors AppKit key equivalents) and remove handled KeyDowns.
         let accelerator_result = match self.dispatch_menu_accelerators() {
             Some(result) => {
                 synthetic_events.retain(|e| {
@@ -12796,11 +10441,10 @@ pub trait PlatformWindow {
             return accelerator_result;
         }
 
-        // Tooltip-delay timer: on hover transitions onto (or off of) a node
-        // with a `title` (the only tooltip source, as in Chrome), start or
-        // stop `TOOLTIP_DELAY_TIMER_ID`. Delay comes from
-        // `SystemStyle::input_metrics.hover_time_ms` (SPI_GETMOUSEHOVERTIME on
-        // Windows, default 400ms). Timer callback emits ShowTooltip on expiry.
+        // A window with one surface shows a context menu inside itself.
+        let context_menu_result = self.open_context_menu_overlay(&synthetic_events);
+
+        // Arm or stop `TOOLTIP_DELAY_TIMER_ID` on hover transitions over nodes with `title` (default 400 ms).
         {
             let hover_time_ms = self.get_system_style().input.hover_time_ms;
             let tooltip_action = self
@@ -12828,23 +10472,12 @@ pub trait PlatformWindow {
             }
         }
 
-        // The hover change between the pointer's last two hit tests has been
-        // determined (the enter / leave events above) and the tooltip timer
-        // has seen it: it is told once. Without this every later pass that
-        // ran without a new hit test - a key, a window event, the re-run
-        // after a callback rebuilt the DOM - found the same two frames and
-        // sent the same events, restyled `:hover` and re-armed the tooltip
-        // again.
+        // Mark hover transitions delivered so passes without a new hit test do not re-emit enter/leave.
         if let Some(lw) = self.get_layout_window_mut() {
             lw.hover_manager.mark_hover_changes_delivered();
         }
 
-        // MWA-A3c: incremental :hover restyle. Enter/leave events dispatched
-        // to callbacks, but the styled DOM's :hover flags were never updated
-        // outside a full DOM regeneration — pure-CSS hover styling was dead
-        // on every backend. Collect this pass's MouseEnter/MouseLeave
-        // targets per DOM and restyle now; the outcome merges into the pass
-        // result at the bottom of this function.
+        // Apply incremental `:hover` restyles for this pass's `MouseEnter` / `MouseLeave` targets.
         let hover_restyle_result: Option<ProcessEventResult> = {
             use std::collections::BTreeMap;
             let mut per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange> = BTreeMap::new();
@@ -12895,10 +10528,7 @@ pub trait PlatformWindow {
                     _ => {}
                 }
             }
-            // The key that pressed a control (Space / Enter, `pressed_by_key`)
-            // came up: release it like a pointer's button. Any release ends a
-            // keyboard press too, so a key whose KeyUp never came (the window
-            // lost focus) cannot hold a control pressed for good.
+            // Clear `pressed_by_key` on key-up or pointer release.
             if key_up || released {
                 if let Some(lw) = self.get_layout_window_mut() {
                     released |= core::mem::take(&mut lw.focus_manager.pressed_by_key);
@@ -12912,10 +10542,7 @@ pub trait PlatformWindow {
             }
         };
 
-        // MWA-B12: arm the one-shot long-press wake-up on every MouseDown —
-        // a motionless press generates no further events, so no pass would
-        // ever evaluate detect_long_press (the press only ever fired if the
-        // user happened to wiggle the mouse after the threshold).
+        // Arm one-shot long-press wakeup timer on MouseDown so motionless holds trigger `detect_long_press`.
         {
             let has_mouse_down = synthetic_events
                 .iter()
@@ -12935,10 +10562,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // MWA-B8: keep the auto-scroll timer alive for NON-TEXT drags too —
-        // node DnD and OS file hovers never auto-scrolled (TextSelectionDrag
-        // was the only StartAutoScrollTimer trigger). The start handler is
-        // idempotent (checks timers.contains_key).
+        // Keep auto-scroll timer active for non-text drags (node DnD and OS file hovers).
         let autoscroll_start_result: Option<ProcessEventResult> = {
             let wants = synthetic_events.iter().any(|ev| {
                 matches!(
@@ -12955,10 +10579,7 @@ pub trait PlatformWindow {
             }
         };
 
-        // MWA-C-gesture: cancel an active drag on Escape or window blur.
-        // cancel_drag / DeactivateDrag existed but nothing invoked them from
-        // input — a drag survived focus loss (Alt-Tab mid-drag left the node
-        // stuck to a phantom cursor) and there was no keyboard escape hatch.
+        // Cancel active drag on Escape or window focus loss.
         let drag_cancel_result: Option<ProcessEventResult> = {
             let drag_active = self
                 .get_layout_window()
@@ -12981,13 +10602,7 @@ pub trait PlatformWindow {
             }
         };
 
-        // WINDOW ACTIVATION -> FOCUS INDICATION + `:backdrop`. Focus survives
-        // a deactivation, its ring does not (it is painted only in an active
-        // window), and `:backdrop` declarations flip with it. Both are read
-        // off the LayoutWindow's copy of the window state, which only a
-        // layout pass refreshed, so a popup that took the keyboard left its
-        // invoker ringed in the parent (report 1). Mirrored and rebuilt here,
-        // before the caret-blink resume below reads the same copy.
+        // Sync window activation state to `LayoutWindow` and rebuild display list for focus ring and `:backdrop`.
         let activation_result: Option<ProcessEventResult> = {
             let activation_changed = synthetic_events.iter().any(|ev| {
                 matches!(
@@ -13015,11 +10630,7 @@ pub trait PlatformWindow {
             }
         };
 
-        // MWA-C-focus_cursor: pause the caret blink while the window is
-        // unfocused — the timer kept background windows repainting every
-        // ~530ms and the caret blinked without key focus. On refocus,
-        // restart blinking if an editable node still holds focus (the caret
-        // stays drawn solid while blurred; only the blink pauses).
+        // Pause caret blink while unfocused and resume when refocused if editing remains active.
         {
             let focus_out = synthetic_events
                 .iter()
@@ -13037,12 +10648,7 @@ pub trait PlatformWindow {
                     self.stop_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id);
                 }
             } else if focus_in {
-                // Resume: state-preserving and idempotent. The old code routed
-                // this through handle_focus_change_for_cursor_blink, which
-                // never restarted the paused timer (logical flag still true →
-                // NoChange) and, with engine focus None (app-driven caret,
-                // or focus churn from a KWin interactive-resize grab),
-                // CLEARED the editing state — caret and selection wiped.
+                // Resume blink idempotently without disturbing caret or selection state.
                 let timer = self.get_layout_window_mut().and_then(|lw| {
                     let ws = lw.current_window_state.clone();
                     lw.resume_cursor_blink_after_window_focus(&ws)
@@ -13053,9 +10659,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // Update active drag position with current mouse position.
-        // This must happen BEFORE callbacks so titlebar_drag (and other drag
-        // callbacks) see the updated DragContext.current_position.
+        // Update active drag position before callbacks so drag handlers see current `DragContext.current_position`.
         {
             let mouse_pos = self
                 .get_current_window_state()
@@ -13078,49 +10682,16 @@ pub trait PlatformWindow {
             .and_then(|lw| lw.hover_manager.get_current(&InputPointId::Mouse))
             .cloned();
 
-        // If DragStart event occurred and we have a hit test, save it in the manager
-        // This allows callbacks to query which nodes were hit at drag start
-        // NOTE: DragStart hit tests are stored directly in the DragContext
-        // when the drag is activated. No separate hit test update needed here.
+        // DragStart hit tests are stored directly in `DragContext` upon activation.
 
-        // PRE-EVENT-DISPATCH PROCESSING
-        // Process input BEFORE event filtering and callback invocation.
-        // This ensures framework state (scroll, text, a11y) is updated before
-        // callbacks see the events.
-        //
-        // IMPORTANT: Hit tests must already be done by platform layer!
-        // Platform code should call update_hit_test() before calling this function.
-        //
-        // IMPLEMENTATION STATUS:
-        // [ OK ] Scroll: Platform calls scroll_manager.record_sample() in handle_scroll_wheel()
-        // [ OK ] Text: Handled via CallbackChange::CreateTextInput /
-        // SystemChange::PasteFromClipboard [ OK ] A11y: Tree updated after layout
-        // (rebuild_accessibility_tree); actions via record_accessibility_action()
+        // Pre-event-dispatch processing (hit tests must already be updated by platform handlers).
 
-        // NOTE: Text input is handled via:
-        // - CallbackChange::CreateTextInput (debug server / user callbacks → apply_user_change)
-        // - SystemChange::PasteFromClipboard (Ctrl+V → apply_system_change)
-        // Platform IME text input (macOS NSTextInputClient, Windows WM_CHAR, etc.)
-        // arrives as keyboard events and is processed through the above paths.
-        //
-        // Accessibility tree updates happen after layout in
-        // LayoutWindow::rebuild_accessibility_tree(). Screen reader actions are handled by
-        // PlatformWindow::record_accessibility_action().
+        // Text input flows via `CallbackChange::CreateTextInput` / `SystemChange::PasteFromClipboard`;
+        // accessibility tree updates run post-layout and actions via `record_accessibility_action`.
 
-        // PRE-CALLBACK INTERNAL EVENT FILTERING
-        // Analyze events BEFORE user callbacks to extract internal system events
-        // (text selection, etc.) that the framework handles.
-        //
-        // Managers have already been updated with current state (hit test, clicks, etc.)
-        // Now we query them to detect multi-frame event patterns.
+        // Pre-callback internal event filtering (detect framework-handled patterns from updated managers).
 
-        // Latch the anchor of a text-selection drag on the PRESS, and only when
-        // that press landed on an editable. See
-        // `LayoutWindow::text_selection_drag_anchor` for what the previous
-        // "current cursor position whenever left_down && editing" produced:
-        // dragging the window by its custom titlebar became a selection drag
-        // (armed drag-autoscroll, scrolled the UI to the top), and anchor ==
-        // current made every selection range empty.
+        // Latch text-selection drag anchor at press time when pressing selectable content.
         {
             let (left_down, pos, finger_down) = {
                 let st = self.get_current_window_state();
@@ -13132,27 +10703,8 @@ pub trait PlatformWindow {
                     super::touch_selection::finger_is_down(st.touch_state.touch_points.as_ref()),
                 )
             };
-            // WHAT ARMS A SELECTION DRAG. This used to be "the press landed on a
-            // contenteditable", which is too narrow: ordinary document text is
-            // selectable in every browser and native text view, and a
-            // non-editable `<p>` is exactly the case a cross-block selection
-            // spans. With the old rule, dragging across two plain paragraphs
-            // produced no anchor, so `handle_mouse_move` in azul-core returned
-            // early on `drag_start_position?` and no `TextSelectionDrag` was
-            // ever built.
-            //
-            // The guard the narrow rule was protecting is kept, and made
-            // explicit rather than incidental: a press inside a window DRAG
-            // REGION does not start a selection. That is the bug the
-            // contenteditable test was standing in for — dragging a custom
-            // titlebar (which has text in it) became a selection drag that
-            // armed drag-autoscroll and scrolled the UI away. `user-select:
-            // none` is honoured too, through the engine's own
-            // `is_text_selectable`.
-            // Asked at the press EDGE only (the one moment the answer is
-            // read, below): on every other pass - every pointer move - the
-            // hit nodes are not collected and no ancestor or child of theirs
-            // is walked.
+            // Arm text-selection drag on left press edge over selectable text (excluding window drag
+            // regions and `user-select: none`); avoid walking hit nodes on plain pointer moves.
             let press_edge = left_down
                 && self
                     .get_layout_window()
@@ -13192,10 +10744,7 @@ pub trait PlatformWindow {
                         // Plain, selectable text: what a document selection
                         // drags across.
                         let states = lr.styled_dom.styled_nodes.as_container();
-                        // The hit test names the BLOCK (`<p>`), not the text
-                        // run inside it — a text node carries no tag of its
-                        // own — so "is this text" has to look at the node AND
-                        // its children.
+                        // Hit tests report block containers (`<p>`) rather than text nodes; check node and children.
                         let ndc = lr.styled_dom.node_data.as_container();
                         let is_text = |n: NodeId| {
                             ndc.get(n).is_some_and(|nd| {
@@ -13235,12 +10784,7 @@ pub trait PlatformWindow {
             });
             if let Some(lw) = self.get_layout_window_mut() {
                 if left_down && !lw.prev_left_down {
-                    // Press edge: this is the only moment an anchor is born.
-                    // A press on a SELECTION HANDLE arms it too (U2-a): the
-                    // handle hangs below the line, often outside the text
-                    // the "press on editable" rule looks for, and without an
-                    // anchor no `TextSelectionDrag` is ever built - the held
-                    // handle would never receive a move.
+                    // Also arm selection drag when pressing a selection handle (which may hang outside text).
                     let press_on_handle = pos.is_some_and(|p| lw.selection_handle_at(p).is_some());
                     lw.text_selection_drag_anchor = super::touch_selection::press_selection_anchor(
                         press_on_editable,
@@ -13276,12 +10820,7 @@ pub trait PlatformWindow {
                 mouse_state: &current_window_state.mouse_state,
                 state: InputInterpreterState {
                     focused_node: layout_window.focus_manager.get_focused_node().copied(),
-                    // Only a TEXT-EDITING focus owns the arrow keys. Anywhere
-                    // else they belong to the focused widget (slider, colour
-                    // plane) and then to the scroll default action. The
-                    // interpreter used to claim them unconditionally with
-                    // `AddAndSkip`, which swallowed the key before any
-                    // callback ran.
+                    // Only text-editing focus claims arrow keys; other widgets and scroll containers keep them.
                     focus_is_editable: layout_window
                         .focus_manager
                         .get_focused_node()
@@ -13366,18 +10905,12 @@ pub trait PlatformWindow {
         // Track overall processing result
         let mut result = ProcessEventResult::DoNothing;
 
-        // NOTE: VirtualView re-invocation for scroll edge detection is handled
-        // transparently in the ScrollTo processing path (apply_user_change).
+        // VirtualView re-invocation for scroll edge detection runs inside `apply_user_change` (`ScrollTo`).
 
         // Get external callbacks for system time
         let external = ExternalSystemCallbacks::rust_internal();
 
-        // Process pre-callback system changes (text selection, shortcuts) via apply_system_change.
-        // MWA-C-clipboard: Copy/Cut/Paste are DEFERRED until after callback
-        // dispatch so the W3C clipboard events (On::Copy/Cut/Paste) fire
-        // first and preventDefault can suppress the OS default action —
-        // previously the OS clipboard was written/read before any user
-        // callback ran and the clipboard events never fired at all.
+        // Apply pre-callback system changes, deferring Copy/Cut/Paste until after W3C clipboard callbacks can veto.
         let mut deferred_clipboard: Vec<SystemChange> = Vec::new();
         for system_change in &pre_filter.system_changes {
             match system_change {
@@ -13393,29 +10926,29 @@ pub trait PlatformWindow {
             }
         }
 
-        // EVENT FILTERING AND CALLBACK DISPATCH (W3C Propagation Model)
+        // Event filtering and callback dispatch (W3C propagation)
 
         // Capture focus state before callbacks for post-callback filtering
         let old_focus = self
             .get_layout_window()
             .and_then(|lw| lw.focus_manager.get_focused_node().copied());
 
-        // Dispatch user events using W3C Capture→Target→Bubble propagation
-        // dispatch_events_propagated applies all CallbackChanges internally
-        // via apply_user_change(), and returns the merged Update level.
-        // The result is acted on below: the callbacks' CSS writes are laid
-        // out once, by the relayout it asks for (`defer_content_layout`).
+        // Dispatch user events via W3C propagation while deferring immediate content-change layouts.
         let deferring = core::mem::replace(&mut self.get_common_mut().defer_content_layout, true);
         let (changes_result, callback_update, prevent_default, scroll_prevented) =
             self.dispatch_events_propagated(&pre_filter.user_events);
+        // What `press_back` asks after the key pass it ran: did the app take the key?
+        if pre_filter
+            .user_events
+            .iter()
+            .any(|e| e.event_type == azul_core::events::EventType::KeyDown)
+        {
+            self.get_common_mut().key_default_prevented = prevent_default;
+        }
         self.get_common_mut().defer_content_layout = deferring;
         result = result.max(changes_result);
 
-        // AZ_FOCUS_TRACE, KEY ROUTING: which window a key reached (a popup or
-        // not), which node it was aimed at, what was focused, and whether a
-        // callback claimed it. "Arrows do nothing in the picker" was not
-        // answerable from a device log without this: the popup/autofocus
-        // lines said where focus WAS, not where the key WENT.
+        // Emit `AZ_FOCUS_TRACE` summary for key routing.
         if self.focus_trace() {
             let is_popup =
                 super::transient::mailbox_of(self.get_current_window_state()).is_some();
@@ -13438,43 +10971,14 @@ pub trait PlatformWindow {
             }
         }
 
-        // THE RULE FOR PER-PASS INPUT THAT CALLBACKS READ LIVE: clear it AFTER
-        // dispatch, never during determination.
-        //
-        // The wheel delta for this pass has now been delivered to any Scroll
-        // callback (read via CallbackInfo::get_scroll_delta during dispatch).
-        // Clear it so the recursion below — and any later pass — doesn't re-fire
-        // a stale Scroll event (which would zoom the map on every mouse move).
-        //
-        // The injected native gesture (macOS magnify/rotate per MWA-B4, or a
-        // debug-server injection) is the same kind of thing: the detectors
-        // above turned it into this pass's PinchIn/PinchOut event, and the
-        // callback for that event reads the gesture itself through
-        // `CallbackInfo::get_pinch()`. It used to be cleared with the other
-        // manager flags BEFORE dispatch, so every pinch callback saw `None`
-        // and a trackpad pinch over the map did nothing. Clearing it here
-        // still stops an ended pinch from re-firing on every later pass
-        // (iOS/Android clear per-frame in their own loops).
-        //
-        // THE WHEEL HAS ONE CONSUMER. A `Scroll` callback that called
-        // preventDefault claimed this gesture (the map zooms, a time-picker
-        // column spins), so the container scroll queued at INGRESS — before
-        // any callback could see the delta — has to be taken back. It is the
-        // same veto the text input above and the keyboard default actions
-        // below already honour; `stopPropagation` cannot do it, because the
-        // container scroll is not a callback. Without this a wheel widget
-        // could only ADD to the page scroll, never replace it: the map zoomed
-        // and the page moved under it in the same gesture.
-        // The veto that counts is the one a SCROLL callback cast. A pass that
-        // also carried a key whose handler vetoed its own default must not
-        // take the wheel back with it.
+        // Clear per-pass wheel/pinch state after dispatch (`CallbackInfo::get_scroll_delta`/`get_pinch`
+        // read them live) and cancel queued scroll input if a `Scroll` callback called `preventDefault`.
         let wheel_claimed = scroll_prevented;
         if let Some(w) = self.get_layout_window_mut() {
             if wheel_claimed {
                 w.scroll_manager.cancel_queued_scroll_input();
             }
-            // The pass is over either way: a LATER preventDefault must not
-            // reach back and eat a scroll the user already got.
+            // Discard pass-local wheel/gesture state after dispatch so later vetoes cannot consume future scrolls.
             w.scroll_manager.forget_queued_scroll_input();
             w.scroll_manager.pending_wheel_event = None;
             w.gesture_drag_manager.clear_native_gesture();
@@ -13483,12 +10987,7 @@ pub trait PlatformWindow {
             w.gesture_drag_manager.note_pinch_dispatched();
         }
 
-        // MWA-C-clipboard: fire the W3C clipboard events for the deferred
-        // Copy/Cut/Paste shortcuts, then apply the OS default action unless
-        // a callback preventDefault'ed. For Paste, the OS clipboard is read
-        // into the manager FIRST so On::Paste callbacks can inspect it via
-        // get_clipboard_content(); the pending content is cleared afterwards
-        // (it used to persist forever, returning stale data).
+        // Dispatch deferred W3C clipboard events and run default OS clipboard actions unless prevented.
         if !deferred_clipboard.is_empty() {
             let clip_target = old_focus.unwrap_or(azul_core::dom::DomNodeId {
                 dom: DomId { inner: 0 },
@@ -13567,23 +11066,18 @@ pub trait PlatformWindow {
             Update::DoNothing => {}
         }
 
-        // POST-CALLBACK SYSTEM CHANGES
-        // Detect drag, focus, and other post-callback changes, then process via apply_system_change
+        // Post-callback system changes
 
         let mut post_system_changes: Vec<SystemChange> = Vec::new();
 
-        // AUTO-ACTIVATE NODE DRAG
+        // Auto-activate node drag
         let had_drag_start = pre_filter
             .user_events
             .iter()
             .any(|e| matches!(e.event_type, azul_core::events::EventType::DragStart));
 
         if had_drag_start {
-            // WHERE THE DRAG STARTED, resolved before the layout-window
-            // borrow below. See `drag_classification_target`: the pointer has
-            // already crossed the gesture threshold by now, and on X11 the
-            // motion in between is coalesced, so the CURRENT hover is
-            // routinely a node the user never pressed.
+            // Classify DragStart against the press-point node rather than current hover.
             let press_target = drag_classification_target(
                 self.drag_source_node(),
                 pre_filter
@@ -13674,12 +11168,7 @@ pub trait PlatformWindow {
                 }
             }
 
-            // Record the drag SOURCE (the node under the PRESS point) so
-            // DragStart/Drag/DragEnd stick to it for the whole gesture, W3C
-            // style — resolved here, where the hit-tester is, and held in the
-            // gesture manager (remapped across rebuilds). Without it the drag
-            // followed the live hover and "stopped" when the cursor left the
-            // dragged element.
+            // Store the drag source node so DragStart/Drag/DragEnd target it throughout the gesture.
             if let Some(source) = self.drag_source_node() {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.gesture_drag_manager.set_drag_source_node(source);
@@ -13687,7 +11176,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // SET :drag-over PSEUDO-STATE ON DragEnter / DragLeave TARGETS
+        // Set `:drag-over` pseudo-state on `DragEnter` / `DragLeave` targets
         for event in &pre_filter.user_events {
             match event.event_type {
                 azul_core::events::EventType::DragEnter => {
@@ -13709,7 +11198,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // FORCE RE-RENDER DURING ACTIVE DRAG
+        // Force re-render during active drag
         let is_node_dragging = self
             .get_layout_window()
             .map(|lw| lw.gesture_drag_manager.is_node_drag_active())
@@ -13718,7 +11207,7 @@ pub trait PlatformWindow {
             post_system_changes.push(SystemChange::UpdateDragGpuTransform);
         }
 
-        // AUTO-DEACTIVATE DRAG ON DRAG END
+        // Deactivate drag on `DragEnd`
         let had_drag_end = pre_filter
             .user_events
             .iter()
@@ -13727,7 +11216,7 @@ pub trait PlatformWindow {
             post_system_changes.push(SystemChange::DeactivateDrag);
         }
 
-        // POST-CALLBACK INTERNAL EVENT FILTERING
+        // Post-callback internal event filtering
 
         let new_focus = self
             .get_layout_window()
@@ -13778,14 +11267,7 @@ pub trait PlatformWindow {
             result = result.max(r);
         }
 
-        // POST-CALLBACK TEXT INPUT PROCESSING
-        // `ApplyPendingTextInput` is pushed on EVERY pass that was not
-        // `prevent_default`ed - it means "land whatever is pending", not "text
-        // was entered". So the caret reveal must be gated on an edit actually
-        // landing: revealing unconditionally here scrolled a TextArea back to
-        // its caret on every wheel, momentum and mouse-move pass after the
-        // user had scrolled away from it. ONE LayoutWindow method, shared with
-        // the e2e runner, so the two hosts cannot disagree again.
+        // Apply pending text edits and reveal the caret only when an edit actually landed.
         let should_apply_text_input = post_system_changes
             .iter()
             .any(|c| matches!(c, SystemChange::ApplyPendingTextInput));
@@ -13802,17 +11284,13 @@ pub trait PlatformWindow {
                 }
             }
         } else if prevent_default {
-            // A vetoed edit must DIE, not wait: the pending record would
-            // otherwise survive into the next pass, whose unconditional apply
-            // would land the vetoed character late (e.g. on the next mouse
-            // move). `clear_changeset`'s doc always promised this call.
+            // Discard vetoed pending text edits so they do not apply on a subsequent pass.
             if let Some(lw) = self.get_layout_window_mut() {
                 lw.text_input_manager.clear_changeset();
             }
         }
 
-        // MOUSE CLICK-TO-FOCUS (W3C default behavior)
-        // Detect deepest focusable node under click, then set focus via SystemChange
+        // Mouse click-to-focus (W3C default behavior)
         let mut mouse_click_focus_changed = false;
         if !prevent_default {
             let has_mouse_down = synthetic_events
@@ -13820,15 +11298,7 @@ pub trait PlatformWindow {
                 .any(|e| matches!(e.event_type, azul_core::events::EventType::MouseDown));
 
             if has_mouse_down {
-                // Pure detection: the nearest focusable ancestor of the
-                // FRONT-MOST hit, along its event path - its own DOM, then on
-                // through the node hosting a VirtualView page (user ruling
-                // 2026-10-03) - ONE rule shared with the e2e runner
-                // (9g-ii-e-ii). This used to walk every hit DOM and let the
-                // last focusable win, so a focusable node merely UNDER a
-                // VirtualView page took a click meant for the page.
-                // The hit test of the seat that PRESSED (9b-ii-c), which is the
-                // primary's unless a second cursor pressed.
+                // Find nearest focusable ancestor along the front-most hit's event path for the pressing seat.
                 let press_seat = synthetic_events
                     .iter()
                     .find(|e| e.event_type == azul_core::events::EventType::MouseDown)
@@ -13861,13 +11331,9 @@ pub trait PlatformWindow {
                                 })
                             },
                             |dom_id, nid| {
-                                results.get(&dom_id).and_then(|lr| {
-                                    lr.styled_dom
-                                        .node_hierarchy
-                                        .as_container()
-                                        .get(nid)
-                                        .and_then(|h| h.parent_id())
-                                })
+                                results
+                                    .get(&dom_id)
+                                    .and_then(|lr| lr.styled_dom.event_parent_of(nid))
                             },
                             // Past a VirtualView page's root the walk goes on
                             // at its host (user ruling 2026-10-03).
@@ -13878,9 +11344,7 @@ pub trait PlatformWindow {
                 };
 
                 if press_seat != azul_core::window::PRIMARY_POINTER_SEAT {
-                    // A second seat's click moves ITS focus (9b-ii-a-i-d):
-                    // onto the focusable under its own cursor, or to nothing.
-                    // The primary's focus, caret and ring are untouched.
+                    // Move only the non-primary seat's focus without disturbing primary focus or caret.
                     let seat_old = self
                         .get_layout_window()
                         .and_then(|lw| lw.focus_manager.focused_node_for(press_seat));
@@ -13899,20 +11363,14 @@ pub trait PlatformWindow {
                         let r = self.apply_system_change(&SystemChange::SetFocus {
                             new_focus: Some(new_focus_target),
                             old_focus,
-                            // A POINTER focus is not indicated - the pointer is
-                            // already the user's "where am I".
+                            // Pointer focus does not show the keyboard focus ring.
                             visible: false,
                         });
                         result = result.max(r);
                         mouse_click_focus_changed = true;
                     }
                 } else if old_focus.is_some() {
-                    // A mousedown that reached NO focusable node blurs the
-                    // current focus: `None` is a legitimate focus target, and
-                    // this used to be an acquisition-only branch, so the caret,
-                    // the blink timer and the editing session outlived the
-                    // click that left the field (2026-08-25 report). A press on
-                    // a scrollbar keeps focus, like a browser's.
+                    // Clicking a non-focusable area blurs current focus unless pressing a scrollbar.
                     let on_scrollbar = hit_test_for_dispatch.as_ref().is_some_and(|ht| {
                         ht.hovered_nodes
                             .values()
@@ -13931,7 +11389,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // KEYBOARD DEFAULT ACTIONS (Tab navigation, Enter/Space activation, Escape)
+        // Keyboard default actions (Tab navigation, Enter/Space activation, Escape)
         let mut default_action_focus_changed = false;
         let mut synthetic_click_target: Option<azul_core::dom::DomNodeId> = None;
         // The editing host whose typing style a format key just toggled
@@ -13939,18 +11397,17 @@ pub trait PlatformWindow {
         // synthetic click (EVENTS7).
         let mut typing_style_changed_at: Option<azul_core::dom::DomNodeId> = None;
 
-        if !prevent_default {
+        // The Escape of the system's BACK (`press_back`) is heard by the handlers above; its default action (clear
+        // the focus) is not BACK's: it does not run.
+        let back_pass = self.get_common_mut().back_pass;
+        if !prevent_default && !back_pass {
             let has_key_event = pre_filter
                 .user_events
                 .iter()
                 .any(|e| matches!(e.event_type, azul_core::events::EventType::KeyDown));
 
             if has_key_event {
-                // EVERY seat whose key landed in this pass (9b-ii-a-i-d-v), in
-                // arrival order: each seat's keyboard and focus drive its own
-                // default action, so two people hitting Tab in one frame both
-                // walk their own focus. (Until this loop the first KeyDown's
-                // seat won and the other seat's key was dropped.)
+                // Run default actions for every seat that pressed a key in this pass, in arrival order.
                 let mut key_seats: Vec<u64> = Vec::new();
                 for e in pre_filter
                     .user_events
@@ -13980,13 +11437,10 @@ pub trait PlatformWindow {
                     let layout_window = self.get_layout_window();
 
                     if let Some(layout_window) = layout_window {
-                        // Contenteditable awareness: Enter/Backspace/Delete at
-                        // block boundaries become STRUCTURAL edit records instead
-                        // of activation / plain text ops.
+                        // Query editing state so Enter/Backspace/Delete at block boundaries produce structural edits.
                         let editing_state = layout_window
                             .build_editing_query_state_for_seat(key_seat, focused_node);
-                        // Spatial navigation (arrows) runs on the LIVE geometry:
-                        // scroll offsets, transforms and the focus scope.
+                        // Run spatial navigation against live geometry (scroll offsets, transforms, focus scope).
                         let default_action_result = layout_window.keyboard_default_action(
                             keyboard_state,
                             focused_node,
@@ -14016,16 +11470,10 @@ pub trait PlatformWindow {
                                         &default_action_result.action,
                                     );
                                     if let Some(focus_target) = focus_target {
-                                        // The same live env the decision used,
-                                        // so a spatial move lands where it was
-                                        // decided (and the focus scope is the
-                                        // same on both sides).
+                                        // Resolve target using the same live layout environment.
                                         let resolve_result = layout_window
                                             .resolve_focus_target_live(&focus_target, focused_node);
-                                        // Tab with nothing tabbable (NotFound) no
-                                        // longer clears focus — a miss is not a
-                                        // clear (browser behavior). Only a real
-                                        // resolution moves it.
+                                        // Tab with no tabbable target keeps existing focus (browser behavior).
                                         use azul_layout::managers::focus_cursor::FocusResolution;
                                         if let Ok(FocusResolution::Resolved(new_focus_node)) =
                                             resolve_result
@@ -14036,9 +11484,7 @@ pub trait PlatformWindow {
                                                 SystemChange::SetFocus {
                                                     new_focus: Some(new_focus_node),
                                                     old_focus: focused_node,
-                                                    // KEYBOARD focus IS indicated -
-                                                    // this is the route the focus ring
-                                                    // exists for.
+                                                    // Keyboard focus shows the `:focus-visible` ring.
                                                     visible: true,
                                                 }
                                             } else {
@@ -14077,11 +11523,7 @@ pub trait PlatformWindow {
 
                                 DefaultAction::ActivateFocusedElement { target } => {
                                     synthetic_click_target = Some(*target);
-                                    // A keyboard activation PRESSES the control,
-                                    // as a pointer does: its `:active` face, and
-                                    // the press animation declared for it, show
-                                    // until the key comes up (the KeyUp releases
-                                    // it, see `active_restyle_result`).
+                                    // Keep `:active` state raised until KeyUp releases it.
                                     if let (Some(node), Some(lw)) = (
                                         target.node.into_crate_internal(),
                                         self.get_layout_window_mut(),
@@ -14095,14 +11537,7 @@ pub trait PlatformWindow {
                                 }
 
                                 DefaultAction::InsertLineBreakAtCursor { target } => {
-                                    // Plain-text Enter / Shift+Enter: a literal
-                                    // "\n" through the standard text pipeline.
-                                    // The apply tail already ran this pass, so
-                                    // record + apply directly (same two system
-                                    // changes the tail uses). Runs only under
-                                    // !prevent_default, so the veto is honored;
-                                    // undo + caret-follow come from the changeset
-                                    // path itself.
+                                    // Plain-text Enter/Shift+Enter: record and apply a literal `\n` immediately.
                                     if let Some(lw) = self.get_layout_window_mut() {
                                         if let Some(node_id) = target.node.into_crate_internal() {
                                             let old_inline =
@@ -14143,11 +11578,7 @@ pub trait PlatformWindow {
                                 DefaultAction::SplitBlockAtCursor { .. }
                                 | DefaultAction::MergeWithPrevious { .. }
                                 | DefaultAction::MergeWithNext { .. } => {
-                                    // Structural edits: execution IS recording
-                                    // (azul never mutates the DOM). The app reads
-                                    // the changeset and applies it to its model.
-                                    // A materialized PREVIEW paints on the next
-                                    // relayout (O3-render), so charge one.
+                                    // Record structural edit without mutating DOM; charge relayout for materialized preview.
                                     if let Some(lw) = self.get_layout_window_mut() {
                                         if lw
                                             .record_structural_default_action_for_seat(
@@ -14163,10 +11594,7 @@ pub trait PlatformWindow {
                                 }
 
                                 DefaultAction::ScrollFocusedContainer { direction, amount } => {
-                                    // MWA-C-scroll: the nearest overflowing box around the focused
-                                    // node, else around the node under the pointer - arrows /
-                                    // PgUp/PgDn/Space over an unfocused scroll container used to do
-                                    // nothing. The helper the headless E2E runner calls too.
+                                    // Scroll the nearest overflowing container around focused or hovered node.
                                     if let Some(lw) = self.get_layout_window_mut() {
                                         let focused = lw.focus_manager.focused_node;
                                         let now: azul_core::task::Instant = std::time::Instant::now().into();
@@ -14187,10 +11615,7 @@ pub trait PlatformWindow {
                                     direction,
                                     amount,
                                 } => {
-                                    // An arrow that spatial navigation (css-nav-1)
-                                    // turned into a scroll of THIS container: the
-                                    // nearest overflowing ancestor can be one the
-                                    // steps passed (at its boundary, or `focus`).
+                                    // Scroll container hit by css-nav-1 spatial navigation boundary.
                                     if let Some(lw) = self.get_layout_window_mut() {
                                         let now: azul_core::task::Instant =
                                             std::time::Instant::now().into();
@@ -14211,16 +11636,7 @@ pub trait PlatformWindow {
                                 DefaultAction::None => {}
 
                                 DefaultAction::SubmitForm { form_node } => {
-                                    // Was a documented placeholder. Enter on a
-                                    // focused control produced this action and
-                                    // nothing consumed it, so a form could not be
-                                    // submitted from the keyboard at all.
-                                    //
-                                    // Targets the FORM node the action names, not
-                                    // the focused field: a submit handler belongs
-                                    // on the form, and the field that happened to
-                                    // have focus is an implementation detail of
-                                    // how the user got there.
+                                    // Submit the target form node.
                                     let now = {
                                         #[cfg(feature = "std")]
                                         {
@@ -14233,11 +11649,7 @@ pub trait PlatformWindow {
                                             )
                                         }
                                     };
-                                    // CONSTRAINT VALIDATION FIRST, which is the
-                                    // HTML order: a form whose controls fail must
-                                    // fire `Invalid` on them and NOT submit.
-                                    // Submitting anyway would hand the app data it
-                                    // had already declared unacceptable.
+                                    // Validate form controls before submitting (HTML order: emit `Invalid` and abort on failure).
                                     let invalid = {
                                         let lw = self.get_layout_window();
                                         lw.map(|lw| {
@@ -14260,10 +11672,7 @@ pub trait PlatformWindow {
                                     };
 
                                     if invalid.is_empty() {
-                                        // A form that now validates must not leave
-                                        // last attempt's reasons standing: a field
-                                        // the user just fixed would keep reporting
-                                        // the error it no longer has.
+                                        // Clear stale validation errors once the form passes validation.
                                         if let Some(lw) = self.get_layout_window_mut() {
                                             lw.form_validation_manager.set_failures([]);
                                         }
@@ -14277,25 +11686,13 @@ pub trait PlatformWindow {
                                         let (r, _u, _p, _s) = self.dispatch_events_propagated(&[ev]);
                                         result = result.max(r);
                                     } else {
-                                        // PUBLISH THE REASONS BEFORE DISPATCHING.
-                                        // The `Invalid` event names the control;
-                                        // `CallbackInfo::get_validity_state` says
-                                        // why, and it reads from here - so a
-                                        // callback that runs before this is stored
-                                        // would be told its own field is fine
-                                        // (11b-i-c).
+                                        // Store validation states before dispatching `Invalid` so `get_validity_state` sees them.
                                         if let Some(lw) = self.get_layout_window_mut() {
                                             lw.form_validation_manager.set_failures(
                                                 invalid.iter().map(|f| (f.node, f.state)),
                                             );
                                         }
-                                        // One `Invalid` per failing control, in
-                                        // document order. ALL of them, not just
-                                        // the first: an app marking every bad
-                                        // field at once needs every event, and
-                                        // firing only the first would make the
-                                        // second error appear only after the
-                                        // first was fixed.
+                                        // Dispatch `Invalid` for all failing controls in document order.
                                         let events: Vec<_> = invalid
                                             .iter()
                                             .map(|failure| {
@@ -14326,13 +11723,7 @@ pub trait PlatformWindow {
                                             )
                                         }
                                     };
-                                    // THE EVENT FIRES FIRST AND IS CANCELLABLE,
-                                    // which is HTML's order: an app that wants to
-                                    // confirm ("discard your changes?") calls
-                                    // `prevent_default` on the `Reset`, and the
-                                    // values must still be there when it does.
-                                    // Restoring first would make the veto
-                                    // meaningless.
+                                    // Fire cancellable `Reset` before restoring default `value` attributes (HTML order).
                                     let ev = azul_core::events::SyntheticEvent::new(
                                         azul_core::events::EventType::Reset,
                                         azul_core::events::EventSource::User,
@@ -14344,13 +11735,7 @@ pub trait PlatformWindow {
                                     result = result.max(r);
 
                                     if !prevented {
-                                        // Each control goes back to its `Value`
-                                        // ATTRIBUTE - the DEFAULT value, not the
-                                        // current one. That is what HTML restores,
-                                        // and it is why the item's "initial values
-                                        // to restore" turned out to be already in
-                                        // the DOM rather than something the engine
-                                        // had to remember.
+                                        // Restore each control's default `Value` attribute.
                                         let restores = self
                                             .get_layout_window()
                                             .map(|lw| {
@@ -14372,9 +11757,7 @@ pub trait PlatformWindow {
                                 }
 
                                 DefaultAction::ToggleTextFormat { target, format } => {
-                                    // Ctrl/Cmd+B / I / U: the typing style at the
-                                    // primary's caret (nothing to repaint - the
-                                    // next typed text shows it).
+                                    // Toggle caret typing format (`Ctrl/Cmd+B/I/U`) for the primary seat.
                                     if key_seat == azul_core::window::PRIMARY_POINTER_SEAT
                                         && self
                                             .get_layout_window_mut()
@@ -14385,11 +11768,7 @@ pub trait PlatformWindow {
                                 }
 
                                 DefaultAction::UndoTextEdit { target } => {
-                                    // Ctrl/Cmd+Z after the callbacks: the host's
-                                    // text undo, unless an editor with its own
-                                    // history vetoed it. A second seat's key is
-                                    // its `SeatShortcut` (applied before the
-                                    // callbacks), so only the primary's here.
+                                    // Primary-seat `Ctrl/Cmd+Z` undo (non-primary seats route via `SeatShortcut`).
                                     if key_seat == azul_core::window::PRIMARY_POINTER_SEAT {
                                         let change = SystemChange::UndoTextEdit { target: *target };
                                         result = result.max(self.apply_system_change(&change));
@@ -14413,17 +11792,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // GAMEPAD DEFAULT ACTIONS (D-pad spatial navigation).
-        //
-        // Separate from the keyboard block because the trigger is separate:
-        // `FocusTarget::Directional` has always resolved, and nothing could
-        // ask for it. Arrow keys cannot be the ask — they scroll, and taking
-        // them would break every scroll container (item 9a-i, which waits on a
-        // CSS opt-out). A D-pad conflicts with nothing, so it can be bound now.
-        //
-        // The mask is drained unconditionally, not only under
-        // `!prevent_default`: it is an EDGE record, and leaving it unread
-        // would make a press vetoed in one pass fire in the next.
+        // Gamepad D-pad spatial navigation; drain edge mask unconditionally so vetoed presses do not linger.
         let gamepad_pressed = self
             .get_layout_window_mut()
             .map_or(0, |lw| lw.gamepad_manager.take_pending_pressed());
@@ -14441,8 +11810,7 @@ pub trait PlatformWindow {
                     // the same one the arrow keys use.
                     let resolve_result =
                         layout_window.resolve_focus_target_live(&focus_target, focused_node);
-                    // As with Tab: nothing in that direction is a MISS, not a
-                    // clear. Walking into a wall must not drop focus.
+                    // Keep current focus when no target exists in the pressed direction.
                     if let Ok(FocusResolution::Resolved(new_focus_node)) = resolve_result {
                         let r = self.apply_system_change(&SystemChange::SetFocus {
                             new_focus: Some(new_focus_node),
@@ -14458,14 +11826,10 @@ pub trait PlatformWindow {
             }
         }
 
-        // Post-commit text notifications (`Input` for edits committed outside
-        // the text-input record pipeline, `TextChanged` for every landed
-        // edit) - drained at the end of this pass like every other pass kind,
-        // see `dispatch_text_notifications`.
+        // Dispatch post-commit `Input` / `TextChanged` notifications.
         result = result.max(self.dispatch_text_notifications());
 
-        // SYNTHETIC CLICK DISPATCH (for Enter/Space activation)
-        // Process synthetic clicks from keyboard activation
+        // Synthetic click dispatch (from Enter/Space activation)
         if let Some(click_target) = synthetic_click_target {
             if depth + 1 < MAX_EVENT_RECURSION_DEPTH {
                 // Create a SyntheticEvent for the click and dispatch through propagation
@@ -14507,11 +11871,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // TYPING STYLE CHANGED (EVENTS7): a format key toggled the caret's
-        // typing style - the next typed text's formats - and nothing repaints,
-        // so the editing host hears it here, after the toggle (its KeyDown ran
-        // before it): a toolbar reads `get_typing_formats` and shows the
-        // pressed B at once.
+        // Notify editing host of typing-style changes after the toggle.
         if let Some(host) = typing_style_changed_at {
             if depth + 1 < MAX_EVENT_RECURSION_DEPTH {
                 let changed = azul_core::events::SyntheticEvent::new(
@@ -14534,11 +11894,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // Handle focus changes: generate synthetic FocusIn/FocusOut events.
-        //
-        // TRACE, not Debug: this fires on EVERY event pass — mouse-move
-        // included — and almost always reports "nothing changed", so at Debug
-        // it drowns out the lines that do say something.
+        // Trace-level log because this runs on every event pass including mouse moves.
         log_trace!(
             super::debug_server::LogCategory::Input,
             "[Event] Focus check: focus_changed={}, default_action_focus_changed={}, \
@@ -14553,7 +11909,7 @@ pub trait PlatformWindow {
         if (focus_changed || default_action_focus_changed || mouse_click_focus_changed)
             && depth + 1 < MAX_EVENT_RECURSION_DEPTH
         {
-            // Get the new focus BEFORE clearing selections
+            // Capture new focus before clearing selections.
             let new_focus = self
                 .get_layout_window()
                 .and_then(|lw| lw.focus_manager.get_focused_node().copied());
@@ -14574,8 +11930,7 @@ pub trait PlatformWindow {
                 }
             }
 
-            // DISPATCH FOCUS CALLBACKS: FocusLost on old node, FocusReceived on new node
-            // Create synthetic focus events and dispatch through propagation
+            // Dispatch focus callbacks (`FocusLost` on old node, `FocusReceived` on new node)
             {
                 let now = {
                     #[cfg(feature = "std")]
@@ -14604,32 +11959,12 @@ pub trait PlatformWindow {
                         now.clone(),
                         azul_core::events::EventData::None,
                     ));
-                    // Change: the value COMMITTED, which is not the same as
-                    // edited. TextInput fires per keystroke; this fires once,
-                    // when the value settles. A field validating on TextInput
-                    // scolds the user halfway through an email address.
-                    //
-                    // Gated on the node having been the edit target, so
-                    // blurring a read-only node is not a change...
+                    // Emit `Change` once on blur when leaving an active edit session...
                     let was_editing = self
                         .get_layout_window()
                         .and_then(|lw| lw.text_edit_manager.get_editing_node_id())
                         .is_some();
-                    // ...AND on the value actually DIFFERING from what the
-                    // node held when it gained focus. `Change` means "the
-                    // value committed and it is not what the user found";
-                    // being the edit target only means the caret was there.
-                    // Without this, focusing a field and tabbing straight back
-                    // out emitted `Change` on a field nobody typed into, which
-                    // is enough to re-run validation, mark a form dirty, or
-                    // fire a save.
-                    //
-                    // `None` from `value_changed_since_focus` means the
-                    // question is unanswerable - no snapshot, or one belonging
-                    // to another node, which is reachable when focus was set
-                    // programmatically. Treated as "no change": inventing a
-                    // Change from a missing snapshot is the very bug being
-                    // fixed.
+                    // ...and only if the committed text differs from the focus-time snapshot.
                     let value_differs = self
                         .get_layout_window()
                         .and_then(|lw| {
@@ -14649,11 +11984,7 @@ pub trait PlatformWindow {
                             azul_core::events::EventData::None,
                         ));
                     }
-                    // FocusOut is the bubbling twin of Blur: W3C fires it on
-                    // the node losing focus AND its ancestors, which is what
-                    // lets a container react to focus leaving its subtree.
-                    // The filter, the matcher arm and the planning arm all
-                    // existed; nothing ever constructed the event.
+                    // Emit bubbling `FocusOut` alongside `Blur`.
                     focus_events.push(azul_core::events::SyntheticEvent::new(
                         azul_core::events::EventType::FocusOut,
                         azul_core::events::EventSource::User,
@@ -14687,10 +12018,7 @@ pub trait PlatformWindow {
                         azul_core::events::EventData::None,
                     ));
 
-                    // The baseline the eventual blur compares against. Taken
-                    // for every focused node, editable or not: editability is
-                    // not knowable here, and a snapshot of a non-editable node
-                    // is simply never compared.
+                    // Record text baseline on focus so blur can detect value changes.
                     if let Some(lw) = self.get_layout_window_mut() {
                         if let Some(node_id) = new_node.node.into_crate_internal() {
                             let content = lw.get_text_before_textinput(new_node.dom, node_id);
@@ -14715,9 +12043,7 @@ pub trait PlatformWindow {
                 }
             }
 
-            // CRITICAL: Update previous_state BEFORE recursing to prevent the same
-            // keyboard events from being detected again. Without this, a Tab key
-            // would trigger FocusNext on every recursion level.
+            // Update `previous_state` before recursing so the same key event does not re-trigger.
             let current = self.get_current_window_state().clone();
             self.set_previous_window_state(current);
 
@@ -14728,10 +12054,7 @@ pub trait PlatformWindow {
 
         // Recurse if needed (DOM regeneration)
         if should_recurse && depth + 1 < MAX_EVENT_RECURSION_DEPTH {
-            // CRITICAL: Update previous_state BEFORE recursing to prevent the same
-            // mouse/keyboard events from being detected again. Without this, a MouseUp
-            // event would trigger the callback on every recursion level, causing
-            // the callback to fire multiple times for a single click.
+            // Update `previous_state` before recursing so the same input delta does not re-fire callbacks.
             let current = self.get_current_window_state().clone();
             self.set_previous_window_state(current);
 
@@ -14739,17 +12062,13 @@ pub trait PlatformWindow {
             result = result.max(recursive_result);
         }
 
-        // NOTE: Window drag is handled entirely by titlebar callbacks.
-        // The DragStart/Drag callbacks on the csd-title node read the
-        // gesture manager's drag delta and window_position_at_session_start
-        // to compute the new window position via modify_window_state().
+        // Titlebar window drag is handled by `csd-title` DragStart/Drag callbacks.
 
         // Finalize pending focus changes (cursor init + blink timer)
         let r = self.apply_system_change(&SystemChange::FinalizePendingFocusChanges);
         result = result.max(r);
 
-        // MWA-A3c: fold the incremental :hover restyle outcome (computed
-        // right after event determination above) into the pass result.
+        // Fold incremental `:hover` restyle outcome into the pass result.
         if let Some(r) = hover_restyle_result {
             result = result.max(r);
         }
@@ -14759,12 +12078,12 @@ pub trait PlatformWindow {
             result = result.max(r);
         }
 
-        // MWA-B8: fold the drag-auto-scroll timer start (if any).
+        // Fold drag-autoscroll timer start outcome.
         if let Some(r) = autoscroll_start_result {
             result = result.max(r);
         }
 
-        // MWA-C-gesture: fold the Escape / focus-loss drag cancellation.
+        // Fold Escape / focus-loss drag cancellation outcome.
         if let Some(r) = drag_cancel_result {
             result = result.max(r);
         }
@@ -14774,14 +12093,11 @@ pub trait PlatformWindow {
             result = result.max(r);
         }
         result = result.max(accelerator_result);
+        if let Some(r) = context_menu_result {
+            result = result.max(r);
+        }
 
-        // End-of-pass housekeeping (top-level pass only):
-        // - MWA-A1: re-sync the pump timer — callbacks above may have added / removed the DOM's
-        //   first gamepad/sensor listener or a GeolocationProbe (flags refresh during
-        //   regenerate_layout's walk).
-        // - MWA-A3e: push any pending a11y tree update so INCREMENTAL updates (text edits / caret
-        //   moves computed during this pass) reach the OS adapter now instead of waiting for the
-        //   next full relayout.
+        // Top-level housekeeping: re-sync capability pump timer and flush incremental a11y tree updates.
         if depth == 0 {
             self.sync_capability_pump_timer();
             self.rebuild_a11y_after_scroll_if_due();
@@ -14791,26 +12107,8 @@ pub trait PlatformWindow {
         result
     }
 
-    /// Process all expired timer callbacks and pending thread callbacks.
-    ///
-    /// This is the single method that replaces the 8× copy-pasted timer/thread
-    /// processing boilerplate that previously existed in each platform's tick handler.
-    ///
-    /// Returns `true` if a redraw is needed (i.e. any callback requested a visual update).
-    /// The platform is then responsible for triggering the actual OS redraw.
-    ///
-    /// Each platform's tick handler becomes a one-liner:
-    /// ```ignore
-    /// if self.process_timers_and_threads() {
-    ///     self.trigger_platform_redraw(); // setNeedsDisplay / InvalidateRect / etc.
-    /// }
-    /// ```
-    /// Re-arm this window's debug-server poll (`DEBUG_TIMER_ID`) at the busy
-    /// rate, now: a request was queued (`azul_layout::e2e::
-    /// announce_debug_request` woke the loop) and must not wait for the idle
-    /// safety net. The timer keeps its `RefAny` (session, pace, receiver) -
-    /// the same re-registration the poll's own callback does. Nothing to do
-    /// without a registered poll.
+    /// Re-arms this window's debug-server poll (`DEBUG_TIMER_ID`) at the busy rate when a
+    /// debug request is announced (no-op without a registered poll).
     fn rearm_debug_poll(&mut self) {
         #[cfg(feature = "debug-server")]
         {
@@ -14835,15 +12133,9 @@ pub trait PlatformWindow {
         }
     }
 
-    /// [`Self::rearm_debug_poll`] if a debug request was announced since the
-    /// last look - the slot every backend's loop passes after a wake
-    /// (`process_timers_and_threads`; the desktop loops also through the
-    /// app-event collector).
+    /// Calls [`Self::rearm_debug_poll`] if a debug request was announced for this window.
     fn serve_debug_request_wake(&mut self) {
-        // Per window: EVERY window re-arms once per announced request - the
-        // one that takes it off the shared queue and the one it is forwarded
-        // to by `window_id` (a dialog the app opened). The process-wide flag
-        // was taken by whichever loop looked first.
+        // Re-arm per window using the per-window wake flag.
         #[cfg(feature = "debug-server")]
         if self
             .get_layout_window()
@@ -14860,10 +12152,7 @@ pub trait PlatformWindow {
         // at the busy rate before the timers below are looked at.
         self.serve_debug_request_wake();
 
-        // R2: every backend calls this from its frame loop at TOP level, never
-        // from inside a pass — which makes it the one shared point where a
-        // delta some platform handler left unconsumed is still observable
-        // before the next handler's snapshot erases it.
+        // Verify no prior platform handler left an unconsumed input delta before processing timers.
         check_input_delta_consumed(
             self.app_settings().shell.validation_enabled(),
             self.get_previous_window_state().as_ref(),
@@ -14879,9 +12168,7 @@ pub trait PlatformWindow {
         let mut max_changes_result = timer_changes_result;
         let mut needs_redraw = timer_changes_result != ProcessEventResult::DoNothing;
         let mut needs_layout_regeneration = false;
-        // An answer of `RefreshDomAllWindows` rebuilds every window of the app, as it does
-        // from an event handler (a window that sent a mail on a thread tells the main window
-        // to show it in Sent), not only the window the timer or thread ran in.
+        // Propagate `RefreshDomAllWindows` across all windows of the app.
         let mut refresh_all_windows = timer_results.contains(&Update::RefreshDomAllWindows);
 
         for update in &timer_results {
@@ -14912,12 +12199,7 @@ pub trait PlatformWindow {
             }
         }
 
-        // Resumable-API completions issued by the timers / writebacks above
-        // (or by an OS delegate that answered a deferred mobile picker since
-        // the last frame) are delivered here, after their requesting
-        // activation has returned and before this frame is rendered. A
-        // resume's rebuild of the OTHER windows was raised inside (see
-        // `invoke_completed_requests`); this window's frame is decided below.
+        // Deliver resumable-API completions issued by timers, writebacks, or OS delegates.
         if let Some((resume_changes_result, resume_update)) = self.invoke_completed_requests() {
             max_changes_result = max_changes_result.max(resume_changes_result);
             if resume_changes_result != ProcessEventResult::DoNothing {
@@ -14928,16 +12210,14 @@ pub trait PlatformWindow {
                 Update::RefreshDom | Update::RefreshDomAllWindows => {
                     needs_redraw = true;
                     needs_layout_regeneration = true;
+                    self.get_common_mut()
+                        .note_refresh_asker(RefreshAsker::ResumedRequest);
                 }
                 _ => {}
             }
         }
 
-        // A timer or thread writeback that committed text (`CreateTextInput`
-        // from the E2E harness, an app timer editing a field) owes the
-        // post-commit notifications like any other pass; folded into the
-        // result below so a `RefreshDom` reply from a `TextChanged` callback
-        // is honoured as a rebuild.
+        // Dispatch post-commit text notifications for timer/thread edits (`CreateTextInput`) and honor `RefreshDom`.
         let text_result = self.dispatch_text_notifications();
         if text_result != ProcessEventResult::DoNothing {
             max_changes_result = max_changes_result.max(text_result);
@@ -14948,41 +12228,14 @@ pub trait PlatformWindow {
         // Also sync window state after all changes
         self.sync_window_state();
 
-        // A CHANGE whose own result is a full DOM regeneration says exactly what
-        // a timer that returned `Update::RefreshDom` says, and it must be read.
-        //
-        // `timer_results` / `thread_update` above are only the update the TIMER
-        // (or thread writeback) callback itself returned. They are NOT the only
-        // way a rebuild gets requested: `apply_user_change` runs a whole event
-        // pass for `ModifyWindowState` / `QueueWindowStateSequence` /
-        // `CreateTextInput`, and a USER callback dispatched inside that pass can
-        // return `Update::RefreshDom` — which `process_window_events` reports by
-        // returning `ShouldRegenerateDomCurrentWindow` (and by calling
-        // `request_regeneration` itself).
-        //
-        // Leaving `needs_layout_regeneration` false for that case was not merely
-        // a missed flag: it fell through to the `ShouldIncrementalRelayout` arm
-        // below and DOWNGRADED the request to relayout-only. Every frame
-        // path — X11, Wayland, Windows and headless — tests `relayout_only`
-        // FIRST and clears both flags, so the requested DOM rebuild was not
-        // delayed, it was discarded: `relayout_only` re-runs layout on the OLD
-        // StyledDom and never re-invokes the layout callback, so the window kept
-        // rendering the pre-callback data forever.
+        // Check `max_changes_result` as well as `timer_results`/`thread_update`: `apply_user_change`
+        // can run nested event passes whose callbacks return `RefreshDom` (must not downgrade to relayout-only).
         if max_changes_result >= ProcessEventResult::ShouldRegenerateDomCurrentWindow {
             needs_layout_regeneration = true;
             needs_redraw = true;
         }
 
-        // EVERY WINDOW, once, after every answer is in. Besides a callback's
-        // own `RefreshDomAllWindows`:
-        // - a CHANGE whose pass asked for every window. A script's click or key reaches a window as
-        //   the debug server's TIMER change (`QueueWindowStateSequence`, `ModifyWindowState`), and
-        //   in a transient popup that pass answers `ShouldRegenerateDomAllWindows` (see the end of
-        //   `process_window_events`). Only the callbacks' `Update`s used to be read here, so a
-        //   Modal's Save / Delete changed the app state and the window that owns the modal was
-        //   never rebuilt (R2-APPS, AzERP).
-        // - any rebuild owed by a POPUP: it only mirrors its owner's subtree (`common::transient`),
-        //   so rebuilding the popup alone shows the old content - the rule the event pass applies.
+        // Refresh all windows when requested by updates, nested passes, or any rebuild inside a transient popup.
         if refresh_all_windows
             || max_changes_result == ProcessEventResult::ShouldRegenerateDomAllWindows
             || (needs_layout_regeneration
@@ -14991,11 +12244,8 @@ pub trait PlatformWindow {
             self.request_regeneration_all_windows();
         }
 
-        // Mark frame for regeneration ONLY when a callback returned RefreshDom
-        // (full DOM rebuild). ShouldUpdateDisplayListCurrentWindow means the
-        // display list was already regenerated internally (e.g. by CreateTextInput)
-        // — we just need a repaint, NOT a full layout() call which would rebuild
-        // the DOM from stale application data.
+        // Request a full DOM rebuild only on `RefreshDom`; `ShouldUpdateDisplayListCurrentWindow`
+        // only needs a repaint.
         if needs_layout_regeneration {
             self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
         }
@@ -15007,38 +12257,8 @@ pub trait PlatformWindow {
             needs_redraw = true;
         }
 
-        // A change that mutated the EXISTING StyledDom in place (a debug-server DOM
-        // mutation, a restyle, a runtime text edit) needs layout re-run ON THAT DOM
-        // — NOT a DOM rebuild. Rebuilding is not merely wasteful here, it is WRONG:
-        // `regenerate_layout` compares the incoming DOM against the stored one with
-        // `is_layout_equivalent`, and after an in-place mutation those two are the
-        // SAME object, so the check says "unchanged" and the whole layout pass is
-        // skipped — the shaped text, the glyph runs and the geometry all stay at
-        // their pre-mutation values. That is the stale screen: the DOM says "AFTER",
-        // every frame keeps rendering "before".
-        //
-        // `!needs_layout_regeneration` is what keeps this arm strictly BELOW the
-        // regeneration threshold: a `ShouldRegenerateDom*` result has already set
-        // that flag just above, so a rebuild can never be downgraded to a
-        // relayout of the DOM it was supposed to replace.
-        //
-        // This arm used to raise the relayout-only flag ALONE, and the flag
-        // alone was invisible to the loops that decide whether a frame is owed:
-        // X11's `poll_event` gate and wayland's `frame_done_callback` re-arm
-        // both ask "is a regeneration or a redraw pending?" and never looked at
-        // relayout-only. A timer callback that only restyled therefore sat
-        // there until some unrelated event happened to redraw the window —
-        // a caret that stops blinking, a hover style that lands a second late.
-        // `request_relayout_only` now raises BOTH, and since every frame path
-        // tests relayout-only first, the DOM is still not rebuilt.
-        //
-        // The flag is also only HALF of the tier: every frame path's
-        // relayout-only branch skips layout because the event arms have run
-        // it already — each of them calls `incremental_relayout_dispatching`
-        // before raising the flag. This arm raised the flag alone, so a
-        // layout-affecting change made by a timer staged its dirt and was
-        // never laid out: the CSS animation driver tweened a switch knob's
-        // `margin-left` from 16px to 0px while its box never left 16px.
+        // Handle in-place DOM/style/text mutations (`ShouldIncrementalRelayout`) by re-running layout
+        // on the existing `StyledDom` immediately (gated below `needs_layout_regeneration`).
         if max_changes_result >= ProcessEventResult::ShouldIncrementalRelayout
             && !needs_layout_regeneration
         {
@@ -15063,43 +12283,16 @@ pub trait PlatformWindow {
         // starts the tween — arm its driver here too, not only after input.
         self.arm_animation_drivers_if_needed();
 
-        // SOUNDS AND HAPTICS the callbacks of this turn asked for. The drains of the event pass
-        // (`process_window_events` at depth 0) never run for a timer: a fling's momentum is a
-        // timer, and the tick of every page it crosses would wait for the next click. This
-        // function runs at top level, never inside a pass, so it is the same moment.
+        // Drain haptics and system sounds queued by this timer/thread turn.
         self.drain_haptics();
         self.drain_system_sounds();
 
         needs_redraw
     }
 
-    /// THE scrollbar half of a physical press: ask the window's press router
-    /// ([`LayoutWindow::route_press`]) whether a scrollbar takes it, and if
-    /// one does, record the pointer state it consumed and swallow the delta.
-    ///
-    /// `None`: the press is the document's; the caller runs its normal path
-    /// (snapshot, button write, hit test, event pass). `Some`: the scrollbar
-    /// took it and has already acted (thumb grabbed, track paged, arrow
-    /// stepped); the caller adds only platform work (pointer capture, the
-    /// redraw) and returns.
-    ///
-    /// The scripted pointer reaches the SAME router through the
-    /// `ModifyWindowState` arm, and the headless E2E runner through its port
-    /// of that arm, so a script and a device agree on which presses a
-    /// scrollbar takes.
-    ///
-    /// The bar is routed around the event system by design - that is what
-    /// the `discard_input_delta` is for - but the button is still PHYSICALLY
-    /// DOWN and the cursor still moved. A handler that returns before writing
-    /// `mouse_state` leaves `left_down == false` and `cursor_position` stale
-    /// for the whole drag, so every reader of the live pointer state
-    /// (`CallbackInfo`'s mouse state, `MouseState::matches`, a widget's own
-    /// "am I being dragged" test) disagrees with the hardware for as long as
-    /// the user holds the thumb. Every backend goes through here, so every
-    /// backend writes them.
-    ///
-    /// `site` is the audit string for the sanctioned swallow, e.g.
-    /// `"macos.handle_mouse_down.scrollbar_click"`.
+    /// Routes a physical pointer press through [`LayoutWindow::route_press`].
+    /// Returns `Some` if a scrollbar consumed the press (updating `mouse_state` and swallowing
+    /// the delta), or `None` to continue the normal event path.
     fn route_pointer_press(
         &mut self,
         position: LogicalPosition,
@@ -15123,13 +12316,8 @@ pub trait PlatformWindow {
         Some(ProcessEventResult::ShouldReRenderCurrentWindow)
     }
 
-    /// A pointer move while a scrollbar thumb is held: the thumb takes it
-    /// ([`LayoutWindow::route_move`]) and it is not a move over the content.
-    ///
-    /// `None`: no thumb is held; the caller runs its normal move path.
-    /// `Some`: the box scrolled with the thumb; the cursor position is
-    /// recorded (the live pointer state tracks the hardware during the drag
-    /// too) and the delta swallowed, so it does not surface as a `MouseMove`.
+    /// Routes a pointer move to an active scrollbar thumb drag via [`LayoutWindow::route_move`],
+    /// updating cursor position and swallowing the delta when consumed.
     fn route_pointer_move(
         &mut self,
         position: LogicalPosition,
@@ -15148,17 +12336,8 @@ pub trait PlatformWindow {
         Some(ProcessEventResult::ShouldReRenderCurrentWindow)
     }
 
-    /// The other half of [`Self::route_pointer_press`]: the primary release
-    /// lets go of a held thumb ([`LayoutWindow::route_release`]), and the
-    /// button the press latched is cleared.
-    ///
-    /// `None` means no drag ended and the caller must run its normal
-    /// button-up path. Clearing the button here is not optional - the press
-    /// set it, and a release that skipped the write would leave the button
-    /// latched DOWN forever after the first thumb drag. The delta is
-    /// swallowed like the press's was: the press never became a `MouseDown`,
-    /// so its release does not become a `MouseUp` on whatever node the
-    /// pointer ended the drag over.
+    /// Releases a held scrollbar thumb via [`LayoutWindow::route_release`], clearing the
+    /// latched button in `mouse_state` and swallowing the delta (`None` if no drag was active).
     fn end_scrollbar_drag(
         &mut self,
         position: LogicalPosition,
@@ -15177,11 +12356,8 @@ pub trait PlatformWindow {
         Some(ProcessEventResult::ShouldReRenderCurrentWindow)
     }
 
-    /// The press router for a pointer STATE push (a scripted press, move or
-    /// release: `DebugEvent::MouseDown`, `click`, a callback's
-    /// `modify_window_state`). See [`LayoutWindow::route_pointer_transition`]:
-    /// what the scrollbar layer takes is folded into `baseline`, the state
-    /// the event pass diffs against. `true` when it took the pointer change.
+    /// Routes scripted pointer state transitions through [`LayoutWindow::route_pointer_transition`],
+    /// folding scrollbar-consumed changes into `baseline` and returning whether it acted.
     fn route_pointer_transition(
         &mut self,
         baseline: &mut azul_core::window::MouseState,
@@ -15194,29 +12370,15 @@ pub trait PlatformWindow {
         }
     }
 
-    // PROVIDED: Timer Invocation (Cross-Platform Implementation)
+    // Provided: Timer Invocation (Cross-Platform)
 
-    /// Invoke all expired timer callbacks.
-    ///
-    /// This method checks for expired timers via `tick_timers()` and invokes
-    /// the callback for each expired timer using `run_single_timer()`.
-    ///
-    /// ## Returns
-    /// * `Vec<Update>` - Update level from each invoked timer callback
-    ///
-    /// ## Platform Usage
-    /// Call this from platform event loops when:
-    /// - **Windows**: In `WM_TIMER` handler
-    /// - **macOS**: In `performSelector:withObject:afterDelay:` callback
-    /// - **X11**: After `select()` timeout
-    /// - **Wayland**: After `timerfd` read
+    /// Checks expired timers via `tick_timers()`, invokes callbacks via `run_single_timer()`,
+    /// and returns `(max_result, updates)` for backend event loops (`WM_TIMER`, `NSTimer`, `select()`, `timerfd`).
     fn invoke_expired_timers(&mut self) -> (ProcessEventResult, Vec<azul_core::callbacks::Update>) {
         use azul_core::{callbacks::Update, task::TimerId};
         use azul_layout::callbacks::ExternalSystemCallbacks;
 
-        // A rebuild outside `regenerate_layout` (a VirtualView re-render) can
-        // have unmounted nodes too: their platform timers stop here at the
-        // latest, before this pass looks for expired ones.
+        // Stop timers for any nodes unmounted outside `regenerate_layout` (e.g., VirtualView rebuilds).
         self.stop_timers_of_unmounted_nodes();
 
         // Get current system time
@@ -15237,37 +12399,18 @@ pub trait PlatformWindow {
             return (ProcessEventResult::DoNothing, Vec::new());
         }
 
-        // MWA-A1/B12: the capability-pump and long-press timers' callbacks
-        // are inert markers — when either expires, the real work is a full
-        // event pass (pump drains channels; detect_long_press finally gets
-        // evaluated for a motionless hold). The pass fires after the normal
-        // timer loop below.
+        // Capability-pump and long-press timers use inert markers; their work runs as a pass after the timer loop.
         let capability_pump_fired = expired_timer_ids
             .iter()
             .any(|t| *t == azul_core::task::CAPABILITY_PUMP_TIMER_ID);
-        // The long-press wake-up is due when its OWN schedule runs it — the
-        // loop below sees `Timer::invoke` admit it past its delay — not
-        // whenever a timer pass finds it registered. X11 and Wayland run this
-        // on every loop turn: counting it by registration ran the long-press
-        // pass on the turn right after the press, long before the threshold.
+        // Trigger long-press evaluation only when `Timer::invoke` admits it past its delay (not every poll loop).
         let mut long_press_due = false;
 
-        // MWA-B8b: a drag-autoscroll frame moves the VIEW; the selection
-        // endpoint has to travel with it, which is what every native editor
-        // does. Extension used to ride on `MouseOver` alone — which needs
-        // pointer MOTION *and* a hovered hit node — so holding the pointer
-        // still past the window edge scrolled the container with the
-        // selection frozen at wherever it was when the pointer stopped.
-        // It happens here, not in `auto_scroll_timer_callback`, because a
-        // timer callback only has an immutable `CallbackInfo` and there is no
-        // `CallbackChange` that carries a drag extension.
+        // Extend selection during drag-autoscroll frames even when the pointer is stationary outside the window.
         let drag_autoscroll_fired = expired_timer_ids
             .iter()
             .any(|t| *t == azul_core::task::DRAG_AUTOSCROLL_TIMER_ID);
-        // The CSS animation driver's callback is an inert marker; the frame
-        // is advanced below, after the timer loop. "Fired" here only means
-        // "registered" — whether this pass is a frame at all is decided in
-        // `advance_css_animations_now` (`LayoutWindow::css_animation_step_due`).
+        // CSS animation timer callback is a marker; `advance_css_animations_now` checks whether a frame step is due.
         let css_animation_fired = expired_timer_ids
             .iter()
             .any(|t| *t == azul_core::task::CSS_ANIMATION_TIMER_ID);
@@ -15296,8 +12439,7 @@ pub trait PlatformWindow {
                 borrows.current_window_state,
                 borrows.renderer_resources,
             );
-            // Read BEFORE the changes apply: a one-shot that ran has queued
-            // its own `RemoveTimer`, but it is still registered here.
+            // Inspect before applying changes because one-shot timers queue their own `RemoveTimer`.
             if timer_id == azul_core::task::LONG_PRESS_TIMER_ID
                 && borrows
                     .layout_window
@@ -15320,6 +12462,8 @@ pub trait PlatformWindow {
 
             // Mark frame for redraw if callback requested it
             if update == Update::RefreshDom || update == Update::RefreshDomAllWindows {
+                self.get_common_mut()
+                    .note_refresh_asker(RefreshAsker::Timer(timer_id.id));
                 self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
             }
 
@@ -15362,11 +12506,7 @@ pub trait PlatformWindow {
         }
 
         if long_press_due {
-            // A motionless hold produces no input events: its session still
-            // holds the press alone, and `detect_long_press` would measure a
-            // hold of 0 ms however long the button has been down. The pointer
-            // is where it was - say so, on the clock `record_input_sample`
-            // stamps every other sample of the session with.
+            // Inject a current-timestamp sample on stationary holds so `detect_long_press` measures actual hold duration.
             #[cfg(feature = "std")]
             let now = azul_core::task::Instant::from(std::time::Instant::now());
             #[cfg(not(feature = "std"))]
@@ -15381,10 +12521,7 @@ pub trait PlatformWindow {
             changes_result = changes_result.max(r);
         }
 
-        // The whole timer batch's wall-clock, into app_timer_frame_seconds -
-        // the dashboard's timer-frame panel was permanently empty because
-        // nothing engine-side ever recorded it (only per-callback dispatch
-        // spans existed).
+        // Record total timer batch duration in telemetry (`app_timer_frame_seconds`).
         #[cfg(feature = "telemetry")]
         {
             let now = (azul_layout::callbacks::ExternalSystemCallbacks::rust_internal()
@@ -15398,13 +12535,8 @@ pub trait PlatformWindow {
         (changes_result, all_results)
     }
 
-    /// MWA-A1: arm / disarm / retune the recurring capability-pump timer
-    /// (`CAPABILITY_PUMP_TIMER_ID`) to match the current subscription set —
-    /// gamepad/sensor listener flags from the last relayout walk plus an
-    /// active geolocation subscription. Single-threaded by design: this
-    /// timer is the pump's ONLY wake mechanism (no thread exists), so the
-    /// identical code path runs on WASM. With no subscriptions the timer is
-    /// removed entirely and an idle app burns zero CPU.
+    /// Configures `CAPABILITY_PUMP_TIMER_ID` to match active gamepad/sensor/geolocation
+    /// subscriptions, removing the timer when none are active so idle apps burn no CPU.
     fn sync_capability_pump_timer(&mut self) {
         use azul_core::task::CAPABILITY_PUMP_TIMER_ID;
 
@@ -15437,42 +12569,14 @@ pub trait PlatformWindow {
         }
     }
 
-    /// MWA-A3e: push any pending a11y tree update to the platform adapter.
-    ///
-    /// Default is a no-op (headless / mobile shells). The four desktop
-    /// backends override it with their adapter push. Called at the end of
-    /// every top-level `process_window_events` pass so INCREMENTAL updates
-    /// (text edits / caret moves — computed by `update_a11y_tree_incremental`
-    /// during the pass and stored in `a11y_manager.last_tree_update`) reach
-    /// assistive technology immediately; previously they sat there until the
-    /// next full relayout happened to push the tree.
+    /// Pushes pending incremental accessibility tree updates (`a11y_manager.last_tree_update`)
+    /// to the platform adapter at the end of top-level event passes (overridden by desktop backends).
     fn flush_a11y_tree_update(&mut self) {}
 
-    // PROVIDED: Thread Callback Invocation (Cross-Platform Implementation)
+    // Provided: Thread Callback Invocation (Cross-Platform)
 
-    /// Deliver every completed resumable-API request (`azul_layout::request`):
-    /// `FileDialog::open_file`, `FilePath::read_bytes`, `HttpRequestConfig::http_get`
-    /// and friends park `{data, on_result}` in the runtime queue and this is
-    /// the pump that resumes them, each as a fresh activation over a fresh
-    /// `CallbackInfo`, with the changes it pushed applied right after it.
-    ///
-    /// Runs in a loop because a resume may issue the next request and, on
-    /// desktop, that request completes synchronously: the follow-up lands in
-    /// the queue while the pump is running and is delivered in the same call,
-    /// FIFO, without recursing. The round cap only guards against an app
-    /// whose resume re-requests forever; the remainder is picked up next
-    /// frame instead of hanging the UI thread.
-    ///
-    /// Called from `process_timers_and_threads` (every frame-driving backend)
-    /// and from the outermost `process_window_events` pass, so a request
-    /// issued from a click resumes before that frame is rendered — the
-    /// documented "on desktop it may run within the same frame" guarantee.
-    ///
-    /// A resume that answers `RefreshDom` (or `RefreshDomAllWindows`) has its
-    /// rebuild RAISED here - for this window and every other one - not only
-    /// reported in the returned `Update`: see the end of the body for why.
-    ///
-    /// Returns `None` when nothing was delivered.
+    /// Delivers completed resumable-API requests (`azul_layout::request`) FIFO in a bounded
+    /// loop (raising DOM rebuilds when requested) and returns `None` if none were delivered.
     fn invoke_completed_requests(
         &mut self,
     ) -> Option<(ProcessEventResult, azul_core::callbacks::Update)> {
@@ -15516,31 +12620,15 @@ pub trait PlatformWindow {
             update.max_self(round_update);
         }
 
-        // A resume's rebuild is RAISED here, as a request every window's frame
-        // path reads, for this window AND every other one - never only
-        // reported in the return value, for two reasons:
-        //
-        // - The queue is PROCESS-wide: a completion is delivered by whichever
-        //   window's pass drains it first after the answer arrived (an answer
-        //   a worker produces - every HTTP request - lands in an arbitrary
-        //   window's pass). That need not be the window that shows what the
-        //   resume changed: the resume is the app's activation, not this
-        //   window's, so its `RefreshDom` is every window's.
-        // - The delivering pass may be one whose result its caller drops: a
-        //   popup's close protocol (`poll_transient_mailbox` ->
-        //   `request_window_close`), `adopt_app_mode`'s pass. A rebuild that
-        //   only lived in the return value died with it.
-        //
-        // AzCalendar's meeting registration was answered while the draft's
-        // popover closed: the popover's close pass delivered it, its
-        // `RefreshDom` went down with the popover, and the week kept "AzMeet
-        // link waits for the server" until an unrelated click
-        // (`headless/tests/request_resumes.rs`).
+        // Raise requested rebuilds across all windows because the request queue is process-wide
+        // and the delivering pass's caller (e.g., a closing popup) may discard its return value.
         if matches!(
             update,
             azul_core::callbacks::Update::RefreshDom
                 | azul_core::callbacks::Update::RefreshDomAllWindows
         ) {
+            self.get_common_mut()
+                .note_refresh_asker(RefreshAsker::ResumedRequest);
             self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
             self.request_regeneration_all_windows();
         }
@@ -15548,19 +12636,8 @@ pub trait PlatformWindow {
         delivered_any.then_some((changes_result, update))
     }
 
-    /// This method polls all active threads for completed work and invokes
-    /// the writeback callbacks for any threads that have finished.
-    ///
-    /// ## Returns
-    /// * `Option<Update>` - Update level from thread writeback callbacks, or None if no threads
-    ///   processed
-    ///
-    /// ## Platform Usage
-    /// Call this from platform event loops when:
-    /// - **Windows**: In `WM_TIMER` handler with thread timer ID (0xFFFF)
-    /// - **macOS**: In thread poll timer callback (NSTimer every 16ms)
-    /// - **X11**: After `select()` timeout when threads exist
-    /// - **Wayland**: After thread timerfd read
+    /// Polls active threads for completion, invokes writeback callbacks, and returns
+    /// `Some((result, max_update))` if any threads ran (called from backend timer loops).
     fn invoke_thread_callbacks(
         &mut self,
     ) -> Option<(ProcessEventResult, azul_core::callbacks::Update)> {
@@ -15584,7 +12661,7 @@ pub trait PlatformWindow {
 
         // Call run_all_threads on the layout_window
         let mut app_data = app_data_arc.borrow_mut();
-        let (changes, update) = borrows.layout_window.run_all_threads(
+        let (changes, update, asker) = borrows.layout_window.run_all_threads_naming_the_asker(
             &mut app_data,
             &borrows.window_handle,
             borrows.gl_context_ptr,
@@ -15598,6 +12675,15 @@ pub trait PlatformWindow {
         drop(app_data);
         drop(borrows);
 
+        // The thread whose answer asks for a layout pass, and the node that started it: named in the startup timeline.
+        if let Some(thread) = asker {
+            let owner = self
+                .get_layout_window()
+                .and_then(|lw| lw.thread_owners.owner(&thread));
+            self.get_common_mut()
+                .note_refresh_asker(RefreshAsker::ThreadWriteback { thread, owner });
+        }
+
         let mut changes_result = ProcessEventResult::DoNothing;
         for change in &changes {
             let r = self.apply_user_change(change);
@@ -15610,11 +12696,7 @@ pub trait PlatformWindow {
 
 #[cfg(test)]
 mod tests {
-    /// Focus in a NESTED dom (AzWriter's page lives in a VirtualView's DOM)
-    /// must restyle that DOM's node. The restyle used to strip the DomId and
-    /// restyle the FIRST layout result, the root, so the root node with the
-    /// same index took `:focus` and repainted focused until the next full
-    /// rebuild.
+    /// Focusing a node in a nested `VirtualView` DOM must restyle that child DOM rather than the root DOM.
     #[test]
     fn focusing_a_node_in_a_nested_dom_restyles_that_dom_not_the_root() {
         use azul_core::{
@@ -15679,10 +12761,7 @@ mod tests {
         );
     }
 
-    /// A focus change that alters no CSS rule still rebuilds the display
-    /// list: the focus ring is appended by the list's post-pass, and a shell
-    /// that presents its cached list (Wayland) otherwise shows a Tab as
-    /// "nothing happened".
+    /// Focus changes that alter no CSS rules still rebuild the display list so the post-pass focus ring updates.
     #[test]
     fn a_focus_change_without_a_style_delta_rebuilds_the_display_list() {
         use azul_core::{
@@ -15746,32 +12825,9 @@ mod tests {
         );
     }
 
-    /// The twin of the test above, for the case the shell actually meets: a
-    /// focus change that DOES change a rule must repaint the list too.
-    ///
-    /// Every field in the widget set rings itself with a `:focus`
-    /// border-colour (`themes::flat::FOCUS_BORDER_*`). A border colour is
-    /// `RelayoutScope::None` and is not a GPU-only property, so the restyle
-    /// lands in the paint-only arm — which staged the CSS diff, answered
-    /// `ShouldUpdateDisplayListCurrentWindow` and rebuilt NOTHING. Every shell
-    /// answers that tier by presenting the list it already has (x11/mod.rs's
-    /// `request_redraw()` arm), and only a real LAYOUT pass ever consumes
-    /// `pending_css_dirty` — so the two fields kept the colours of the frame
-    /// before the Tab: the one that lost focus stayed ringed and the one that
-    /// gained it stayed plain, until some unrelated edit rebuilt the list.
     #[test]
     fn the_public_focus_api_restyles_both_ends_too() {
-        // `SystemChange::SetFocus` (Tab, a click) reads the OLD focus and
-        // restyles both ends. `CallbackChange::SetFocusTarget` - the public
-        // `set_focus()` / `focus_next()` / `clear_focus()` API - wrote the
-        // manager and stopped, so the old node kept `:focus` in the styled
-        // DOM and the new one never got it until some later full rebuild
-        // reseeded both. That is the one mechanism that really can paint two
-        // rings at once.
-        //
-        // The restyle itself is covered by the test below, which calls it
-        // directly; what this pins is that the programmatic arm ASKS for it,
-        // which cannot be driven here without a live PlatformWindow.
+        // Verify that the programmatic `SetFocusTarget` arm invokes `apply_focus_restyle` on both branches.
         let src = include_str!("event.rs");
         let arm = src
             .split_once("CallbackChange::SetFocusTarget { target } => {")
@@ -15815,13 +12871,12 @@ mod tests {
             window::LayoutWindow, window_state::FullWindowState,
         };
 
-        /// The resting border colour of a field.
+        /// Resting border color of a field.
         const PLAIN: ColorU = ColorU::new_rgb(0xac, 0xac, 0xac);
-        /// The `:focus` ring colour — the widget set's accent.
+        /// `:focus` ring border color.
         const RING: ColorU = ColorU::new_rgb(0x42, 0x86, 0xf4);
 
-        // A field: 1px solid PLAIN on all four edges, RING on all four while
-        // focused. Exactly the shape `themes::flat::FIELD_BORDER_STATES` has.
+        // Field style: 1 px solid PLAIN border, switching to RING while focused.
         let field_style = || {
             CssPropertyWithConditionsVec::from_vec(vec![
                 CssPropertyWithConditions::simple(CssProperty::const_width(
@@ -15907,10 +12962,7 @@ mod tests {
         lw.layout_and_generate_display_list(styled, &ws, &rr, &cb, &mut dbg)
             .unwrap();
 
-        // How many borders the PAINTED list draws in the ring colour. This is
-        // the only authority on what the user sees: the styled node's
-        // `:focus` flag is what the restyle writes, the display list is what
-        // the shell presents.
+        // Count borders painted in the focus ring color in the built display list.
         let ringed_borders = |lw: &LayoutWindow| {
             lw.layout_results[&DomId::ROOT_ID]
                 .display_list
@@ -15984,10 +13036,7 @@ mod tests {
 
     // R2: the unconsumed-input-delta guard
 
-    /// The settings of an app whose environment asked for the validation gate (`AZ_VALIDATE=1`):
-    /// a debug build validates anyway, a release test binary only with this. The gate lives in
-    /// the app's settings, so a test that needs it ON builds its window for these - nothing
-    /// reads the process, nothing latches, and no other test can switch it off.
+    /// Builds `AppShared` settings with `AZ_VALIDATE=1` isolated from process environment.
     fn validating_app() -> Arc<crate::desktop::shell2::common::app_shared::AppShared> {
         let settings = crate::desktop::app_settings::AppSettings::from_lookup(
             &azul_css::env::MapEnv::new().with("AZ_VALIDATE", "1"),
@@ -16081,10 +13130,7 @@ mod tests {
         check_input_delta_consumed(true, None, &current, "test.first-frame");
     }
 
-    /// The allow-list is STRICT, not a deny-list over `PartialEq`: a field no
-    /// event is derived from cannot encode a lost event, and every backend
-    /// writes `ime_position` after the pass has already consumed the delta.
-    /// A catch-all here panicked on the next poll as soon as the user typed.
+    /// Ensures `first_differing_state_field` ignores non-event fields (such as `title` and `ime_position`).
     #[test]
     fn check_input_delta_consumed_ignores_fields_no_event_is_derived_from() {
         let (previous, mut current) = state_pair();
@@ -16128,8 +13174,7 @@ mod tests {
         .unwrap()
     }
 
-    /// The close protocol reports the flag the pass left standing. With no
-    /// callback registered nothing vetoes, so a close confirms.
+    /// Close requests confirm when no callback vetoes `close_requested`.
     #[test]
     fn a_close_request_with_no_callback_confirms() {
         let mut window = headless_stub();
@@ -16147,15 +13192,12 @@ mod tests {
         );
     }
 
-    /// A callback that clears the flag during the pass VETOES the close. This
-    /// is the half X11 never had: it went straight to `is_open = false`, so
-    /// there was nothing for a callback to refuse.
+    /// A callback clearing `close_requested` during the pass vetoes the close.
     #[test]
     fn clearing_the_flag_during_the_pass_vetoes_the_close() {
         let mut window = headless_stub();
 
-        // Stand in for a callback that refuses: the protocol's verdict is read
-        // from the state AFTER the pass, so whatever clears it wins.
+        // Emulate a vetoing callback; verdict is read from state after the pass.
         let outcome = window.request_window_close("test.close.vetoed");
         assert!(outcome.confirmed);
 
@@ -16171,10 +13213,7 @@ mod tests {
         );
     }
 
-    /// The protocol consumes its own delta. Before it was shared, X11's
-    /// size-to-content and Wayland's compositor-loss path both flipped this
-    /// flag with no snapshot and no pass, leaving a delta live for whatever
-    /// handler ran next to be blamed for.
+    /// The close protocol leaves no unconsumed state delta after completion.
     #[test]
     fn the_close_protocol_leaves_no_unconsumed_delta() {
         let mut window = headless_stub();
@@ -16185,9 +13224,7 @@ mod tests {
         window.snapshot_window_state_baseline("test.close.next-handler");
     }
 
-    /// The guard is WIRED: `snapshot_window_state_baseline` — the call every
-    /// platform handler opens with — is what trips on a handler that mutated
-    /// and returned without a pass.
+    /// `snapshot_window_state_baseline` panics under `AZ_VALIDATE` if a prior handler left an unconsumed delta.
     #[test]
     #[should_panic(expected = "unconsumed input delta at test.next-handler")]
     fn snapshot_window_state_baseline_trips_on_a_delta_the_previous_handler_left_live() {
@@ -16218,11 +13255,7 @@ mod tests {
 
     // The OS-sync / event-diff baseline split
 
-    /// The WM_SIZE / windowDidResize contract, both halves at once: an
-    /// OS-reported geometry change must LEAVE the event delta intact (or no
-    /// `WindowResize` is ever dispatched — the Win32 and macOS resize findings)
-    /// while leaving the OS-sync diff EMPTY (or `sync_window_state` echoes the
-    /// size straight back and fights a live drag).
+    /// OS-reported geometry changes preserve the event-diff delta while leaving the OS-sync diff empty.
     #[test]
     fn os_reported_resize_keeps_the_event_delta_and_echoes_nothing() {
         let mut window = headless_stub();
@@ -16380,7 +13413,7 @@ mod tests {
         assert_eq!(800.0, win32_wheel_pixels_per_notch(u32::MAX, 800.0));
     }
 
-    // macOS: discrete wheel deltas are LINES, the engine takes PIXELS
+    // macOS discrete wheel deltas report lines; engine expects logical pixels.
 
     #[test]
     fn discrete_scroll_delta_is_scaled_to_pixels_and_precise_deltas_are_not() {
@@ -16399,10 +13432,7 @@ mod tests {
         assert_eq!(0.0, discrete_scroll_delta_to_pixels(0.0, false));
     }
 
-    // macOS: the hardware keycode table
-    //
-    // Moved here from `macos/events.rs` so it RUNS: no CI job compiles that
-    // module, so the tests that lived next to the table never executed.
+    // macOS hardware keycode tests (kept here so host CI runs cover them).
 
     #[test]
     fn macos_keycode_conversion() {
@@ -16434,11 +13464,7 @@ mod tests {
         assert_eq!(None, macos_keycode_to_virtual_key(0xFF));
     }
 
-    /// A shortcut names what the key prints, not where it sits: Cmd+Z is the
-    /// key that prints "z". AZERTY prints z where a US keyboard has w (0x0D)
-    /// and w where it has z (0x06), QWERTZ trades z and y (0x10 and 0x06).
-    /// Read by position, Cmd+Z on a French keyboard closed the window
-    /// (Cmd+W), and on a German one it redid instead of undoing (Cmd+Y).
+    /// Shortcuts resolve by layout character rather than physical key position (e.g., AZERTY/QWERTZ Cmd+Z).
     #[test]
     fn on_a_french_or_german_keyboard_the_key_that_prints_z_is_z() {
         assert_eq!(macos_keycode_in_layout(0x0D, Some('z')), Some(VirtualKeyCode::Z));
@@ -16451,10 +13477,7 @@ mod tests {
         assert_eq!(macos_keycode_in_layout(0x2E, Some(',')), Some(VirtualKeyCode::Comma));
     }
 
-    /// Where the layout prints no plain ASCII letter, digit or sign on a key,
-    /// the key keeps its place: AZERTY's top row prints & é " ' without
-    /// Shift and still is the digit row (as Windows reports it), and QWERTZ's
-    /// ö stays the key right of L.
+    /// Keys whose layout prints non-ASCII or non-alphanumeric symbols fall back to their physical US keycode.
     #[test]
     fn a_key_whose_layout_prints_no_ascii_sign_keeps_its_place() {
         assert_eq!(macos_keycode_in_layout(0x12, Some('&')), Some(VirtualKeyCode::Key1));
@@ -16511,8 +13534,7 @@ mod tests {
         assert_eq!(Some(VirtualKeyCode::Up), macos_keycode_to_virtual_key(0x7E));
     }
 
-    /// macOS orders the function row by hardware position, not by number — the
-    /// table is easy to transpose, so pin every entry.
+    /// Pin macOS function-row hardware keycode mappings (non-sequential order).
     #[test]
     fn macos_keycode_conversion_function_row() {
         assert_eq!(Some(VirtualKeyCode::F1), macos_keycode_to_virtual_key(0x7A));
@@ -16608,11 +13630,7 @@ mod tests {
         );
     }
 
-    // Win32: the VK_* table
-    //
-    // Moved here from `windows/win_event.rs` so it RUNS: that module is
-    // `#[cfg(target_os = "windows")]`, no CI job compiles it on the host that
-    // runs the test suite, and it had NO tests at all.
+    // Win32 VK_* mapping tests (kept here so host CI runs cover them).
 
     #[test]
     fn win32_vkey_conversion() {
@@ -16629,10 +13647,7 @@ mod tests {
         assert_eq!(None, vk(0xFF));
     }
 
-    /// MWA-A2: `WM_KEYDOWN` delivers the GENERIC modifier codes unless the
-    /// caller runs `MapVirtualKey` on the scancode. Dropping those three arms
-    /// meant `ctrl_down()` was NEVER true on Windows and every Ctrl shortcut
-    /// was dead, while the side-specific arms kept the table looking complete.
+    /// Generic Win32 modifier codes (`VK_SHIFT`, `VK_CONTROL`, `VK_MENU`) map to left-side variants.
     #[test]
     fn win32_vkey_conversion_generic_and_sided_modifiers() {
         let vk = |code: i32| win32_vkey_to_virtual_key(code, None);
@@ -16692,10 +13707,7 @@ mod tests {
         assert_eq!(Some(VirtualKeyCode::F24), vk(win32_vk::VK_F24));
     }
 
-    /// The seven `VK_OEM_1..VK_OEM_7` codes name a POSITION, not a character:
-    /// only the active layout says which key sits there. `None` for the layout
-    /// character therefore has to mean "no virtual key", not "some default US
-    /// key" — otherwise a German `#` would report as `Slash`.
+    /// Layout-dependent `VK_OEM_1..VK_OEM_7` codes resolve only via the active layout character (`None` yields `None`).
     #[test]
     fn win32_oem_keys_resolve_through_the_active_layout_and_not_by_position() {
         assert_eq!(
@@ -16706,15 +13718,14 @@ mod tests {
             Some(VirtualKeyCode::Backslash),
             win32_vkey_to_virtual_key(win32_vk::VK_OEM_5, Some('\\'))
         );
-        // Same POSITION, a layout that puts something else there.
+        // Same physical position with a layout character that has no dedicated VirtualKeyCode.
         assert_eq!(
             None,
             win32_vkey_to_virtual_key(win32_vk::VK_OEM_1, Some('ü'))
         );
         assert_eq!(None, win32_vkey_to_virtual_key(win32_vk::VK_OEM_1, None));
 
-        // The four OEM codes that are layout-INDEPENDENT keep their meaning
-        // whatever the layout character says.
+        // Layout-independent OEM codes retain their meaning regardless of layout character.
         assert_eq!(
             Some(VirtualKeyCode::Equals),
             win32_vkey_to_virtual_key(win32_vk::VK_OEM_PLUS, Some('ü'))
@@ -16744,10 +13755,7 @@ mod tests {
     /// viewport scroller, which the scrollbar layer orders specially.
     const SCROLL_BOX: CoreNodeId = CoreNodeId::new(1);
 
-    /// Give the stub window one 200x100 scroll box over 1000px of content,
-    /// with a CLASSIC 12px vertical bar, and return the window point at the
-    /// centre of its thumb - what the press router finds there is a real
-    /// thumb, not a hand-made hit id.
+    /// Creates a 200x100 scroll box over 1000 px content with a 12 px vertical scrollbar and returns its thumb center.
     fn seed_a_scroll_box_thumb(window: &mut HeadlessWindow) -> LogicalPosition {
         use azul_core::dom::ScrollbarOrientation;
 
@@ -16780,10 +13788,7 @@ mod tests {
         )
     }
 
-    /// The scrollbar is routed around the event system, but the BUTTON is still
-    /// physically down. A press that skips the `mouse_state` write reports
-    /// `left_down == false` for the whole drag, so every reader of the live
-    /// pointer state disagrees with the hardware until the user lets go.
+    /// Scrollbar presses record physical button state in `mouse_state` while swallowing the event delta.
     #[test]
     fn a_scrollbar_press_records_the_button_and_swallows_the_delta() {
         let mut window = headless_stub();
@@ -16818,8 +13823,7 @@ mod tests {
                 && !window.get_current_window_state().mouse_state.middle_down,
             "only the button that changed may be written"
         );
-        // SANCTIONED SWALLOW: the write must NOT also surface as a MouseDown —
-        // this snapshot panics if the delta was left live.
+        // Verify delta was swallowed (snapshot panics if unconsumed).
         window.snapshot_window_state_baseline("test.scrollbar.next-handler");
     }
 
@@ -16877,8 +13881,7 @@ mod tests {
         window.snapshot_window_state_baseline("test.scrollbar.next-handler");
     }
 
-    /// The other half: the release that ends the drag has to CLEAR what the
-    /// press latched, or the button stays down forever after the first drag.
+    /// Ending a scrollbar drag clears the button state latched at press time.
     #[test]
     fn ending_a_scrollbar_drag_releases_the_button_the_press_latched() {
         let mut window = headless_stub();
@@ -16932,9 +13935,7 @@ mod tests {
         );
     }
 
-    /// An arrow-button click is one scroll LINE, the same unit a wheel
-    /// detent is. The router lives in the layout crate and cannot see the
-    /// dll's constant, so the two are pinned equal here.
+    /// Pins `SCROLLBAR_ARROW_STEP_PX` (in `azul_layout`) equal to `WHEEL_SCROLL_PIXELS_PER_LINE`.
     #[test]
     #[allow(clippy::float_cmp)]
     fn a_scrollbar_arrow_step_is_one_wheel_line() {
@@ -16944,8 +13945,7 @@ mod tests {
         );
     }
 
-    /// Buttons 4/5 have no `MouseState` field, so a press may only move the
-    /// cursor — but it must not silently clear the buttons that ARE held.
+    /// Extra mouse buttons without dedicated fields move the cursor without clearing held primary buttons.
     #[test]
     fn an_extra_button_press_records_the_position_without_clearing_held_buttons() {
         let mut mouse = azul_core::window::MouseState::default();
@@ -16968,9 +13968,7 @@ mod tests {
 
     // Win32 X-buttons (mouse 4/5)
 
-    /// The X-button messages are the ONLY `WM_*BUTTON*` messages that carry the
-    /// button in the HIGH word of wParam; the low word is the modifier-key set.
-    /// Reading wParam whole names the wrong button the moment Shift is held.
+    /// `win32_xbutton_to_mouse_button` reads the high word of `wParam` while ignoring low-word modifier flags.
     #[test]
     fn win32_xbutton_reads_the_high_word_not_the_whole_wparam() {
         use azul_core::events::MouseButton;
@@ -16999,9 +13997,7 @@ mod tests {
 
     // Win32 key state
 
-    /// The scancode names the PHYSICAL key and needs no translation table to be
-    /// true. Gating its write on `vkey_to_winit_vkey` — what the Win32 backend
-    /// did — dropped every key the table does not know.
+    /// Unmapped Win32 keys still record their physical scancodes.
     #[test]
     fn an_unmapped_win32_key_still_records_its_scancode() {
         let mut ks = azul_core::window::KeyboardState::default();
@@ -17023,10 +14019,7 @@ mod tests {
         );
     }
 
-    /// Recording the physical key must stay ADDITIVE. `KeyUp` is derived from
-    /// `previous.current_virtual_keycode.is_some() && current.is_none()`, so an
-    /// unmapped key that cleared that field would fire a release for a key the
-    /// user is still holding down.
+    /// Unmapped Win32 keys preserve `current_virtual_keycode` so held keys do not emit spurious `KeyUp`s.
     #[test]
     fn an_unmapped_win32_key_does_not_release_the_key_still_held() {
         let mut ks = azul_core::window::KeyboardState::default();
@@ -17102,13 +14095,7 @@ mod tests {
 
     // What a window-frame transition actually does
 
-    /// `WM_SIZE` and `set_window_frame_and_dispatch` both used to justify their
-    /// event pass by claiming the app's Maximize / Restore (resp. window-frame)
-    /// callbacks now fire. There is no such event: `flags.frame` is DELIBERATELY
-    /// excluded from the event-bearing set, so the pass feeds
-    /// `current_window_state` and the OS-sync baseline and dispatches nothing
-    /// for the transition itself. Adding the field here would make every
-    /// maximize trip the unconsumed-delta guard instead.
+    /// Verifies that `flags.frame` and `flags.close_requested` are event-bearing while non-event flags are ignored.
     #[test]
     fn a_window_frame_transition_is_event_bearing() {
         // It was NOT, and this test asserted so. `EventType::WindowFrameChanged`
@@ -17142,8 +14129,7 @@ mod tests {
 
     #[test]
     fn a_second_seats_button_is_event_bearing() {
-        // 9b-ii: an unconsumed change on a non-primary seat IS a lost event,
-        // exactly as for `mouse_state`.
+        // Non-primary seat button changes are also event-bearing.
         let (previous, mut current) = state_pair();
         current.pointer_seat_mut(4).left_down = true;
         assert_eq!(
@@ -17152,12 +14138,7 @@ mod tests {
         );
     }
 
-    // Source-text invariants for the two backends nothing here can compile
-    //
-    // `macos/` and `windows/` sit behind `#[cfg(target_os = ...)]`, so a test
-    // that needs a real window can only ever run on that OS's CI job. These
-    // pin the two shapes whose ABSENCE is the defect and which have no pure
-    // core left to hoist.
+    // Source-text invariants for platform-gated `macos/` and `windows/` modules.
 
     const MACOS_MOD_RS: &str = include_str!("../macos/mod.rs");
     const RUN_RS: &str = include_str!("../run.rs");
@@ -17176,25 +14157,8 @@ mod tests {
         }
     }
 
-    /// THE aliasing invariant of the macOS backend.
-    ///
-    /// `popUpMenuPositioningItem:atLocation:inView:` spins a SYNCHRONOUS nested
-    /// tracking run loop. The tick timers are registered in
-    /// `kCFRunLoopCommonModes` (deliberately — blink and tweens have to survive
-    /// menu tracking and live resize) and `tickTimers:` reconstructs its own
-    /// `&mut MacOSWindow` from the registry's raw pointer, so a pop-up sent
-    /// while such a borrow is live aliases `&mut` with itself on top of plain
-    /// re-entrancy. The only sound shape is park-then-present: the pending menu
-    /// holds a RETAINED menu and view and borrows nothing, and the presenter
-    /// runs after the borrow has ended. Keeping the pop-up to ONE call site is
-    /// what makes that reviewable.
-    /// The launch-time menu-bar stub (`setup_main_menu`) must be installed
-    /// BEFORE the first window is created: the window's first layout installs
-    /// the DOM's `menu_bar` as the main menu, and a stub installed afterwards
-    /// overwrites it — which is how AzPaint lost its File / View menus for a
-    /// whole session (`apply_menu_bar_from_dom` then saw an unchanged hash
-    /// forever). `set_application_menu` is identity-aware now as well, but
-    /// the order is the contract: the stub is the fallback, not the override.
+    /// Ensures the launch-time fallback menu stub (`setup_main_menu`) runs before window
+    /// creation so it does not overwrite the DOM's main menu.
     #[test]
     fn the_macos_menu_stub_is_installed_before_the_first_window() {
         let stub = RUN_RS
@@ -17241,10 +14205,7 @@ mod tests {
         );
     }
 
-    /// `info.open_menu()` reaches `show_menu_from_callback` from INSIDE a pass,
-    /// i.e. with the handler's `&mut MacOSWindow` live. It must park the menu
-    /// and let a later run-loop turn present it — the same conversion the
-    /// right-click path already got.
+    /// Ensures callback-opened macOS context menus are queued rather than presented synchronously inside a `&mut` borrow.
     #[test]
     fn a_callback_opened_native_menu_is_parked_not_presented() {
         let body = fn_body(MACOS_MOD_RS, "fn show_menu_from_callback");
@@ -17262,18 +14223,7 @@ mod tests {
         );
     }
 
-    /// A native menu's item action fires on the unwind of the nested tracking
-    /// run loop, which CONSUMED the click that chose the item — no NSEvent
-    /// follows it. In the manual event loop (the default termination
-    /// behaviour) the queued action tag is only drained by `drain_loop_work`,
-    /// so without a wake the selection's callback — and the repaint it asks
-    /// for — waited for the NEXT unrelated event ("the dropdown label updates
-    /// only when I move the mouse"). Two halves keep that from regressing:
-    ///
-    ///   1. `menuItemAction:` posts an app-defined NSEvent after queueing the tag, waking
-    ///      `runMode:beforeDate:` / `nextEventMatchingMask:`;
-    ///   2. every `present_pending_context_menu` call site drains the loop work immediately after
-    ///      the pop-up returns.
+    /// Ensures macOS context menu selections wake the event loop and drain loop work immediately after unwinding.
     #[test]
     fn a_menu_selection_never_waits_for_the_next_unrelated_event() {
         const MACOS_MENU_RS: &str = include_str!("../macos/menu.rs");
@@ -17286,9 +14236,7 @@ mod tests {
             "menuItemAction: must post a wake event after queueing the tag"
         );
 
-        // The definition takes `pending: &PendingContextMenu`; only CALLS
-        // match `(&`. Each of the three (GLView / CPUView presentPendingMenu:,
-        // right_mouse_up) must be followed by a drain.
+        // Match call sites (`(&`) and ensure each `present_pending_context_menu` drains loop work afterward.
         let mut call_sites = 0usize;
         let mut from = 0usize;
         while let Some(i) = MACOS_MOD_RS[from..].find("present_pending_context_menu(&") {
@@ -17309,8 +14257,7 @@ mod tests {
         );
     }
 
-    /// Win32 messages the window procedure used to drop on the floor. There is
-    /// no pure core to hoist here — the arms ARE the fix — so pin the wiring.
+    /// Pins Win32 `WndProc` handlers for required mouse, DPI, theme, and input messages.
     #[test]
     fn the_win32_wndproc_handles_the_messages_it_used_to_drop() {
         for (name, value) in [
@@ -17331,10 +14278,7 @@ mod tests {
         }
     }
 
-    /// The modal size/move pump must not reuse the thread-poll timer's id:
-    /// `SetTimer` with an id already in use REPLACES that timer, so a collision
-    /// would silently kill background-thread polling for the rest of the run,
-    /// and `KillTimer` at `WM_EXITSIZEMOVE` would never bring it back.
+    /// Ensures the Win32 modal size/move timer uses a distinct ID from the thread-poll timer.
     #[test]
     fn the_win32_modal_pump_timer_has_its_own_id() {
         fn timer_id(name: &str) -> &'static str {
@@ -17359,13 +14303,7 @@ mod tests {
         );
     }
 
-    /// A new macOS window is ordered in by its constructor, before its views
-    /// can reach it (the window is moved out of the constructor, and only
-    /// then do the views get their back-pointer). A `drawRect` in between
-    /// renders nothing: the CPU view blits its blank fill and the GL view
-    /// shows an empty surface, a white flash every time a popup or dialog
-    /// opens. So the constructor orders it in fully transparent, and each
-    /// view's `drawRect` reveals it once it drew the window's document.
+    /// Ensures new macOS windows start transparent and become visible only after their first frame draws.
     #[test]
     fn a_new_macos_window_stays_invisible_until_its_first_frame_is_drawn() {
         let ctor = MACOS_MOD_RS
@@ -17407,11 +14345,7 @@ mod pointer_source_tests {
 
     use super::win32_pointer_source_from_extra_info;
 
-    /// Real device names, as the libinput/evdev X drivers spell them.
-    ///
-    /// X11 has no device-type field — `XIDeviceInfo.use_` only distinguishes
-    /// master/slave and pointer/keyboard — so the NAME is the only signal, and
-    /// this is the table of what the drivers actually emit.
+    /// Pins X11 XI2 slave device name classification against libinput/evdev naming.
     #[test]
     fn real_x11_device_names_classify_correctly() {
         use super::pointer_source_from_device_name as f;
@@ -17440,12 +14374,7 @@ mod pointer_source_tests {
         }
     }
 
-    /// An unrecognised name is `Unknown`, NOT `Mouse`.
-    ///
-    /// Defaulting to Mouse would make "is this a touchpad?" answer confidently
-    /// wrong on any hardware nobody has tested, which is worse than admitting
-    /// the name was not recognised — `Unknown` is a value the enum carries for
-    /// exactly this.
+    /// Unrecognized X11 device names map to `PointerSource::Unknown` rather than guessing `Mouse`.
     #[test]
     fn an_unrecognised_device_name_is_unknown_not_mouse() {
         use super::pointer_source_from_device_name as f;
@@ -17466,10 +14395,7 @@ mod pointer_source_tests {
         assert_eq!(f("Wacom Bamboo Pen stylus"), PointerSource::Pen);
     }
 
-    /// The low byte of the extra info is a per-CONTACT id, so it varies per
-    /// finger. An unmasked equality test against the signature would match
-    /// only contact 0 — the first finger would classify as touch and every
-    /// subsequent one as a mouse.
+    /// Masks off the low-byte per-contact ID when matching Win32 touch extra-info signatures.
     #[test]
     fn every_contact_id_is_still_recognised_as_touch() {
         for contact in 0u8..=0x7F {
@@ -17482,8 +14408,7 @@ mod pointer_source_tests {
         }
     }
 
-    /// The same signature WITHOUT the touch bit is a pen, and the contact id
-    /// must not disturb that either.
+    /// Signed extra-info without the touch flag classifies as pen regardless of contact ID.
     #[test]
     fn the_touch_bit_is_what_separates_pen_from_finger() {
         for contact in 0u8..=0x7F {
@@ -17505,8 +14430,7 @@ mod pointer_source_tests {
         );
     }
 
-    /// Anything without the signature is a real mouse — including zero, which
-    /// is what an ordinary mouse message carries.
+    /// Unsigned extra-info values classify as a real mouse.
     #[test]
     fn an_unsigned_message_is_a_real_mouse() {
         for extra in [0usize, 1, 0x80, 0xFF51_5600, 0xFF51_5800, 0xDEAD_BE00] {
@@ -17521,8 +14445,7 @@ mod pointer_source_tests {
 
 #[cfg(test)]
 mod initial_window_theme_tests {
-    //! Item 5 of the theme-chain analysis (2026-09-12): the window's initial
-    //! theme has ONE source of truth with a fixed precedence.
+    //! Tests for initial window theme precedence.
     use azul_core::window::{DarkLightMode, OptionDarkLightMode};
 
     use super::initial_window_theme;
@@ -17593,9 +14516,7 @@ mod initial_window_theme_tests {
         }
     }
 
-    /// The app's mode (`AppConfig::mode` / `CallbackInfo::set_mode`)
-    /// outranks the window's own request and the probe; `None` leaves the
-    /// old order alone.
+    /// App mode (`AppConfig::mode` / `CallbackInfo::set_mode`) overrides window requests and OS probes.
     #[test]
     fn the_apps_pin_beats_the_windows_request_and_the_probe() {
         if pinned() {
@@ -17634,10 +14555,7 @@ mod initial_window_theme_tests {
 
 #[cfg(test)]
 mod auto_scroll_tests {
-    //! The drag-autoscroll band and speed. A selection drag asks the
-    //! scrollport to move when the pointer nears its edge; how deep that
-    //! band is and how fast the content travels are the whole of the
-    //! behaviour, and both were wrong for a small box and a fast screen.
+    //! Tests for drag-autoscroll edge band sizing and frame-rate-independent speed.
     use azul_core::geom::{LogicalPosition, LogicalRect, LogicalSize};
 
     use super::{
@@ -17778,11 +14696,7 @@ mod a11y_regeneration_tests {
         )
     }
 
-    /// A regeneration builds the accessibility tree ONCE (A11YPATCH8 left 1):
-    /// every layout pass ends with `LayoutWindow::update_a11y_tree`, and the
-    /// shells' `regenerate_layout` then ran a second, redundant pass
-    /// (`refill_a11y_tree_after_regeneration`) - a walk of every exposed node
-    /// for an update that could only come back empty.
+    /// Verifies `regenerate_layout` builds the accessibility tree only once when the layout pass already updated it.
     #[test]
     fn regenerate_layout_builds_the_a11y_tree_once() {
         let mut opts = WindowCreateOptions::default();
@@ -17819,14 +14733,8 @@ mod a11y_regeneration_tests {
     }
 }
 
-/// A restyle that changed PAINT only rebuilds the display list of the DOM it touched, and
-/// the frame is a repaint of it - not a rebuild of the root's list, and not a layout.
-///
-/// The map editor's labels are the case: spans in the child DOM of a `VirtualView`, each
-/// with a `:hover { background }`, in a window whose sidebar holds thousands of items. The
-/// paint-only restyle of their hover used to rebuild nothing in the event pass and answer
-/// the display-list tier; macOS rebuilt the ROOT's list for it and the headless window laid
-/// the whole window out (the staged CSS diff of a paint-only change took for a layout owed).
+/// Tests verifying that paint-only restyles rebuild or patch only the touched DOM's display
+/// list rather than rebuilding the root display list or re-running layout.
 #[cfg(test)]
 mod paint_restyle_tests {
     use std::{collections::BTreeMap, sync::Arc};
@@ -17902,9 +14810,7 @@ mod paint_restyle_tests {
         page_under(azul_layout::window::WindowSwitches::default())
     }
 
-    /// [`page`] for a window that binds a state colour when a state first PAINTS it
-    /// (A3-window-50) and not from the build of the list (A3-window-55,
-    /// `AZ_EAGER_STATE_COLORS`): for the guards of the decoration patch.
+    /// Builds a [`page`] configured for lazy state-color binding (at paint time rather than build time).
     fn page_bound_when_painted() -> Page {
         let mut switches = azul_layout::window::WindowSwitches::default();
         switches.set_state_colors_from_the_build(Some(false));
@@ -17958,7 +14864,7 @@ mod paint_restyle_tests {
         Page { lw, child }
     }
 
-    /// How many rectangles of the list are painted in the colour of a state.
+    /// Counts rectangles in `list` painted with the state color.
     fn states_painted(list: &DisplayList) -> usize {
         list.items
             .iter()
@@ -17970,9 +14876,7 @@ mod paint_restyle_tests {
         Arc::as_ptr(&page.lw.layout_results[&dom].display_list)
     }
 
-    /// How many rectangles of the list of `dom` are painted in the colour of a state, as the
-    /// renderers paint them: a rect bound to a colour key in the key's value (A4-23: a state
-    /// colour that goes by value leaves its rect in the list, painted see-through).
+    /// Counts rectangles in `dom`'s display list painted with the state color (including bound color keys).
     fn painted(page: &Page, dom: DomId) -> usize {
         let list = &page.lw.layout_results[&dom].display_list;
         let mut values: BTreeMap<usize, azul_css::props::basic::color::ColorU> = BTreeMap::new();
@@ -18008,11 +14912,7 @@ mod paint_restyle_tests {
         assert_a_repaint_of_the_views_list(page, tier, (root_before, child_before), what, 1);
     }
 
-    /// As above, for a state whose restyle is shown by `rebuilds` builds of the view's list:
-    /// 1 where the list is built again (`:focus`, `:seat-focus`: the caret and the rings are
-    /// built from the focus), 0 where the label's own run is painted into the list the view
-    /// has (`:hover`, `:active`: `LayoutWindow::patch_restyled_decorations`). The callers
-    /// check the list's content either way (the label is painted in the state's colour).
+    /// Asserts that only the child view's display list rebuilt (`rebuilds` times: 1 for focus, 0 for patched hover/active).
     fn assert_a_repaint_of_the_views_list(
         page: &Page,
         tier: ProcessEventResult,
@@ -18023,9 +14923,7 @@ mod paint_restyle_tests {
         assert_a_repaint_of_the_view(page, tier, (root_before, child_before), what, rebuilds, 1);
     }
 
-    /// As above, with the number of runs painted into the view's list (`patches`): 1 for a
-    /// state colour that comes (the run is put in and bound to a colour key), 0 for one
-    /// that goes or comes again (A4-23: the key's value is written, no list is touched).
+    /// Asserts a view-only repaint with `patches` in-place decoration patches (1 when binding lazily, 0 when key-bound).
     fn assert_a_repaint_of_the_view(
         page: &Page,
         tier: ProcessEventResult,
@@ -18052,8 +14950,7 @@ mod paint_restyle_tests {
                 "{what}: the list that holds the label was rebuilt"
             );
         } else {
-            // Patched where it lies: a list nobody else holds keeps its place, so its
-            // pointer says nothing; the patch is counted instead.
+            // In-place patching preserves the list pointer, so check `dl_node_patches`.
             assert_eq!(
                 page.lw.frame_report.dl_node_patches, patches,
                 "{what}: the label's run was painted into the list"
@@ -18078,13 +14975,7 @@ mod paint_restyle_tests {
         );
     }
 
-    /// A drag state written flag by flag is cascaded when it is written, where a rule names it
-    /// left of its subject: the grip of a card that is being dragged takes the rule's colour
-    /// at once and loses it when the state goes; a DOM without such a rule builds no table.
-    /// (The rebuild exit that ran the whole cascade while a drag state was raised can then
-    /// trust the DOM it kept: see the notes, For area diff-first.)
-    /// Mutation: `recascade_for_a_drag_state` answering `false` without the restyle (the
-    /// grip stays green while its card is dragged).
+    /// Updating a drag pseudo-state re-cascades immediately when a stylesheet uses it left of a subject.
     #[test]
     fn a_drag_state_is_cascaded_where_a_rule_reads_it_left_of_its_subject() {
         use azul_css::dynamic_selector::PseudoStateType;
@@ -18152,11 +15043,7 @@ mod paint_restyle_tests {
         a_hover_over_a_label(page_bound_when_painted(), 1);
     }
 
-    /// Audit A4-23, the eager binding (A3-window-55, the default): the label's background is
-    /// bound to a colour key by the build of the view's list, so the FIRST enter is the
-    /// key's value already: no list is built, none is patched, the view's list is the
-    /// allocation it was (a patched list is a whole list to the GPU renderer).
-    /// Mutation: `bind_state_colors` given no nodes (the enter paints a run: 1 patch).
+    /// With eager state-color binding, initial hover updates the color key without rebuilding or patching the display list.
     #[test]
     fn a_hover_over_a_label_is_the_value_of_a_colour_key_from_its_first_enter() {
         a_hover_over_a_label(page(), 0);
@@ -18247,8 +15134,7 @@ mod paint_restyle_tests {
             dom: page.child,
             node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(SEAT_LABEL))),
         };
-        // `:focus-within` follows the seat's focus to the view's host, which has no rule
-        // for it: the host's DOM is restyled too and has nothing to rebuild.
+        // `:focus-within` propagates to the host DOM, which has no matching rule and needs no rebuild.
         let tier = apply_seat_focus_restyle(&mut page.lw, None, Some(label));
         assert_a_repaint_of_the_views_list_alone(&page, tier, before, "seat focus");
         assert_eq!(painted(&page, page.child), 1, "the label is painted in its seat colour");
@@ -18273,10 +15159,7 @@ mod paint_restyle_tests {
         assert_eq!(painted(&page, page.child), 1, "the focused label is painted in its colour");
     }
 
-    /// A3-window-33: one pass restyles a node of the window and a node of a view, both in
-    /// a way that asks for layout. The slot of the staged CSS diff holds one DOM's dirt; the
-    /// window's used to be dropped when the view's was staged, and the relayout the pass
-    /// asked for found no node of the window to lay out again.
+    /// Staged layout dirt for one DOM is preserved in `held_css_dirt` when another DOM stages dirt in the same pass.
     #[test]
     fn the_layout_dirt_of_one_dom_waits_while_another_doms_is_staged() {
         use azul_core::styled_dom::{ChangedCssProperty, RestyleResult, StyledNodeState};

@@ -1,15 +1,7 @@
-//! H.264 bitstream helpers of the MediaCodec backend: pure Rust over byte slices, no codec, no
-//! device, so a Linux runner tests them (`h264_test.rs`).
+//! Pure-Rust H.264 Annex-B bitstream helpers for the MediaCodec backend (tested via `h264_test.rs`).
 //!
-//! What the backend needs from the bitstream and a codec's API does not give it:
-//! - the NAL units of an Annex-B chunk with their start-code positions (a decoder is fed one
-//!   access unit per input buffer, with its start codes), and where a chunk holding several
-//!   pictures splits;
-//! - the picture size of an SPS (cropping applied) and what its VUI says about colour and
-//!   reordering, so a decoder is configured for the stream it is given and converts with the
-//!   matrix the stream means;
-//! - the parameter sets (SPS, PPS) of an encoder's output, which an encoder that hands them out in
-//!   a separate CODEC_CONFIG buffer must repeat in front of every key frame.
+//! Provides NAL unit scanning, access-unit splitting, SPS dimension/VUI color and reordering
+//! parsing, and SPS/PPS parameter-set extraction for `CODEC_CONFIG` prepending on keyframes.
 
 /// The NAL unit types the backend tells apart.
 pub(super) const NAL_SLICE: u8 = 1;
@@ -94,10 +86,7 @@ fn first_slice_of_picture(data: &[u8], span: &NalSpan) -> bool {
     data.get(span.payload + 1).is_some_and(|b| b & 0x80 != 0)
 }
 
-/// Splits a chunk into access units, each with its start codes. A codec takes one access unit per
-/// input buffer; a chunk that holds several (a demuxer's whole GOP, two frames an encoder's thread
-/// put into one packet) must not reach it as one. A new unit begins at an access unit delimiter,
-/// SPS, PPS or SEI that follows a slice, and at a slice that is the first of its picture.
+/// Splits an Annex-B chunk into individual access units (one picture per decoder input buffer).
 pub(super) fn split_access_units(data: &[u8]) -> Vec<&[u8]> {
     let mut units: Vec<&[u8]> = Vec::new();
     let mut unit_start: Option<usize> = None;
@@ -149,8 +138,7 @@ pub(super) fn starts_with_sps(data: &[u8]) -> bool {
         .is_some_and(|span| span.nal_type(data) == NAL_SPS)
 }
 
-/// The SPS and PPS NAL units of `data` as one Annex-B buffer with four-byte start codes, in the
-/// order they stand: what an encoder's CODEC_CONFIG buffer holds. Empty when `data` has neither.
+/// Extracts SPS and PPS NAL units as an Annex-B `CODEC_CONFIG` buffer with 4-byte start codes.
 pub(super) fn parameter_sets(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for span in nal_spans(data) {
@@ -173,17 +161,14 @@ pub(super) fn with_parameter_sets(config: &[u8], frame: &[u8]) -> Vec<u8> {
     out
 }
 
-// ---------------------------------------------------------------------------
-// SPS
-// ---------------------------------------------------------------------------
+// SPS parsing
 
-/// The colour description of an SPS's VUI.
+/// VUI color description parsed from an SPS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Colour {
     /// `video_full_range_flag`: Y, Cb and Cr use 0..255 and not the video range.
     pub full_range: bool,
-    /// `matrix_coefficients`: 1 BT.709, 5 and 6 BT.601, 2 not specified (the VUI said nothing:
-    /// `2` is also what this holds when only the range was given).
+    /// `matrix_coefficients`: 1 = BT.709, 5/6 = BT.601, 2 = unspecified (also used when only range is given).
     pub matrix_coefficients: u8,
 }
 
@@ -198,7 +183,7 @@ pub(super) struct SpsInfo {
     pub height: u32,
     /// `max_num_reorder_frames` of the VUI's bitstream restriction, when it has one.
     pub max_num_reorder_frames: Option<u32>,
-    /// The VUI's colour description, when it has one.
+    /// VUI color description, if present.
     pub colour: Option<Colour>,
 }
 
@@ -380,9 +365,7 @@ const fn has_chroma_info(profile_idc: u8) -> bool {
     )
 }
 
-/// Parses an SPS NAL unit (with its header byte, without a start code). `None` for anything that
-/// is not a well-formed SPS of a picture of at least 1x1 and at most 16384x16384 pixels (a
-/// bitstream error must not become an allocation).
+/// Parses an SPS NAL unit (header byte included, no start code); rejects invalid dimensions outside `1..=16384`.
 pub(super) fn parse_sps(nal: &[u8]) -> Option<SpsInfo> {
     if nal.first().map(|b| b & 0x1f) != Some(NAL_SPS) {
         return None;

@@ -1,36 +1,9 @@
-//! HTML as a browser reads it, and the ONE tree construction every XML
-//! loader shares - the HTML Living Standard's parser (13.2), its special cases as data.
+//! HTML Living Standard (13.2) tokenization and tree construction shared by XML and HTML loaders.
 //!
-//! The pieces, each used by more than one loader:
-//!
-//! - [`HtmlTokenizer`] (`xml_html_tokenizer.rs`): the LENIENT tokenizer for HTML content (a
-//!   mail, a paste from a browser or Word), the standard's tokenization (13.2.5) as a state
-//!   machine. It never fails: unquoted and bare (boolean) attributes, upper-case names, `--`
-//!   inside a comment, `<` and `&` in text and attribute values, Word's `<![if ...]>`, the raw
-//!   text of `<style>` / `<script>`, RCDATA `<title>` / `<textarea>`, `<plaintext>`, doctypes
-//!   (quirks mode), the HTML Standard's named character references. The strict loaders keep
-//!   `xmlparser` as their tokenizer (an XML syntax error is an error there).
-//! - The characters: every loader reads text, attribute values and what a character reference
-//!   decodes to by the one input rule (`azul_css::input_chars`), so a stray control or a
-//!   noncharacter never fails a document and both loaders hold the same text.
-//! - The rules (`xml_html_rules.rs`): every special case of the tree construction as a row of
-//!   a table citing the standard - the elements' categories, the body's start and end tags,
-//!   the table insertion modes, the quirks doctypes. A new rule is a new row.
-//! - [`TreeBuilder`] (`xml_html_tree.rs`): the tree construction (13.2.6). Under
-//!   [`TreeRules::Html`] what a browser builds: the implied `<html>` / `<head>` / `<body>`,
-//!   implied end tags, the table modes (implied `<tbody>` / `<tr>` / `<colgroup>`, foster
-//!   parenting of what is misplaced in a table), the adoption agency for misnested formatting
-//!   elements, the formatting elements reopened in the next block, SVG / `MathML` content and
-//!   where HTML breaks out of it, quirks mode. Under [`TreeRules::Xml`] / `XmlFolded` (the
-//!   strict loaders: the tree loader `azul_layout::xml::parse_xml_string`, the document
-//!   loader `azul_layout::xml::parse_xml_to_fast_dom`) the XML conveniences of the same rule
-//!   rows: void elements, implied end tags, end tags matched within their scope - so the
-//!   loaders can no longer build two different trees from one document.
-//! - [`XmlTreeSink`]: the tree construction's output as an [`XmlNode`] tree.
-//!
-//! What a browser does that this does not (see `xml_html_tree.rs`): comments are not nodes,
-//! `select` content is body content, `frameset`, SVG's camel-case names, script data's
-//! escapes.
+//! - [`HtmlTokenizer`] (`xml_html_tokenizer.rs`): lenient HTML tokenizer with character reference decoding.
+//! - Input normalization (`azul_css::input_chars`) and table-driven rules (`xml_html_rules.rs`).
+//! - [`TreeBuilder`] (`xml_html_tree.rs`) and [`XmlTreeSink`]: builds [`XmlNode`] trees under
+//!   [`TreeRules::Html`], [`TreeRules::Xml`], or [`TreeRules::XmlFolded`].
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::cmp::Ordering;
@@ -42,9 +15,7 @@ use super::{
     MAX_XML_NESTING_DEPTH,
 };
 
-// ============================================================================
 // Character references
-// ============================================================================
 
 /// How [`decode_character_references`] reads a `&...` reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,7 +38,7 @@ pub enum CharRefMode {
 /// The characters a named character reference stands for.
 ///
 /// `name` is written without the `&`; `with_semicolon` looks it up as
-/// written with its `;` (`"copy"` + `;` is `©`), else as one of the legacy
+/// written with its `;` (`"copy"` + `;` is `U+00A9`), else as one of the legacy
 /// names a browser also reads without one. `None` for an unknown name.
 #[must_use]
 pub fn named_character_reference(name: &str, with_semicolon: bool) -> Option<&'static str> {
@@ -163,8 +134,7 @@ fn decode_one(after: &str, mode: CharRefMode, out: &mut String) -> Option<usize>
     if mode == CharRefMode::Xml {
         return None;
     }
-    // A legacy name (2..=6 letters) the name starts with, the longest first:
-    // `&notit;` is `¬it;`, as in a browser.
+    // Longest legacy prefix (2..=6 letters): `&notit;` decodes as U+00AC followed by `it;`.
     for n in (2..=len.min(6)).rev() {
         let Some(chars) = named_character_reference(&name[..n], false) else {
             continue;
@@ -205,13 +175,10 @@ pub fn decode_character_references(s: &str, mode: CharRefMode) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// `s` as the text content of an HTML / XML element.
+/// Encodes `s` as HTML/XML element text content (`&`, `<`, and `>` escaped; quotes preserved),
+/// omitting characters forbidden in XML 1.0 (see [`encode_attribute`]).
 ///
-/// `&`, `<` and `>` as references (quotes are plain text between tags), the
-/// characters XML 1.0 cannot carry left out (see [`encode_attribute`]). The inverse of
-/// [`decode_character_references`] in every [`CharRefMode`] - THE encoder
-/// for every writer of markup (clipboard HTML, the e2e builder, toasts,
-/// the web renderer).
+/// Inverse of [`decode_character_references`] across all [`CharRefMode`] variants.
 #[must_use]
 pub fn encode_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -219,13 +186,10 @@ pub fn encode_text(s: &str) -> String {
     out
 }
 
-/// `s` as an attribute value.
+/// Encodes `s` as an HTML/XML attribute value, escaping `&`, `<`, `>`, `"`, and `'`.
 ///
-/// [`encode_text`] plus both quotes (`&quot;`, `&apos;`), so it is safe
-/// between `"..."` and `'...'` alike. Left out, as
-/// in text: the C0 controls other than tab, line feed and carriage return,
-/// and U+FFFE / U+FFFF - XML 1.0 has no way to write them, not even as a
-/// reference, and a strict reader rejects the document that has them.
+/// Omits C0 controls other than tab, LF, and CR, as well as `U+FFFE` and `U+FFFF`,
+/// which are invalid in XML 1.0.
 #[must_use]
 pub fn encode_attribute(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -250,21 +214,17 @@ fn encode_into(out: &mut String, s: &str, quotes: bool) {
     }
 }
 
-// ============================================================================
 // Text as the tokenizer reads it
-// ============================================================================
 
 /// HTML's white space: tab, line feed, form feed, carriage return, space.
 const fn is_html_space(b: u8) -> bool {
     matches!(b, b'\t' | b'\n' | 0x0C | b'\r' | b' ')
 }
 
-/// `s` with its characters as the input rule has them, then its character references decoded
-/// by `decode` (`None`: raw text, as written).
+/// Normalizes `s` with [`normalize_input_text`] and optionally decodes character references.
 ///
-/// The rule ([`normalize_input_text`]) makes CR LF and a lone CR a line feed, as HTML's input
-/// preprocessing has it, and NUL, the controls XML cannot carry, U+FFFE and U+FFFF U+FFFD.
-/// What a reference decodes to, the tree construction reads by the same rule.
+/// Converts CRLF and lone CR to LF and replaces NUL, invalid XML controls, `U+FFFE`, and
+/// `U+FFFF` with `U+FFFD`; decoded references pass through the same input normalization.
 fn clean_text(s: &str, decode: Option<CharRefMode>) -> Cow<'_, str> {
     let cleaned = normalize_input_text(s);
     let Some(mode) = decode else {
@@ -279,9 +239,7 @@ fn clean_text(s: &str, decode: Option<CharRefMode>) -> Cow<'_, str> {
     }
 }
 
-// ============================================================================
-// The tokenizer, the rules, the tree construction
-// ============================================================================
+// Tokenizer, rules, and tree construction
 
 /// The tree construction's rules as data (the HTML Living Standard's 13.2.6 as tables).
 #[path = "xml_html_rules.rs"]
@@ -311,9 +269,7 @@ pub trait TreeSink {
     fn text(&mut self, text: &str);
 }
 
-// ============================================================================
-// The XmlNode tree
-// ============================================================================
+// XmlNode tree
 
 /// A [`TreeSink`] that builds the [`XmlNode`] tree (the tree loader's and
 /// the lenient tree loader's output).
@@ -370,12 +326,10 @@ impl TreeSink for XmlTreeSink {
     }
 }
 
-/// Feed `html` through the lenient tokenizer and the HTML tree construction
-/// into `sink`.
+/// Parses `html` through the lenient tokenizer and HTML tree builder into `sink`.
 ///
-/// The tree construction drives the tokenizer, as in the standard: after
-/// a start tag it says how the element's content is read (raw text for an HTML
-/// `<style>`, markup for an SVG one), and whether a CDATA section is one.
+/// The tree builder controls tokenizer states (such as raw text for HTML `<style>`,
+/// markup for SVG `<style>`, and CDATA handling).
 pub fn parse_html_into(html: &str, sink: &mut dyn TreeSink) {
     let mut builder = TreeBuilder::new(TreeRules::Html);
     let mut tokenizer = HtmlTokenizer::new(html);
@@ -411,16 +365,10 @@ pub fn parse_html_nodes(html: &str) -> Vec<XmlNodeChild> {
     sink.finish()
 }
 
-// ============================================================================
 // Outline
-// ============================================================================
 
-/// A tree as one line, for tests and logs.
-///
-/// An element is its name, then `[name=value ...]` (with
-/// `with_attributes`), then `{children}`; a text is a JSON string with its
-/// white space runs collapsed to one space; text that is only white space is
-/// left out: `html{head body{p{"Hi " b{"you"}}}}`.
+/// Formats `nodes` as a single-line outline for tests and logs
+/// (for example, `html{head body{p{"Hi " b{"you"}}}}`), collapsing text whitespace runs.
 #[must_use]
 pub fn outline(nodes: &[XmlNodeChild], with_attributes: bool) -> String {
     let mut out = String::new();

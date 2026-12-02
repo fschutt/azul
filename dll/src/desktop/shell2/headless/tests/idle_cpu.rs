@@ -1,15 +1,8 @@
-//! Idle-CPU laws (IDLE_CPU, 2026-09-30).
+//! Headless tests for animation culling and idle-CPU timer invariants.
 //!
-//! USER RULING: "we need to cull refreshes for animations if the changes
-//! aren't on-screen". An animation tick asks for a frame only when the area it
-//! changes can be seen: the animated node's painted bounds, after its clip
-//! chain and transforms, intersect the window's visible rect, and the window
-//! itself can show anything (not minimized, not fully occluded). A culled
-//! animation keeps its clock - it is time-based - so a spinner scrolled back
-//! into view shows the right phase at once, with no catch-up burst.
-//!
-//! The spinner is the case the user measured: AzWidgets sat at 35% CPU with
-//! nothing happening but three spinners.
+//! Animation ticks only request frames when the animated node's clipped, transformed paint bounds
+//! intersect a visible, non-minimized, non-occluded window. Culled animations advance on a wall
+//! clock so they resume at the correct phase without a catch-up burst when scrolled back into view.
 
 use super::*;
 use azul_core::{
@@ -57,11 +50,8 @@ extern "C" fn spinner_in_scroller_layout(_data: RefAny, _info: LayoutCallbackInf
 /// One driver period, in test-clock ms.
 const FRAME_MS: u64 = 16;
 
-/// A laid-out [`spinner_in_scroller_layout`] window on a FROZEN test clock
-/// (the caller resets it), with the animation driver armed and two frames
-/// behind it: the first driver frame samples the tracks and mints their GPU
-/// keys, the repaint after it rebuilds the display list around them - so the
-/// list binds the spinner's animated groups, as it does in a running app.
+/// Creates a [`spinner_in_scroller_layout`] window on a frozen test clock, stepping two driver
+/// frames so tracks are sampled and bound to keyed display-list groups.
 fn spinner_window() -> HeadlessWindow {
     azul_core::task::reset_test_clock();
     azul_core::task::freeze_test_clock();
@@ -115,8 +105,7 @@ fn scroll_box_to(window: &mut HeadlessWindow, y: f32) {
     );
 }
 
-/// `(t, duration_s)` of the spinner's first LOOPING track - the container's
-/// fade-in is a single pass and settles on its own.
+/// Returns `(t, duration_s)` for the spinner's first looping track (ignoring the one-shot fade-in).
 fn looping_track(window: &HeadlessWindow) -> Option<(f32, f32)> {
     lw(window)
         .live_tracks
@@ -272,26 +261,10 @@ fn a_visible_spinners_frame_damages_only_its_own_rect() {
     azul_core::task::reset_test_clock();
 
     assert!(requested, "harness: a visible spinner asks for its frame");
-    // Every part turns about the box centre: its corners sweep a circle of
-    // radius D/sqrt(2). The ring's arc is three turning frames in each other
-    // (the arc, the window, the body: `widgets/spinner.rs`, `ring_arc`), and
-    // the CPU renderer paints each into a surface it resamples where the
-    // frame lands: that paints up to 2 px on both axes past the content, in
-    // the frame's own space, so per frame up to 2 sqrt(2) further from the
-    // centre (`cpurender::compositor::COMPOSITE_REACH`, audit finding A1-64:
-    // without it the faint rim of a turned frame was left behind), and the
-    // box of the damage is grown by 1 px (`DIRECT_REACH`). Whatever the
-    // angles, the damage lies within
-    //   D/sqrt(2) + 3 x 2 sqrt(2) + 1  =  22.63 + 8.49 + 1  =  32.11 px
-    // of the centre for D = 32: 16.11 px past the box.
-    //
-    // The bound here was D/4 + 1 (9 px past the box: the swept circle and
-    // 2.4 px), from before the resampling's rim was damaged; no damage that
-    // holds that rim fits it (the body alone needs up to 16.11). What this
-    // test is for is the box taken TWICE: the arc's content as the box around
-    // the turned body (22.63 from the centre), moved out and turned again by
-    // the arc's own 21.9 degrees, is (22.63 + 2) x 1.3007 + 1 = 33.03 from
-    // the centre - the 66.07 px rect this test caught, 17.03 past the box.
+    // Each of the spinner's 3 nested rotating frames sweeps corners out to D/sqrt(2), and the
+    // CPU compositor adds up to 2 px per axis (`COMPOSITE_REACH`, 2*sqrt(2) radial per frame)
+    // plus 1 px `DIRECT_REACH`. For D=32, damage stays within D/sqrt(2) + 3*2*sqrt(2) + 1 px of
+    // center (note the nested rotated bounding box can expand to ~17 px past the unrotated rect).
     let d = rect.size.width.max(rect.size.height);
     let turning_frames = 3.0;
     let slack = d * (core::f32::consts::FRAC_1_SQRT_2 - 0.5)
@@ -321,11 +294,8 @@ fn a_visible_spinners_frame_damages_only_its_own_rect() {
     }
 }
 
-/// USER RULING: "we should remove the timer if we don't have any timer
-/// running". A window with no animation, no caret tween, no focused editable
-/// and no user timer registers no timer at all and asks for no frames: the
-/// caret tween and blink timers exist only while they have work, the CSS
-/// driver only while something visible moves.
+/// An idle window with no active animations, caret blink/tween, or user timers registers zero
+/// timers and requests no frames.
 #[test]
 fn an_idle_window_registers_no_timers_and_requests_no_frames() {
     azul_core::task::reset_test_clock();
@@ -350,14 +320,8 @@ fn an_idle_window_registers_no_timers_and_requests_no_frames() {
     );
 }
 
-/// The measured cost: AzWidgets spent ~18% of a core rebuilding the WHOLE
-/// window's display list on every animation frame to turn three spinners.
-/// A spinner only rotates and fades - values the display list binds by key
-/// (`PushReferenceFrame` / `PushOpacity`) and both renderers read live - so
-/// once its groups are in the list, a tick must repaint without rebuilding
-/// it. The frame path is the one the desktop shells run: a dirty display
-/// list is regenerated (`regenerate_display_list_for_dom`), anything else
-/// only re-rendered.
+/// Transform and opacity animations (`PushReferenceFrame` / `PushOpacity` keyed groups) update
+/// via repaint without rebuilding the window's display list.
 #[test]
 fn a_transform_and_opacity_animation_tick_does_not_rebuild_the_display_list() {
     let mut window = spinner_window();

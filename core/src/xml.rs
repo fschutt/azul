@@ -1,22 +1,7 @@
-//! XML and XHTML parsing for declarative UI definitions.
+//! XML/XHTML parsing, component definitions, and DOM lowering.
 //!
-//! This module provides comprehensive XML parsing and manipulation for Azul's XML-based
-//! UI format (`.azul` files). It supports:
-//!
-//! - **XHTML parsing**: Parse HTML-like syntax into DOM structures
-//! - **CSS extraction**: Extract `<style>` blocks and inline styles
-//! - **Component system**: Define reusable UI components with arguments
-//! - **Hot reload**: Track file changes and rebuild UI incrementally
-//! - **Error reporting**: Detailed syntax error messages with line/column info
-//!
-//! # Examples
-//!
-//! ```rust,no_run,ignore
-//! use azul_core::xml::{XmlNode, XmlParseOptions};
-//!
-//! let xml = "<div>Hello</div>";
-//! // let node = XmlNode::parse(xml)?;
-//! ```
+//! Parses markup into [`XmlNode`] trees, resolves builtin and user-defined components with scoped
+//! CSS, and converts documents to `Dom` or `StyledDom` with line/column diagnostics.
 
 use alloc::{
     boxed::Box,
@@ -57,6 +42,7 @@ pub type SyntaxError = String;
 #[derive(Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct XmlTagName {
+    /// Element tag name string (for example `"div"` or `"svg"`).
     pub inner: AzString,
 }
 
@@ -92,6 +78,7 @@ pub type XmlTextContent = OptionString;
 #[derive(Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct XmlAttributeMap {
+    /// Key-value pairs representing parsed XML/HTML element attributes.
     pub inner: StringPairVec,
 }
 
@@ -220,6 +207,7 @@ pub enum ExternalResourceKind {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct MimeTypeHint {
+    /// MIME type string (for example `"image/png"` or `"text/css"`).
     pub inner: AzString,
 }
 
@@ -324,34 +312,32 @@ impl_vec_clone!(
     ExternalResourceVecDestructor
 );
 
-/// AUDIT 2026-07-08: maximum XML/HTML nesting depth handled by the recursive
-/// DOM-build (`xml_node_to_dom_fast`, `xml_node_to_fast_dom`), resource-scan
-/// (iterative worklist in `scan_external_resources`) and `<body>`-lookup
-/// (`find_body_recursive`) passes. These bound descent per nesting level, so a pathologically deep
-/// document (e.g. tens of thousands of nested `<div>`s) would overflow the native
-/// stack. Beyond this depth, deeper children are ignored rather than crashing.
-/// 512 is far past any realistic hand-authored markup while staying comfortably
-/// inside the default thread stack.
+/// Maximum XML/HTML nesting depth traversed by DOM builders, resource scans, and `<body>` lookup
+/// to prevent stack overflow on deeply nested markup.
 pub(crate) const MAX_XML_NESTING_DEPTH: usize = 512;
 
-/// AUDIT 2026-07-08: maximum recursion depth for [`ComponentFieldType::parse`],
-/// which recurses through `Option<..>` / `Vec<..>` wrappers. Caps attacker
-/// strings such as `"Option<".repeat(100_000)` that would otherwise overflow the
-/// stack. 64 nested type wrappers is far beyond any real field type.
+/// Maximum wrapper recursion depth for [`ComponentFieldType::parse`] to avoid stack overflow on
+/// deeply nested `Option<...>` / `Vec<...>` type strings.
 const MAX_TYPE_PARSE_DEPTH: usize = 64;
 
+/// Parsed XML or lenient HTML document tree.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Clone)]
 #[repr(C)]
 pub struct Xml {
+    /// Top-level XML/HTML child nodes in document order.
     pub root: XmlNodeChildVec,
 }
 
 impl Xml {
-    /// Parses real-world HTML the way a browser builds its tree - never
-    /// fails (unquoted attributes, `<br>` without a slash, implied end tags,
-    /// stray end tags, Word / Outlook markup, the HTML named references; see
-    /// [`html`]). A fragment is a document: `<html>`, `<head>` and `<body>`
-    /// are implied. The strict XML loaders stay strict.
+    /// Parses HTML markup leniently like a browser (handling unquoted attributes, void tags, implied end tags, and named entities), wrapping fragments in `<html>` / `<body>`.
+    ///
+    /// # Arguments
+    ///
+    /// * `html` - Html string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Xml` instance initialized via `create_from_html` (for example `Xml::create_from_html(...)`).
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzString over by value
     pub fn create_from_html(html: AzString) -> Self {
@@ -360,34 +346,17 @@ impl Xml {
         }
     }
 
-    /// Scan the XML/HTML document for external resource URLs.
+    /// Traverses the parsed XML/HTML tree and extracts external resource URLs from media tags, links, scripts, stylesheets, and CSS `url()` rules.
     ///
-    /// This function traverses the entire document tree and extracts URLs from:
-    /// - `<img src="...">` - Images
-    /// - `<link href="...">` - Stylesheets, icons, fonts
-    /// - `<script src="...">` - Scripts
-    /// - `<video src="...">`, `<source src="...">` - Video
-    /// - `<audio src="...">` - Audio
-    /// - `<a href="...">` - Links (classified as Unknown)
-    /// - CSS `url()` in style attributes
-    /// - `<style>` blocks with @import or `url()`
+    /// # Returns
+    ///
+    /// Resulting `ExternalResourceVec` value from `Xml::scan_external_resources`.
     #[must_use]
     pub fn scan_external_resources(&self) -> ExternalResourceVec {
         let mut resources = Vec::new();
 
-        // AUDIT 2026-07-08: iterative DFS with an explicit worklist. The old
-        // per-node recursion overflowed the stack on pathologically deep markup
-        // (a single-purpose scan frame is large: string lowercasing + closure +
-        // wide match). An explicit stack keeps memory on the heap; `depth` still
-        // bounds how deep we descend so unbounded input can't grow the worklist
-        // without limit.
-        //
-        // The stack pops LAST first, so children go on in REVERSE: the first
-        // child comes off next and the scan is the document's pre-order (it
-        // listed siblings last first). Text is never CSS by itself - a
-        // `<style>`'s text is scanned by its element (`scan_node`); scanning
-        // every text node made prose that says `url(...)` a resource and read
-        // each stylesheet twice.
+        // Iterative pre-order DFS (children pushed in reverse) bounded by MAX_XML_NESTING_DEPTH;
+        // `<style>` text is scanned via its element, not as raw text nodes.
         let mut stack: Vec<(&XmlNodeChild, usize)> = Vec::new();
         for child in self.root.as_ref().iter().rev() {
             stack.push((child, 0));
@@ -636,16 +605,7 @@ impl Xml {
 
     /// Extract URLs from CSS content (handles `url()` and @import)
     fn extract_css_urls(css: &str, resources: &mut Vec<ExternalResource>) {
-        // AUDIT 2026-07-08: fold to lowercase ONCE using ASCII-only folding.
-        // `to_ascii_lowercase` never changes a string's byte length (only A-Z are
-        // touched, multi-byte code points are left verbatim), so every byte offset
-        // into `lower` maps 1:1 onto `css`. The old code called `to_lowercase()`
-        // every iteration (O(n^2)) and then sliced the ORIGINAL `css` with an
-        // offset computed in the lowercased temporary -- for characters whose
-        // lowercase changes byte length (e.g. 'İ' U+0130, 2 bytes -> 3 bytes) that
-        // offset landed off a char boundary and panicked. Searching in `lower` and
-        // slicing `css` at the same offset also makes the `url(` / `@import` scans
-        // case-insensitive for free.
+        // ASCII-fold once so byte offsets in `lower` map 1:1 to `css` without breaking UTF-8 boundaries.
         let lower = css.to_ascii_lowercase();
 
         // url(...) scan (case-insensitive)
@@ -943,10 +903,13 @@ impl fmt::Display for XmlStreamError {
     }
 }
 
+/// 1-based line and column location inside an XML/CSS source document.
 #[derive(Debug, PartialEq, PartialOrd, Clone, Copy, Ord, Hash, Eq)]
 #[repr(C)]
 pub struct XmlTextPos {
+    /// 1-based line number.
     pub row: u32,
+    /// 1-based column number.
     pub col: u32,
 }
 
@@ -1212,9 +1175,7 @@ impl fmt::Display for XmlError {
     }
 }
 
-// ============================================================================
-// New repr(C) component system
-// ============================================================================
+// Component identifiers
 
 /// Identifies a component within a library collection.
 /// e.g. collection="builtin", name="div" for the `<div>` element,
@@ -1229,6 +1190,15 @@ pub struct ComponentId {
 }
 
 impl ComponentId {
+    /// Creates a `ComponentId` referencing a component in the `"builtin"` collection (such as `"div"` or `"button"`).
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ComponentId` instance initialized via `builtin` (for example `ComponentId::builtin(...)`).
     #[must_use]
     pub fn builtin(name: &str) -> Self {
         Self {
@@ -1237,6 +1207,16 @@ impl ComponentId {
         }
     }
 
+    /// Creates a `ComponentId` from a library collection name and component name.
+    ///
+    /// # Arguments
+    ///
+    /// * `collection` - Collection string (for example `"Hello"`).
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComponentId` instance ready for configuration or use.
     #[must_use]
     pub fn new(collection: &str, name: &str) -> Self {
         Self {
@@ -1246,15 +1226,17 @@ impl ComponentId {
     }
 
     /// Returns "collection:name" format string
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn qualified_name(&self) -> String {
         format!("{}:{}", self.collection.as_str(), self.name.as_str())
     }
 }
 
-// ============================================================================
-// Component type system — rich type descriptors for component fields
-// ============================================================================
+// Component type descriptors
 
 /// A single argument in a callback signature.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1306,6 +1288,7 @@ pub struct ComponentCallbackSignature {
 /// Uses raw pointer indirection to break the infinite size.
 #[repr(C)]
 pub struct ComponentFieldTypeBox {
+    /// Heap-allocated boxed `ComponentFieldType` pointer for recursive `Option` and `Vec` type descriptors.
     pub ptr: *mut ComponentFieldType,
 }
 
@@ -1331,12 +1314,7 @@ impl Clone for ComponentFieldTypeBox {
 
 impl Drop for ComponentFieldTypeBox {
     fn drop(&mut self) {
-        // Null the pointer as we free it, so a *second* drop is a no-op instead
-        // of a double free. This type is a by-value payload of the
-        // `ComponentFieldType` enum, whose codegen FFI mirror gets
-        // `impl Drop { _delete }` (= drop_in_place of the real type) AND Rust
-        // field drop-glue — dropping each by-value field twice. Without this
-        // take-and-null the second drop would `Box::from_raw` a dangling pointer.
+        // Null out `self.ptr` on first drop so the FFI mirror's double-drop glue is a no-op.
         let ptr = core::mem::replace(&mut self.ptr, core::ptr::null_mut());
         if !ptr.is_null() {
             unsafe {
@@ -1465,20 +1443,33 @@ impl PartialEq for ComponentFieldValueBox {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum ComponentFieldType {
+    /// UTF-8 string field (`AzString`).
     String,
+    /// Boolean field (`bool`).
     Bool,
+    /// Signed 32-bit integer field (`i32`).
     I32,
+    /// Signed 64-bit integer field (`i64`).
     I64,
+    /// Unsigned 32-bit integer field (`u32`).
     U32,
+    /// Unsigned 64-bit integer field (`u64`).
     U64,
+    /// Pointer-sized unsigned integer field (`usize`).
     Usize,
+    /// 32-bit floating-point field (`f32`).
     F32,
+    /// 64-bit floating-point field (`f64`).
     F64,
+    /// 8-bit per channel RGBA color field (`ColorU`).
     ColorU,
+    /// Typed CSS property override field (`CssProperty`).
     CssProperty,
+    /// Image reference handle field (`ImageRef`).
     ImageRef,
+    /// Font reference handle field (`FontRef`).
     FontRef,
-    /// `StyledDom` slot — field name = slot name
+    /// `StyledDom` slot - field name = slot name
     StyledDom,
     /// Callback with typed signature
     Callback(ComponentCallbackSignature),
@@ -1503,12 +1494,7 @@ impl ComponentFieldType {
         Self::parse_depth(s, 0)
     }
 
-    /// Depth-bounded implementation of [`parse`](Self::parse).
-    ///
-    /// AUDIT 2026-07-08: `Option<..>` / `Vec<..>` wrappers recurse once per level,
-    /// so an attacker string like `"Option<".repeat(100_000)` (with matching `>`)
-    /// overflowed the stack. Recursion is capped at [`MAX_TYPE_PARSE_DEPTH`];
-    /// beyond it, parsing fails (`None`) instead of crashing.
+    /// Depth-bounded implementation of [`parse`](Self::parse), capped at [`MAX_TYPE_PARSE_DEPTH`].
     fn parse_depth(s: &str, depth: usize) -> Option<Self> {
         if depth > MAX_TYPE_PARSE_DEPTH {
             return None;
@@ -1790,8 +1776,7 @@ pub enum ComponentFieldValueSource {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// Runtime value for a component field — the "instance" counterpart
-/// to `ComponentFieldType` (which is the "class" / type descriptor).
+/// Runtime value for a component field (instance counterpart to `ComponentFieldType`).
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 #[allow(clippy::large_enum_variant)] // #[repr(C,u8)] FFI enum: boxing a variant changes the C
@@ -1941,12 +1926,9 @@ impl_vec_clone!(
     ComponentDataFieldVecDestructor
 );
 
-/// A named data model (struct definition) for code generation.
+/// Named data model (struct definition) used for component code generation and stored in `ComponentLibrary::data_models`.
 ///
-/// Stored in `ComponentLibrary::data_models`. Components reference these
-/// by name in `ComponentDataField::field_type`, enabling nested/structured
-/// data models. For example, a `UserCard` component might have a field
-/// `user: UserProfile` where `UserProfile` is a `ComponentDataModel`.
+/// Referenced by name in `ComponentDataField::field_type` to support nested structured models (for example, a `UserCard` having `user: UserProfile`).
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct ComponentDataModel {
@@ -2019,9 +2001,7 @@ impl_vec_clone!(
 );
 impl_vec_mut!(ComponentDataModel, ComponentDataModelVec);
 
-// ============================================================================
 // Serde support for ComponentDataModel (feature-gated)
-// ============================================================================
 
 #[cfg(feature = "serde-json")]
 mod serde_impl {
@@ -2191,8 +2171,7 @@ mod serde_impl {
     impl<'de> Deserialize<'de> for ComponentDefaultValue {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             let val = serde_json::Value::deserialize(deserializer)?;
-            // NOTE: `Value::Null` is deliberately NOT its own arm — it maps to
-            // `Self::None`, which is exactly what the catch-all below produces.
+            // Map Value::Null to Self::None via the catch-all arm below.
             Ok(match val {
                 serde_json::Value::Bool(b) => Self::Bool(b),
                 serde_json::Value::Number(n) => n.as_i64().map_or_else(
@@ -2280,13 +2259,8 @@ mod serde_impl {
     }
 
     impl<'de> Deserialize<'de> for ComponentDataModel {
-        /// A data model is a JSON **object**. This deliberately drives the
-        /// deserializer with `deserialize_map` instead of `deserialize_struct`:
-        /// the struct hint makes serde accept a *sequence* as well (the
-        /// positional encoding used by compact formats), so `from_json("[]")`
-        /// used to succeed and hand back a nameless, field-less model instead of
-        /// reporting that the input is not a data model at all. Every key stays
-        /// optional, so `{}` still deserializes to the empty model.
+        /// Requires a JSON object via `deserialize_map` so sequence inputs (`[]`) are rejected while
+        /// `{}` still deserializes to an empty model.
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             use serde::de::{IgnoredAny, MapAccess, Visitor};
 
@@ -2330,9 +2304,7 @@ mod serde_impl {
     }
 }
 
-// NOTE: no `pub use serde_impl::*` — the module holds only private helpers and
-// trait impls, and trait impls are in scope crate-wide (and for downstream
-// users) regardless of the defining module's visibility.
+// Private helpers and trait impls only; trait impls are in scope without re-exporting.
 
 #[cfg(feature = "serde-json")]
 impl ComponentDataModel {
@@ -2357,7 +2329,7 @@ impl ComponentDataModel {
     }
 }
 
-/// Source of a component definition — determines whether it can be exported
+/// Source of a component definition - determines whether it can be exported
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -2372,30 +2344,26 @@ pub enum ComponentSource {
 }
 
 impl ComponentSource {
+    /// Creates an empty default `ComponentSource` template definition.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComponentSource` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::default()
     }
 }
 
-/// How generated code builds an instance of a component: the language-NEUTRAL
-/// half of a [`ComponentDef`].
+/// Language-neutral code-generation strategy describing how a `ComponentDef` is instantiated.
 ///
-/// The code generator (`azul_core::codegen`, the `codegen` feature) turns it
-/// into the IR every binding language's printer prints. It replaced the
-/// per-language string hook `compile_fn`.
-///
-/// Variant 0 is [`ComponentCodegen::RenderFunction`], so a zero-initialised C
-/// struct is a component that code calls through its render function.
+/// Translated by `azul_core::codegen` (under the `codegen` feature) into the target IR for each binding language. Variant 0 is `RenderFunction`, so zero-initialized C structs default to calling the component's render function.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 // The C API's repr(C) enum: boxing the `Call` payload would change its ABI.
 #[allow(clippy::large_enum_variant, variant_size_differences)]
 pub enum ComponentCodegen {
-    /// A call of the component's own render function,
-    /// `render_<name>(<value fields>)`: the code export defines it once,
-    /// from the component's template (a component made in `AzBuilder`) or
-    /// else from what it renders. User-defined and registered components.
+    /// Emits a call to the component's generated `render_<name>(<value fields>)` function, defined from its `AzBuilder` template or rendered DOM for user-defined and registered components.
     RenderFunction,
     /// An HTML element of the builtin library: the most specific
     /// `Dom::create_<tag>(..)` its attributes and text pick.
@@ -2426,11 +2394,9 @@ impl ComponentCodegen {
     }
 }
 
-/// A widget's constructor in api.json vocabulary, for
-/// [`ComponentCodegen::Call`].
+/// Widget constructor call descriptor in `api.json` vocabulary for `ComponentCodegen::Call`.
 ///
-/// `Button::create(label).dom()` is
-/// `{ class: "Button", constructor: "create", args: ["label"], setters: [], finish: "dom" }`.
+/// For example, `Button::create(label).dom()` maps to `{ class: "Button", constructor: "create", args: ["label"], setters: [], finish: "dom" }`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ComponentCallCodegen {
@@ -2449,7 +2415,19 @@ pub struct ComponentCallCodegen {
 }
 
 impl ComponentCallCodegen {
-    /// A constructor call with no setters.
+    /// A widget constructor in api.json vocabulary: `class::constructor(args..)`,
+    /// then `finish` (e.g. `dom`). The setters start empty.
+    ///
+    /// # Arguments
+    ///
+    /// * `class` - Class string (for example `"primary-btn"`).
+    /// * `constructor` - Constructor string (for example `"Hello"`).
+    /// * `args` - Args parameter (`StringVec`, passed as `StringVec`).
+    /// * `finish` - Finish string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComponentCallCodegen` instance ready for configuration or use.
     #[must_use]
     pub const fn create(
         class: AzString,
@@ -2475,12 +2453,19 @@ impl_result!(
     [Debug, Clone, PartialEq]
 );
 
-/// Render function type: takes component definition + data model (with current values
-/// in `default_value` fields) + component map for recursive sub-component instantiation,
-/// returns `StyledDom`.
+/// Component render callback converting a component definition, data model, and component registry into a `StyledDom`.
 ///
-/// The `data` parameter is typically `def.data_model` cloned and with caller-provided
-/// values substituted into the `default_value` fields.
+/// Callers typically clone `def.data_model` and substitute runtime values into each field's `default_value` before invoking this function.
+///
+/// # Arguments
+///
+/// * Borrowed `ComponentDef` describing the component markup template and slot/parameter schema.
+/// * Borrowed `ComponentDataModel` holding current substituted values in `default_value` fields.
+/// * Borrowed `ComponentMap` registry used to resolve nested child components.
+///
+/// # Returns
+///
+/// `ResultStyledDomRenderDomError` containing the rendered `StyledDom` on success or a `RenderDomError` if component expansion fails.
 pub type ComponentRenderFn =
     fn(&ComponentDef, &ComponentDataModel, &ComponentMap) -> ResultStyledDomRenderDomError;
 
@@ -2490,11 +2475,8 @@ pub type RegisterComponentFnType = extern "C" fn() -> ComponentDef;
 
 /// Callback struct for registering individual components at startup.
 ///
-/// In C: pass a bare `extern "C" fn() -> ComponentDef` function pointer —
-/// it converts automatically via `From<RegisterComponentFnType>`.
-///
-/// In Python: construct this struct with `cb` set to a trampoline and
-/// `ctx` set to `Some(RefAny(...))` wrapping the Python callable.
+/// In C, pass an `extern "C" fn() -> ComponentDef` pointer (converts via `From<RegisterComponentFnType>`).
+/// In Python, set `cb` to a trampoline and `ctx` to `Some(RefAny(...))` wrapping the callable.
 #[repr(C)]
 pub struct RegisterComponentFn {
     pub cb: RegisterComponentFnType,
@@ -2505,19 +2487,20 @@ pub struct RegisterComponentFn {
 
 impl_callback!(RegisterComponentFn, RegisterComponentFnType);
 
-/// Raw function pointer type that returns a complete `ComponentLibrary` when called.
-/// Used as the `cb` field in `RegisterComponentLibraryFn`.
+/// Callback pointer invoked once at registration to construct a `ComponentLibrary` for `AppConfig::add_component_library`.
+///
+/// # Returns
+///
+/// Constructed `ComponentLibrary` bundle registering all components and assets for `AppConfig::add_component_library`.
 pub type RegisterComponentLibraryFnType = extern "C" fn() -> ComponentLibrary;
 
-/// Callback struct for registering entire component libraries at startup.
+/// Callback struct for registering a component library at startup.
 ///
-/// In C: pass a bare `extern "C" fn() -> ComponentLibrary` function pointer —
-/// it converts automatically via `From<RegisterComponentLibraryFnType>`.
-///
-/// In Python: construct this struct with `cb` set to a trampoline and
-/// `ctx` set to `Some(RefAny(...))` wrapping the Python callable.
+/// - C: Pass a bare `extern "C" fn() -> ComponentLibrary` function pointer (automatically converted via `From<RegisterComponentLibraryFnType>`).
+/// - Python: Set `cb` to a trampoline and `ctx` to `Some(RefAny(...))` wrapping the Python callable.
 #[repr(C)]
 pub struct RegisterComponentLibraryFn {
+    /// C function pointer called once at registration to construct a `ComponentLibrary`.
     pub cb: RegisterComponentLibraryFnType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`).
     /// Native Rust/C code sets this to None.
@@ -2559,7 +2542,7 @@ impl crate::host_invoker::HostOut for ComponentLibrary {
     }
 }
 
-/// A component definition — the "class" / "template" of a component.
+/// A component definition - the "class" / "template" of a component.
 /// Can come from Rust builtins, compiled widgets, JSON, or user creation in debugger.
 #[derive(Clone)]
 #[repr(C)]
@@ -2574,11 +2557,9 @@ pub struct ComponentDef {
     pub css: AzString,
     /// Where this component was defined (determines exportability)
     pub source: ComponentSource,
-    /// Unified data model: all value fields, callback slots, and child slots
-    /// in a single named struct. Code gen uses `data_model.name` as the
-    /// input struct type name (e.g. "`ButtonData`").
-    /// The `default_value` on each field doubles as the "current value" for
-    /// preview rendering — callers override defaults before calling `render_fn`.
+    /// Unified data model combining all value fields, callback slots, and child slots into one struct named by `data_model.name` (for example, `ButtonData`).
+    ///
+    /// Each field's `default_value` also serves as the current value for preview rendering when callers override defaults before invoking `render_fn`.
     pub data_model: ComponentDataModel,
     /// Render to live DOM
     pub render_fn: ComponentRenderFn,
@@ -2627,8 +2608,7 @@ pub struct ComponentLibrary {
     pub components: ComponentDefVec,
     /// Whether this library can be exported (false for builtin/compiled)
     pub exportable: bool,
-    /// Whether this library can be modified by the user (add/remove/edit components).
-    /// False for builtin and compiled libraries. True for user-created libraries.
+    /// Whether users can add, edit, or remove components in this library (`false` for built-in and compiled libraries, `true` for user-created libraries).
     pub modifiable: bool,
     /// Named data model types defined by this library.
     /// Components reference these by name in their `field_type`.
@@ -2660,7 +2640,7 @@ impl_vec_clone!(
 );
 impl_vec_mut!(ComponentLibrary, ComponentLibraryVec);
 
-/// The component map — holds libraries with namespaced components.
+/// The component map - holds libraries with namespaced components.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct ComponentMap {
@@ -2710,27 +2690,17 @@ impl ComponentMap {
     }
 }
 
-// ============================================================================
-// Builtin component bridge — wraps existing render/compile into ComponentDef
-// ============================================================================
+// Builtin component bridge
 
-/// Single source of truth mapping HTML/SVG tag names to node variants.
-///
-/// Each `"tag" => Variant` entry expands to **both** a `NodeType::Variant` arm in
-/// [`tag_to_node_type`] and a `NodeTypeTag::Variant` arm in [`tag_to_node_type_tag`],
-/// so the two lookups can never drift apart. Tags whose two enums diverge —
-/// `img`, `image`, `icon` — are handled as explicit special cases inside each
-/// generated function and are intentionally absent from this table.
+/// Maps HTML/SVG tag names to both `NodeType::Variant` and `NodeTypeTag::Variant`, excluding
+/// `img`, `image`, and `icon` which are handled separately inside each generated function.
 macro_rules! html_tag_node_types {
     ($($tag:literal => $variant:ident),* $(,)?) => {
         /// Map a builtin tag name to its corresponding `NodeType`.
         /// Falls back to `NodeType::Div` for unknown tags.
         #[must_use] pub fn tag_to_node_type(tag: &str) -> NodeType {
             match tag {
-                // `<img>` becomes a replaced `NodeType::Image`. The `src` attribute is not
-                // available here, so a placeholder `NullImage` (0x0, empty tag) is created;
-                // `xml_node_to_dom_fast` overrides it with a `NullImage` whose `tag` carries
-                // the `src` bytes so a renderer (e.g. printpdf) can resolve the actual image.
+                // `<img>` defaults to a 0x0 `NullImage`; `xml_node_to_dom_fast` sets its tag from `src`.
                 "img" => NodeType::Image(azul_css::css::BoxOrStatic::heap(
                     crate::resources::ImageRef::null_image(
                         0,
@@ -2739,19 +2709,11 @@ macro_rules! html_tag_node_types {
                         alloc::vec::Vec::new(),
                     ),
                 )),
-                // `<icon>content_copy</icon>` becomes an un-named `NodeType::Icon`;
-                // the icon SPEC is its text content, consumed by the icon
-                // resolution pass (`resolve_icons_in_styled_dom`) against the
-                // registered icon packs — exactly like a ligature icon font
-                // turns glyph text into an icon. The builders stay generic.
+                // `<icon>name</icon>` carries its icon spec in its text child for `resolve_icons_in_styled_dom`.
                 "icon" => NodeType::Icon(azul_css::css::BoxOrStatic::heap(
                     azul_css::AzString::from_const_str(""),
                 )),
-                // `<transient-window>` starts CLOSED with every default; the
-                // parser applies `open=` / `anchor=` / `dismiss=` / `size=` /
-                // `tearoff=` onto this config afterwards (see
-                // `apply_transient_window_attrs`). Carrying the config inline is
-                // what lets a closed popup cost nothing.
+                // `<transient-window>` starts closed with inline defaults; `apply_transient_window_attrs` applies attributes afterward.
                 "transient-window" => NodeType::TransientWindow(
                     crate::transient::TransientWindowConfig::closed(),
                 ),
@@ -2882,11 +2844,7 @@ html_tag_node_types! {
     "sub" => Sub,
     "sup" => Sup,
     "big" => Big,
-    // Legacy presentational tags mail still writes (HTML obsolete features,
-    // 16.2): read as the element whose rendering they share, so they stay
-    // INLINE instead of becoming the unknown tag's block. `<strike>` is
-    // `<s>`, `<tt>` is `<code>` (monospace), `<font>` and `<nobr>` are
-    // spans (their attributes are not read).
+    // Map obsolete presentational HTML tags (`<strike>`, `<tt>`, `<font>`, `<nobr>`) to inline equivalents.
     "strike" => S,
     "tt" => Code,
     "font" => Span,
@@ -3003,15 +2961,8 @@ fn push_scalar_field(children: &mut Vec<Dom>, field_name: &str, value: &dyn fmt:
 
 /// Default render function for user-defined (JSON-imported) components.
 ///
-/// Interprets the `ComponentDef` structure generically:
-/// 1. Creates a wrapper `<div>` with the component's CSS class
-/// 2. For each data field, renders content based on type:
-///    - String fields → text node with current value
-///    - Bool fields → conditional display
-///    - `StyledDom` fields → embeds the child DOM subtree
-///    - StructRef/EnumRef → recursively renders sub-components if found in `ComponentMap`
-///    - Other scalar fields → text display of the value
-/// 3. Applies the component's scoped CSS
+/// Wraps fields in a `<div>` with the component's scoped CSS, rendering string/scalar fields as
+/// text, `StyledDom` fields as embedded subtrees, and struct/enum references recursively.
 #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose parser/builder/dispatch (one branch per input variant)
 #[must_use]
 #[cfg(feature = "css_parser")]
@@ -3258,11 +3209,8 @@ fn data_field(
     }
 }
 
-/// Returns the tag-specific data model fields for builtin HTML elements.
-/// These are the component's "main data model" — the attributes that define
-/// what the component needs as configuration (e.g., `href` for `<a>`,
-/// `src` for `<img>`). Universal HTML attributes (id, class, style, etc.)
-/// are NOT included here — they are added separately by the debug server.
+/// Returns tag-specific data model fields for builtin HTML elements (such as `href` for `<a>`
+/// and `src` for `<img>`); universal HTML attributes are added separately.
 #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose parser/builder/dispatch (one
                                  // branch per input variant)
 fn builtin_data_model(tag: &str) -> Vec<ComponentDataField> {
@@ -4111,6 +4059,11 @@ impl Default for ComponentMap {
 }
 
 impl ComponentMap {
+    /// Creates an empty `ComponentMap` containing no registered components.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComponentMap` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::default()
@@ -4125,11 +4078,8 @@ impl ComponentMap {
         }
     }
 
-    /// Build a `ComponentMap` from the libraries stored in an `AppConfig`.
-    ///
-    /// The `component_libraries` field already contains builtins (registered in
-    /// `AppConfig::create()`) plus any user-added libraries.  No merging needed —
-    /// `add_component_library` / `add_component` handle insertion at registration time.
+    /// Builds a `ComponentMap` from the libraries stored in an `AppConfig` (builtins plus
+    /// registered user libraries).
     #[must_use]
     pub fn from_libraries(libs: &ComponentLibraryVec) -> Self {
         Self {
@@ -4138,23 +4088,10 @@ impl ComponentMap {
     }
 }
 
-/// A component's ARGUMENTS from an element's attributes.
+/// Populates `dm` from matching element attributes (case-insensitively), leaving undeclared
+/// attributes ignored and unparseable or non-scalar fields at their defaults.
 ///
-/// `dm` with every field it declares set from the attribute of the same name,
-/// parsed to the field's type; every other field keeps its default, and an
-/// attribute no field declares adds nothing.
-///
-/// THE one path from markup attributes to component arguments, for every
-/// component - builtin and user alike: the XML loaders fill a builtin
-/// element's arguments with it ([`apply_builtin_args_from_attributes`]), the
-/// builder fills a user component instance's (`e2e::builder`), and the
-/// render fn reads the result.
-///
-/// Names match case-insensitively, as HTML attribute names do. A `Bool`
-/// follows HTML's boolean attributes: present means `true` (`disabled=""`),
-/// unless it says `false` / `0` / `no` / `off`. A number that does not parse
-/// keeps the field's default. Field types an attribute string cannot carry
-/// (a `StyledDom`, a callback, a struct) keep their defaults.
+/// HTML boolean attributes treat presence as `true` unless set to `false`, `0`, `no`, or `off`.
 #[must_use]
 pub fn data_model_with_attributes<'a>(
     dm: &ComponentDataModel,
@@ -4201,35 +4138,17 @@ pub fn data_model_with_attributes<'a>(
     model
 }
 
-/// The builtin elements whose component arguments
-/// [`apply_builtin_element_args`] lands on the node (the others' declared
-/// fields are read by the element's own path - `img` `width`/`height`, the
-/// form controls, `td` `colspan` - or not yet at all; see
-/// `scripts/MAILVIEW_2026_09_30.md`).
+/// Builtin elements whose component arguments are applied directly via [`apply_builtin_element_args`].
 static BUILTIN_ARGUMENT_ELEMENTS: &[&str] =
     &["a", "area", "link", "base", "img", "ol", "li", "webview"];
 
-/// The render side of a builtin element's ARGUMENTS (its component's
-/// declared fields, filled by [`data_model_with_attributes`]): what they set
-/// on its node.
-///
-/// - `a`, `area`, `link`, `base`: `href` - where a click on the link goes; an app reads it
-///   with `CallbackInfo::get_node_attribute(node, "href")` - plus `target` and `rel` (not on
-///   `base`, which has no `rel`).
-/// - `img`: `src` and `alt`, as attributes an app can read (the image itself stays the
-///   loader's `NullImage` placeholder carrying `src`) - what a mail client needs to show "[image:
-///   alt]" and to load the picture on request.
-/// - `ol`: `reversed` (and its `start` when it counts down) as the attributes the layout's list
-///   numbering reads (`compute_counters`); an `ol` counting up starts through its
-///   presentational hint ([`builtin_presentational_hints`]: `counter-reset`).
-/// - `li`: `value` (a number) as its `Value` attribute: the item's number in its list, which
-///   the layout's numbering reads and the next items count on from.
-/// - `webview`: `src` as its `Src` attribute - the page the web view shows, as on an iframe
-///   (`crate::webview`; its `storage` rides in the node type, its `width` / `height` are
-///   presentational hints).
-///
-/// An empty value sets nothing; a value already on the node is not
-/// duplicated.
+/// Applies populated builtin component arguments onto `node` without duplicating existing values
+/// (ignoring empty values):
+/// - `a`, `area`, `link`, `base`: `href`, `target`, and `rel` (excluding `base` for `rel`).
+/// - `img`: `src` and `alt` attributes.
+/// - `ol`: `reversed` and descending `start` (`counter-reset` handles ascending starts).
+/// - `li`: numeric `value`.
+/// - `webview`: `src`.
 pub fn apply_builtin_element_args(tag: &str, args: &ComponentDataModel, node: &mut NodeData) {
     use crate::dom::AttributeType as A;
 
@@ -4291,14 +4210,8 @@ pub fn apply_builtin_element_args(tag: &str, args: &ComponentDataModel, node: &m
     node.set_attributes(all.into());
 }
 
-/// For the XML loaders: a builtin element's component arguments from its
-/// attributes.
-///
-/// Its builtin data model is filled by [`data_model_with_attributes`] and
-/// landed by [`apply_builtin_element_args`]. Only the elements whose arguments
-/// land on the node ([`BUILTIN_ARGUMENT_ELEMENTS`]) build a model, so the
-/// thousands of `div`s of a large document cost one slice lookup. `tag` is
-/// lowercase.
+/// Applies builtin component arguments from element attributes for elements in
+/// [`BUILTIN_ARGUMENT_ELEMENTS`] (`tag` must be lowercase).
 pub fn apply_builtin_args_from_attributes<'a>(
     tag: &str,
     attributes: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -4338,30 +4251,11 @@ static PRESENTATIONAL_ELEMENTS: &[&str] = &[
     "h6", "body",
 ];
 
-/// The CSS of a builtin element's PRESENTATIONAL arguments.
+/// Generates inline CSS presentational hints (placed before the element's `style` attribute)
+/// from HTML attributes on builtin elements.
 ///
-/// The HTML Standard's presentational hints (its rendering section), as
-/// declarations (`list-style-type: lower-alpha; ...`, empty for none):
-///
-/// - `ol` / `ul` / `li` `type` (`1 a A i I`, `disc circle square`): `list-style-type`; `ol
-///   start` (counting up): `counter-reset: list-item <start - 1>`;
-/// - `font`: `face` -> `font-family`, `size` (1..7, or relative to 3) -> `font-size` (10 13 16 18
-///   24 32 48 px), `color` -> `color`;
-/// - `center`: `text-align: center`; `align` on `div`, `p`, `h1`..`h6`: `text-align`;
-/// - `img`: `align` (`left` / `right` float, `top` / `middle` / `bottom` ... align vertically),
-///   `border` (a solid border of that width), `hspace` / `vspace` (margins), a percentage `width`
-///   / `height` (a number is the image's intrinsic size, which the loader sets);
-/// - `body`: `bgcolor` -> `background-color`, `text` -> `color`.
-///
-/// The arguments are the element's builtin data model filled from its
-/// `attributes` ([`data_model_with_attributes`], the one filler); a value that
-/// is not what the attribute takes (a colour with a `;` in it) is left out.
-/// The XML loaders put these declarations BEFORE the element's `style`
-/// attribute's, which wins over them. (A browser ranks them below the
-/// author's stylesheets too; azul's inline declarations outrank every
-/// stylesheet, so a sheet's rule cannot override a hint yet.) The table
-/// attributes (`bgcolor` / `width` / `align` on `table`, `td` ...) are not
-/// here.
+/// Covers `ol`/`ul`/`li` `type` & `start`, `font`, `center`,
+/// `div`/`p`/`h1`..`h6` `align`, `img` layout attributes, and `body` `bgcolor`/`text`.
 #[must_use]
 pub fn builtin_presentational_hints<'a>(
     tag: &str,
@@ -4506,8 +4400,7 @@ fn html_percentage(value: &str) -> Option<String> {
         .map(|_| format!("{number}%"))
 }
 
-/// The pixel size of HTML's legacy font sizes: 1..7 (x-small .. xxx-large), a
-/// `+n` / `-n` relative to 3.
+/// Converts HTML `<font size>` values (`1..=7` or `+n`/`-n` relative to `3`) into pixel sizes.
 fn legacy_font_size_px(value: &str) -> Option<u32> {
     // Sizes 1..7 are the `font-size` keywords from `x-small` on (one table).
     let px = &azul_css::props::basic::font::FONT_SIZE_KEYWORDS_PX[1..];
@@ -4524,9 +4417,7 @@ fn legacy_font_size_px(value: &str) -> Option<u32> {
     px.get(index).map(|(_, size)| u32::from(*size))
 }
 
-/// A legacy colour attribute as a CSS colour: `#rgb` / `#rrggbb` (also
-/// without the `#`, as mail writes it), a colour name, `rgb(..)`; `None` for
-/// anything else.
+/// Parses an HTML color attribute (`#rgb`, `#rrggbb`, bare hex, named color, or `rgb(...)`) into a CSS color string.
 fn legacy_color(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() || !is_safe_css_value(value) {
@@ -4550,12 +4441,9 @@ fn is_safe_css_value(value: &str) -> bool {
         .any(|c| matches!(c, ';' | '{' | '}' | '\\' | '<' | '>') || c.is_control())
 }
 
-// ============================================================================
 // Structural builtin components: if, for, map
-// ============================================================================
 
-/// `builtin:if` — conditional rendering.
-/// Takes `condition: Bool`, `then: StyledDom`, and optionally `else: StyledDom`.
+/// `builtin:if` conditional rendering (`condition: Bool`, `then: StyledDom`, optional `else: StyledDom`).
 fn builtin_if_component() -> ComponentDef {
     ComponentDef {
         id: ComponentId::builtin("if"),
@@ -4614,8 +4502,7 @@ fn builtin_if_render_fn(
     ResultStyledDomRenderDomError::Ok(StyledDom::create(&mut dom, css))
 }
 
-/// `builtin:for` — iterative rendering.
-/// Takes `count: U32` (number of iterations), renders children N times.
+/// `builtin:for` iterative rendering (`count: U32` iterations).
 fn builtin_for_component() -> ComponentDef {
     ComponentDef {
         id: ComponentId::builtin("for"),
@@ -4673,8 +4560,7 @@ fn builtin_for_render_fn(
     ResultStyledDomRenderDomError::Ok(StyledDom::create(&mut dom, css))
 }
 
-/// `builtin:map` — map data to DOM.
-/// Takes `data_json: String` (JSON array) + maps each element.
+/// `builtin:map` array-to-DOM mapping (`data_json: String`).
 fn builtin_map_component() -> ComponentDef {
     ComponentDef {
         id: ComponentId::builtin("map"),
@@ -4732,32 +4618,22 @@ fn builtin_map_render_fn(
     ResultStyledDomRenderDomError::Ok(StyledDom::create(&mut dom, css))
 }
 
-// ============================================================================
-// The builtin HTML elements: ONE table (name, text default, preview)
-// ============================================================================
+// Builtin HTML element table
 
-/// What a builtin element's PREVIEW shows - its palette card in `AzBuilder`
-/// (`get_component_thumbnail`) and the Components view's preview. Configured
-/// once per element in [`BUILTIN_ELEMENTS`], next to its text default, and
-/// rendered by [`builtin_preview_dom`].
+/// Preview configuration for a builtin element in [`BUILTIN_ELEMENTS`], rendered by
+/// [`builtin_preview_dom`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltinPreview {
     /// The element as a drop inserts it: with its default text (a `<p>`, a
     /// `<strong>`), or drawing by itself (an `<hr>`, a `<button>`).
     Itself,
-    /// The element holding an EXAMPLE that a drop does not insert: a
-    /// container is dropped empty, but its card shows what it is for (a
-    /// `<ul>` with two items, a `<section>` as a labelled box, an `<input>`
-    /// with a placeholder). `text` stands in only where the element has no
-    /// text of its own.
+    /// Preview attributes and fallback text displayed in component cards without affecting insertion.
     Example {
         attrs: &'static [(&'static str, &'static str)],
         text: &'static str,
         children: &'static [PreviewNode],
     },
-    /// Nothing to show on its own (document structure, a break, what only
-    /// shows inside another element or shows a source): the reason, which
-    /// the card shows instead of an empty box.
+    /// Non-visual element with a descriptive label shown in place of a rendered preview.
     NoVisual(&'static str),
 }
 
@@ -4935,9 +4811,8 @@ static SVG_SHAPES: &[PreviewNode] = &[
     ),
 ];
 
-/// Every builtin HTML element, in palette order: THE one place its name, its
-/// text default and its preview are configured ([`register_builtin_components`]
-/// builds the components from it, [`builtin_preview_dom`] the previews).
+/// Table of builtin HTML elements in palette order used by [`register_builtin_components`] and
+/// [`builtin_preview_dom`].
 #[rustfmt::skip]
 static BUILTIN_ELEMENTS: &[BuiltinElement] = {
     use BuiltinPreview::{Itself, NoVisual};
@@ -5108,26 +4983,15 @@ fn preview_xml(tag: &str, attrs: &[(&str, &str)], text: &str, children: &[Previe
     }
 }
 
-/// What a builtin element's PREVIEW shows with `data` (its palette card, the
-/// Components view).
-///
-/// The element with its `text` (the data model's, else its example's) plus the
-/// example attributes and children its entry in the `BUILTIN_ELEMENTS` table
-/// configures - which a drop does not insert.
-///
-/// Unstyled on purpose: a raw `<input>` / `<select>` becomes its widget only
-/// where the widgets are, and azul-layout resolves them for the preview as it
-/// does for every document it mounts.
+/// Renders an unstyled preview `Dom` for a builtin element using `data` and its [`BUILTIN_ELEMENTS`]
+/// example configuration.
 #[must_use]
 #[cfg(feature = "css_parser")]
 pub fn builtin_preview_dom(tag: &str, data: &ComponentDataModel) -> Dom {
     builtin_dom(tag, data, true)
 }
 
-/// A builtin element with `data`'s text and - with `example` - its preview
-/// example. Built by the XML loader's own path (`xml_node_to_dom_fast`: the
-/// one attribute table), so an example attribute sets exactly what markup
-/// would. An unknown tag is the node `tag_to_node_type` makes, with its text.
+/// Builds a `Dom` for `tag` with `data`'s text and optional preview attributes via the XML loader path.
 #[cfg(feature = "css_parser")]
 fn builtin_dom(tag: &str, data: &ComponentDataModel, example: bool) -> Dom {
     let (attrs, example_text, children) = builtin_element(tag)
@@ -5143,10 +5007,7 @@ fn builtin_dom(tag: &str, data: &ComponentDataModel, example: bool) -> Dom {
     } else {
         own
     };
-    // The component's ARGUMENTS become the element's attributes, so the
-    // loader's own path lands them exactly as it lands markup's
-    // (`apply_builtin_args_from_attributes`, the attribute table, the
-    // element's own reading): the example's first, the arguments over them.
+    // Apply component arguments over preview example attributes using the XML attribute pipeline.
     let arg_strings = argument_attributes(data, &builtin_data_model(tag));
     let mut all_attrs: Vec<(&str, &str)> = attrs.to_vec();
     for (k, v) in &arg_strings {
@@ -5169,11 +5030,7 @@ fn builtin_dom(tag: &str, data: &ComponentDataModel, example: bool) -> Dom {
     })
 }
 
-/// A component's arguments as attribute strings, for the render fn of a
-/// builtin element: every field but `text` that the caller SET (its value
-/// differs from the element's declared default in `defaults`) to a string, a
-/// bool or a number - a bool as HTML does: present when `true`, absent when
-/// `false`. Empty strings and unset fields are left out.
+/// Serializes non-default component arguments (excluding `text`) into HTML attribute pairs.
 fn argument_attributes(
     data: &ComponentDataModel,
     defaults: &[ComponentDataField],
@@ -5210,15 +5067,8 @@ fn argument_attributes(
         .collect()
 }
 
-/// Register the built-in components: one per HTML element of the
-/// `BUILTIN_ELEMENTS` table, then the structural `if` / `for` / `map`.
-///
-/// This is an `extern "C"` function pointer compatible with
-/// `RegisterComponentLibraryFnType`, so it can be passed directly to
-/// `AppConfig::add_component_library()`.
-///
-/// Called once during `AppConfig::create()` — the framework dogfoods
-/// its own component registration system for builtins.
+/// Registers all builtin HTML elements from `BUILTIN_ELEMENTS` plus structural `if`/`for`/`map`
+/// components (`RegisterComponentLibraryFnType` entry point called by `AppConfig::create()`).
 #[must_use]
 #[cfg(feature = "css_parser")]
 pub extern "C" fn register_builtin_components() -> ComponentLibrary {
@@ -5244,9 +5094,7 @@ pub extern "C" fn register_builtin_components() -> ComponentLibrary {
     }
 }
 
-// ============================================================================
-// End new component system types
-// ============================================================================
+// End component system types
 
 /// Wrapper for the XML parser - necessary to easily create a Dom from
 /// XML without putting an XML solver into `azul-core`.
@@ -5440,14 +5288,11 @@ pub enum DomXmlParseError {
     NoHtmlNode,
     /// Multiple `<html>` nodes
     MultipleHtmlRootNodes,
-    /// No ´<body></body>´ node in the root HTML
+    /// No <body></body> node in the root HTML
     NoBodyInHtml,
     /// The DOM can only have one <body> node, not multiple.
     MultipleBodyNodes,
-    /// Note: Sadly, the error type can only be a string because xmlparser
-    /// returns all errors as strings. There is an open PR to fix
-    /// this deficiency, but since the XML parsing is only needed for
-    /// hot-reloading and compiling, it doesn't matter that much.
+    /// XML syntax or parsing error (`XmlError`).
     Xml(XmlError),
     /// Invalid hierarchy close tags, i.e `<app></p></app>`
     MalformedHierarchy(MalformedHierarchyError),
@@ -5735,19 +5580,8 @@ impl fmt::Display for RenderDomError {
     }
 }
 
-/// Find the one and only `<body>` node, return error if
-/// there is no app node or there are multiple app nodes
 #[allow(clippy::result_large_err)] // returns a #[repr(C,u8)] FFI error enum; boxing a variant would break the C ABI/api.json
-/// # Errors
-///
-/// Returns an error if the document has no `<html>` root node.
-/// Every `<head><style>` block's text, concatenated in document order.
-///
-/// ALL of them, not the first: a document may state its stylesheet in several
-/// blocks (a reset, then the page's own rules), and browsers apply each in
-/// turn. Reading only the first silently dropped everything after it - and it
-/// is silent in the worst way, because the page still renders, just with some
-/// rules missing and nothing to say which.
+/// Concatenates the text of all `<head><style>` blocks in document order.
 pub(crate) fn head_style_text(html_node: &XmlNode) -> String {
     let Some(head) = find_node_by_type(html_node.children.as_ref(), "head") else {
         return String::new();
@@ -5788,9 +5622,7 @@ pub fn get_html_node(
 
     let mut html_node_iterator = root_nodes.iter().filter_map(|child| {
         if let XmlNodeChild::Element(node) = child {
-            // HTML element names are case-insensitive (ASCII). NOT normalize_casing:
-            // that inserts '_' before each uppercase letter for component-name
-            // canonicalisation, so "HTML" would become "h_t_m_l" and never match.
+            // Match ASCII case-insensitively without `normalize_casing`, which inserts `_` before uppercase letters.
             if node.node_type.as_str().eq_ignore_ascii_case("html") {
                 Some(node)
             } else {
@@ -5809,18 +5641,7 @@ pub fn get_html_node(
         };
     }
 
-    // NO <html> ROOT: synthesise one, the way a browser does.
-    //
-    // Requiring the wrapper made a perfectly good fragment - `<svg>…</svg>`,
-    // `<div>hi</div>`, an icon file straight off the disk - parse into the
-    // TEXT "No <html> node found as the root of the file", which then lays
-    // out and paints like any other text. The failure was silent and looked
-    // exactly like a rendering bug: a caller measuring pixels saw an error
-    // message it never asked for and no sign of what happened.
-    //
-    // A root `<body>`/`<head>` is ADOPTED rather than nested (again like a
-    // browser): wrapping `<body>` inside a fresh `<body>` would give the
-    // document two, which is its own error.
+    // Synthesize a root `<html>` when missing, adopting top-level `<body>`/`<head>` nodes directly.
     let has_structural_root = root_nodes.iter().any(|child| match child {
         XmlNodeChild::Element(node) => {
             let tag = node.node_type.as_str();
@@ -5834,10 +5655,7 @@ pub fn get_html_node(
         ));
     }
 
-    // METADATA GOES TO THE HEAD, content to the body - the same split a
-    // browser makes. A `<style>` left in the body is not looked at by
-    // `str_to_dom_unstyled` (it reads `<head><style>`), so a fragment that
-    // brought its own stylesheet would render unstyled and give no hint why.
+    // Route metadata elements (`<style>`, `<link>`, `<meta>`, `<title>`, `<base>`) to `<head>` and content to `<body>`.
     let (head_children, body_children): (Vec<_>, Vec<_>) =
         root_nodes.iter().cloned().partition(|child| match child {
             XmlNodeChild::Element(node) => {
@@ -5873,8 +5691,7 @@ pub fn get_html_node(
 /// Returns an error if the document has no `<body>` node.
 pub fn get_body_node(root_nodes: &[XmlNodeChild]) -> Result<&XmlNode, DomXmlParseError> {
     fn find_body_recursive(nodes: &[XmlNodeChild], depth: usize) -> Option<&XmlNode> {
-        // AUDIT 2026-07-08: bound recursion depth to avoid a stack overflow on
-        // pathologically deep markup while hunting for the <body> element.
+        // Cap recursion depth to prevent stack overflow on deeply nested markup.
         if depth > MAX_XML_NESTING_DEPTH {
             return None;
         }
@@ -6079,10 +5896,7 @@ fn str_to_dom_fast<'a>(
     .map_err(Into::into)
 }
 
-/// The root `Html` node of a loaded document: the `<html>` element's own
-/// attributes (its inline `style`, `lang`, `dir`, ids and classes) landed as
-/// every other element's are ([`element::render_element`]). Both loaders
-/// built a bare `Html` node and dropped them (WPT8 found (c)).
+/// Builds the root `Html` node with the `<html>` element's attributes applied via [`element::render_element`].
 #[cfg(feature = "css_parser")]
 fn html_root_node_data(html_node: &XmlNode) -> NodeData {
     let pairs = attribute_pairs(html_node);
@@ -6176,42 +5990,26 @@ pub fn str_to_dom_unstyled_loading_fonts<'a>(
     Ok(full_dom)
 }
 
-/// Parse an SVG numeric attribute value to f32.
-///
-/// STRICT: a geometry attribute (`cx`, `r`, `x1`, ...) is a USER UNIT, and
-/// `cx="10px"` is not valid SVG. The `<svg>` element's own `width`/`height`
-/// are CSS lengths and a different thing entirely - see [`parse_svg_length`].
+/// Parses an SVG numeric attribute (user units only; rejects CSS units like `px`) into `f32`.
 fn parse_svg_float(attr: Option<&str>) -> Option<f32> {
     svg_number(attr?.trim())
 }
 
-/// One SVG number: what Rust's f32 parser reads, except NaN, infinity and a
-/// value past the f32 range, which SVG's number grammar does not have. An
-/// attribute holding one is invalid and counts as not given, as in Chrome;
-/// read as a number, a NaN corner would send the rasterizer's curve flattener
-/// through 2^33 subdivisions.
+/// Parses a finite `f32` according to SVG number rules, rejecting `NaN` and infinities.
 fn svg_number(s: &str) -> Option<f32> {
     s.parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
-/// Parse the `<svg>` element's own `width`/`height`, which - unlike the
-/// geometry attributes - are CSS LENGTHS.
-///
-/// A bare `px` is accepted because `width="16px"` is as common in the wild as
-/// `width="16"`. A relative unit (`%`, `em`) is REJECTED rather than guessed
-/// at: the caller then falls back to the viewBox, which is a real answer,
-/// instead of resolving a percentage against nothing.
+/// Parses an `<svg>` `width`/`height` CSS length (unitless or `px`), rejecting relative units
+/// (`%`, `em`) so callers fall back to `viewBox`.
 fn parse_svg_length(attr: Option<&str>) -> Option<f32> {
     let raw = attr?.trim();
     let number = raw.strip_suffix("px").unwrap_or(raw).trim();
     svg_number(number)
 }
 
-/// Parse an SVG `viewBox` into `(min_x, min_y, width, height)`.
-///
-/// Space- or comma-separated, per the spec; exactly four numbers, because
-/// three or five is a malformed viewBox and silently taking the first four
-/// would place the art somewhere nobody asked for.
+/// Parses a space- or comma-separated SVG `viewBox` into `(min_x, min_y, width, height)`,
+/// requiring exactly four finite numbers.
 fn parse_svg_view_box(value: &str) -> Option<(f32, f32, f32, f32)> {
     let nums: Vec<f32> = value
         .split(|c: char| c == ',' || c.is_ascii_whitespace())
@@ -6324,10 +6122,7 @@ fn svg_ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> crate::svg::SvgPath {
     }
 }
 
-/// The geometry of an SVG shape element (`path`, `circle`, `rect`,
-/// `ellipse`, `line`, `polygon`, `polyline`) in its user units: what its
-/// node's `SvgNodeData::Path` clips its box to. `None` for an empty or
-/// degenerate shape (a circle of no radius, a path that does not parse).
+/// Extracts `SvgMultiPolygon` geometry for basic SVG shape elements (`None` for empty or invalid shapes).
 #[cfg(feature = "css_parser")]
 fn svg_shape_geometry(element: &element::Element<'_>) -> Option<crate::svg::SvgMultiPolygon> {
     let tag = element.tag;
@@ -6402,10 +6197,7 @@ fn svg_shape_geometry(element: &element::Element<'_>) -> Option<crate::svg::SvgM
     }
 }
 
-/// Every `<style>` element's text in this subtree, in document order.
-///
-/// Depth-bounded for the same reason the DOM conversion is: this reads files
-/// nothing in this build produced.
+/// Collects all `<style>` element text within `node` in document order, bounded by `MAX_XML_NESTING_DEPTH`.
 pub(crate) fn collect_style_text(node: &XmlNode, out: &mut Vec<String>, depth: usize) {
     if depth >= MAX_XML_NESTING_DEPTH {
         return;
@@ -6425,32 +6217,10 @@ pub(crate) fn collect_style_text(node: &XmlNode, out: &mut Vec<String>, depth: u
     }
 }
 
-/// Is this element one that DRAWS NOTHING, subtree and all?
+/// Returns `true` if an SVG element and its subtree produce no rendered output (`<metadata>` or
+/// foreign-namespace elements such as `sodipodi:*` or `inkscape:*`).
 ///
-/// Not "unknown" - unknown tags are ordinary boxes and stay `<div>`s. These
-/// are elements that a renderer is DEFINED not to draw, so whatever they
-/// contain is about the document rather than in it, and turning their text
-/// into text nodes puts prose on screen.
-///
-/// Two kinds, and a real icon theme hands us both in every file:
-///
-///   * `<metadata>` (SVG 1.1 §5.10), which is where Inkscape parks an RDF block - and inside it
-///     `<dc:format>image/svg+xml</dc:format>`, whose text drew across the window controls of a
-///     client-side titlebar, clipped to 16px, as the letters `im`;
-///   * anything in a FOREIGN NAMESPACE (SVG 1.1 §23.2), which is the rest of what Inkscape leaves
-///     behind: `<sodipodi:namedview>`, `<inkscape:grid>`, `<rdf:RDF>`, `<cc:Work>`.
-///
-/// A prefix alone does not make an element foreign: a document that declares
-/// the SVG or XHTML namespace may well write `<svg:path>`, which is a path.
-///
-/// `<style>` belongs to this family too but is handled separately at the call
-/// site: its text is not nothing, it is a stylesheet, and it is lifted onto
-/// the element that contains it.
-///
-/// Both are SVG's rules: the DOM builders ask this for the elements INSIDE an
-/// `<svg>`. In an HTML document a foreign element (Word's `<o:p>`, Outlook's
-/// `<st1:place>`) is an unknown element, which HTML renders inline with its
-/// content ([`tag_to_node_type`] makes it a `<span>`).
+/// This prevents metadata text from rendering as DOM text nodes.
 #[must_use]
 pub fn element_draws_nothing(raw_tag: &str, normalized_tag: &str) -> bool {
     normalized_tag == "metadata" || is_foreign_element(raw_tag)
@@ -6506,7 +6276,7 @@ trait DomSink {
     fn open(&mut self, node: NodeData);
     /// A node without children (a text).
     fn leaf(&mut self, node: NodeData);
-    /// A stylesheet for the OPEN node's subtree.
+    /// Applies a scoped stylesheet to the currently open node's subtree.
     fn scope_css(&mut self, css: Css);
     /// Close the open node.
     fn close(&mut self);
@@ -6580,14 +6350,8 @@ fn attribute_pairs(xml_node: &XmlNode) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// THE walk of core's XML -> DOM builders: `xml_node` instantiated by its
-/// component ([`element::render_element`]), then its children - a
-/// `data-l10n` key first, as a localizable text; a `<style>` as a stylesheet
-/// of this element's subtree (an `<svg>` takes every sheet inside it); an
-/// element that draws nothing not at all ([`element::child_role`]).
-///
-/// Recursion is bounded: at [`MAX_XML_NESTING_DEPTH`] the element is emitted
-/// without its children rather than overflowing the native stack.
+/// Recursively renders `xml_node` and its children into `sink`, bounded by [`MAX_XML_NESTING_DEPTH`],
+/// handling `data-l10n`, `<style>`, and non-rendering SVG metadata elements.
 #[allow(clippy::result_large_err)]
 // returns a #[repr(C,u8)] FFI error enum; boxing a variant would break the C ABI/api.json
 #[cfg(feature = "css_parser")]
@@ -6621,9 +6385,7 @@ fn walk_element(
                 AzString::tr(key),
             ));
         }
-        // An `<svg>`'s stylesheet is SVG-GLOBAL: nearly always written in
-        // `<defs><style>`, and `<defs>` draws nothing - hung on the `<svg>`.
-        // Its `@font-face`s are ITS fonts: two pages' `F1`s are two fonts.
+        // Collect `<svg>` stylesheets (including inside non-rendering `<defs>`) onto the `<svg>` scope.
         let mut svg_faces = Vec::new();
         if tag == "svg" {
             let mut texts = Vec::new();
@@ -7071,7 +6833,7 @@ pub fn format_args_dynamic(input: &str, variables: &ComponentArgumentVec) -> Str
     combine_and_replace_dynamic_items(&dynamic_str_items, variables)
 }
 
-// NOTE: Two sequential returns count as a single return, while single returns get ignored.
+// Two sequential returns count as a paragraph break; single returns collapse to spaces.
 #[must_use]
 pub fn prepare_string(input: &str) -> String {
     const SPACE: &str = " ";
@@ -7083,13 +6845,7 @@ pub fn prepare_string(input: &str) -> String {
         return String::new();
     }
 
-    // The character references, decoded by THE decoder
-    // (`html::decode_character_references`, XML's rules with HTML's names) in
-    // one left-to-right pass, so `&amp;lt;` is the text `&lt;`, not `<`.
-    // `&nbsp;` is the exception: it stays `&nbsp;` here (written as `&amp;nbsp;`
-    // first, which the one pass turns back into `&nbsp;`) so the per-line pass
-    // below, which runs AFTER the trim, turns it into a space the trim keeps -
-    // decoded to U+00A0 now, `str::trim` would eat it.
+    // Decode XML character references while preserving `&nbsp;` until after per-line trimming.
     let protected = input.replace("&nbsp;", "&amp;nbsp;");
     let input = html::decode_character_references(&protected, html::CharRefMode::Xml);
 
@@ -7115,10 +6871,7 @@ pub fn prepare_string(input: &str) -> String {
 
     let mut target = String::with_capacity(input_len);
     for (line_idx, line) in final_lines.iter().enumerate() {
-        // A joining space goes before every line EXCEPT the first (idx 0) and a
-        // paragraph break (RETURN-prefixed). The old code also skipped the LAST line,
-        // which dropped the word boundary for a soft-wrapped final line
-        // ("Hello\nworld" -> "Helloworld").
+        // Insert a joining space before every non-first line that does not start a paragraph break.
         if !(line.starts_with(RETURN) || line_idx == 0) {
             target.push_str(SPACE);
         }
@@ -7137,10 +6890,7 @@ pub fn parse_bool(input: &str) -> Option<bool> {
     }
 }
 
-/// ONE table: which XML attribute sets what on a node (the XML → DOM
-/// builders and the code generator both read it). Only with the CSS parser:
-/// a `style` attribute, and every presentational hint, is CSS.
-///
+/// Unified table mapping XML attributes to DOM node settings and presentational CSS.
 #[path = "xml_attributes.rs"]
 #[cfg(feature = "css_parser")]
 pub mod attributes;
@@ -7169,8 +6919,7 @@ mod entities;
 #[path = "xml_test.rs"]
 mod xml_test;
 
-/// The `<html>` element's own attributes on the root node both loaders build
-/// (WPT8 found (c)).
+/// Tests that `<html>` attributes apply to the root DOM node in both loaders.
 #[cfg(test)]
 mod html_root_attribute_tests {
     use super::*;
@@ -7222,17 +6971,14 @@ mod html_root_attribute_tests {
     }
 }
 
-/// `Xml::scan_external_resources` (MAIL9's engine gap, SCANORDER).
+/// Tests for `Xml::scan_external_resources`.
 #[cfg(test)]
 mod scan_external_resources_tests {
     use super::*;
 
     #[test]
     fn scan_external_resources_lists_resources_in_document_order_once_and_ignores_url_in_prose() {
-        // The worklist was a LIFO stack fed in order, so siblings came out
-        // last first; and every TEXT node was scanned as CSS, so prose that
-        // says `url(...)` became a resource and a `<style>` sheet was scanned
-        // twice (its text, then its element).
+        // Verify document order, deduplication, and ignoring `url(...)` inside prose text nodes.
         let xml = Xml::create_from_html(AzString::from(
             "<html><body><img src=\"a.png\"><p>write url(prose.png) in CSS</p><img \
              src=\"b.png\"><style>.x { background: url(c.png); }</style></body></html>",
@@ -7256,9 +7002,7 @@ mod scan_external_resources_tests {
 mod mime_type_hint_tests {
     use super::*;
 
-    /// A JSON or text file had no row and came out as
-    /// `application/octet-stream`, so crash_mail kept its own twin table for
-    /// the two (FIX9-INPUT round 2 item 4).
+    /// Verifies MIME type lookup for `.json` and `.txt` extensions.
     #[test]
     fn a_json_or_txt_extension_has_its_own_media_type() {
         for (extension, media_type) in [

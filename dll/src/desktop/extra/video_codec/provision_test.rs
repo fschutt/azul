@@ -61,10 +61,7 @@ fn without_a_match_the_known_desktops_come_first_then_the_alphabet() {
     assert_eq!(pick_x11_session(Vec::new(), Some("KDE")), None);
 }
 
-/// A codec the OS ships but the build cannot create is NOT available: the probe answers from the
-/// engine behind `VideoDecoder::open` / `VideoEncoder::open`, so `VideoStartupCheck` never says
-/// ready for a handle that opens invalid (Android, before its MediaCodec backend: the arm said
-/// available whatever the build had).
+/// Verifies that a codec the OS provides but the build cannot open is reported unavailable.
 #[test]
 fn a_codec_the_build_cannot_create_is_not_available_whatever_the_os_ships() {
     let none = probe_of_engine(
@@ -84,9 +81,8 @@ fn a_codec_the_build_cannot_create_is_not_available_whatever_the_os_ships() {
     assert!(some.detail.contains("c2.android.avc.decoder"), "{}", some.detail);
 }
 
-/// The Android arms of both hardware probes answer from the build's own engine check and never
-/// with a literal yes: a source-level invariant (the arms only compile for Android), so the next
-/// edit cannot bring back "available: true" for a service the build does not reach.
+/// Verifies at the source level that Android hardware probes delegate to `decode_engine_proven()`
+/// and `encode_engine_proven()` rather than hardcoding `available: true`.
 #[test]
 fn the_android_arms_of_the_hardware_probes_ask_the_build_s_engine() {
     let source = include_str!("provision.rs");

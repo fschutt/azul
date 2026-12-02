@@ -1,26 +1,11 @@
-//! Hardware H.264 **encode** via Vulkan Video (the `gpu-video` crate): the
-//! Linux / Windows engine behind `VideoEncoder`, the counterpart of
-//! `decode_vulkan.rs` - so a call off Apple sends H.264, not JPEG.
+//! Hardware H.264 encoder via Vulkan Video (`gpu-video` crate, `video-native` feature) for
+//! Linux (glibc) and Windows x86_64.
 //!
-//! Linux (glibc) + Windows on x86_64, behind `video-native` (`az_gpu_video`,
-//! one definition in `build.rs`). Uses the raw-Vulkan `BytesEncoderH264`
-//! path: frames go in as tightly packed NV12 in CPU memory, Annex-B access
-//! units (SPS / PPS in front of every IDR) come out. Many decode-capable GPUs
-//! cannot encode (NVIDIA Maxwell / GTX 9xx); `encode_engine` asks the driver
-//! for `VK_KHR_video_encode_h264` before a handle opens, and `open` fails
-//! cleanly where the device still refuses.
-//!
-//! - An NV12 frame goes in as it is; an RGBA8 / BGRA8 frame is converted
-//!   once (`rgba_to_nv12`, Rec.709 video range - the colour tags say so).
-//! - The colour tags (matrix, range) follow the frames, as VideoToolbox's
-//!   do: a frame in another NV12 format gets an encoder made for it, whose
-//!   first frame is a keyframe.
-//! - Low-latency preset, variable bit rate at the asked rate (twice that at
-//!   peaks, a one second buffer), an IDR every two seconds.
-//! - `set_bitrate` makes a new encoder at the new rate (gpu-video has no
-//!   live rate change): the next frame is a keyframe. The app's rate
-//!   controller changes the rate at most every half second, and only by
-//!   steps (`AzMeet`'s `rate.rs`).
+//! Uses `BytesEncoderH264` with tightly packed CPU NV12 input and Annex-B output (inline SPS/PPS
+//! before each IDR every 60 frames / 2 s, low-latency VBR at 30 fps target). Requires
+//! `VK_KHR_video_encode_h264`; decode-only GPUs (e.g., NVIDIA Maxwell) fail cleanly at `open`.
+//! RGBA8/BGRA8 frames convert via `rgba_to_nv12` (Rec.709 video range). Changing NV12 color
+//! tags or calling `set_bitrate` recreates the encoder session, emitting a keyframe next.
 
 use std::num::NonZeroU32;
 
@@ -60,7 +45,7 @@ pub struct VulkanVideoEncoder {
     width: u32,
     height: u32,
     bitrate_kbps: u32,
-    /// The NV12 format the session encodes (its colour tags).
+    /// NV12 format and color tags configured for this encoder session.
     format: RawImageFormat,
 }
 
@@ -95,8 +80,7 @@ impl VulkanVideoEncoder {
         })
     }
 
-    /// An encoder session on `device`: low latency, VBR at `kbps`, the
-    /// colour tags of `format`.
+    /// Creates a low-latency VBR encoder session on `device` at `kbps` using `format`'s color tags.
     fn make(
         device: &VideoDevice,
         width: u32,
@@ -144,9 +128,7 @@ impl VulkanVideoEncoder {
         self.bitrate_kbps
     }
 
-    /// Spend `kbps` from the next frame on: a new session at that rate (its
-    /// first frame a keyframe). The old session stays when the device
-    /// refuses the new one.
+    /// Recreates the session at `kbps` (next frame is a keyframe), keeping the current session on error.
     pub fn set_bitrate(&mut self, kbps: u32) {
         match Self::make(&self.device, self.width, self.height, kbps, self.format) {
             Ok(encoder) => {

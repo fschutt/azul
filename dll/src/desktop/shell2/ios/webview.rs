@@ -1,29 +1,15 @@
-//! The iOS `<webview>` backend: one `WKWebView` per view - the macOS
-//! backend's shape (`macos::webview`) with `UIKit` instead of `AppKit`.
+//! iOS `<webview>` backend using one `WKWebView` per view (mirroring `macos::webview`
+//! on `UIKit`), dynamically loading `WebKit.framework` on first view creation.
 //!
-//! `WebKit.framework` is dlopen'd at the FIRST view and every class is
-//! looked up at runtime: an app without a `<webview>` never loads `WebKit`.
-//! Each view is a clip container `UIView` (`clipsToBounds`) at the visible
-//! part of the view's box holding the `WKWebView` at the box's full size;
-//! both are subviews of the render view (`AzulView`), whose coordinates are
-//! azul's own (top-left origin, points), so nothing is flipped.
-//!
-//! The navigation delegate turns `WebKit`'s callbacks into reports on a
-//! mailbox shared with the backend and asks the render view for a display
-//! pass (`setNeedsDisplay`); the pass pumps the web views first
-//! (`IOSWindow::pump_webviews_if_any`), so the views' callbacks run on the
-//! main thread outside any `WebKit` call. A navigation's decision handler is
-//! copied and called once the app's callbacks have run, exactly once (a
-//! view or a window going away cancels what is pending).
-//!
-//! Policy before the app is asked, as on macOS: `file:` refused, sub-frames
-//! allowed, a new window loaded in this view. One `nonPersistentDataStore`
-//! per process for ephemeral views, `defaultDataStore` for persistent ones;
-//! no script message handler (no bridge).
-//!
-//! An OAuth provider that refuses embedded views (Google, Facebook, Sign in
-//! with Apple) needs `ASWebAuthenticationSession`, a different API: this
-//! node is for the providers that allow a web view.
+//! Each view uses a clipped `UIView` container inside `AzulView` (top-left points, no
+//! coordinate flip) holding the full-sized `WKWebView`. The navigation delegate pushes
+//! callbacks into a shared mailbox and requests `setNeedsDisplay` so
+//! `IOSWindow::pump_webviews_if_any` runs app callbacks on the main thread outside
+//! WebKit calls and resolves decision handlers exactly once (cancelling on view/window
+//! teardown). `file:` URLs are blocked, sub-frames are allowed, new windows load in
+//! place, ephemeral views share a `nonPersistentDataStore`, and no script bridge is
+//! installed. OAuth providers that disallow embedded views require
+//! `ASWebAuthenticationSession`.
 
 use std::{
     cell::{Cell, RefCell},
@@ -595,8 +581,7 @@ impl WebViewBackend for IosWebViews {
     }
 
     fn decide_navigation(&mut self, _id: WebViewId, request: u64, allow: bool) {
-        // Out of the mailbox BEFORE the call: WebKit may call the delegate
-        // back from inside it.
+        // Remove from the mailbox before invoking; WebKit may re-enter the delegate.
         let handler = self.mailbox.borrow_mut().decisions.remove(&request);
         if let Some((_, handler)) = handler {
             handler.call((if allow { POLICY_ALLOW } else { POLICY_CANCEL },));

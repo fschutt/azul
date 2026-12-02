@@ -1,11 +1,5 @@
-//! A rebuild that only adds or changes a context menu opens the new menu on a
-//! right-click, as a fresh window does.
-//!
-//! A rebuild whose DOM fingerprints did not move keeps the DOM the window
-//! retained (its cascade and layout) and carries the fresh build's payloads
-//! onto it: callbacks, datasets, views. A context menu was neither in the
-//! fingerprints nor carried, so a box that got a menu, or another one, kept
-//! the menu of the build before, and a right-click opened that.
+//! Regression test: rebuilding with an added or updated context menu opens the new menu on
+//! right-click even when DOM structural fingerprints match and the retained DOM is reused.
 
 use azul_core::{
     dom::IdOrClass,

@@ -1,31 +1,13 @@
-//! System tray / status icon — platform dispatch.
+//! Cross-platform system tray / status icon dispatch (`azul_core::tray`).
 //!
-//! The data model lives in `azul_core::tray`; this module is the OS plumbing.
+//! Each `TrayIcon` wraps one backend handle: Windows (`Shell_NotifyIconW` + `HMENU`, re-registered
+//! on `TaskbarCreated`), macOS (`NSStatusItem` + `NSMenu`), or Linux (`org.kde.StatusNotifierItem` +
+//! `com.canonical.dbusmenu` over D-Bus, re-registered on watcher `NameOwnerChanged`; optional on
+//! desktops like vanilla GNOME without a watcher).
 //!
-//! # Architecture
-//!
-//! One `TrayIcon` owns one platform handle. The three backends look nothing
-//! alike, so the shared surface is deliberately thin:
-//!
-//! | | Windows | macOS | Linux |
-//! |---|---|---|---|
-//! | mechanism | `Shell_NotifyIconW` on a hidden top-level HWND | `NSStatusItem` retained by us | `org.kde.StatusNotifierItem` over D-Bus |
-//! | menu | `HMENU` we pop with `TrackPopupMenu` | `NSMenu` AppKit draws | `com.canonical.dbusmenu` the PANEL draws |
-//! | re-register on | `TaskbarCreated` broadcast | never | watcher `NameOwnerChanged` |
-//! | can it be absent? | practically no | no | **yes** — vanilla GNOME has no watcher |
-//!
-//! # Events
-//!
-//! Tray callbacks arrive on whatever thread the OS feels like (a D-Bus
-//! dispatch on Linux, the message pump on Windows, the main run loop on
-//! macOS), and none of them can hold a `CallbackInfo`. A menu item that
-//! carries its own callback comes back from [`pump_tray`]; everything else -
-//! a click on the icon, a middle click, a scroll, a menu item without a
-//! callback - is posted into the App's mailbox
-//! (`azul_layout::managers::tray_event::TrayEvents`, reached through
-//! [`crate::desktop::process_app`]), and [`take_tray_deliveries`] routes
-//! it to the tray's own callback (`TrayIconData::callback`). The run loops'
-//! app-event collector (`desktop::app_events`) calls both every iteration.
+//! Menu-item callbacks are drained via [`pump_tray`]; icon clicks, scroll events, and menu items
+//! without direct callbacks are queued into `TrayEvents` and routed to `TrayIconData::callback`
+//! by [`take_tray_deliveries`].
 
 use azul_core::tray::{TrayEvent, TrayIconData};
 use azul_layout::managers::tray_event::{self as events, TrayDelivery};
@@ -49,12 +31,8 @@ use windows as platform;
 /// Why a tray icon could not be created or updated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayError {
-    /// No tray exists on this desktop. The overwhelmingly common case is a
-    /// vanilla GNOME session, where `org.kde.StatusNotifierWatcher` is simply
-    /// not owned by anybody and nothing will ever display the item.
-    ///
-    /// This is NOT a bug and must not be treated as one: the app needs a story
-    /// for running without a tray.
+    /// No tray host exists on this desktop (e.g., vanilla GNOME without `StatusNotifierWatcher`);
+    /// expected environment behavior, so apps should handle missing trays gracefully.
     Unavailable,
     /// The OS refused the call.
     Platform(String),
@@ -76,12 +54,8 @@ impl core::fmt::Display for TrayError {
     }
 }
 
-/// Post an event from a platform callback into the App's tray event mailbox
-/// (`azul_layout::managers::tray_event::TrayEvents`). Never blocks the caller for long
-/// and never panics across an FFI boundary (a poisoned lock is recovered,
-/// and a full mailbox drops the event - losing one tray click beats aborting
-/// the process from inside an objc / D-Bus / Win32 callback). Nothing is posted
-/// before an App registered its services.
+/// Posts a tray event from a platform callback into `TrayEvents`, recovering poisoned locks and
+/// dropping events if the queue is full or no `App` services are registered.
 pub(crate) fn queue_tray_event(ev: TrayEvent) {
     if let Some(services) = process_app::services() {
         let _ = services.tray.queue_tray_event(ev);
@@ -95,14 +69,8 @@ pub fn drain_tray_events() -> Vec<TrayEvent> {
     process_app::services().map_or_else(Vec::new, |services| services.tray.drain_tray_events())
 }
 
-/// Every tray event queued since the last call, routed to the live tray's
-/// callback (`TrayIconData::callback`), for the caller to run against a
-/// window with the event installed (`tray_event::with_current_tray_event`).
-///
-/// This is the mailbox's consumer. It had none: a plain click on the icon
-/// (anything without a menu callback of its own) was queued and never seen.
-/// Without a live tray, or a tray without a callback, the events are drained
-/// and dropped - the mailbox must not fill up behind an app that did not ask.
+/// Drains queued tray events and routes them to the live tray's `callback` (dropping events
+/// when no live tray or callback is registered so the mailbox does not grow unbounded).
 #[must_use]
 pub fn take_tray_deliveries() -> Vec<TrayDelivery> {
     let queued = drain_tray_events();
@@ -129,23 +97,14 @@ pub fn take_tray_deliveries() -> Vec<TrayDelivery> {
 }
 
 thread_local! {
-    /// The live tray, owned by the event-loop thread.
-    ///
-    /// A thread-local rather than a global because `TrayIcon` is not `Send` on
-    /// macOS — it holds a `Retained<NSStatusItem>`, and AppKit objects belong
-    /// to the main thread. Everything that touches it (install, pump, drop)
-    /// already runs there.
+    /// Live tray icon owned on the event-loop thread (`TrayIcon` is not `Send` on macOS because
+    /// `NSStatusItem` is main-thread-only).
     static LIVE_TRAY: core::cell::RefCell<Option<TrayIcon>> =
         const { core::cell::RefCell::new(None) };
 }
 
-/// Create the tray requested by `App::set_tray`, if any. Called once from
-/// `run()` after the icon registry is published and the platform's app object
-/// exists.
-///
-/// A failure here is logged, not propagated: "there is no tray on this desktop"
-/// is a normal state (a vanilla GNOME has no StatusNotifierWatcher at all), and
-/// it must not stop the app from starting.
+/// Installs the tray icon configured via `App::set_tray` once icons and app context are ready;
+/// logs failures (such as a desktop without `StatusNotifierWatcher`) instead of aborting startup.
 pub fn install_tray(
     data: TrayIconData,
     provider: &azul_core::icon::SharedIconProvider,
@@ -157,9 +116,7 @@ pub fn install_tray(
             crate::plog_info!("[tray] system tray icon installed");
         }
         Err(e) => {
-            // Loud on purpose. A silently missing tray icon is indistinguishable
-            // from a working one that the user simply cannot find, which is how
-            // this class of bug survives in other toolkits.
+            // Always log installation failures so missing trays are diagnosable.
             crate::plog_warn!("[tray] could not install the system tray icon: {e}");
         }
     }
@@ -173,12 +130,8 @@ pub fn has_live_tray() -> bool {
     LIVE_TRAY.with(|c| c.borrow().is_some())
 }
 
-/// Per-iteration tray work — currently draining menu clicks into the event
-/// mailbox. Cheap and self-gating when there is no tray.
-///
-/// Returns the callbacks of any menu items clicked since the last pump, for the
-/// caller to invoke against a window - the tray has no window of its own, and a
-/// `CallbackInfo` needs one.
+/// Per-iteration tray pump draining menu clicks into the mailbox and returning menu-item
+/// callbacks for execution against a window.
 #[must_use]
 pub fn pump_tray() -> Vec<azul_core::menu::CoreMenuCallback> {
     LIVE_TRAY.with(|c| {
@@ -189,12 +142,8 @@ pub fn pump_tray() -> Vec<azul_core::menu::CoreMenuCallback> {
     })
 }
 
-/// Render a registry icon spec to RGBA at `size_px` square.
-///
-/// Returns `None` when no provider has been published (a headless or
-/// pre-`run()` caller), or when the spec resolves to nothing — the latter is
-/// deliberately distinguished from a blank bitmap, since an all-transparent
-/// icon in a tray looks exactly like a working one.
+/// Renders a named icon spec to an RGBA bitmap at `size_px`, returning `None` if no provider is
+/// registered or the spec fails to resolve (distinguished from blank bitmaps).
 pub(crate) fn render_named_icon(
     spec: &str,
     size_px: u32,
@@ -211,11 +160,8 @@ pub(crate) fn render_named_icon(
     )
 }
 
-/// A live system-tray icon.
-///
-/// Dropping it removes the icon. On macOS that is the ONLY removal API —
-/// `NSStatusBar` does not retain status items, so the `Retained<NSStatusItem>`
-/// this owns is what keeps the icon on screen.
+/// Live system-tray icon handle; dropping it removes the icon (on macOS, `NSStatusBar` does not
+/// retain status items, so ownership keeps the icon visible).
 #[derive(Debug)]
 pub struct TrayIcon {
     #[cfg(any(
@@ -228,13 +174,8 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
-    /// Is there anything on this system that would display a tray icon?
-    ///
-    /// Returns `true` on Windows and macOS (the notification area / menu bar
-    /// always exist). On Linux this is a real question: it checks that
-    /// `org.kde.StatusNotifierWatcher` is owned AND that a host has registered
-    /// with it. Both halves matter — a watcher with no host is a real state,
-    /// because the watcher can win the startup race against the panel.
+    /// Returns `true` if the system can display a tray icon (always true on Windows/macOS; on
+    /// Linux requires both `org.kde.StatusNotifierWatcher` ownership and a registered host).
     #[must_use]
     pub fn is_available() -> bool {
         #[cfg(any(
@@ -285,15 +226,11 @@ impl TrayIcon {
         }
     }
 
-    /// Replace the icon's state — icon, tooltip, status, menu.
-    ///
-    /// This is a whole-state set rather than a set of individual mutators
-    /// because the Linux backend has to be able to answer the panel's
-    /// `GetLayout` at any moment, and because SNI wants one `New*` signal per
-    /// changed property rather than a stream of them.
+    /// Replaces the tray icon's full state (icon, tooltip, status, menu) atomically so Linux SNI
+    /// can serve `GetLayout` consistently and emit per-property `New*` signals.
     ///
     /// # Errors
-    /// Propagates whatever the platform reports.
+    /// Propagates platform update errors.
     pub fn update(
         &mut self,
         data: TrayIconData,

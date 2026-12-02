@@ -1,10 +1,8 @@
-//! Android audio (mic capture + `AudioSink` playback) via the NDK AAudio C API,
-//! loaded at RUNTIME with `libloading` (dlopen of `libaaudio.so`) — NOT a
-//! build-time link. AAudio is API 26+; dlopen'ing it (instead of `-laaudio`)
-//! keeps the app installable + loadable on older Android (API 24/25), where the
-//! lib is simply absent and audio degrades to "unavailable" (`None`/`0`) rather
-//! than the whole `.so` failing to load. Format is PCM_FLOAT (f32 interleaved),
-//! so no sample conversion. Mirrors the dlopen rule of `audio/alsa.rs`.
+//! Android audio capture and `AudioSink` playback via the NDK AAudio C API.
+//!
+//! Loaded at runtime via `libloading` (`libaaudio.so`) rather than build-time
+//! linking so apps still load on Android API 24-25 (AAudio requires API 26+),
+//! degrading to unavailable when absent. Uses interleaved `PCM_FLOAT` (`f32`).
 
 use core::ffi::{c_int, c_void};
 use std::{ptr, sync::OnceLock};
@@ -41,8 +39,8 @@ struct AAudioFns {
 
 static AAUDIO: OnceLock<Option<(libloading::Library, AAudioFns)>> = OnceLock::new();
 
-/// Resolve libaaudio.so + its functions, once. `None` on Android < 26 (the lib
-/// is absent) — callers then report audio unavailable instead of crashing.
+/// Resolve `libaaudio.so` and its functions once; returns `None` on Android < 26
+/// so callers report audio unavailable instead of crashing.
 fn aaudio() -> Option<&'static AAudioFns> {
     AAUDIO
         .get_or_init(|| unsafe {
@@ -126,13 +124,12 @@ struct AAudioMic {
     channels: u16,
 }
 
-/// The handle of a microphone that was not opened. Not `0`, which would make the widget feed its 440 Hz TEST TONE in
-/// the place of the microphone: reads of this handle end at once, and the worker stops.
+/// Handle for an unopened microphone (non-zero so the widget does not emit its 440 Hz test tone);
+/// reads return `0` immediately and stop the worker.
 const NOT_OPENED: u64 = 1;
 
-/// Open the microphone: the permission first (asked ONCE when the tile is mounted, the answer awaited; a refusal is
-/// remembered), then the stream. A microphone that is not opened is [`NOT_OPENED`], never `0`: the app learns why from
-/// `get_permission_status(Microphone)`, the log line says it too.
+/// Requests microphone permission (prompted once on mount) and opens the AAudio input stream.
+/// Returns [`NOT_OPENED`] (not `0`) on refusal or failure; check `get_permission_status(Microphone)` for the reason.
 pub fn mic_open(rate: u32, channels: u16) -> u64 {
     let state = crate::desktop::extra::permission::android::ensure(
         Capability::Microphone,
@@ -158,9 +155,8 @@ pub fn mic_open(rate: u32, channels: u16) -> u64 {
     }
 }
 
-/// The next chunk of samples. Waits for the first buffer of a started stream (an empty 100 ms read is not the end), opens
-/// a stream the system disconnected again, and answers `0` only when the microphone is gone for good
-/// (`aaudio_read::Patience`).
+/// Reads the next sample chunk, waiting for the first buffer, reopening disconnected streams,
+/// and returning `0` only once `aaudio_read::Patience` gives up.
 pub fn mic_read(handle: u64, out: &mut Vec<f32>) -> u32 {
     if handle <= NOT_OPENED {
         return 0;

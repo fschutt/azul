@@ -1,22 +1,9 @@
-//! What the layout reads of a node, and what a change of each part moves.
+//! Layout input classification and node-field metadata for DOM diffing and pre-cascade reuse.
 //!
-//! A rebuilt DOM is compared with the one before it node by node, through
-//! the fingerprints of [`crate::diff::NodeDataFingerprint`], and the layout
-//! keeps whatever that comparison calls unchanged: the reconcile clones the
-//! node, its caches answer, the cached display list is served. So every part
-//! of a node the layout reads has to be part of the comparison. A node's
-//! type, its own style and its flags are fingerprinted each on its own; the
-//! rest is here: its attributes, which the layout reads only through the
-//! rows of [`LayoutAttribute`], and the data an SVG node carries.
-//! [`LayoutInputHashes`] hashes them by what a change of them moves, and the
-//! fingerprints and the field-by-field comparison both read them so.
-//!
-//! A rebuild can also find its whole DOM unchanged and keep the one it
-//! retained, cascade and layout included. [`NodeField`] lists every field of
-//! a node with what reads it and what such a rebuild does with it: compares
-//! it, or carries the fresh build's value onto the retained DOM, or both.
-//! The pre-cascade fingerprints, the payloads they carry and the comparison
-//! of two styled DOMs are derived from that list.
+//! - [`LayoutReach`], [`LayoutAttribute`], and [`LayoutInputHashes`] classify which node
+//!   attributes and SVG payloads affect selectors, box geometry, line breaking, or descendants.
+//! - [`NodeField`] defines per-field comparison, carry-forward, and `RefAny` traversal rules used
+//!   by DOM fingerprinting (`crate::diff::fingerprint_dom`) and styled-DOM equivalence.
 
 use core::hash::{Hash, Hasher};
 
@@ -29,33 +16,25 @@ use crate::{
     resources::DecodedImage,
 };
 
-/// What a change of something the layout reads of a node moves.
+/// Scope of style or layout invalidation caused by changing a node input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LayoutReach {
-    /// Nothing the layout keeps: it is read where it is used, from the DOM as
-    /// it is then (a click, a key press, a focus change).
+    /// Read on demand during event dispatch (clicks, key presses, focus changes), not cached in layout.
     Live,
-    /// Which style rules apply (`id`, `class`): the node and its descendants
-    /// may compute other styles, which the cascade's diff names.
+    /// Affects which style rules match (`id`, `class`), potentially changing descendant styles via cascade.
     Selectors,
-    /// The node's own box, laid out and painted from it: the node is laid
-    /// out again, and a part of a table with its table.
+    /// Affects only the node's own layout box and paint output (or its enclosing table).
     OwnBox,
-    /// The lines of the node and of the boxes below it, which are broken in
-    /// it (`lang`): the reconcile compares the line styles below the node.
+    /// Affects line breaking of the node and its descendants (`lang`).
     Lines,
-    /// The boxes below the node, which read it from the nearest ancestor
-    /// that states it: every box below the node is laid out again.
+    /// Inherited or read by descendant boxes below the node, requiring descendant re-layout.
     Descendants,
 }
 
-/// An attribute the layout reads: one row of its table.
+/// Node attribute tracked by styling, layout, or painting.
 ///
-/// The layout reads a node's attributes only through a row
-/// ([`NodeData::layout_attributes`]), and the fingerprints hash each row's
-/// attributes by its [`LayoutReach`], so whatever the layout reads, a change
-/// of it is seen. An attribute that is no row is read by nothing that lays
-/// out or paints.
+/// [`NodeData::layout_attributes`] exposes attributes by variant and [`LayoutInputHashes`]
+/// hashes each reach bucket; untracked attributes do not affect cascade, layout, or paint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LayoutAttribute {
     /// `id`: selects style rules.
@@ -72,8 +51,7 @@ pub enum LayoutAttribute {
     ColSpan,
     /// A cell's `rowspan`: how many rows of its table's grid it takes.
     RowSpan,
-    /// The legacy `align` of a block or a part of a table: `center` centres
-    /// the blocks below it whose text is centred.
+    /// Legacy `align` attribute on blocks or table parts (`center` centers descendant text).
     Align,
     /// SVG `x`: where a text's first baseline or an image starts.
     SvgX,
@@ -177,9 +155,8 @@ impl LayoutAttribute {
         }
     }
 
-    /// Whether a node carries the attribute by its name (an SVG attribute,
-    /// the legacy `align`: [`AttributeType::Custom`]) rather than as a
-    /// variant of its own.
+    /// Returns `true` if the attribute is matched by lowercase name (`AttributeType::Custom`)
+    /// rather than a dedicated variant.
     const fn is_named(self) -> bool {
         !matches!(
             self,
@@ -277,22 +254,18 @@ pub fn reads_alike(old: &NodeData, new: &NodeData, reach: LayoutReach) -> bool {
         && svg_data_of(old, reach) == svg_data_of(new, reach)
 }
 
-/// The hashes of what the layout reads of a node beyond its type, style and flags.
+/// Per-reach hashes of node attributes and SVG data beyond node type, style, and flags.
 ///
-/// There is one per reach that keeps one: its attributes by their rows
-/// ([`LayoutAttribute`]) and its SVG data. A reach the node has no input of
-/// hashes to 0.
+/// Reaches with no inputs hash to `0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LayoutInputHashes {
-    /// [`LayoutReach::Selectors`]: the node's ids and classes, as worn.
+    /// [`LayoutReach::Selectors`]: the node's IDs and classes in source order.
     pub selectors: u64,
-    /// [`LayoutReach::OwnBox`]: a cell's span, an SVG text's position, a
-    /// shape's geometry.
+    /// [`LayoutReach::OwnBox`]: table cell spans, SVG element coordinates, and shape geometry.
     pub own_box: u64,
-    /// [`LayoutReach::Lines`]: the content language the node states.
+    /// [`LayoutReach::Lines`]: content language declared on the node.
     pub lines: u64,
-    /// [`LayoutReach::Descendants`]: the legacy `align`, an SVG group's
-    /// `transform` and stroke, an `<svg>`'s `viewBox`.
+    /// [`LayoutReach::Descendants`]: legacy `align`, SVG group `transform` and stroke attributes, and `<svg>` `viewBox`.
     pub descendants: u64,
 }
 
@@ -328,7 +301,7 @@ struct Hashers {
 }
 
 impl Hashers {
-    /// Hashes `input` into the hasher of `reach` (none for what nothing keeps).
+    /// Hashes `input` into the bucket for `reach` (no-op for [`LayoutReach::Live`]).
     fn add<T: Hash + ?Sized>(&mut self, reach: LayoutReach, input: &T) {
         let slot = match reach {
             LayoutReach::Live => return,
@@ -346,14 +319,10 @@ fn finish(hasher: Option<&DefaultHasher>) -> u64 {
     hasher.map_or(0, Hasher::finish)
 }
 
-/// What of a node itself makes it a target of the pointer and the keyboard.
+/// Node inputs that make a node a pointer or keyboard hit-test target.
 ///
-/// Beside its style (a `:hover` or `cursor` rule, an `overflow` that
-/// scrolls), that is a handler of an event that is not the window's, a tab
-/// stop or a context menu. Such a node gets a hit-test tag
-/// (`CssPropertyCache::generate_tag_ids` reads these), and the display list
-/// paints a hit-test area for it, so the fingerprints compare whether a node
-/// is one ([`crate::diff::NodeDataFingerprint::hit_test_target`]).
+/// Combines non-window event handlers, tab stops, and context menus (alongside style rules like
+/// `:hover`, `cursor`, or scrollable `overflow`) so display lists and fingerprints agree on hit-test tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HitTestInputs {
     /// The node's tab stop: its own tab index, else the one a focus handler
@@ -389,28 +358,21 @@ impl HitTestInputs {
     }
 }
 
-/// What a rebuild that finds its DOM unchanged does with a field of a node.
+/// Strategy for handling a [`NodeData`] field when a DOM rebuild reuses a retained DOM.
 ///
-/// Such a rebuild keeps the DOM the window retained, with its cascade and its
-/// layout: before the cascade when the fingerprints of the two builds did not
-/// move (`crate::diff::fingerprint_dom`), after it when the two styled DOMs
-/// compare alike (`crate::styled_dom::is_layout_equivalent`). A field is
-/// compared there, carried onto the retained DOM, or both; one that is
-/// neither would keep its change from the window.
+/// Applies to both pre-cascade fingerprint matches (`crate::diff::fingerprint_dom`) and
+/// styled-DOM equivalence (`crate::styled_dom::is_layout_equivalent`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retained {
-    /// Compared: a change of it styles and lays out the new DOM.
+    /// Compared across rebuilds; changes trigger restyle and re-layout.
     Compared,
-    /// Compared as the node's own style (the style tier of the fingerprints).
+    /// Compared via the node's style fingerprint tier.
     Style,
-    /// Its shape is compared, and its value, which every build makes anew (a
-    /// handler's data, a menu's handlers), is carried onto the retained DOM.
+    /// Shape is compared across rebuilds while freshly constructed runtime values (handler or menu closures) are copied onto the retained node.
     ComparedAndCarried,
-    /// Carried onto the retained DOM, never compared: what reads it reads it
-    /// live, and nothing the window keeps holds it.
+    /// Copied onto the retained DOM without comparison because consumers read it live.
     Carried,
-    /// Derived by the engine from the other fields: the retained DOM's own
-    /// value is the right one.
+    /// Derived by the engine from other fields; the retained DOM keeps its existing value.
     Derived,
 }
 
@@ -449,7 +411,7 @@ pub struct Effects {
 }
 
 impl Effects {
-    /// Nothing reads it.
+    /// Empty effect mask (no cascade, layout, paint, hit-target, or kept-state impact).
     pub const NONE: Self = Self {
         cascade: false,
         layout: false,
@@ -467,12 +429,8 @@ impl Effects {
     }
 }
 
-/// A field of a node's data, one row of the table rebuilds are compared by.
-///
-/// The fields are those of [`NodeData`] and its rarely used fields,
-/// [`NodeDataExt`]; every comparison of two builds of a DOM reads the table
-/// (`crate::diff::fingerprint_dom`, the payloads the pre-cascade skip carries,
-/// `crate::styled_dom::is_layout_equivalent`).
+/// Field descriptor for [`NodeData`] and [`NodeDataExt`] used by DOM fingerprinting,
+/// pre-cascade carry-forward, and styled-DOM layout equivalence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeField {
     /// What the node is: a text and its characters, an image, a `div`.
@@ -603,8 +561,7 @@ impl NodeField {
             | Self::DatasetMergeCallback
             | Self::ComponentOrigin
             | Self::AnimationCallbacks => Retained::Carried,
-            // A styled DOM holds no flat tree: the retained node's own
-            // value (none) is the right one.
+            // A styled DOM holds no flat tree, so the retained node's empty value applies.
             Self::L10nKey | Self::Flat => Retained::Derived,
         }
     }
@@ -669,9 +626,8 @@ impl NodeField {
         }
     }
 
-    /// Hashes what the structure tier of the fingerprints compares of the
-    /// field of `node`: nothing for a field it does not compare, nor for the
-    /// style, which is the style tier's.
+    /// Hashes the structure-tier representation of this field on `node`,
+    /// skipping uncompared fields and `Style` (covered by the style tier).
     pub fn hash_shape<H: Hasher>(self, node: &NodeData, h: &mut H) {
         match self {
             Self::NodeType => hash_node_type_shape(node, h),
@@ -689,7 +645,7 @@ impl NodeField {
             Self::Accessibility => node.accessibility.hash(h),
             Self::FluentArgs => hash_fluent_args(node, h),
             Self::Attributes => {
-                // Ids and classes as worn, in order, and every other one.
+                // IDs and classes in declaration order, followed by remaining attributes.
                 for attr in node.attributes().as_ref() {
                     match attr {
                         AttributeType::Id(s) => {
@@ -857,11 +813,8 @@ impl NodeField {
         }
     }
 
-    /// Hands every `RefAny` the field of `node` holds to `visit`: the data of
-    /// its handlers, of an image's callback and of a view, its dataset, its
-    /// menus' items' data, its presence animations' data. The rest holds
-    /// none, or only a binding's own callable (a merge callback's), which is
-    /// never a node's data.
+    /// Visits every [`RefAny`] stored in this field on `node` (handlers, image/view callbacks,
+    /// datasets, menu items, and presence animations), skipping fields without node data.
     pub fn for_each_refany(self, node: &mut NodeData, visit: &mut dyn FnMut(&mut RefAny)) {
         match self {
             Self::NodeType => {
@@ -947,8 +900,7 @@ impl NodeField {
         }
     }
 
-    /// A node holding `node`'s values to carry and nothing else, `None` when
-    /// it holds none: what the pre-cascade skip keeps of a fresh build's node.
+    /// Returns a sparse `NodeData` containing only the carried fields of `node`, or `None` if empty.
     #[must_use]
     pub fn values_to_carry(node: &NodeData) -> Option<NodeData> {
         let carried = Self::ALL
@@ -987,10 +939,8 @@ fn carry_extra(
     }
 }
 
-/// The shape of a node's type: an image callback by its function and the
-/// type of its data (both builds make the data anew; the callback itself is
-/// carried), any other image by its identity, everything else by its value,
-/// and a text's being localizable (it renders its key's translation).
+/// Hashes a node's type shape: callback address and data `TypeId` for image callbacks,
+/// identity for other images, localization status for text, and value otherwise.
 fn hash_node_type_shape<H: Hasher>(node: &NodeData, h: &mut H) {
     match node.get_node_type() {
         NodeType::Image(image) => match image.get_data() {

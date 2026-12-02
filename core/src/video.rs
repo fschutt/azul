@@ -1,15 +1,7 @@
-//! POD types for the video-playback surface
-//! (SUPER_PLAN_2 §4 Priority 6 + research).
+//! POD types for video playback and frame consumers.
 //!
-//! Same "dumb widget" architecture as camera/screencap
-//! (`azul_layout::widgets::video::VideoWidget`): a background thread decodes
-//! the source (vk-video - GPU decode + HTTP-range fetch) and its writeback
-//! uploads each frame into the shared GL-texture `ImageRef` + recomposites.
-//! Defined here in `azul-core` so the config crosses the FFI without
-//! `azul-layout` (or vk-video) as a dependency.
-//!
-//! Unlike the camera/screencap configs this carries a `source` string, so
-//! it's `Clone` but not `Copy`.
+//! Kept in `azul-core` so configuration, status, and frame buffers cross FFI without
+//! depending on `azul-layout`.
 
 use azul_css::{AzString, U8Vec};
 
@@ -17,9 +9,9 @@ use crate::{resources::RawImageFormat, url::Url};
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// Where a video widget pulls its H.264/MP4 data from — strongly typed so the
+/// Where a video widget pulls its H.264/MP4 data from - strongly typed so the
 /// decode worker matches on it directly (no `RefAny` downcast). Mirrors
-/// [`crate::screencap::ScreenCaptureSource`].
+/// `ScreenCaptureSource`.
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // #[repr(C,u8)] FFI enum: boxing a variant changes the C
@@ -45,9 +37,8 @@ impl Default for VideoSource {
 pub struct VideoConfig {
     /// Where to load the video from (URL / file path / in-memory bytes).
     pub source: VideoSource,
-    /// Seek / scrub position in seconds. Changing it across a relayout makes the
-    /// widget's merge callback tell the decode worker to seek (scrubbing
-    /// timeline) — the decoder survives relayout like the map's tile cache.
+    /// Seek position in seconds; changing this across relayouts tells the persistent decode
+    /// worker to scrub to the new timestamp.
     pub timestamp: f32,
     /// Start playing as soon as the first frame is decoded. `false` decodes
     /// the first frame and holds it as a poster: the video starts paused,
@@ -55,11 +46,8 @@ pub struct VideoConfig {
     pub autoplay: bool,
     /// Restart from the beginning when the stream ends.
     pub looping: bool,
-    /// Hold playback on the current frame. A change of this field across a
-    /// relayout pauses (`true`) or resumes (`false`) the running decoder, the
-    /// way a changed `timestamp` seeks it. A player with a play button starts
-    /// with `autoplay: false, paused: true` and clears `paused` on the first
-    /// press.
+    /// Holds playback on the current frame; toggling this field across relayouts pauses (`true`)
+    /// or resumes (`false`) the running decoder.
     pub paused: bool,
     /// Texture format the decoder delivers. `BGRA8` is the portable default;
     /// `Nv12` (a later `RawImageFormat` addition) is the zero-copy path.
@@ -95,8 +83,7 @@ impl VideoConfig {
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum VideoPhase {
-    /// Downloading, demuxing, or decoding the first frame: nothing to show
-    /// yet.
+    /// Downloading, demuxing, or decoding the initial frame (no frame available yet).
     #[default]
     Loading,
     /// A frame is on screen and the clock is held: the poster before the
@@ -106,25 +93,20 @@ pub enum VideoPhase {
     Playing,
     /// A video that does not loop reached its end; its last frame stays up.
     Ended,
-    /// The pipeline failed. [`VideoStatus::message`] says why.
+    /// The pipeline failed. `VideoStatus::message` says why.
     Failed,
 }
 
-/// What a video's decoder reports: the phase, where the clock stands, how
-/// long the video is, and why it failed if it did.
+/// Decoder status snapshot reporting playback phase, clock position, duration, and any
+/// failure reason.
 ///
-/// The decode worker sends one whenever the phase changes, after a seek, and
-/// about four times a second while the video plays. `VideoWidget::with_on_status`
-/// hands each one to the app, which drives its play button, its time display
-/// and its error text from it.
-///
-/// Field order is by descending alignment (the string, the `f32`s, then the
-/// phase): the repo's alignment-order check is a hard error.
+/// Sent on phase transitions, after seeks, and roughly four times per second during playback
+/// to `VideoWidget::with_on_status`. Fields are ordered by descending alignment for C-ABI checks.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoStatus {
     /// Why the pipeline failed, in words for the user. Empty unless `phase`
-    /// is [`VideoPhase::Failed`].
+    /// is `VideoPhase::Failed`.
     pub message: AzString,
     /// Playback position, in seconds from the start.
     pub position_s: f32,
@@ -141,13 +123,27 @@ impl Default for VideoStatus {
 }
 
 impl VideoStatus {
-    /// Nothing decoded yet: the status a video starts in.
+    /// Creates an initial `VideoStatus` in the loading phase before any frame is decoded.
+    ///
+    /// # Returns
+    ///
+    /// A new `VideoStatus` instance initialized via `loading` (for example `VideoStatus::loading(...)`).
     #[must_use]
     pub const fn loading() -> Self {
         Self::create(VideoPhase::Loading, 0.0, 0.0)
     }
 
     /// `phase` at `position_s` of a video `duration_s` long, with no message.
+    ///
+    /// # Arguments
+    ///
+    /// * `phase` - Phase parameter (`VideoPhase`, passed as `VideoPhase`).
+    /// * `position_s` - Position s value as `f32` (for example `1.0`).
+    /// * `duration_s` - Duration s value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `VideoStatus` instance ready for configuration or use.
     #[must_use]
     pub const fn create(phase: VideoPhase, position_s: f32, duration_s: f32) -> Self {
         Self {
@@ -159,6 +155,14 @@ impl VideoStatus {
     }
 
     /// The pipeline failed; `message` says why, in words for the user.
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `VideoStatus` instance initialized via `failed` (for example `VideoStatus::failed(...)`).
     #[must_use]
     pub const fn failed(message: AzString) -> Self {
         Self {
@@ -171,6 +175,10 @@ impl VideoStatus {
 
     /// How far through the video the position is, `0.0..=1.0`: `0.0` while
     /// the length is unknown, so a progress bar with no end stays empty.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[must_use]
     pub fn progress(&self) -> f32 {
         if self.duration_s > 0.0 {
@@ -186,19 +194,14 @@ impl VideoStatus {
     }
 }
 
-/// One captured or decoded frame: tightly packed pixels in `format`.
+/// One captured or decoded video frame containing tightly packed pixels in `format`.
 ///
-/// The unit a capture/decode worker produces, the
-/// `set_on_frame` hook hands to user code (effects / save / send), and (P8)
-/// azul-meet sends over UDP. Defined here (like [`crate::audio::AudioFrame`])
-/// so it crosses the FFI without `azul-layout` as a dependency.
-///
-/// `format` says what `bytes` holds: `RGBA8` or `BGRA8` (`width * height *
-/// 4` bytes), or one of the NV12 formats (the Y plane, then the Cb,Cr plane,
-/// see `azul_core::resources::Nv12Layout`). A capture delivers what its
-/// config's `output_format` asked for where the platform can (NV12 and BGRA8
-/// without a conversion on Apple), a decoder what `set_output_format` asked
-/// for; RGBA8 is the default.
+/// - Defined in `azul-core` (like `AudioFrame`) so `set_on_frame` and media transport can
+///   cross FFI without depending on `azul-layout`.
+/// - `bytes` holds `RGBA8` / `BGRA8` (`width * height * 4` bytes) or NV12 planes
+///   (`azul_core::resources::Nv12Layout`).
+/// - Defaults to `RGBA8`, or uses `output_format` / `set_output_format` when supported (such
+///   as native NV12 or BGRA8 on Apple platforms).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoFrame {
@@ -254,24 +257,15 @@ impl VideoFrame {
 // FFI Option wrapper for a frame-pull hook / accessor. `copy = false` (U8Vec).
 impl_option!(VideoFrame, OptionVideoFrame, copy = false, [Clone, Debug]);
 
-/// One CONSUMER of a capture source's frames: a requested output size.
+/// Output size specification for one consumer of a camera or screen-capture source.
 ///
-/// A camera or a screen share has many consumers of the same captured
-/// frame at once — the on-screen preview tile (sized by layout), a remote
-/// participant who asked for 500x200, a recorder at full size. The device
-/// captures ONCE, at the smallest size that covers every consumer
-/// (`azul_layout::image_scale::covering_size`), and every consumer gets its
-/// own resample of that one frame (`azul_layout::image_scale::fan_out`): the
-/// camera never captures more than the largest consumer needs, and nothing
-/// is ever sent bigger than the consumer asked for. Registered on a capture
-/// widget with `CameraWidget::with_consumer` /
-/// `ScreenCaptureWidget::with_consumer`; each cut frame is handed to the
-/// widget's `on_consumer_frame` hook as a [`ConsumerFrame`].
-///
-/// `id` is caller-chosen and handed back with every cut frame so one hook can
-/// serve many consumers ("client Bob" = 7, "the recorder" = 8). Id 0
-/// ([`FrameConsumer::PREVIEW_ID`]) is reserved for the widget's own on-screen
-/// tile, whose size follows layout.
+/// - Capture runs once at the smallest size covering all consumers
+///   (`azul_layout::image_scale::covering_size`) and resamples per consumer
+///   (`azul_layout::image_scale::fan_out`), never exceeding the consumer's requested size.
+/// - Registered via `CameraWidget::with_consumer` or `ScreenCaptureWidget::with_consumer`;
+///   resampled frames arrive in `on_consumer_frame` as `ConsumerFrame`.
+/// - Caller-assigned `id` identifies the consumer (`FrameConsumer::PREVIEW_ID`, `0`, is
+///   reserved for the widget's on-screen preview tile).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct FrameConsumer {
@@ -289,6 +283,16 @@ impl FrameConsumer {
     pub const PREVIEW_ID: u32 = 0;
 
     /// A consumer `id` that wants `width` x `height` frames.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u32` (for example `0` or `1`).
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FrameConsumer` instance ready for configuration or use.
     #[must_use]
     pub const fn new(id: u32, width: u32, height: u32) -> Self {
         Self { id, width, height }
@@ -324,9 +328,8 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// A frame cut to one consumer's requested size: the [`FrameConsumer`] it
-/// was cut for (so one hook can route by `consumer.id`) and the resampled
-/// RGBA8 pixels (`consumer.width * consumer.height * 4`).
+/// Frame resampled to a `FrameConsumer`'s requested dimensions, carrying the target
+/// `FrameConsumer` (for routing by `consumer.id`) and RGBA8 pixels (`consumer.width * consumer.height * 4` bytes).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumerFrame {
@@ -338,6 +341,15 @@ pub struct ConsumerFrame {
 
 impl ConsumerFrame {
     /// Pair a cut frame with the consumer it was cut for.
+    ///
+    /// # Arguments
+    ///
+    /// * `consumer` - Consumer parameter (`FrameConsumer`, passed as `FrameConsumer`).
+    /// * `frame` - Frame parameter (`VideoFrame`, passed as `VideoFrame`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ConsumerFrame` instance ready for configuration or use.
     #[must_use]
     pub const fn new(consumer: FrameConsumer, frame: VideoFrame) -> Self {
         Self { consumer, frame }
@@ -351,10 +363,7 @@ impl_option!(
     [Clone, Debug]
 );
 
-// FFI `Vec<VideoFrame>` wrapper — the list a batch decode (`DecodedVideo`,
-// `dll::desktop::extra::video_codec::pipeline`) hands back across the C ABI.
-// `VideoFrame` derives Debug + Clone + PartialEq, so mirror exactly those Vec
-// trait impls (no PartialOrd: `VideoFrame` isn't `PartialOrd`).
+// FFI `Vec<VideoFrame>` wrapper for batch-decoded frames (omits `PartialOrd` because `VideoFrame` is not `PartialOrd`).
 impl_vec!(
     VideoFrame,
     VideoFrameVec,
@@ -367,12 +376,8 @@ impl_vec_debug!(VideoFrame, VideoFrameVec);
 impl_vec_clone!(VideoFrame, VideoFrameVec, VideoFrameVecDestructor);
 impl_vec_partialeq!(VideoFrame, VideoFrameVec);
 
-/// One encoded access unit of a video stream (one picture's worth of NAL
-/// units), as a demuxer hands it out.
-///
-/// Annex-B bytes (start-code-prefixed NALs, the parameter sets in front of a
-/// keyframe so a decoder can start there), when it is SHOWN, and whether a
-/// decoder can start at it. `VideoDecoder::decode` takes `data` as it is.
+/// One encoded video access unit (Annex-B start-code-prefixed NAL units, with parameter sets
+/// preceding keyframes), its presentation timestamp, and keyframe flag, ready for `VideoDecoder::decode`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoChunk {

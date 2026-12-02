@@ -1,84 +1,18 @@
-//! macOS and iOS native notifications  -  `UNUserNotificationCenter`.
+//! macOS and iOS native notifications via `UNUserNotificationCenter`.
 //!
-//! UserNotifications.framework is dlopen'd and driven through `msg_send!` on
-//! runtime classes, the way `extra/media_keys/apple.rs` drives MediaPlayer: an
-//! app that never posts pays nothing, and a system without the framework
-//! (before 10.14) degrades to "unavailable" instead of failing to launch.
+//! `UserNotifications.framework` is loaded lazily via `dlopen`/`msg_send!` (with `#[cfg]`
+//! differences for macOS `NSEvent` loop wake + `NSApplicationLaunchUserNotificationKey` vs.
+//! iOS display tick). Because `+[UNUserNotificationCenter currentNotificationCenter]` raises
+//! an aborting `NSInternalInconsistencyException` on unbundled binaries, [`bundle_status`]
+//! must confirm a `.app` bundle with `CFBundleIdentifier` before accessing the center (no
+//! identifier-swizzling or `osascript` fallbacks).
 //!
-//! The same file serves iOS: UN is the same framework with the same API
-//! there. Two things differ and are `#[cfg]`'d: the run-loop wake (macOS posts
-//! an app-defined `NSEvent`; the iOS display tick pumps every frame anyway) and
-//! the launch-notification lookup (`NSApplicationLaunchUserNotificationKey` is
-//! AppKit). An iOS app is always a bundle, so the bundle rule below always
-//! passes there.
-//!
-//! # The bundle rule this file is built around
-//!
-//! `+[UNUserNotificationCenter currentNotificationCenter]` asks LaunchServices
-//! for the current process's bundle record. An UNBUNDLED executable - `cargo
-//! run`, `target/release/AzWidgets` - has none, and the framework raises
-//! `NSInternalInconsistencyException` ("bundleProxyForCurrentProcess is nil").
-//! An Objective-C exception unwinding into Rust frames aborts the process. So
-//! the center is never touched until [`bundle_status`] has confirmed that the
-//! process runs from a `.app` whose Info.plist sets `CFBundleIdentifier`.
-//! Unbundled, the backend is unavailable WITH that reason:
-//! `PlatformCapability::notifications()` reports it up front, the service logs
-//! it once, and every post becomes a `Failed` event carrying it.
-//!
-//! There is deliberately no fallback:
-//!
-//! * `NSUserNotificationCenter` (deprecated in 11.0) needs a bundle identifier just the same -
-//!   `defaultUserNotificationCenter` is nil without one.
-//! * Swizzling `-[NSBundle bundleIdentifier]` to borrow another app's identifier (what some crates
-//!   do) makes the notification IMPERSONATE that app: it is attributed to, grouped with and
-//!   permissioned as somebody else.
-//! * `osascript -e 'display notification ...'` works unbundled but is attributed to Script
-//!   Editor, has no buttons and reports nothing back - it would look like a working backend while
-//!   every callback stayed silent.
-//!
-//! # The delegate is installed at LAUNCH
-//!
-//! A click on a notification of an app that is not running launches it and
-//! delivers the response to the center's delegate - only if the delegate is
-//! set "before the app finishes launching". [`install_launch_hooks`] runs
-//! from the run loop's setup, between the app delegate and `finishLaunching`
-//! (and from `application:didFinishLaunchingWithOptions:` on iOS), not at the
-//! first post. The response's event then has no live callback in this process
-//! and goes to the app-level handler, with the payload from `userInfo` and
-//! `launched_app` set: macOS names that response at launch
-//! (`NSApplicationLaunchUserNotificationKey`); iOS does not for a local
-//! notification, so there it is the first response before the app first
-//! became active (`wire::LaunchResponseMarker`).
-//!
-//! # Authorization
-//!
-//! The OS keeps the user's decision across launches; this file READS it
-//! (`getNotificationSettingsWithCompletionHandler:`) at launch, whenever the
-//! app becomes active (the user may have flipped the switch in System Settings
-//! meanwhile) and - throttled - when `PlatformCapability::notifications()`
-//! asks. So the probe no longer says "available" after the user turned
-//! notifications off. Every reading also reaches the permission manager as
-//! `Capability::Notifications`.
-//!
-//! `requestAuthorizationWithOptions:completionHandler:` prompts:
-//! `CallbackInfo::request_notification_permission` asks in context, and a post
-//! still asks too - after the user's first answer that returns the stored
-//! decision at once, and a request added before the answer is refused. The
-//! request is therefore built and added inside the completion handler. A
-//! denial is a `Failed` event.
-//!
-//! # Foreground presentation
-//!
-//! UN does not show a notification posted while its app is frontmost - which
-//! is exactly when a button posts one. The delegate's
-//! `willPresentNotification:` answers banner + list + sound.
-//!
-//! # Threads
-//!
-//! The completion handlers and the delegate run on UN's private queue. They
-//! build Foundation objects, queue into the layout mailbox, and post an
-//! app-defined `NSEvent` to wake the run loop - the wake `menuItemAction:`
-//! posts, which Apple documents as callable from any thread.
+//! [`install_launch_hooks`] installs the delegate before `finishLaunching` so launch-time
+//! notification taps reach the app handler (`NSApplicationLaunchUserNotificationKey` on macOS,
+//! `wire::LaunchResponseMarker` on iOS). Cached authorization refreshes at launch, activation,
+//! and throttled probes (`Capability::Notifications`); `willPresentNotification:` presents
+//! banners/lists/sound in the foreground; UN callbacks queue events and wake the run loop via
+//! `desktop::loop_waker::wake`.
 
 use std::{
     collections::BTreeMap,
@@ -120,9 +54,8 @@ const ACTION_OPTION_FOREGROUND: usize = 1 << 2;
 /// reports a dismissal at all.
 const CATEGORY_OPTION_CUSTOM_DISMISS: usize = 1 << 0;
 
-/// `UNNotificationSettings.authorizationStatus` as last READ from the OS
-/// (`wire::apple_authorization_status` maps it), or [`STATUS_UNREAD`] before
-/// the first reading came back.
+/// Last read `UNNotificationSettings.authorizationStatus`
+/// (`wire::apple_authorization_status`), or [`STATUS_UNREAD`] initially.
 static AUTH_STATUS: AtomicI64 = AtomicI64::new(STATUS_UNREAD);
 const STATUS_UNREAD: i64 = -1;
 /// `UNAuthorizationStatusDenied`.
@@ -132,18 +65,17 @@ const STATUS_AUTHORIZED: i64 = 2;
 /// `UNAuthorizationStatusProvisional`.
 const STATUS_PROVISIONAL: i64 = 3;
 
-/// Which response LAUNCHED the app (`launched_app`): named by
-/// `NSApplicationLaunchUserNotificationKey` on macOS, the first one before the
-/// app first became active on iOS (`wire::LaunchResponseMarker`).
+/// Launch-triggering notification response (`launched_app`): identified by
+/// `NSApplicationLaunchUserNotificationKey` on macOS, or the first response
+/// before initial activation on iOS (`wire::LaunchResponseMarker`).
 static LAUNCH: Mutex<wire::LaunchResponseMarker> = Mutex::new(wire::LaunchResponseMarker::new());
 
 #[cfg(target_os = "macos")]
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {
-    /// The global `NSApp`: nil until `+[NSApplication sharedApplication]` has
-    /// run on the main thread. Read (not `sharedApplication`) from UN's queue,
-    /// because calling that off the main thread would CREATE the application
-    /// object there when none exists yet.
+    /// Global `NSApp`: nil until `+[NSApplication sharedApplication]` runs on the
+    /// main thread. Read directly from UN's queue instead of calling
+    /// `sharedApplication` off the main thread.
     #[allow(non_upper_case_globals)]
     static NSApp: *mut AnyObject;
     /// The `applicationDidFinishLaunching:` userInfo key holding the
@@ -203,12 +135,8 @@ unsafe fn error_description(error: *mut AnyObject) -> Option<String> {
     unsafe { rust_string(desc) }
 }
 
-/// Read one of the framework's `NSString * const` constants.
-///
-/// `dlsym` returns where the VARIABLE lives, and the variable holds the
-/// `NSString *`: a `Symbol<*mut *mut AnyObject>` dereferenced TWICE. One
-/// dereference hands out the variable's address posing as an object - the
-/// trap `media_keys/apple.rs::info_key` fell into.
+/// Reads a framework `NSString * const` constant (double-dereferencing the
+/// `Symbol<*mut *mut AnyObject>` pointer returned by `dlsym`).
 unsafe fn framework_string_constant(symbol: &[u8]) -> Option<String> {
     let lib = framework()?;
     let sym: libloading::Symbol<'_, *mut *mut AnyObject> = unsafe { lib.get(symbol) }.ok()?;
@@ -270,9 +198,9 @@ pub(super) fn bundle_status() -> Result<String, String> {
     }
 }
 
-/// `(available, reason)` for `PlatformCapability::notifications()`. Touches
-/// UN only once [`bundle_status`] passed, and then only to refresh the
-/// authorization reading (throttled; the answer lands for the NEXT probe).
+/// Returns `(available, reason)` for `PlatformCapability::notifications()`.
+/// Refreshes the cached authorization reading (throttled; visible on subsequent probes)
+/// only after [`bundle_status`] passes.
 pub(super) fn probe() -> (bool, String) {
     if let Err(reason) = bundle_status() {
         return (false, reason);
@@ -386,15 +314,11 @@ fn refresh_authorization_throttled() {
     refresh_authorization();
 }
 
-/// Everything that must happen before the app finishes launching: set the
-/// center's delegate, so the response that launched the app is delivered at
-/// all, and read the stored authorization. A no-op for an unbundled process
-/// (see the module docs); idempotent.
+/// Installs the center delegate and reads stored authorization before `finishLaunching`
+/// (idempotent; no-op for unbundled processes).
 pub(super) fn install_launch_hooks() {
-    // iOS names no launch notification for a LOCAL notification: the first
-    // response before the app first becomes active is the one that launched
-    // it (`wire::LaunchResponseMarker`). macOS names it instead
-    // (`note_launch_notification`).
+    // iOS does not name local launch notifications: mark the first response before
+    // activation via `LaunchResponseMarker` (macOS uses `note_launch_notification`).
     #[cfg(target_os = "ios")]
     LAUNCH
         .lock()
@@ -407,10 +331,8 @@ pub(super) fn install_launch_hooks() {
     refresh_authorization();
 }
 
-/// The app became active: whatever response arrives from now on is a tap on
-/// a running app (iOS; a response macOS named at launch stays marked), and
-/// the permission is re-read - the user may have changed it in Settings
-/// while the app was in the background.
+/// Marks launch responses complete on activation (iOS) and refreshes authorization
+/// in case the user changed notification settings in the background.
 pub(super) fn app_became_active() {
     LAUNCH
         .lock()
@@ -419,14 +341,11 @@ pub(super) fn app_became_active() {
     refresh_authorization();
 }
 
-/// `CallbackInfo::request_notification_permission`: show the prompt (once;
-/// afterwards UN answers from the stored choice). The answer reaches the
-/// permission manager; until then the capability reads `Requested`, which
-/// keeps the capability pump draining.
+/// Prompts for notification authorization (`CallbackInfo::request_notification_permission`)
+/// and delivers the result to the permission manager.
 pub(super) fn request_permission() {
     let Some(center) = center() else {
-        // Unbundled: UN cannot be asked at all, and nothing the user does in
-        // a prompt changes that.
+        // Unbundled binaries cannot prompt UN regardless of user settings.
         push_async_result(Capability::Notifications, PermissionState::Restricted);
         return;
     };
@@ -535,11 +454,8 @@ unsafe fn response_payload(response: *mut AnyObject) -> String {
     }
 }
 
-/// Queue an event for the run loop and wake it: the manual loop parks in
-/// `runMode:beforeDate:`, which the shared loop waker's app-defined NSEvent
-/// ends (`desktop::loop_waker::wake`, callable from UN's queue). Under
-/// `NSApplication.run()` the 33 ms drain timer picks the event up and the
-/// posted NSEvent is discarded.
+/// Queues a notification event and wakes the run loop (`desktop::loop_waker::wake`,
+/// safe from UN's queue; discarded under `NSApplication.run()`'s 33 ms drain timer).
 fn queue_and_wake(event: NotificationEvent) {
     queue_notification_event(event);
     // macOS: the shared loop waker posts the wake-up event (desktop::loop_waker);
@@ -548,7 +464,7 @@ fn queue_and_wake(event: NotificationEvent) {
     crate::desktop::loop_waker::wake();
 }
 
-// ---- the center's delegate -------------------------------------------------
+// UNUserNotificationCenter delegate
 
 /// Ivars required by `define_class!`; the delegate holds no state (everything
 /// it learns goes straight into the mailbox).
@@ -631,8 +547,8 @@ unsafe fn handle_response(response: *mut AnyObject) {
     queue_and_wake(event);
 }
 
-/// Set the delegate once per process. UN holds its delegate WEAKLY, so the
-/// object is leaked on purpose - it must live as long as the center.
+/// Installs the delegate once per process (leaked intentionally because UN holds
+/// its delegate weakly for the center's lifetime).
 unsafe fn install_delegate(center: *mut AnyObject) {
     static INSTALLED: OnceLock<usize> = OnceLock::new();
     INSTALLED.get_or_init(|| {
@@ -642,7 +558,7 @@ unsafe fn install_delegate(center: *mut AnyObject) {
     });
 }
 
-// ---- posting ---------------------------------------------------------------
+// Notification posting
 
 /// A notification as owned Rust data, moved into the authorization handler
 /// (which runs on UN's queue, after `post` returned).
@@ -680,9 +596,8 @@ impl PendingPost {
     }
 }
 
-/// Every category this process registered, by identifier.
-/// `setNotificationCategories:` REPLACES the whole set, so each new one is
-/// registered together with all the earlier ones.
+/// Registered categories by identifier; `setNotificationCategories:` replaces the full
+/// set, so new categories are always submitted alongside earlier ones.
 static CATEGORIES: Mutex<BTreeMap<String, Vec<NotificationAction>>> = Mutex::new(BTreeMap::new());
 
 unsafe fn make_category(id: &str, actions: &[NotificationAction]) -> Option<Retained<AnyObject>> {
@@ -718,9 +633,8 @@ unsafe fn make_category(id: &str, actions: &[NotificationAction]) -> Option<Reta
     }
 }
 
-/// The category for this button set, registered with the center if it is new.
-/// The flag is `true` when it was registered by THIS call - see
-/// [`add_request`] for why that matters.
+/// Returns the category ID for `actions`, registering it if new; `true` when
+/// registered by this call (see [`add_request`]).
 unsafe fn ensure_category(center: *mut AnyObject, actions: &[NotificationAction]) -> (String, bool) {
     let id = wire::apple_category_id(actions);
     let mut known = CATEGORIES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -746,9 +660,8 @@ unsafe fn ensure_category(center: *mut AnyObject, actions: &[NotificationAction]
     (id, true)
 }
 
-/// An attachment showing `path`. UN MOVES an attachment's file into its own
-/// store once it has validated it, so it gets a copy in the temp directory,
-/// never the app's file.
+/// Creates an attachment from a temporary copy of `path` because UN moves the
+/// validated attachment file into its own store.
 unsafe fn attachment_for(path: &str) -> Option<Retained<AnyObject>> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let src = std::path::Path::new(path);
@@ -824,8 +737,7 @@ unsafe fn add_request(center: *mut AnyObject, post: &PendingPost) {
         let (category, registered_now) = ensure_category(center, &post.actions);
         let _: () = msg_send![&*content, setCategoryIdentifier: nsstring(&category)];
 
-        // The payload travels WITH the notification, so a response delivered
-        // to a relaunched process still names it.
+        // Embed payload in `userInfo` so relaunch activations still carry it.
         if !post.payload.is_empty() {
             if let Some(dict_cls) = class("NSDictionary") {
                 let info: *mut AnyObject = msg_send![
@@ -848,11 +760,8 @@ unsafe fn add_request(center: *mut AnyObject, post: &PendingPost) {
             }
         }
 
-        // A nil trigger delivers at once; a delivery time is a one-shot
-        // time-interval trigger, counted from now (the authorization answer
-        // may have taken a while), which UN keeps and fires also while the
-        // app is not running. The same identifier REPLACES a pending or
-        // delivered notification - the app id is the request identifier.
+        // Nil trigger delivers immediately; time-interval triggers count from now and can
+        // fire while stopped. Matching request identifiers replace prior notifications.
         let interval = wire::apple_trigger_interval(post.deliver_at, super::wall_clock_ms());
         let trigger: *mut AnyObject = match interval {
             None => core::ptr::null_mut(),
@@ -884,12 +793,9 @@ unsafe fn add_request(center: *mut AnyObject, post: &PendingPost) {
         if !registered_now {
             return add_now(center, &*request, &post.id, &post.payload);
         }
-        // `setNotificationCategories:` applies asynchronously, so a request
-        // added right after registering a NEW button set can be shown
-        // without its buttons. Reading the categories back answers only
-        // once the registration has landed; the request is added from that
-        // answer. The request is autoreleased by the pool around this call,
-        // so the block keeps its own reference.
+        // `setNotificationCategories:` applies asynchronously; reading categories back waits
+        // until a newly added button set is registered before adding the request (retained
+        // across the autorelease pool).
         let Some(request) = Retained::retain(request) else {
             return post.fail("could not keep the notification request".to_string());
         };
@@ -932,8 +838,7 @@ pub(super) struct PlatformNotifier {
 
 impl PlatformNotifier {
     pub(super) fn new() -> Result<Self, String> {
-        // FIRST, before anything names UN: an unbundled process aborts in
-        // `currentNotificationCenter` (module docs).
+        // Check bundle first so `currentNotificationCenter` never aborts unbundled binaries.
         bundle_status()?;
         if framework().is_none() {
             return Err(

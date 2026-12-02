@@ -1,141 +1,79 @@
-//! Haptic feedback — the one OUTPUT in the input subsystem.
+//! Haptic feedback patterns, target devices, and request coalescing queue.
 //!
-//! It does not fit the event model, because nothing is being reported: the app
-//! is asking the hardware to do something. But it belongs here, because every
-//! platform exposes it through its input stack and because the thing being
-//! driven is an input device — a trackpad, a controller, a pen.
-//!
-//! # Why the vocabulary is SEMANTIC and not a waveform
-//!
-//! Each platform has its own waveform language (Core Haptics patterns, Android
-//! `VibrationEffect` compositions, `DualSense` trigger profiles) and none of them
-//! translate. Worse, the same waveform feels different on every actuator: a
-//! Taptic Engine, an LRA in a phone, and the ERM motors in a gamepad have
-//! different resonant frequencies and rise times, so a millisecond envelope
-//! tuned on one is mush on another.
-//!
-//! So the vocabulary names the INTENT — "a selection changed", "an action was
-//! rejected" — and each backend picks the actuator's own best rendering. This
-//! is what Apple, Google and Microsoft all recommend for their own APIs, and it
-//! is the only way one call site can be correct on a trackpad, a phone and a
-//! controller at once.
-//!
-//! The set is the union of the platform vocabularies rather than their
-//! intersection, because the intersection is nearly empty (macOS has THREE
-//! patterns) and a caller that wants `TextHandleMove` on Android should not be
-//! denied it because macOS would render it as a generic tap. Anything a
-//! platform cannot render natively degrades along [`HapticPattern::fallback`]
-//! until it reaches something the platform does have.
-//!
-//! # Platform mapping
-//!
-//! | pattern | macOS `NSHapticFeedbackPattern` | Android | iOS `UIFeedbackGenerator` |
-//! |---|---|---|---|
-//! | `Selection` | `Alignment` | `CLOCK_TICK` | `UISelectionFeedbackGenerator` |
-//! | `ImpactLight` | `Alignment` | `PRIMITIVE_LOW_TICK` | `.light` |
-//! | `ImpactMedium` | `LevelChange` | `PRIMITIVE_TICK` | `.medium` |
-//! | `ImpactHeavy` | `Generic` | `PRIMITIVE_CLICK` | `.heavy` |
-//! | `ImpactSoft` | `Alignment` | `PRIMITIVE_LOW_TICK` | `.soft` |
-//! | `ImpactRigid` | `LevelChange` | `PRIMITIVE_CLICK` | `.rigid` |
-//! | `Success` | `LevelChange` | `CONFIRM` | `.success` |
-//! | `Warning` | `Generic` | `EFFECT_DOUBLE_CLICK` | `.warning` |
-//! | `Error` | `Generic` | `REJECT` | `.error` |
-//! | `KeyPress` | `Alignment` | `KEYBOARD_PRESS` | — |
-//! | `KeyRelease` | `Alignment` | `KEYBOARD_RELEASE` | — |
-//! | `LongPress` | `LevelChange` | `LONG_PRESS` | — |
-//! | `ContextClick` | `LevelChange` | `CONTEXT_CLICK` | — |
-//! | `TextHandleMove` | `Alignment` | `TEXT_HANDLE_MOVE` | — |
-//! | `GestureStart` | `Alignment` | `GESTURE_START` | — |
-//! | `GestureEnd` | `Alignment` | `GESTURE_END` | — |
-//! | `Rise` | `Alignment` | `PRIMITIVE_QUICK_RISE` | — |
-//! | `Fall` | `Alignment` | `PRIMITIVE_QUICK_FALL` | — |
-//! | `Spin` | `Alignment` | `PRIMITIVE_SPIN` (API 31+) | — |
-//!
-//! A dash means the platform has no native equivalent and the backend walks
-//! [`HapticPattern::fallback`] to reach one it does.
+//! Uses semantic intent patterns ([`HapticPattern`]) so each platform backend maps requests
+//! to its native actuator vocabulary (macOS `NSHapticFeedbackPattern`, Android
+//! `VibrationEffect`, iOS `UIFeedbackGenerator`) and degrades unsupported patterns via
+//! [`HapticPattern::fallback`].
 
 use alloc::vec::Vec;
 
-/// A haptic pattern to play, named by INTENT rather than by waveform.
-///
-/// See the module docs for the per-platform mapping and for why this names
-/// intents instead of envelopes.
+/// Haptic feedback pattern specified by interaction intent rather than raw waveform; see the module docs for per-platform mappings.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum HapticPattern {
-    // --- selection ---------------------------------------------------------
-    /// A value moved to a new discrete step — a slider hitting a detent, a
+    // Selection
+    /// A value moved to a new discrete step - a slider hitting a detent, a
     /// picker wheel advancing, a segmented control changing. The lightest
     /// thing in the vocabulary; safe to fire repeatedly during a drag.
     Selection,
 
-    // --- impacts, by weight ------------------------------------------------
-    /// A small, light collision — a lightweight object landing.
+    // Impacts, by weight
+    /// A small, light collision - a lightweight object landing.
     ImpactLight,
     /// A moderate collision. The sensible default for "something happened".
     ImpactMedium,
-    /// A large, heavy collision — a heavyweight object landing.
+    /// A large, heavy collision - a heavyweight object landing.
     ImpactHeavy,
-    /// A dull, compliant thud — the impact of something soft. Distinguished
+    /// A dull, compliant thud - the impact of something soft. Distinguished
     /// from `ImpactLight` by texture, not strength.
     ImpactSoft,
-    /// A crisp, hard tap — the impact of something inflexible. Distinguished
+    /// A crisp, hard tap - the impact of something inflexible. Distinguished
     /// from `ImpactHeavy` by texture, not strength.
     ImpactRigid,
 
-    // --- notifications -----------------------------------------------------
+    // Notifications
     /// A task completed successfully.
     Success,
     /// A task completed, but something needs attention.
     Warning,
-    /// A task failed, or an action was rejected — an invalid drop target, a
+    /// A task failed, or an action was rejected - an invalid drop target, a
     /// form that will not submit.
     Error,
 
-    // --- discrete UI events ------------------------------------------------
+    // Discrete UI events
     /// A key went down on an on-screen keyboard.
     KeyPress,
     /// A key came up on an on-screen keyboard.
     KeyRelease,
-    /// A long press crossed its threshold and is now committed. Fire this at
-    /// the MOMENT the threshold is crossed, not when the finger lifts — the
-    /// whole point is to tell the user they can let go.
+    /// Signals that a long press has crossed its activation threshold; trigger immediately at threshold crossing rather than on finger lift.
     LongPress,
-    /// A secondary/context action was invoked — a right-click, a long-press
+    /// A secondary/context action was invoked - a right-click, a long-press
     /// menu opening.
     ContextClick,
     /// A text selection handle moved to a new character position.
     TextHandleMove,
 
-    // --- gesture boundaries ------------------------------------------------
+    // Gesture boundaries
     /// A continuous gesture began and is now tracking.
     GestureStart,
     /// A continuous gesture ended.
     GestureEnd,
 
-    // --- chirps (amplitude/frequency sweeps) -------------------------------
-    /// A quick upward sweep — something growing, expanding, being picked up.
+    // Chirps (amplitude/frequency sweeps)
+    /// A quick upward sweep - something growing, expanding, being picked up.
     Rise,
-    /// A quick downward sweep — something shrinking, collapsing, being
+    /// A quick downward sweep - something shrinking, collapsing, being
     /// dropped.
     Fall,
-    /// A spinning, bidirectional flutter — momentum, a wheel being flicked.
+    /// A spinning, bidirectional flutter - momentum, a wheel being flicked.
     Spin,
 }
 
 impl HapticPattern {
-    /// The next-simplest pattern to try when a backend cannot render this one.
+    /// Returns the next-simplest fallback pattern when a backend cannot render this one.
     ///
-    /// Backends walk this chain rather than silently dropping the request, so
-    /// a caller asking for `Spin` on a device whose actuator predates the
-    /// primitive still feels *something*. Every chain terminates at
-    /// `Selection`, which every haptic device on every platform can render;
-    /// `Selection` itself returns `None`, which is the signal to give up.
-    ///
-    /// This exists because the degradation is a property of the PATTERN, not
-    /// of the backend — otherwise all six backends would each invent their own
-    /// (differing) fallback and the same call would feel unrelated across
-    /// platforms.
+    /// Chains terminate at `Selection` (which returns `None`), keeping degradation consistent
+    /// across backends.
     #[must_use]
     // The arms are grouped by semantic family, each with the comment explaining
     // why that family degrades where it does. Several families legitimately land
@@ -148,7 +86,7 @@ impl HapticPattern {
             Selection, Spin, Success, TextHandleMove, Warning,
         };
         match self {
-            // The terminus: nothing is simpler than a selection tick.
+            // Terminus: selection tick is the base fallback.
             Selection => None,
 
             // Impacts collapse toward the middle weight, then to a tick.
@@ -176,11 +114,9 @@ impl HapticPattern {
         }
     }
 
-    /// Walk [`fallback`](Self::fallback) until `supported` accepts a pattern.
+    /// Walks [`fallback`](Self::fallback) until `supported` accepts a pattern.
     ///
-    /// Backends call this instead of matching on the pattern twice. Returns
-    /// `None` if nothing in the chain is supported, which means the request
-    /// should be dropped.
+    /// Returns `None` if no pattern in the fallback chain is supported.
     #[must_use]
     pub fn resolve(self, supported: impl Fn(Self) -> bool) -> Option<Self> {
         let mut current = Some(self);
@@ -194,59 +130,42 @@ impl HapticPattern {
     }
 }
 
-/// Which device should play the pattern.
+/// Target device that should play a haptic pattern.
 ///
-/// `#[repr(C, u8)]` rather than `#[repr(C)]` because `Gamepad` carries a
-/// payload: a data-carrying enum needs an explicit discriminant type for its
-/// layout to be defined across the FFI boundary, and the API's FFI checker
-/// rejects `repr(C)` on one for exactly that reason.
+/// Uses `#[repr(C, u8)]` for an explicit FFI discriminant because `Gamepad` carries a payload.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum HapticTarget {
-    /// Whatever the system considers the default — the trackpad on a laptop,
+    /// Whatever the system considers the default - the trackpad on a laptop,
     /// the body of a phone.
     System,
-    /// A specific gamepad, by its `GamepadId`. Rumble rather than a tap: a
-    /// controller's actuators are motors, so the light patterns become short
-    /// low-amplitude pulses rather than the crisp taps a trackpad gives.
+    /// Targets a specific gamepad by its `GamepadId`, mapping light tap intents to short, low-amplitude motor rumble pulses.
     Gamepad(u32),
     /// The pen currently in proximity. Only Apple Pencil Pro and some Surface
     /// pens have an actuator; a request to any other pen is silently ignored.
     Pen,
 }
 
-/// A queued haptic request.
-///
-/// Queued rather than played synchronously because a callback runs on the
-/// layout thread, and the platform APIs that drive actuators want to be called
-/// from the event loop — the same reason clipboard writes and menu opens are
-/// deferred.
+/// Queued haptic playback request executed on the platform event loop, since callbacks run on the layout thread while OS actuator APIs require the main event loop.
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct HapticRequest {
+    /// Tactile waveform pattern to trigger on the device.
     pub pattern: HapticPattern,
+    /// Target actuator or controller surface that receives the haptic pulse.
     pub target: HapticTarget,
-    /// Strength scale in `0.0..=1.0`, where `1.0` is the platform's own
-    /// default strength for the pattern.
+    /// Normalized haptic strength scale in `0.0..=1.0`, where `1.0` uses the platform default strength for the pattern.
     ///
-    /// Portable because three of the four backends take a scale natively:
-    /// Android's composition primitives take a float scale, iOS's
-    /// `impactOccurred(intensity:)` takes one, and gamepad rumble IS an
-    /// amplitude. macOS is the exception — `NSHapticFeedbackPattern` has no
-    /// strength axis at all, so the value is ignored there rather than
-    /// emulated, because faking it with repeated taps feels like a stutter.
+    /// Supported natively by Android composition primitives, iOS `impactOccurred(intensity:)`, and gamepad rumble amplitude; ignored on macOS because `NSHapticFeedbackPattern` has no intensity parameter.
     pub intensity: f32,
-    /// How long the effect should last, in milliseconds. `0` means "the
-    /// pattern's own natural duration", which is what every tap-style
-    /// actuator wants.
+    /// Requested effect duration in milliseconds, or `0` to use the pattern's default duration.
     ///
-    /// Only meaningful for continuous actuators — gamepad rumble motors,
-    /// which run until told to stop. Tap-style actuators ignore it.
+    /// Applies only to continuous actuators such as gamepad rumble motors; tap-style actuators ignore this value.
     pub duration_ms: u32,
 }
 
 impl HapticRequest {
-    /// A request at full strength and natural duration — the common case.
+    /// Creates a request at full strength (`1.0`) and natural duration (`0`).
     #[must_use]
     pub const fn new(pattern: HapticPattern, target: HapticTarget) -> Self {
         Self {
@@ -271,30 +190,18 @@ impl HapticRequest {
         }
     }
 
-    /// How long a CONTINUOUS actuator should run, in milliseconds.
+    /// Returns the duration in milliseconds for continuous rumble motors.
     ///
-    /// `duration_ms == 0` means "the pattern's natural duration", which for a
-    /// tap-style actuator is whatever the platform does and for a MOTOR is not
-    /// zero: a rumble of zero length is not something a person can feel.
-    /// 150ms is gilrs's own example figure and about the shortest pulse an ERM
-    /// motor can spin up and down within.
-    ///
-    /// Shared rather than repeated per backend: the gilrs path and the Android
-    /// per-controller vibrator answer the same question, and two copies of a
-    /// magic number drift.
+    /// Maps `duration_ms == 0` ("natural duration") to 150 ms, roughly the shortest
+    /// perceptible pulse for an ERM motor (shared by gilrs and Android controller paths).
     #[must_use]
     pub const fn rumble_duration_ms(&self) -> u32 {
         rumble_duration_ms(self.duration_ms)
     }
 
-    /// Which MOTOR this pattern belongs on, not how hard to drive it.
+    /// Selects between the low-frequency strong motor (`true`) and high-frequency weak motor (`false`).
     ///
-    /// A controller has a low-frequency motor that THUDS and a high-frequency
-    /// one that BUZZES, and the pattern picks between them. Driving both
-    /// together is a different, muddier sensation rather than a louder one -
-    /// which is why this is a bool and not a mix.
-    ///
-    /// `true` = the strong (low-frequency) motor.
+    /// Patterns route to a single motor rather than mixing both to keep tactile feedback crisp.
     #[must_use]
     pub const fn wants_strong_motor(&self) -> bool {
         matches!(
@@ -308,13 +215,10 @@ impl HapticRequest {
         )
     }
 
-    /// The intensity as an 8-bit amplitude in `1..=255`.
+    /// Converts clamped intensity to an 8-bit amplitude in `1..=255` for Android's
+    /// `VibrationEffect.createOneShot` (which rejects `0` with `IllegalArgumentException`).
     ///
-    /// Android's `VibrationEffect.createOneShot` takes amplitude in that
-    /// range, where `0` is not "silent" but INVALID - it throws
-    /// `IllegalArgumentException`. A caller that wants silence must not play
-    /// at all, so this floors at 1 and the backend checks for a zero intensity
-    /// before calling.
+    /// Backends must check for zero intensity before calling.
     #[must_use]
     pub fn amplitude_u8(&self) -> u8 {
         let scaled = self.intensity_clamped() * 255.0;
@@ -372,14 +276,13 @@ impl HapticManager {
         self.pending.push(request);
     }
 
-    /// Drain the queue — called by the shell each pass.
+    /// Drains the pending queue; called by the shell each pass.
     pub fn take_pending(&mut self) -> Vec<HapticRequest> {
         core::mem::take(&mut self.pending)
     }
 
-    /// Whether anything is queued, so a backend can skip acquiring a native
-    /// performer (which on macOS means an Objective-C round trip) when there
-    /// is nothing to play. Called once per pass on every window.
+    /// Returns whether any requests are queued so backends can skip acquiring native
+    /// performers when the queue is empty.
     #[must_use]
     pub const fn has_pending(&self) -> bool {
         !self.pending.is_empty()
@@ -390,9 +293,8 @@ impl HapticManager {
 mod tests {
     use super::*;
 
-    /// A rumble of zero length is not something a person can feel, so `0`
-    /// ("natural duration") has to become a real pulse for a MOTOR - unlike a
-    /// tap actuator, where the platform decides.
+    /// A rumble duration of `0` ("natural duration") must become a nonzero pulse for
+    /// continuous motors, unlike tap actuators where the platform chooses the duration.
     #[test]
     fn a_natural_duration_becomes_a_real_pulse_for_a_motor() {
         let mut r = HapticRequest::new(HapticPattern::ImpactHeavy, HapticTarget::System);
@@ -403,9 +305,8 @@ mod tests {
         assert_eq!(r.rumble_duration_ms(), 40, "an explicit duration wins");
     }
 
-    /// The split is by PATTERN, not by strength: a heavy impact belongs on the
-    /// low-frequency motor and a selection tick on the high-frequency one, and
-    /// swapping them makes every tick feel like a thud.
+    /// Motor selection depends on pattern rather than strength (heavy impact -> low-frequency,
+    /// selection tick -> high-frequency).
     #[test]
     fn the_motor_split_follows_the_pattern() {
         for p in [
@@ -436,9 +337,7 @@ mod tests {
         }
     }
 
-    /// Android's `createOneShot` REJECTS amplitude 0 - it is invalid, not
-    /// silent - so the floor at 1 is what keeps a very small intensity from
-    /// throwing instead of buzzing faintly.
+    /// Android's `createOneShot` rejects amplitude `0`, so values floor at `1`.
     #[test]
     fn the_amplitude_never_reaches_the_value_android_rejects() {
         let mut r = HapticRequest::new(HapticPattern::ImpactHeavy, HapticTarget::System);
@@ -461,9 +360,7 @@ mod tests {
         assert_eq!(r.amplitude_u8(), 255);
     }
 
-    /// Every chain has to TERMINATE, or a backend walking it hangs. A cycle
-    /// here would be an infinite loop inside the event loop, on the device
-    /// only, which is the worst possible place to discover it.
+    /// Every fallback chain must terminate at `Selection` without cycles.
     #[test]
     fn every_fallback_chain_terminates_at_selection() {
         const ALL: &[HapticPattern] = &[
@@ -546,7 +443,7 @@ mod tests {
         assert_eq!(HapticPattern::Spin.resolve(|_| false), None);
     }
 
-    /// The dedup exists so a per-frame drag callback ticks once, not 60×.
+    /// Adjacent identical requests coalesce so per-frame drag callbacks tick once.
     #[test]
     fn adjacent_identical_requests_coalesce() {
         let mut m = HapticManager::new();
@@ -556,8 +453,7 @@ mod tests {
         assert_eq!(m.take_pending().len(), 1);
     }
 
-    /// ...but a DIFFERENT pattern in between must survive: coalescing is
-    /// adjacent-only, not a set.
+    /// A different pattern in between breaks coalescing (adjacent-only dedup, not a set).
     #[test]
     fn a_different_pattern_breaks_the_coalescing_run() {
         let mut m = HapticManager::new();
@@ -590,8 +486,7 @@ mod tests {
         assert_eq!(mk(0.25).intensity_clamped(), 0.25);
     }
 
-    /// Draining must actually empty the queue, or the coalescing key (the
-    /// LAST entry) never changes and every later request is swallowed.
+    /// Draining must empty the queue so the last entry does not keep coalescing later requests.
     #[test]
     fn take_pending_empties_the_queue() {
         let mut m = HapticManager::new();

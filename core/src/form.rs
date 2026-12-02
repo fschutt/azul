@@ -1,29 +1,13 @@
-//! Form constraint validation - the shared vocabulary for `Invalid`.
+//! Form constraint validation vocabulary for `Invalid` events.
 //!
-//! The RULES live in `azul_layout::form`, because they need the DOM and the
-//! text pipeline. What lives here is the ANSWER: which constraints a control
-//! failed, in a shape that crosses the C ABI and that a callback can read.
-//!
-//! # Why this is a manager and not an `EventData` variant
-//!
-//! The obvious design - and the one this item was originally filed against -
-//! is a new `EventData::Validity(..)`. It does not work: `CallbackInfo` never
-//! sees the `SyntheticEvent`. It carries the hit node and read-only access to
-//! the `LayoutWindow`, and every other event payload an app can actually read
-//! is parked in a manager and fetched by an accessor (`peek_raw_motion` is the
-//! same shape). An `EventData` variant would have been an ABI addition that
-//! no application could observe.
+//! Validation rules live in `azul_layout::form`; this module defines the FFI-safe failure
+//! state types stored in [`FormValidationManager`] and read via `CallbackInfo`.
 
 use alloc::{collections::BTreeMap, vec::Vec};
 
 use crate::dom::DomNodeId;
 
-/// Why a control failed validation.
-///
-/// Mirrors the flags HTML's `ValidityState` exposes, minus the ones no
-/// attribute azul understands can produce. New reasons are APPENDED - the
-/// discriminant is a bit position in [`ValidityState`], so renumbering would
-/// silently change what a stored state means.
+/// HTML-style validation failure reasons exposed by `ValidityState`; discriminants are bit positions, so new variants must only be appended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum ValidityReason {
@@ -37,8 +21,7 @@ pub enum ValidityReason {
     RangeUnderflow = 3,
     /// Above `max`.
     RangeOverflow = 4,
-    /// Does not match `pattern` (11b-i-b). The whole value must match, and an
-    /// empty value is exempt - both exactly as HTML's `patternMismatch`.
+    /// Entire value failed to match `pattern` (empty values are exempt, matching HTML `patternMismatch`).
     PatternMismatch = 5,
     /// The value is not the syntax its `type` requires: a malformed e-mail
     /// address for `type=email`, a relative URL for `type=url`. An empty value
@@ -54,20 +37,12 @@ impl ValidityReason {
     }
 }
 
-/// Every constraint one control failed, at once.
-///
-/// A SET and not a single reason, because HTML's `ValidityState` is a set:
-/// one field can be both too short and out of range, and reporting only the
-/// first would make the second appear only after the first was fixed.
-///
-/// A bitset rather than a struct of bools so that appending a reason - the
-/// `PatternMismatch` 11b-i-b added - stays a pure enum append with no
-/// change to this type's layout. The same trade `GamepadState::buttons` makes.
+/// Bitset of all validation constraints (`ValidityReason`) currently failing on a control, allowing multiple simultaneous errors to be reported together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct ValidityState {
-    /// Bit `n` set means the [`ValidityReason`] with discriminant `n` failed.
-    /// Read it through [`Self::has`] rather than by hand.
+    /// Bit `n` set means the `ValidityReason` with discriminant `n` failed.
+    /// Read it through `has` rather than by hand.
     pub flags: u32,
 }
 
@@ -78,13 +53,25 @@ impl ValidityState {
         Self { flags: 0 }
     }
 
-    /// Did this control fail `reason`?
+    /// Returns whether validation failed with `reason`.
+    ///
+    /// # Arguments
+    ///
+    /// * `reason` - Reason parameter (`ValidityReason`, passed as `ValidityReason`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `has` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub const fn has(self, reason: ValidityReason) -> bool {
         self.flags & reason.bit() != 0
     }
 
-    /// Did it pass everything?
+    /// Returns `true` if no validation constraints failed.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_valid(self) -> bool {
         self.flags == 0
@@ -96,12 +83,10 @@ impl ValidityState {
     }
 }
 
-/// The outcome of the last constraint validation, so a callback can ask why
-/// its control was rejected.
+/// Outcome of the most recent constraint validation pass, allowing callbacks to inspect
+/// why a control failed validation.
 ///
-/// Replaced WHOLESALE on each validation rather than merged, which is what
-/// makes a control that has since been fixed stop reporting: it simply is not
-/// in the new map.
+/// Replaced completely on each validation pass so fixed controls no longer report prior errors.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FormValidationManager {
     failures: BTreeMap<DomNodeId, ValidityState>,
@@ -118,12 +103,9 @@ impl FormValidationManager {
         self.failures = failures.into_iter().collect();
     }
 
-    /// Why this control failed, or [`ValidityState::valid`] if it did not.
+    /// Returns the validation state for `node`, or [`ValidityState::valid`] if none was recorded.
     ///
-    /// A control nothing has validated yet reads as VALID rather than as
-    /// unknown. That is the honest answer for a form nobody has submitted -
-    /// HTML says the same, since an untouched field is valid until a
-    /// constraint check says otherwise.
+    /// Unvalidated controls report valid (matching HTML constraint validation until checked).
     #[must_use]
     pub fn state_of(&self, node: DomNodeId) -> ValidityState {
         self.failures
@@ -151,9 +133,7 @@ mod tests {
         }
     }
 
-    /// The discriminants ARE bit positions. Renumbering the enum would leave
-    /// every stored state meaning something else, with nothing failing to
-    /// compile - the same hazard the sensor and IME wire codes have.
+    /// Discriminants are bit positions; reordering variants would silently invalidate stored states.
     #[test]
     fn the_reason_discriminants_are_bit_positions_and_are_all_distinct() {
         let all = [
@@ -173,8 +153,7 @@ mod tests {
             );
             seen |= r.bit();
         }
-        // Pinned so that APPENDING a reason is the only edit that passes:
-        // reordering changes this number.
+        // Pinned so only appending a new reason passes; reordering variants changes this mask.
         assert_eq!(seen, 0b11111);
         assert_eq!(ValidityReason::ValueMissing.bit(), 1);
     }
@@ -212,17 +191,13 @@ mod tests {
         assert!(m.state_of(node(1)).has(ValidityReason::ValueMissing));
         assert_eq!(m.failing_nodes(), alloc::vec![node(1)]);
 
-        // A second pass in which node 1 now passes and node 2 does not: the
-        // old entry must be GONE, or a field the user just fixed would keep
-        // reporting the error it no longer has.
+        // Second pass where node 1 passes and node 2 fails: node 1's old entry must be cleared.
         m.set_failures([(node(2), bad)]);
         assert!(m.state_of(node(1)).is_valid());
         assert!(m.state_of(node(2)).has(ValidityReason::ValueMissing));
     }
 
-    /// `TypeMismatch` (a malformed `type=email` / `type=url` value) was
-    /// APPENDED: every earlier discriminant - and so every stored state -
-    /// keeps its meaning.
+    /// `TypeMismatch` was appended at the end so earlier discriminant bit positions keep their meaning.
     #[test]
     fn type_mismatch_is_appended_after_pattern_mismatch() {
         assert_eq!(ValidityReason::PatternMismatch as u32, 5);
