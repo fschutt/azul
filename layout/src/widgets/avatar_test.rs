@@ -46,7 +46,7 @@ fn boxes(theme: UiTheme, size: AvatarSize, scale: f32) -> ((f32, f32), (f32, f32
     )
     .expect("layout");
     let lr = &lw.layout_results[&DomId::ROOT_ID];
-    let size_of = |class: &str| {
+    let measure = |class: &str| {
         let node = (0..lr.styled_dom.node_data.as_ref().len())
             .map(NodeId::new)
             .find(|n| {
@@ -64,7 +64,7 @@ fn boxes(theme: UiTheme, size: AvatarSize, scale: f32) -> ((f32, f32), (f32, f32
             .expect("the node is laid out");
         (rect.size.width, rect.size.height)
     };
-    (size_of("__azul-native-avatar"), size_of("__azul-native-avatar-initials"))
+    (measure("__azul-native-avatar"), measure("__azul-native-avatar-initials"))
 }
 
 #[test]
