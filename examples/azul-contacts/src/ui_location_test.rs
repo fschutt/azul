@@ -1,16 +1,16 @@
 //! What the main view is, said to the place: the plain mapping, no window.
 
 use super::*;
-use crate::ui::{ui_test::empty_app, Form};
+use crate::ui::ui_test::empty_app;
 
 #[test]
 fn the_list_is_the_card_screen_and_each_view_is_its_own() {
     let mut app = empty_app();
     assert_eq!(screen_of(&app.reading), Screen::Card);
-    app.reading = Reading::Edit(Form::new(None));
+    app.reading = Reading::edit(None);
     assert_eq!(screen_of(&app.reading), Screen::Edit { new: true });
     let existing = crate::contact::Contact { uid: "a".into(), given: "Anna".into(), ..crate::contact::Contact::default() };
-    app.reading = Reading::Edit(Form::new(Some(&existing)));
+    app.reading = Reading::edit(Some(&existing));
     assert_eq!(screen_of(&app.reading), Screen::Edit { new: false });
 }
 

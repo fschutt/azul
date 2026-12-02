@@ -1,6 +1,6 @@
 # AzContacts' words in English (src/l10n.rs). Every key the source names is here and in de.ftl.
 
-## The toolbar
+## A label the tests switch the language by
 azcontacts-new = New
 
 ## What the address book tells you
@@ -82,8 +82,6 @@ azcontacts-label-main = main
 azcontacts-label-fax = fax
 azcontacts-label-other = other
 azcontacts-no-name = (no name)
-azcontacts-all-contacts-count = All contacts ({ $count })
-azcontacts-favourites-count = Favourites ({ $count })
 azcontacts-duplicates-count = Possible duplicates ({ $count })
 azcontacts-contacts-and-groups = Contacts and groups
 azcontacts-all-contacts = All contacts
@@ -98,7 +96,6 @@ azcontacts-no-match = No contact matches “{ $query }”.
 azcontacts-edit = Edit
 azcontacts-favourite = Favourite
 azcontacts-copy-vcard = Copy vCard
-azcontacts-export = Export
 azcontacts-mail = Mail
 azcontacts-delete = Delete
 azcontacts-delete-ask = Delete { $name }? Its file goes too.
@@ -167,7 +164,6 @@ azcontacts-not-a-duplicate = Not a duplicate
 azcontacts-merge-contacts = Merge contacts
 azcontacts-none-selected = No contact selected
 azcontacts-none-selected-detail = Pick someone in the list, or add a new contact.
-azcontacts-duplicates = Duplicates
 azcontacts-settings = Settings
 azcontacts-status-contacts = { $count ->
     [one] 1 contact
@@ -200,7 +196,6 @@ azcontacts-not-written-close = { $count ->
    *[other] { $count } files could not be written. Close the window again to quit without them.
  }
 azcontacts-copied-vcard = Copied { $name } as vCard { $version }
-azcontacts-copied = Copied { $what }
 azcontacts-deleted = Deleted { $name }
 azcontacts-choose-photo = Choose a photo
 azcontacts-reading-file = Reading { $path }
@@ -211,3 +206,52 @@ azcontacts-imported = { $count ->
    *[other] Imported { $count } contacts
  }
 azcontacts-merged = Merged into { $name }
+
+## The frame: the tabs, the sidebar, the ribbon, the Preview
+
+azcontacts-tab-file = File
+azcontacts-tab-home = Home
+azcontacts-tab-share = Share
+azcontacts-tab-view = View
+azcontacts-address-books = Address books
+azcontacts-recently-added = Recently added
+azcontacts-help = Help
+azcontacts-status-duplicates-label = Duplicates
+azcontacts-preview-title = Contact
+azcontacts-file-detail = File
+azcontacts-group-new = New
+azcontacts-group-contact = Contact
+azcontacts-group-reach = Reach
+azcontacts-group-manage = Manage
+azcontacts-group-share = Share
+azcontacts-group-export = Export
+azcontacts-group-print = Print
+azcontacts-group-sort = Sort by
+azcontacts-group-layout = Layout
+azcontacts-cmd-call = Call
+azcontacts-cmd-merge = Merge duplicates
+azcontacts-cmd-share = Share
+azcontacts-cmd-export-contact = Export contact
+azcontacts-cmd-export-list = Export list
+azcontacts-cmd-print-contact = Print contact
+azcontacts-cmd-print-list = Print list
+azcontacts-cmd-preview = Preview
+azcontacts-cmd-sidebar = Sidebar
+azcontacts-shortcuts = Keyboard shortcuts
+azcontacts-about = About AzContacts
+azcontacts-close = Close
+azcontacts-shortcut-print = Print the contact
+azcontacts-call-number = Call { $number }
+azcontacts-mail-address = Write to { $address }
+azcontacts-favourite-add = Add to favourites
+azcontacts-favourite-remove = Remove from favourites
+azcontacts-select-first = Select a contact first.
+azcontacts-no-phone = This contact has no phone number.
+azcontacts-no-email = This contact has no email address.
+azcontacts-link-failed = The link could not be opened.
+azcontacts-nothing-to-print = Nothing to print.
+azcontacts-print-failed = The PDF could not be made.
+azcontacts-list-more = { $count ->
+    [one] 1 more contact is not listed: search, or pick a group.
+   *[other] { $count } more contacts are not listed: search, or pick a group.
+ }

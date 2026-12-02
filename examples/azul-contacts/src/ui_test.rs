@@ -126,3 +126,96 @@ fn the_samples_first_contacts_were_added_in_the_last_days_and_no_other() {
     let later = now + 45 * 86_400;
     assert_eq!(book.iter().filter(|c| recent::is_recent(added_of(c), later)).count(), 0);
 }
+
+// ---- the list and what follows its top edge ----
+
+#[test]
+fn the_rows_of_the_list_are_a_header_per_letter_and_the_contacts_of_the_view_in_order() {
+    let app = sample_app();
+    let list = app.list();
+    assert_eq!(list.more, 0);
+    assert_eq!(list.view.len(), 300);
+    let headers = list.rows.iter().filter(|row| row.is_none()).count();
+    assert_eq!(headers, list.sections.len());
+    assert_eq!(list.rows.len(), 300 + headers);
+    let contacts: Vec<usize> = list.rows.iter().flatten().copied().collect();
+    assert_eq!(contacts, list.view, "the rows hold the contacts in the order of the view");
+    assert!(list.rows[0].is_none(), "the list starts with a letter");
+}
+
+#[test]
+fn a_search_narrows_the_list_and_its_rows() {
+    let mut app = sample_app();
+    app.query = "krug".to_string();
+    let list = app.list();
+    assert!(!list.view.is_empty() && list.view.len() < 300);
+    assert_eq!(list.rows.iter().flatten().count(), list.view.len());
+}
+
+#[test]
+fn recently_added_is_the_samples_dated_contacts_and_nothing_else() {
+    let mut app = sample_app();
+    mark_sample_added(&mut app.book, now_secs());
+    app.shown = Shown::Recent;
+    assert_eq!(app.view().len(), SAMPLE_RECENT);
+    app.shown = Shown::Favourites;
+    assert!(app.view().iter().all(|&i| app.book[i].favorite));
+    assert_eq!(Facts::of(&app).counts.recent, SAMPLE_RECENT);
+}
+
+#[test]
+fn what_one_layout_reads_of_the_book_is_counted_once() {
+    let app = sample_app();
+    let facts = Facts::of(&app);
+    assert_eq!(facts.counts.all, 300);
+    assert_eq!(facts.counts.favourites, app.book.iter().filter(|c| c.favorite).count());
+    assert_eq!(facts.counts.duplicates, app.duplicates().len());
+    assert!(facts.counts.duplicates >= 3, "the sample has three duplicate pairs");
+    assert_eq!(facts.groups, book::group_counts(&app.book));
+}
+
+#[test]
+fn a_scroll_moves_the_selection_to_the_top_edge_and_a_click_holds_it() {
+    use azul_appkit::follow::Follow;
+    let mut app = sample_app();
+    let rows = app.list().rows;
+    // nothing selected, the list scrolled to its sixth row: the contact at (or just under) the top edge
+    let top = 5;
+    let first = rows.iter().enumerate().skip(top).find_map(|(row, item)| item.map(|key| (row, key))).expect("a contact");
+    match app.scroll.scrolled(&rows, top, top + 10, None) {
+        Follow::Move { row, key } => assert_eq!((row, key), first),
+        Follow::Keep => panic!("the top edge holds a contact the Preview does not show"),
+    }
+    // that contact is shown now: scrolling on to the same top row changes nothing
+    assert_eq!(app.scroll.scrolled(&rows, top, top + 10, Some(first.1)), Follow::Keep);
+    // a click on a contact holds the selection while the list nudges by a row
+    app.selected = Some(app.book[first.1].uid.clone());
+    app.chose_selected();
+    assert_eq!(app.scroll.scrolled(&rows, top + 1, top + 11, Some(first.1)), Follow::Keep);
+    // and a reader who scrolls on takes it away
+    assert!(matches!(app.scroll.scrolled(&rows, top + 8, top + 18, Some(first.1)), Follow::Move { .. }));
+}
+
+#[test]
+fn the_drawer_gives_way_on_a_phone_and_the_sidebar_stays_on_a_desktop() {
+    let mut app = empty_app();
+    app.sidebar = SidebarState::Expanded;
+    app.phone = false;
+    app.close_drawer();
+    assert_eq!(app.sidebar, SidebarState::Expanded);
+    app.phone = true;
+    app.close_drawer();
+    assert_eq!(app.sidebar, SidebarState::Rail);
+}
+
+#[test]
+fn a_contact_that_can_be_called_or_written_to_says_so() {
+    let mut app = sample_app();
+    assert_eq!(app.reachable(), (false, false), "nobody selected");
+    let mut c = person("x", "Xenia");
+    c.phones = vec![Labeled::new("mobile", "+49 151 0000 0001")];
+    c.emails = vec![Labeled::new("home", "not an address")];
+    app.book.push(c);
+    app.selected = Some("x".to_string());
+    assert_eq!(app.reachable(), (true, false));
+}

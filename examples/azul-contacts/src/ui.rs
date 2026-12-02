@@ -38,7 +38,7 @@ use azul::{
         TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType,
     },
     dialog::{FileDialog, FileOpenResult},
-    dom::{AccessibilityRole, ClipboardContent},
+    dom::ClipboardContent,
     error::ResultRawImageDecodeImageError,
     image::{ImageRef, RawImage},
     option::{OptionFileTypeList, OptionString},
@@ -67,6 +67,7 @@ use azul_appkit::{
 use azul_pim::write_queue::MainClose;
 
 use crate::{
+    actions::{self, Action},
     book::{self, SortBy},
     contact::{Address, Birthday, Contact, Labeled},
     dupes::{self, MergePlan, Pair, Pick},
@@ -209,9 +210,17 @@ pub struct MergeState {
 pub enum Reading {
     /// The list and the card.
     Card,
-    Edit(Form),
+    /// The edit form (boxed: it holds two contacts, the screens beside it are small).
+    Edit(Box<Form>),
     Import(ImportState),
     Merge(MergeState),
+}
+
+impl Reading {
+    /// The edit form for `contact` (a new one for `None`).
+    pub(crate) fn edit(contact: Option<&Contact>) -> Reading {
+        Reading::Edit(Box::new(Form::new(contact)))
+    }
 }
 
 /// The app's state.
@@ -1592,7 +1601,7 @@ fn after_load(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny) {
         s.select(first);
     }
     match std::mem::take(&mut s.start_screen).as_str() {
-        "new" => s.reading = Reading::Edit(Form::new(None)),
+        "new" => s.reading = Reading::edit(None),
         "duplicates" => open_duplicates(s),
         "import" => s.reading = Reading::Import(empty_import()),
         _ => {}
@@ -1892,7 +1901,7 @@ fn with_form(app: &mut RefAny, info: &mut CallbackInfo, f: impl FnOnce(&mut Form
 /// its year kept unknown when it was.
 extern "C" fn on_birthday_picked(mut data: RefAny, mut info: CallbackInfo, state: DatePickerState) -> Update {
     with_form(&mut data, &mut info, |form| {
-        let year_known = Birthday::parse(&form.birthday_text).map_or(true, |b| b.year.is_some());
+        let year_known = Birthday::parse(&form.birthday_text).is_none_or(|b| b.year.is_some());
         let year = i32::try_from(state.year).unwrap_or(2000);
         if let Some(b) = Birthday::picked(year, state.month, state.day, year_known) {
             form.birthday_text = b.to_form();

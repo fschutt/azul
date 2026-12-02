@@ -18,7 +18,7 @@ use crate::{
     contact::Contact,
     nav::{self, Shown},
     print, share,
-    ui::{self, ContactsApp, Form, Reading},
+    ui::{self, ContactsApp, Reading},
 };
 
 /// A command of the window.
@@ -111,13 +111,13 @@ pub(crate) fn run_on(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny,
     match action {
         Action::New => {
             if ui::leave_reading(s) {
-                s.reading = Reading::Edit(Form::new(None));
+                s.reading = Reading::edit(None);
                 s.close_drawer();
             }
         }
         Action::Edit => {
             if let Some(i) = s.selected_index() {
-                s.reading = Reading::Edit(Form::new(Some(&s.book[i])));
+                s.reading = Reading::edit(Some(&s.book[i]));
                 s.close_drawer();
             }
         }
