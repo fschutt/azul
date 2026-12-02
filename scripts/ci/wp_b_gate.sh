@@ -71,65 +71,6 @@ plain() {
 }
 run plain plain
 
-# the libazul the apps link over the C ABI: its debug build in a folder of its own, as the CI's lib tests have it
-libazul() {
-  cargo run -r -p azul-doc -- codegen all || return 1
-  cargo build -p azul-dll --features build-dll || return 1
-  local cabi
-  cabi="$(mktemp -d)"
-  cp target/debug/libazul.so "$cabi/"
-  export AZ_LINK_PATH="$cabi"
-  echo "AZ_LINK_PATH=$cabi" > .wp_b_link
-}
-
-apps() {
-  local code=0
-  libazul || return 1
-  # shellcheck disable=SC1091
-  . ./.wp_b_link
-  export AZ_LINK_PATH
-  # one cargo call per crate: a crate that does not compile does not hide the errors of the others
-  cargo check -p azul-appkit --features azul --lib --tests 2>&1 | tee appkit-check.txt
-  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  local app
-  for app in AzNotes AzContacts AzTasks; do
-    cargo check -p "$app" --lib --tests 2>&1 | tee "$app-check.txt"
-    [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  done
-  for app in AzNotes AzContacts AzTasks; do
-    cargo test -p "$app" --lib --no-fail-fast 2>&1 | tee "$app-tests.txt"
-    [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-    ./scripts/zero_test_guard.sh --strict "$app-tests.txt" || code=1
-  done
-  cargo test -p azul-appkit --features azul --lib --no-fail-fast 2>&1 | tee appkit-azul-tests.txt
-  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  ./scripts/zero_test_guard.sh --strict appkit-azul-tests.txt || code=1
-  return "$code"
-}
-run apps apps
-
-apps_clippy() {
-  cargo run -r -p azul-doc -- codegen all || return 1
-  # --no-deps: the path dependencies of the apps (azul-routing, azul-search, the dll's build scripts) are not these apps' to lint.
-  local code=0
-  cargo clippy -p azul-appkit --features azul --all-targets --no-deps -- -D warnings 2>&1 | tee appkit-clippy.txt
-  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  local app
-  for app in AzNotes AzContacts AzTasks; do
-    cargo clippy -p "$app" --all-targets --no-deps -- -D warnings 2>&1 | tee "$app-clippy.txt"
-    [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  done
-  return "$code"
-}
-run apps_clippy apps_clippy
-
-layout() {
-  AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-layout --lib --features "$features" --no-fail-fast -- \
-    location_bar preview sidebar app_frame action_sheet 2>&1 | tee layout-tests.txt
-  return "${PIPESTATUS[0]}"
-}
-run layout layout
-
 # api.json: `autofix add` stages the functions (a plain `autofix` syncs TYPES only), the patches are applied until the scan finds none, and
 # the tree is normalized. The functions are the ones this work added to the API (LocationBar's (?) buttons); upload api.json and api.diff
 # (--artifacts 'api.json
@@ -193,6 +134,66 @@ doc_check() {
   return "$code"
 }
 run doc_check doc_check
+
+# the libazul the apps link over the C ABI (built from the api.json the autofix step left): its debug build in a folder of its own, as the CI's lib tests have it
+libazul() {
+  cargo run -r -p azul-doc -- codegen all || return 1
+  cargo build -p azul-dll --features build-dll || return 1
+  local cabi
+  cabi="$(mktemp -d)"
+  cp target/debug/libazul.so "$cabi/"
+  export AZ_LINK_PATH="$cabi"
+  echo "AZ_LINK_PATH=$cabi" > .wp_b_link
+}
+
+apps() {
+  local code=0
+  libazul || return 1
+  # shellcheck disable=SC1091
+  . ./.wp_b_link
+  export AZ_LINK_PATH
+  # one cargo call per crate: a crate that does not compile does not hide the errors of the others
+  cargo check -p azul-appkit --features azul --lib --tests 2>&1 | tee appkit-check.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  local app
+  for app in AzNotes AzContacts AzTasks; do
+    cargo check -p "$app" --lib --tests 2>&1 | tee "$app-check.txt"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  done
+  for app in AzNotes AzContacts AzTasks; do
+    cargo test -p "$app" --lib --no-fail-fast 2>&1 | tee "$app-tests.txt"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+    ./scripts/zero_test_guard.sh --strict "$app-tests.txt" || code=1
+  done
+  cargo test -p azul-appkit --features azul --lib --no-fail-fast 2>&1 | tee appkit-azul-tests.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  ./scripts/zero_test_guard.sh --strict appkit-azul-tests.txt || code=1
+  return "$code"
+}
+run apps apps
+
+apps_clippy() {
+  cargo run -r -p azul-doc -- codegen all || return 1
+  # --no-deps: the path dependencies of the apps (azul-routing, azul-search, the dll's build scripts) are not these apps' to lint.
+  local code=0
+  cargo clippy -p azul-appkit --features azul --all-targets --no-deps -- -D warnings 2>&1 | tee appkit-clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  local app
+  for app in AzNotes AzContacts AzTasks; do
+    cargo clippy -p "$app" --all-targets --no-deps -- -D warnings 2>&1 | tee "$app-clippy.txt"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  done
+  return "$code"
+}
+run apps_clippy apps_clippy
+
+layout() {
+  AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-layout --lib --features "$features" --no-fail-fast -- \
+    location_bar preview sidebar app_frame action_sheet 2>&1 | tee layout-tests.txt
+  return "${PIPESTATUS[0]}"
+}
+run layout layout
+
 
 # the scenario files of the three apps on the desktop QA builds: each file is ONE test (a file plays all its tests in one process)
 scenarios() {
