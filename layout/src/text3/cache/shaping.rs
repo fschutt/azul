@@ -549,7 +549,7 @@ pub(crate) fn shape_placeholder_text<T: ParsedFontTrait>(
     fc_cache: &FcFontCache,
     loaded_fonts: &LoadedFonts<T>,
     // What the shaping runs under (`FontManager::settings`): the basis of the advances.
-    settings: &crate::settings::TextSettings,
+    settings: crate::settings::TextSettings,
 ) -> Vec<Glyph> {
     if text.is_empty() {
         return Vec::new();
@@ -558,7 +558,7 @@ pub(crate) fn shape_placeholder_text<T: ParsedFontTrait>(
     let language = script_to_language(script, text);
     match &style.font_stack {
         FontStack::Ref(font_ref) => font_ref
-            .shape_text_with(text, script, language, BidiDirection::Ltr, style, settings)
+            .shape_text_with(text, script, language, BidiDirection::Ltr, style, &settings)
             .unwrap_or_default(),
         FontStack::Stack(selectors) => {
             let cache_key = FontChainKey::from_selectors(selectors);
@@ -593,7 +593,7 @@ pub(crate) fn shape_placeholder_text<T: ParsedFontTrait>(
             else {
                 return Vec::new();
             };
-            font.shape_text_with(text, script, language, BidiDirection::Ltr, style, settings)
+            font.shape_text_with(text, script, language, BidiDirection::Ltr, style, &settings)
                 .unwrap_or_default()
         }
     }
@@ -612,7 +612,7 @@ pub(crate) fn shape_ellipsis<T: ParsedFontTrait>(
     fc_cache: &FcFontCache,
     loaded_fonts: &LoadedFonts<T>,
     // What the shaping runs under (`FontManager::settings`): the basis of the advances.
-    settings: &crate::settings::TextSettings,
+    settings: crate::settings::TextSettings,
 ) -> Vec<Glyph> {
     let ellipsis = shape_placeholder_text(
         "\u{2026}",
@@ -716,7 +716,7 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
                 style,
                 source_index,
                 source_node_id,
-                &tally.settings,
+                tally.settings,
             );
         }
         let mut clusters = shape_text_with_caps(
@@ -728,7 +728,7 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
             style,
             source_index,
             source_node_id,
-            &tally.settings,
+            tally.settings,
         )?;
         if *seg_start > 0 {
             for cluster in &mut clusters {
@@ -769,7 +769,7 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
             style,
             source_index,
             source_node_id,
-            &tally.settings,
+            tally.settings,
         )?;
         // Fix byte offsets: shape_text_correctly produces offsets relative to
         // segment_text, but callers expect offsets relative to the full text.
@@ -1005,7 +1005,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                 style,
                                 *source,
                                 *source_node_id,
-                                &tally.settings,
+                                tally.settings,
                             ),
                             FontStack::Stack(selectors) => {
                                 let cache_key = FontChainKey::from_selectors(selectors);
@@ -1109,7 +1109,7 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                 style,
                                 *source,
                                 *source_node_id,
-                                &tally.settings,
+                                tally.settings,
                             )
                         }
                         FontStack::Stack(selectors) => {
@@ -1676,7 +1676,7 @@ pub(super) fn shape_text_with_caps<T: ParsedFontTrait>(
     source_index: ContentIndex,
     source_node_id: Option<NodeId>,
     // What the shaping runs under (the advance basis follows the hinting switches).
-    settings: &crate::settings::TextSettings,
+    settings: crate::settings::TextSettings,
 ) -> Result<Vec<ShapedCluster>, LayoutError> {
     let Some((small, all)) = synthesized_small_caps(style, font, script) else {
         return shape_text_correctly(
@@ -1743,13 +1743,13 @@ pub(super) fn shape_text_correctly<T: ParsedFontTrait>(
     source_index: ContentIndex,
     source_node_id: Option<NodeId>,
     // What the shaping runs under (the advance basis follows the hinting switches).
-    settings: &crate::settings::TextSettings,
+    settings: crate::settings::TextSettings,
 ) -> Result<Vec<ShapedCluster>, LayoutError> {
     unsafe {
         crate::az_mark(0x60864_u32, 0xC0DE_0864_u32);
     } // [g123] shape_text_correctly ENTERED
     let direction = bidi_level.direction();
-    let glyphs = font.shape_text_with(text, script, language, direction, style.as_ref(), settings)?;
+    let glyphs = font.shape_text_with(text, script, language, direction, style.as_ref(), &settings)?;
     unsafe {
         crate::az_mark(0x60868_u32, (glyphs.len() as u32) | 0x8000_0000_u32);
     } // [g123] font.shape_text returned (high bit set); low bits = glyph count
