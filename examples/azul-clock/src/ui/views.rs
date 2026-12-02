@@ -565,10 +565,10 @@ fn stopwatch_page(s: &ClockApp, app: &RefAny) -> Dom {
     if !w.laps.is_empty() {
         list.add_child(
             Dom::create_div()
-                .with_css(format!("{} padding: 4px; {SECONDARY}", row_css(12)))
-                .with_child(line("azclock-lap", "width: 48px;"))
-                .with_child(line("azclock-lap-time", "width: 120px;"))
-                .with_child(line("azclock-total", "width: 120px;")),
+                .with_css(format!("{} flex-wrap: wrap; row-gap: 2px; padding: 4px; {SECONDARY}", row_css(12)))
+                .with_child(line("azclock-lap", "min-width: 48px;"))
+                .with_child(line("azclock-lap-time", "min-width: 120px;"))
+                .with_child(line("azclock-total", "min-width: 120px;")),
         );
     }
     for r in w.rows() {
@@ -584,12 +584,12 @@ fn stopwatch_page(s: &ClockApp, app: &RefAny) -> Dom {
             Dom::create_div()
                 .with_class(ids::LAP_ROW)
                 .with_css(format!(
-                    "{} padding: 6px 4px; font-family: monospace; {FIGURES_FLORA}{color}",
+                    "{} flex-wrap: wrap; row-gap: 2px; padding: 6px 4px; font-family: monospace; {FIGURES_FLORA}{color}",
                     row_css(12)
                 ))
-                .with_child(line(&r.number.to_string(), "width: 48px;"))
-                .with_child(line(&fmt::lap(r.lap_ms), "width: 120px;"))
-                .with_child(line(&fmt::lap(r.total_ms), "width: 120px;"))
+                .with_child(line(&r.number.to_string(), "min-width: 48px;"))
+                .with_child(line(&fmt::lap(r.lap_ms), "min-width: 120px;"))
+                .with_child(line(&fmt::lap(r.total_ms), "min-width: 120px;"))
                 .with_child(line(badge, "font-size: 12px;")),
         );
     }
