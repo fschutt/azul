@@ -160200,7 +160200,7 @@
                                 "grab_height": {
                                     "type": "f32",
                                     "doc": [
-                                        "The height of the band at the top that drags, px, the grip included; 0 is the grip alone."
+                                        "The height of the band at the top that drags, px, the grip included; never under [`TOUCH_FLOOR`], which 0 is."
                                     ]
                                 },
                                 "on_event": {
