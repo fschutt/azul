@@ -356,7 +356,14 @@ fn iconic(labels: TabLabels) -> Ribbon {
 }
 
 fn pills_of(bar: &Dom) -> Vec<&Dom> {
-    bar.children
+    // The desktop pills stand in a row of their own that scrolls; every other look in the bar itself.
+    let row = bar
+        .children
+        .as_ref()
+        .iter()
+        .find(|c| has_class(c, "__azul-native-ribbon-tab-scroll"))
+        .unwrap_or(bar);
+    row.children
         .as_ref()
         .iter()
         .filter(|c| has_class(c, TAB))
@@ -440,6 +447,7 @@ fn text_is_the_text_and_a_desktop_ignores_the_icons() {
     for labels in [TabLabels::Auto, TabLabels::Icons] {
         let desktop = iconic(labels).with_tab_style(TabStyle::Pills).dom_desktop();
         let bar = child_with(&desktop, TAB_BAR);
+        assert_eq!(pills_of(bar).len(), 4, "{labels:?}: the tabs are found in the row");
         assert!(
             pills_of(bar).iter().all(|p| !has_class(p, ICON_PILL_CLASS)),
             "{labels:?}: a desktop's tabs show their text"

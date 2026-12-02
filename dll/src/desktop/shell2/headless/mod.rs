@@ -9177,6 +9177,121 @@ mod tests {
         assert!(lost.is_empty(), "pills were lost.\n{}\n\nEvery scenario:\n{}", lost.join("\n"), report.join("\n"));
     }
 
+    /// A ribbon of twelve tabs of 80 px (`TabStyle::Pills`: the desktop's row of buttons) with an application button and a box
+    /// at the end of its row, the tab shown from [`RibbonUiState::active_tab`]: in a window narrower than its tabs the row
+    /// scrolls, and the selected tab brings itself into view.
+    extern "C" fn ribbon_row_scroll_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+        use azul_css::{
+            dynamic_selector::{CssPropertyWithConditions, CssPropertyWithConditionsVec},
+            props::{layout::LayoutMinWidth, property::CssProperty},
+        };
+        use azul_layout::widgets::{
+            ribbon::{Ribbon, RibbonAppButton, RibbonTab, RibbonTabVec},
+            tabs::TabStyle,
+            themes::UiTheme,
+        };
+
+        let active = data
+            .downcast_ref::<RibbonUiState>()
+            .map(|s| s.active_tab)
+            .unwrap_or(0);
+        let tabs: Vec<RibbonTab> = (0..12)
+            .map(|i| {
+                RibbonTab::new(format!("Tab {i}").into()).with_style(CssPropertyWithConditionsVec::from_vec(vec![
+                    CssPropertyWithConditions::simple(CssProperty::const_min_width(LayoutMinWidth::const_px(80))),
+                ]))
+            })
+            .collect();
+        let ribbon = Ribbon::new(RibbonTabVec::from_vec(tabs))
+            .with_active_tab(active)
+            .with_app_button(RibbonAppButton::new("FILE".into()))
+            .with_strip_end(Dom::create_div().with_css("width: 60px; height: 22px; flex-shrink: 0;"))
+            .with_tab_style(TabStyle::Pills)
+            .with_theme(UiTheme::Flora)
+            .with_on_tab_click(
+                data.clone(),
+                on_ribbon_tab as azul_layout::widgets::ribbon::RibbonOnTabClickCallbackType,
+            );
+        Dom::create_body()
+            .with_css("margin: 0px;")
+            .with_child(ribbon.dom_desktop())
+    }
+
+    /// The scroll offset (x) of the first node carrying `class`, from the scroll manager.
+    fn scroll_x_of_class(window: &HeadlessWindow, class: &str) -> Option<f32> {
+        use azul_core::dom::{DomId, IdOrClass};
+
+        let lw = window.common.layout_window.as_ref()?;
+        let dom = lw.layout_results.get(&DomId { inner: 0 })?;
+        let node = dom
+            .styled_dom
+            .node_data
+            .as_container()
+            .internal
+            .iter()
+            .position(|data| {
+                data.get_ids_and_classes()
+                    .iter()
+                    .any(|c| matches!(c, IdOrClass::Class(s) if s.as_str() == class))
+            })?;
+        Some(
+            lw.scroll_manager
+                .get_current_offset(DomId { inner: 0 }, azul_core::dom::NodeId::new(node))
+                .map_or(0.0, |p| p.x),
+        )
+    }
+
+    /// The desktop ribbon's row of tabs, wider than its window, is brought to the selected tab by itself - when the window shows
+    /// the ribbon with its last tab selected, and when the selection moves to the first - through the marker in the selected
+    /// tab (`AfterMount`), as the touch strip's is.
+    #[test]
+    fn the_selected_tab_of_a_desktop_ribbons_row_comes_into_view() {
+        const ROW: &str = "__azul-native-ribbon-tab-scroll";
+        let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
+            active_tab: 11,
+            bordered: false,
+        })));
+        let mut window = make_window_sized(&state, ribbon_row_scroll_layout, 480.0, 300.0);
+        window.regenerate_layout().expect("initial layout");
+        window.regenerate_layout().expect("settle");
+
+        // Time passes on the layout window's own clock until the row has moved (or ten seconds of frames have gone by).
+        let run_until = |window: &mut HeadlessWindow, done: &dyn Fn(f32) -> bool| -> f32 {
+            let mut x = scroll_x_of_class(window, ROW).unwrap_or(f32::NAN);
+            for _ in 0..600 {
+                if done(x) {
+                    break;
+                }
+                let _ = azul_core::task::advance_test_clock_ms(16);
+                let _ = window.process_timers_and_threads();
+                if let Some(lw) = window.common.layout_window.as_mut() {
+                    let _ = lw.tick_animations(1.0 / 60.0);
+                }
+                x = scroll_x_of_class(window, ROW).unwrap_or(f32::NAN);
+            }
+            x
+        };
+        let at_the_end = run_until(&mut window, &|x| x > 1.0);
+        assert!(
+            at_the_end > 1.0,
+            "the row of twelve tabs of 80 px in a window of 480 px is scrolled to its last, selected tab: offset {at_the_end}"
+        );
+
+        // The selection moves to the first tab: the new marker mounts in it and the row comes back.
+        {
+            let mut g = state.borrow_mut();
+            let r: &mut RefAny = &mut g;
+            if let Some(mut s) = r.downcast_mut::<RibbonUiState>() {
+                s.active_tab = 0;
+            }
+        }
+        window.regenerate_layout().expect("relayout");
+        window.regenerate_layout().expect("settle");
+        let back = run_until(&mut window, &|x| x < 1.0);
+        azul_core::task::reset_test_clock();
+        assert!(back < 1.0, "the row is back at the first, selected tab: offset {back} (it was {at_the_end})");
+    }
+
     /// Verifies that clicking a ribbon tab does not damage the document below (currently ignored
     /// because structural item-count changes fall back to full damage).
     #[test]
