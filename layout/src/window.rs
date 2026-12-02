@@ -32185,7 +32185,7 @@ impl LayoutWindow {
     pub fn regenerate_display_list_repainting(
         &mut self,
         dom_id: DomId,
-        repaint: &alloc::collections::BTreeSet<usize>,
+        repaint: &BTreeSet<usize>,
     ) {
         self.regenerate_display_list(dom_id, Some(repaint));
     }
@@ -32198,9 +32198,9 @@ impl LayoutWindow {
         &self,
         dom_id: DomId,
         ifc_layout_index: usize,
-    ) -> Option<alloc::collections::BTreeSet<usize>> {
+    ) -> Option<BTreeSet<usize>> {
         let tree = &self.layout_results.get(&dom_id)?.layout_tree;
-        let mut boxes = alloc::collections::BTreeSet::new();
+        let mut boxes = BTreeSet::new();
         // The boxes around: a parent chain is at most as long as the tree; the bound keeps a corrupt one from looping.
         let mut around = Some(ifc_layout_index);
         let mut guard = 0usize;
@@ -32227,7 +32227,7 @@ impl LayoutWindow {
     fn regenerate_display_list(
         &mut self,
         dom_id: DomId,
-        repaint: Option<&alloc::collections::BTreeSet<usize>>,
+        repaint: Option<&BTreeSet<usize>>,
     ) {
         let patched = self.regenerate_display_list_unchecked(dom_id, repaint);
         // A caret or selection tween builds its frames at the time of the build: two builds are two times.
@@ -32261,7 +32261,7 @@ impl LayoutWindow {
                 patched_items.len() == whole.len() && mismatches.is_empty(),
                 "AZ_PATCH_VERIFY: the display list of an edit, which painted {} boxes and copied the runs of the others, differs from \
                  the wholesale build of the same layout results (items {} against {}):\n{}",
-                repaint.map_or(0, alloc::collections::BTreeSet::len),
+                repaint.map_or(0, BTreeSet::len),
                 patched_items.len(),
                 whole.len(),
                 mismatches.join("\n")
@@ -32277,7 +32277,7 @@ impl LayoutWindow {
     fn regenerate_display_list_unchecked(
         &mut self,
         dom_id: DomId,
-        repaint: Option<&alloc::collections::BTreeSet<usize>>,
+        repaint: Option<&BTreeSet<usize>>,
     ) -> bool {
         use crate::solver3::{
             display_list::{generate_display_list_impl, PatchState},
