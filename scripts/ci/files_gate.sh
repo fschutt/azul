@@ -24,9 +24,10 @@
 #   preflight  the CI's preflight jobs that need no build: release contracts, public tree, panic surface, the shells' greps, the wasm clock,
 #              the workspace's test coverage, the documented paths (docproof)
 #   layout_features  azul-layout in every feature set (scripts/check_layout_features.sh) and azul-css / azul-core without std (no_std_check)
-# The workspace tests of css / core / layout / webrender in full (the gate before a push) and the Android / iOS compile checks
-# (scripts/ci/android_check.sh, scripts/ci/ios_cross_check.sh) are their own runs: `bash scripts/ci/tabs_gate.sh` names the first
-# (TABS_ONLY=workspace), the second two are the scripts themselves.
+#   workspace  the CI's workspace test command of css, core, layout and webrender in full (the gate before a push)
+#   doc_tests  the CI's azul-doc tests (release, `--bins`: the e2e ops' classification, the guide link lint, the module map)
+#   dll_default_tests  the CI's `cd dll && cargo test` (default features)
+# The Android / iOS compile checks (scripts/ci/android_check.sh, scripts/ci/ios_cross_check.sh) are their own runs.
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the
 # script is 0 only when every step that ran passed.
 set -uo pipefail
@@ -64,6 +65,40 @@ tests() {
   return "$code"
 }
 run tests tests
+
+workspace() {
+  sudo apt-get update -qq || true
+  sudo apt-get install -y fonts-liberation fonts-dejavu-core || true
+  AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-css -p azul-core -p azul-layout -p webrender --lib --tests \
+    --features "$features" --no-fail-fast 2>&1 | tee workspace-tests.txt
+  local code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh workspace-tests.txt || code=1
+  return "$code"
+}
+run workspace workspace
+
+doc_tests() {
+  local code
+  # as the CI's "Run azul-doc tests" does: release (the tests generate every binding), the bindings first (the examples lint and the
+  # bug-class tests read target/codegen), and the zero-test guard
+  cargo run -r -p azul-doc -- codegen all || return 1
+  cargo test -r -p azul-doc --bins --no-fail-fast 2>&1 | tee doc-tests.txt
+  code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh --strict doc-tests.txt || code=1
+  return "$code"
+}
+run doc_tests doc_tests
+
+# the CI's "Run DLL tests": every test of the dll with its default features
+dll_default_tests() {
+  local code
+  cargo run -r -p azul-doc -- codegen all || return 1
+  (cd dll && cargo test 2>&1) | tee dll-default-tests.txt
+  code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh dll-default-tests.txt || code=1
+  return "$code"
+}
+run dll_default_tests dll_default_tests
 
 clippy() {
   # The CI's clippy job as it runs (.github/workflows/rust.yml, job clippy): the default features, then the feature set the tests
