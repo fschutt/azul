@@ -700,6 +700,10 @@ def e2e_session(args):
         except Exception as e:  # noqa: BLE001
             state["menu_box"] = None
             state["menu_note"] = str(e)[:80]
+        try:
+            state["focus"] = find_key(srv.op("get_focus_state", timeout=30), "selector")        # which node holds the focus: the key got the press (A excluded) or not
+        except Exception as e:  # noqa: BLE001
+            state["focus_note"] = str(e)[:80]
         return state
 
     def find_named(name, role=None):
@@ -802,6 +806,7 @@ def e2e_session(args):
         before = device_shot(s, "maps-15s")
         mark = dev.now_mark()
         last = before
+        state_before = popup_state("before the tap")
         layers = tap_node(s, "#__azmaps_layers")
         if layers:
             s.note("the layers key is #__azmaps_layers: the refactored AzMaps (no sidebar)")
@@ -818,8 +823,23 @@ def e2e_session(args):
                 s.note(f"get_all_nodes_layout after the tap: {str(e)[:100]}")
             window_dp = (float(find_key(srv.op("get_state"), "logical_width") or 0), float(find_key(srv.op("get_state"), "logical_height") or 0))
             code, sentence = layers_key_verdict(now, later, window_dp)
-            dev.save_log("maps-layers-popups.json", json.dumps({"now": now, "later": later, "window_dp": window_dp, "verdict": code, "sentence": sentence,
-                                                                "device_picture_differs_from_before": q.sig_diff(popover, before)}, indent=2))
+            # the experiment for the popup's owner (run 46970788738: the popup is open, none of its nodes has a layout rect, the engine log says `hit the lifecycle cap: 3 FULL relayouts without
+            # converging` right after the open): does ONE forced relayout (op `relayout`) lay the overlay out and paint it? yes = the open never got its layout pass; no = layout runs and the list lacks it
+            try:
+                srv.op("relayout", timeout=30)
+                srv.op("wait_frame", timeout=15)
+                srv.op("wait_frame", timeout=15)
+            except Exception as e:  # noqa: BLE001
+                s.note(f"relayout: {str(e)[:100]}")
+            dev.settle(1.5)
+            relaid = popup_state("after one forced relayout")
+            relaid_picture = device_shot(s, "maps-layers-after-relayout")
+            engine_frame(s, "maps-layers-engine-frame-after-relayout")
+            dev.save_log("maps-layers-popups.json", json.dumps({"before": state_before, "now": now, "later": later, "after_relayout": relaid, "window_dp": window_dp, "verdict": code, "sentence": sentence,
+                                                                "device_picture_differs_from_before": q.sig_diff(popover, before),
+                                                                "device_picture_after_relayout_differs_from_before": q.sig_diff(relaid_picture, before)}, indent=2))
+            s.note(f"AFTER ONE FORCED RELAYOUT: popup_count {relaid.get('popup_count')}, the menu node's box {relaid.get('menu_box')}, the device picture differs from the one before the tap by {q.sig_diff(relaid_picture, before):.3f}")
+            s.check("one forced relayout lays the open popup out (the menu node has a box)", isinstance(relaid.get("menu_box"), dict), f"menu_box {relaid.get('menu_box')}, popup_count {relaid.get('popup_count')}", required=False)
             s.note(f"LAYERS KEY after a real tap: {code}: {sentence}; the device picture differs from the one before by {q.sig_diff(popover, before):.3f}")
             s.check("the engine has the layers popup open right after a real tap (list_popups popup_count 1)", int(now.get("popup_count") or 0) >= 1,
                     f"popup_count {now.get('popup_count')}, 2 s later {later.get('popup_count')}; {code}: {sentence}", required=False)

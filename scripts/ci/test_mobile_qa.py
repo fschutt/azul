@@ -1669,6 +1669,15 @@ class LayersKeyVerdictTests(unittest.TestCase):
         self.assertIn('menu_selector="#__azmaps_layers-menu"', self.TEXT)
         self.assertIn('"the engine has the layers popup open right after a real tap (list_popups popup_count 1)"', body)
 
+    def test_the_maps_script_records_the_focus_and_tries_one_forced_relayout(self):
+        body = self.TEXT[self.TEXT.index("def s_script_maps(s):"):self.TEXT.index("# the app before the refactor: a double tap on the map")]
+        self.assertLess(body.index('state_before = popup_state("before the tap")'), body.index('layers = tap_node(s, "#__azmaps_layers")'))
+        self.assertIn('get_focus_state', self.TEXT[self.TEXT.index("def popup_state("):self.TEXT.index("def find_named(")])
+        self.assertLess(body.index('later = popup_state("2 s after the real tap")'), body.index('srv.op("relayout", timeout=30)'))
+        self.assertLess(body.index('srv.op("relayout", timeout=30)'), body.index('relaid = popup_state("after one forced relayout")'))
+        self.assertIn('"after_relayout": relaid', body)
+        self.assertIn('"the engine has the layers popup open right after a real tap (list_popups popup_count 1)"', body)
+
 
 class FoldedTabContentAuditTests(unittest.TestCase):
     """TABS, 2 Dec 2026: a compact-height window starts with the tab content folded; the landscape audit is taken folded (the start) and, when it was folded, unfolded too"""
