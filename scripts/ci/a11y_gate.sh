@@ -64,16 +64,15 @@ workspace() {
 }
 run workspace workspace
 
-# The doc lints the 2026-12-02 docs rewrite of master is red on (WP-CLIPPY fixes them crate by crate). `-A clippy::doc_markdown` on the command line
-# does not work (each lib.rs sets `warn(clippy::pedantic, ..)` in source, which outranks it), so the lints are capped to warnings and sorted by
-# scripts/ci/clippy_filtered.py: a lint that is not allowed fails wherever it fires (what `-D warnings` does), an allowed lint fails only on a line
-# THIS branch changed (the diff against the fetched tip of master). The strict `-D warnings` is the gate again once WP-CLIPPY has landed.
+# The CI's two clippy steps over the three crates, STRICT (`-D warnings`, no lint allowed): the default features, and the feature set the tests compile.
+# Master is clippy-green again (2026-12-02, WP-CLIPPY): a finding is on a line of this branch.
 clippy() {
-  git fetch -q origin master || true
-  python3 scripts/ci/clippy_filtered.py \
-    --allow doc_markdown,too_long_first_doc_paragraph,missing_safety_doc,missing_errors_doc --base FETCH_HEAD -- \
-    -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" 2>&1 | tee clippy.txt
-  return "${PIPESTATUS[0]}"
+  local code=0
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy-features.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
 }
 run clippy clippy
 
