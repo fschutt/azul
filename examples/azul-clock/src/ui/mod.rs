@@ -1,7 +1,8 @@
 //! AzClock's window: one narrow column (the same on a phone and on a desktop), azul's
 //! S11 `MobileShell` with the four places in its bottom bar (Alarm, Clock, Timer, Stopwatch),
-//! the screens ([`views`]), the alarm editor, the add-city search and the ringing overlay (each
-//! a `Modal`), and azul-appkit's settings page.
+//! the screens ([`views`]), the alarm editor and the add-city search (pages of the shell: Back
+//! and Save stay in its top bar, the body of the editor is the scroll container the keyboard's
+//! reveal scrolls), the ringing page, and azul-appkit's settings page.
 //!
 //! Time: one azul `Timer` ticks every second (the alarms that are due, a ring that goes on),
 //! but the window is built again only when something on screen changes: the minute of the big

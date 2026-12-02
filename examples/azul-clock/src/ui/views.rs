@@ -1,6 +1,6 @@
 //! The DOM of AzClock: the narrow column every screen is (the big time over
 //! the page's list, the four places in the bottom bar, "+" floating over
-//! the list), the dialogs, the ringing overlay and the clock's own settings
+//! the list), the editor and city pages, the ringing page and the clock's own settings
 //! sections. Every id and class is a `__azclock_` name from `ids.rs`; every
 //! button carries an [`Act`](super::actions::Act).
 //!
