@@ -231,7 +231,9 @@ jni_check() {
   # every framework call the Android Rust code makes exists in the SDK with that descriptor (a typo compiles and fails on a phone)
   export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
   yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-34" >/dev/null || return 1
+  # through the helper: it keeps sdkmanager's output, retries, and checks the folder (a download that failed under `>/dev/null` once looked like a pass: run 46914040374)
+  . "$(dirname "${BASH_SOURCE[0]}")/sdk_install.sh"
+  az_sdk_install "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" || return 1
   python3 -I scripts/ci/test_jni_signature_check.py || return 1
   python3 scripts/ci/jni_signature_check.py "$ANDROID_HOME/platforms/android-34/android.jar" \
     dll/src/desktop/extra/share/android.rs dll/src/desktop/extra/open_files/android.rs \
