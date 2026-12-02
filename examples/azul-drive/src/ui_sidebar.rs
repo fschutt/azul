@@ -189,7 +189,7 @@ impl Row {
     }
 
     /// The row with the DOM id `id`.
-    fn with_dom_id(mut self, id: &azul::str::String) -> Row {
+    fn with_dom_id(mut self, id: &AzString) -> Row {
         self.dom_id = id.as_str().to_string();
         self
     }

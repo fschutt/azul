@@ -177,7 +177,7 @@ before() {
   local root="$PWD"
   local old="$root/../azdrive-before"
   mkdir -p demo-out/azdrive-before
-  git fetch --quiet origin "$sha" || return 1
+  git fetch --quiet --depth=1 origin "$sha" || return 1
   git worktree add --detach "$old" "$sha" || return 1
   python3 - "$old/scripts/demo_apps.toml" <<'PY' || return 1
 import sys
