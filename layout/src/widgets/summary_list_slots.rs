@@ -162,7 +162,7 @@ impl SlotMap {
     }
 
     /// How many message rows a box `viewport` px tall (real px) shows at once when its rows are
-    /// drawn `scale` times their nominal size: what PageUp and PageDown move by; at least one.
+    /// drawn `scale` times their nominal size: what `PageUp` and `PageDown` move by; at least one.
     #[must_use]
     pub(crate) fn page(&self, viewport: f64, scale: f64) -> usize {
         let row = self.row_height * scale;

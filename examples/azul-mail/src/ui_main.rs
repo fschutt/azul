@@ -140,8 +140,13 @@ extern "C" fn on_zoom_slider(mut data: RefAny, mut info: CallbackInfo, slider: S
 
 /// Rows the list renders at once around what is in view (the list is virtualised).
 const LIST_WINDOW: usize = 200;
-/// Every row's height in the list.
-const ROW_HEIGHT: usize = 48;
+/// A message row's height in the list, px at text scale 1.0. The rows are exactly this tall (4 rem, so
+/// they grow with the system's text size): that is what lets the list know where every row of a
+/// mailbox of thousands stands and name the row at the top edge exactly. 64 holds a row's two lines
+/// and its padding in both themes at every text scale.
+const ROW_HEIGHT: usize = 64;
+/// A date group's strip height in the list, px at text scale 1.0 (1.5 rem).
+const GROUP_HEIGHT: usize = 24;
 
 /// Plain-text lines shown at most.
 const MAX_LINES: usize = 3000;
@@ -1750,6 +1755,9 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
     SummaryList::create(rows)
         .with_window(first, total)
         .with_row_height(ROW_HEIGHT)
+        .with_group_height(GROUP_HEIGHT)
+        .with_group_slots(crate::nav::group_slots(&s.rows))
+        .with_fixed_heights(true)
         .with_search(s.search.as_str())
         .with_search_placeholder(t_args("azmail-search-folder", &[("folder", Arg::from(folder))]))
         .with_sort(

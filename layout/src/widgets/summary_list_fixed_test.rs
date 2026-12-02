@@ -107,7 +107,7 @@ fn the_spacers_and_the_window_add_up_to_the_whole_list() {
     // above: 97 messages and 3 strips = 6280 px; below: 57200 px; the window: 4 x 64 + 24
     assert!(near(declared_height(&kids[0]), SizeMetric::Rem, 392.5), "{:?}", declared_height(&kids[0]));
     assert!(near(declared_height(&kids[6]), SizeMetric::Rem, 3575.0), "{:?}", declared_height(&kids[6]));
-    let sum = 392.5 + 4.0 * 4.0 + 1.5 + 3575.0;
+    let sum: f32 = 392.5 + 4.0 * 4.0 + 1.5 + 3575.0;
     assert!((sum - 63_760.0 / 16.0).abs() < 1e-3, "the whole list is 994 messages and 6 strips");
 }
 
