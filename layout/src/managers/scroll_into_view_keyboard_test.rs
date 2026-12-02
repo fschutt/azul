@@ -1,11 +1,23 @@
 //! The keyboard's cut of a container's viewport, and where a container's viewport starts on the window. No window.
 
+use std::collections::{BTreeMap, HashMap};
+
 use azul_core::{
-    dom::{DomId, NodeId},
+    dom::{Dom, DomId, IdOrClass, NodeId},
     geom::{LogicalPosition, LogicalRect, LogicalSize},
+    styled_dom::StyledDom,
+    task::Instant,
 };
 
-use super::{viewport_top_on_window, visible_rect_above_the_keyboard, ScrollableAncestor};
+use super::{
+    apply_scroll_adjustment, scroll_rect_into_view, viewport_top_on_window, visible_rect_above_the_keyboard, ScrollAdjustment,
+    ScrollIntoViewBehavior, ScrollIntoViewOptions, ScrollLogicalPosition, ScrollableAncestor,
+};
+use crate::{
+    managers::scroll_state::ScrollManager,
+    solver3::{display_list::DisplayList, layout_tree::LayoutTree, scrollbar::ScrollbarPresence},
+    window::DomLayoutResult,
+};
 
 /// Equal to the pixel's thousandth: the arithmetic is on `f32`s.
 fn close(a: f32, b: f32) -> bool {
@@ -24,7 +36,7 @@ fn container(dom: usize, scrollport_top: f32, scrollport_height: f32, offset_y: 
         visible_rect: rect(scrollport_top + offset_y, scrollport_height),
         scrollport_top,
         scrollport_height,
-        offset_y,
+        offset: LogicalPosition::new(0.0, offset_y),
         scroll_x: false,
         scroll_y: true,
     }
@@ -91,4 +103,154 @@ fn a_view_inside_a_view_and_an_unmounted_dom_are_not_lifted() {
     let inner = |dom: DomId| (dom == DomId { inner: 2 }).then(|| (DomId { inner: 1 }, NodeId::new(4), LogicalPosition::zero()));
     assert_eq!(viewport_top_on_window(&ancestors, 0, &inner), None);
     assert_eq!(viewport_top_on_window(&ancestors, 0, &no_view), None);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The whole walk: the keyboard's cut together with the scroll the containers already have (the fix of QA's iPhone SE finding, 2 Dec 2026:
+// the target as the next container out sees it is shifted by the inner container's CURRENT offset as well as by the delta applied now).
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/// Flat node indices of the chain `body(0) > .outer(1) > .inner(2) > .target(3)`.
+const OUTER: usize = 1;
+const INNER: usize = 2;
+const TARGET: usize = 3;
+const SCROLL_CSS: &str = ".outer { overflow-x: scroll; overflow-y: scroll; } .inner { overflow-x: scroll; overflow-y: scroll; }";
+
+fn div_with_class(class: &str) -> Dom {
+    Dom::create_div().with_ids_and_classes(vec![IdOrClass::Class(class.into())].into())
+}
+
+/// A window of one dom: `body > .outer > .inner > .target`, both containers scrollable by their style, no geometry (the tests register the
+/// containers with the scroll manager and name the target's rectangle themselves).
+fn chain_window() -> BTreeMap<DomId, DomLayoutResult> {
+    let mut dom = Dom::create_body().with_child(div_with_class("outer").with_child(div_with_class("inner").with_child(div_with_class("target"))));
+    let (css, _warnings) = azul_css::parser2::new_from_str(SCROLL_CSS);
+    let styled_dom = StyledDom::create(&mut dom, css);
+    let layout_tree = LayoutTree::mirroring_dom(&styled_dom);
+    let result = DomLayoutResult {
+        styled_dom,
+        layout_tree: layout_tree.into(),
+        calculated_positions: Vec::new(),
+        viewport: LogicalRect::zero(),
+        display_list: std::sync::Arc::new(DisplayList::default()),
+        scroll_ids: HashMap::new(),
+        scroll_id_to_node_id: HashMap::new(),
+    };
+    BTreeMap::from([(DomId::ROOT_ID, result)])
+}
+
+fn now() -> Instant {
+    Instant::now()
+}
+
+fn no_hop(_: DomId) -> Option<(DomId, NodeId, LogicalPosition)> {
+    None
+}
+
+fn register(sm: &mut ScrollManager, node: usize, container: LogicalRect, content: LogicalSize) {
+    sm.register_or_update_scroll_node(DomId::ROOT_ID, NodeId::new(node), container, content, now(), ScrollbarPresence::None, ScrollbarPresence::None);
+}
+
+fn scroll_by(sm: &mut ScrollManager, node: usize, x: f32, y: f32) {
+    apply_scroll_adjustment(sm, DomId::ROOT_ID, NodeId::new(node), LogicalPosition::new(x, y), ScrollIntoViewBehavior::Instant, now());
+}
+
+fn offset_of(sm: &ScrollManager, node: usize) -> LogicalPosition {
+    sm.get_current_offset(DomId::ROOT_ID, NodeId::new(node)).unwrap_or_default()
+}
+
+fn reveal(sm: &mut ScrollManager, target: LogicalRect, block: ScrollLogicalPosition, inline_axis: ScrollLogicalPosition) -> Vec<ScrollAdjustment> {
+    let options = ScrollIntoViewOptions { block, inline_axis, behavior: ScrollIntoViewBehavior::Instant };
+    scroll_rect_into_view(target, DomId::ROOT_ID, NodeId::new(TARGET), &chain_window(), sm, options, now(), &no_hop)
+}
+
+fn field() -> LogicalRect {
+    LogicalRect::new(LogicalPosition::new(10.0, 520.0), LogicalSize::new(100.0, 40.0))
+}
+
+/// A page 600 px high that scrolls (content 1400, scrolled 100), a card in it 200 px high at y = 300 of the page's layout (content 800,
+/// scrolled 150 inside itself), and a field in the card's content at y = 520..560: the card shows it (its window is 450..650 of its
+/// content), the page shows the card, and on the window it is drawn at 520 - 150 - 100 = 270..310.
+fn page_with_a_scrolled_card() -> ScrollManager {
+    let mut sm = ScrollManager::new();
+    register(&mut sm, OUTER, area(0.0, 0.0, 375.0, 600.0), extent(375.0, 1400.0));
+    register(&mut sm, INNER, area(0.0, 300.0, 375.0, 200.0), extent(375.0, 800.0));
+    scroll_by(&mut sm, OUTER, 0.0, 100.0);
+    scroll_by(&mut sm, INNER, 0.0, 150.0);
+    assert!(close(offset_of(&sm, OUTER).y, 100.0) && close(offset_of(&sm, INNER).y, 150.0), "harness: both containers are scrolled");
+    sm
+}
+
+fn area(x: f32, y: f32, width: f32, height: f32) -> LogicalRect {
+    LogicalRect::new(LogicalPosition::new(x, y), LogicalSize::new(width, height))
+}
+
+fn extent(width: f32, height: f32) -> LogicalSize {
+    LogicalSize::new(width, height)
+}
+
+/// No keyboard: the card shows the field and the page shows the card, nothing moves. (The control of the next test, and of the one after it.)
+#[test]
+fn a_field_a_scrolled_card_shows_needs_no_scroll_without_a_keyboard() {
+    let mut sm = page_with_a_scrolled_card();
+    let adjustments = reveal(&mut sm, field(), ScrollLogicalPosition::Nearest, ScrollLogicalPosition::Nearest);
+    assert!(adjustments.is_empty(), "{adjustments:?}");
+}
+
+/// A keyboard from y = 400 covers nothing of the field (drawn at 270..310) and nothing of the card's viewport (200..400): the page must
+/// not move either. Before the inner container's current offset was counted, the page saw the field at its unscrolled 520..560 against
+/// its own visible 100..500 and scrolled 60 px for a field the card already showed.
+#[test]
+fn a_keyboard_below_the_field_of_a_scrolled_card_scrolls_nothing() {
+    let mut sm = page_with_a_scrolled_card();
+    sm.set_covered_below(Some(400.0));
+    let adjustments = reveal(&mut sm, field(), ScrollLogicalPosition::Nearest, ScrollLogicalPosition::Nearest);
+    assert!(adjustments.is_empty(), "{adjustments:?}");
+    assert!(close(offset_of(&sm, OUTER).y, 100.0), "the page stays: {:?}", offset_of(&sm, OUTER));
+}
+
+/// A keyboard from y = 280 covers the lower 120 px of the card's viewport (200..400) and the field's lower part (drawn 270..310): the card
+/// scrolls 30 px further, so that the field ends at 280, and the page, which then shows the field inside its own part above the keyboard
+/// (100..380 of its layout), stays where it is.
+#[test]
+fn a_keyboard_over_a_scrolled_card_scrolls_the_card_by_what_it_covers_and_the_page_stays() {
+    let mut sm = page_with_a_scrolled_card();
+    sm.set_covered_below(Some(280.0));
+    let adjustments = reveal(&mut sm, field(), ScrollLogicalPosition::Nearest, ScrollLogicalPosition::Nearest);
+    assert_eq!(adjustments.len(), 1, "{adjustments:?}");
+    assert_eq!(adjustments[0].scroll_container_node_id, NodeId::new(INNER), "the card");
+    assert!(close(adjustments[0].delta.y, 30.0), "{:?}", adjustments[0]);
+    assert!(close(offset_of(&sm, OUTER).y, 100.0), "the page stays: {:?}", offset_of(&sm, OUTER));
+    let drawn_bottom = 520.0 + 40.0 - offset_of(&sm, INNER).y - offset_of(&sm, OUTER).y;
+    assert!(close(drawn_bottom, 280.0), "the field ends on the keyboard's top edge, got {drawn_bottom}");
+}
+
+/// The iPhone SE of QA's finding with a keyboard up: a strip of twelve pills in a 291 pt row, scrolled so that the pill at 927..979 is on show,
+/// inside a page 375 wide that scrolls sideways. The keyboard (from y = 400) covers neither the strip (y 0..48) nor the pill: nothing moves,
+/// and the page does not go to its end.
+#[test]
+fn a_pill_the_scrolled_strip_shows_leaves_the_page_alone_with_a_keyboard_up() {
+    let mut sm = ScrollManager::new();
+    register(&mut sm, INNER, area(42.0, 0.0, 291.0, 48.0), extent(1149.0, 48.0));
+    register(&mut sm, OUTER, area(0.0, 0.0, 375.0, 600.0), extent(590.0, 600.0));
+    scroll_by(&mut sm, INNER, 650.0, 0.0);
+    sm.set_covered_below(Some(400.0));
+    let pill = area(927.0, 10.0, 52.0, 30.0);
+    let adjustments = reveal(&mut sm, pill, ScrollLogicalPosition::Nearest, ScrollLogicalPosition::Nearest);
+    assert!(adjustments.is_empty(), "{adjustments:?}");
+    assert!(close(offset_of(&sm, OUTER).x, 0.0), "the page stays: {:?}", offset_of(&sm, OUTER));
+}
+
+/// The same strip not yet scrolled, with the keyboard up: the strip moves to show the pill (765.5, centred), and only the strip.
+#[test]
+fn a_pill_far_along_an_unscrolled_strip_scrolls_only_the_strip_with_a_keyboard_up() {
+    let mut sm = ScrollManager::new();
+    register(&mut sm, INNER, area(42.0, 0.0, 291.0, 48.0), extent(1149.0, 48.0));
+    register(&mut sm, OUTER, area(0.0, 0.0, 375.0, 600.0), extent(590.0, 600.0));
+    sm.set_covered_below(Some(400.0));
+    let pill = area(927.0, 10.0, 52.0, 30.0);
+    let adjustments = reveal(&mut sm, pill, ScrollLogicalPosition::Center, ScrollLogicalPosition::Center);
+    assert_eq!(adjustments.len(), 1, "{adjustments:?}");
+    assert_eq!(adjustments[0].scroll_container_node_id, NodeId::new(INNER));
+    assert!(close(adjustments[0].delta.x, 765.5), "{:?}", adjustments[0]);
 }
