@@ -296,8 +296,6 @@ pub(crate) struct CallView {
     /// Under the chat: "End-to-end encrypted · 2 earlier messages sealed before you joined".
     pub chat_note: String,
     pub screen: UiScreen,
-    /// The window title row's text.
-    pub title: String,
     /// One line under the title: what the meeting server said, why nothing can be reached.
     pub notice: String,
     pub name: String,
@@ -504,12 +502,9 @@ pub(crate) struct Actions {
     pub schedule: ButtonOnClickCallbackType,
     pub schedule_start: TextInputOnTextInputCallbackType,
     pub schedule_minutes: TextInputOnTextInputCallbackType,
-    /// A room of "Your rooms" (its data is a `RowClick` with the room id): its view.
-    pub open_room: ButtonOnClickCallbackType,
-    /// The room view: Back, "Leave room", "Join call", "Copy link".
+    /// The room view: Back, "Leave room", "Copy link" ("Join call" is `ui_frame::go_room_call`).
     pub room_back: ButtonOnClickCallbackType,
     pub room_leave: ButtonOnClickCallbackType,
-    pub room_call: ButtonOnClickCallbackType,
     pub room_copy: ButtonOnClickCallbackType,
     /// "Admit" beside a knock, "Verified" beside a member (`RowClick`: `<room> <device>`).
     pub admit: ButtonOnClickCallbackType,
@@ -626,8 +621,6 @@ fn keyed_id(prefix: &str, key: &str, len: usize) -> AzString {
 
 /// How many characters of a device id its buttons' ids carry.
 const DEVICE_ID_CHARS: usize = 16;
-/// A room id's characters (all of them: a room's button id is `__azmeet_room_<room id>`).
-const ROOM_ID_CHARS: usize = crate::crypto::ID_LEN;
 
 /// The camera the screen shows is refused by the system (the own tile says so).
 pub(crate) fn camera_refused(view: &CallView) -> bool {
@@ -2336,10 +2329,6 @@ mod tests {
         assert_eq!(
             keyed_id(ids::ADMIT_PREFIX, device, DEVICE_ID_CHARS).as_str(),
             "__azmeet_admit_0123456789abcdef"
-        );
-        assert_eq!(
-            keyed_id(ids::ROOM_PREFIX, "ab", ROOM_ID_CHARS).as_str(),
-            "__azmeet_room_ab"
         );
         assert_eq!(safety_line("05881 39114"), "Safety code 05881 39114");
     }

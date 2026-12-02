@@ -255,10 +255,8 @@ pub(crate) struct CalState {
     /// The calendars "My calendars" does not show, by id.
     pub(crate) hidden: BTreeSet<String>,
     pub(crate) tasks: Vec<Task>,
-    /// The folder of the task store the To-Do bar reads and writes (`tasks::tasks_root`).
+    /// The folder of the task store the sidebar's tasks section reads and writes (`tasks::tasks_root`).
     pub(crate) tasks_root: PathBuf,
-    /// The list a task typed into the To-Do bar goes to (the store's default list).
-    pub(crate) task_list: String,
     pub(crate) today: NaiveDate,
     // ---- what the window shows ----
     pub(crate) view: ViewKind,
@@ -1527,7 +1525,6 @@ pub fn start() {
         hidden,
         tasks: todo.tasks,
         tasks_root,
-        task_list: todo.new_task_list,
         today,
         view,
         anchor,

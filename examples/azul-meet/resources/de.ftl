@@ -145,7 +145,6 @@ azmeet-room-key = { $count ->
    *[other] Raumschlüssel { $epoch }, jetzt bei { $count } Mitgliedern.
  }
 azmeet-room-key-later = Ein Raumschlüssel entsteht mit der ersten Nachricht.
-azmeet-title-meeting = AzMeet · Besprechung { $code } · { $name }
 azmeet-chat-encrypted = Ende-zu-Ende-verschlüsselt
 azmeet-chat-sealed-before = { $count ->
     [one] { $count } frühere Nachricht vor deinem Beitritt versiegelt

@@ -34,18 +34,6 @@ pub(crate) fn open_room_view(s: &mut MeetState, id: &str, join: bool) {
     chat_link::open(s, id);
 }
 
-/// A room of the start screen's list: its view.
-pub(crate) extern "C" fn on_open_room(data: RefAny, _info: CallbackInfo) -> Update {
-    let Some((mut app, room)) = row_click(data) else {
-        return Update::DoNothing;
-    };
-    let Some(mut guard) = app.downcast_mut::<MeetState>() else {
-        return Update::DoNothing;
-    };
-    open_room_view(&mut guard, &room, false);
-    Update::RefreshDom
-}
-
 /// The room view's Back: to the start screen.
 pub(crate) extern "C" fn on_room_back(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(mut s) = data.downcast_mut::<MeetState>() {

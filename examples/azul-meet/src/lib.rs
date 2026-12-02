@@ -1551,17 +1551,6 @@ fn chat_lines(s: &MeetState, chat: Option<&chatroom::ChatRoom>) -> Vec<ui::ChatL
 fn snapshot(s: &MeetState) -> ui::CallView {
     let now = now_ms(s);
     let arr = arrangement(s);
-    // The meeting's code: the room's once in it, the waiting room's before.
-    let code = s.room.as_ref().map(|room| match &room.waiting {
-        Some(found) if room.code.is_empty() => found.code.as_str(),
-        _ => room.code.as_str(),
-    });
-    let title = match code {
-        Some(code) if !code.is_empty() => {
-            t_args("azmeet-title-meeting", &[("code", Arg::from(code)), ("name", Arg::from(&s.name))])
-        }
-        _ => format!("AzMeet · {}", s.name),
-    };
     let camera_renditions = my_renditions(s, CAMERA_TRACK);
     let rooms: Vec<ui::RoomRow> = match &s.identity {
         Some(me) => s
@@ -1626,7 +1615,6 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         knocks,
         chat_note,
         screen: ui_screen(s),
-        title,
         notice: s.notice.clone(),
         name: s.name.clone(),
         lobby,
@@ -1882,10 +1870,8 @@ const ACTIONS: ui::Actions = ui::Actions {
     schedule: on_schedule,
     schedule_start: on_schedule_start,
     schedule_minutes: on_schedule_minutes,
-    open_room: on_open_room,
     room_back: on_room_back,
     room_leave: on_room_leave,
-    room_call: on_room_call,
     room_copy: on_room_copy,
     admit: on_admit,
     verify: on_verify,

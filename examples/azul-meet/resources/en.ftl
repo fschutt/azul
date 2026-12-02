@@ -145,7 +145,6 @@ azmeet-room-key = { $count ->
    *[other] Room key { $epoch }, held by the { $count } members now.
  }
 azmeet-room-key-later = A room key is made with the first message.
-azmeet-title-meeting = AzMeet · meeting { $code } · { $name }
 azmeet-chat-encrypted = End-to-end encrypted
 azmeet-chat-sealed-before = { $count ->
     [one] { $count } earlier message sealed before you joined

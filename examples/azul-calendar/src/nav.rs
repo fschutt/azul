@@ -242,7 +242,9 @@ pub(crate) static QUICK: [(&str, &str, Quick); 2] = [
     ("azcalendar-new-appointment", "add", Quick::NewEvent),
 ];
 
-/// The tag of a quick-access button (its place in [`QUICK`]).
+/// The tag of a quick-access button (its place in [`QUICK`]): the sidebar tags a button with the
+/// place it was added at, so only the test reads a tag back.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn quick_tag(quick: Quick) -> usize {
     QUICK.iter().position(|(_, _, q)| *q == quick).unwrap_or(0)
