@@ -1022,7 +1022,7 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
 extern "C" fn on_cancel(mut data: RefAny, mut info: CallbackInfo) -> Update {
     // An edited appointment asks first (Outlook's "Do you want to save changes?"): the close
     // guard holds the close and asks; a clean one closes (`on_editor_close_requested`).
-    if data.downcast_ref::<CalState>().map_or(true, |s| s.editor.is_none()) {
+    if data.downcast_ref::<CalState>().is_none_or(|s| s.editor.is_none()) {
         return Update::DoNothing;
     }
     info.close_window();

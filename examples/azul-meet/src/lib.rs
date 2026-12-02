@@ -1311,8 +1311,9 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
         speaking: false,
         code: my_code,
         verified: false,
+        presence: Some(nav::Presence::Here),
     }];
-    let person = |name: String, status: &str, r: Option<&Remote>, device: Option<&str>| {
+    let person = |name: String, status: &str, presence: Option<nav::Presence>, r: Option<&Remote>, device: Option<&str>| {
         let member = device.and_then(|d| chat.and_then(|c| c.member(d)));
         ui::PersonView {
             name,
@@ -1323,24 +1324,32 @@ fn people(s: &MeetState) -> Vec<ui::PersonView> {
             speaking: r.is_some_and(|r| s.speaker.is_speaking(r.key, now)),
             code: member.map(|m| m.safety_code.clone()),
             verified: device.is_some_and(|d| s.index.is_verified(d)),
+            presence,
         }
     };
     if let Some(room) = &s.room {
         for p in &room.peers {
             let remote = s.remotes.iter().find(|r| r.node_id == p.node_id);
-            let status = t(if remote.is_some() {
-                "azmeet-status-connected"
+            // a whole pie for who is connected, a half one for who is being dialled, none for who waits
+            let (key, presence) = if remote.is_some() {
+                ("azmeet-status-connected", Some(nav::Presence::Here))
             } else if rooms::dials(&room.node_id, &p.node_id) {
-                "azmeet-status-connecting"
+                ("azmeet-status-connecting", Some(nav::Presence::Connecting))
             } else {
-                "azmeet-status-waiting"
-            });
-            rows.push(person(p.name.clone(), &status, remote, p.device.as_deref()));
+                ("azmeet-status-waiting", None)
+            };
+            rows.push(person(p.name.clone(), &t(key), presence, remote, p.device.as_deref()));
         }
         // Connected peers whose record expired from the server stay listed.
         for r in &s.remotes {
             if !room.peers.iter().any(|p| p.node_id == r.node_id) {
-                rows.push(person(short_id(&r.node_id).to_string(), &t("azmeet-status-connected"), Some(r), None));
+                rows.push(person(
+                    short_id(&r.node_id).to_string(),
+                    &t("azmeet-status-connected"),
+                    Some(nav::Presence::Here),
+                    Some(r),
+                    None,
+                ));
             }
         }
     }

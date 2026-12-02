@@ -413,7 +413,7 @@ pub(crate) fn parse_goto(text: &str, today: NaiveDate, shown: NaiveDate) -> Opti
     }
     // 2026-12-24 and 2026/12/24
     let numbers: Vec<&str> = lower
-        .split(|c: char| matches!(c, '-' | '/' | '.' | ' ' | ','))
+        .split(['-', '/', '.', ' ', ','])
         .filter(|p| !p.is_empty())
         .collect();
     let parsed: Option<Vec<u32>> = numbers.iter().map(|s| s.parse::<u32>().ok()).collect();

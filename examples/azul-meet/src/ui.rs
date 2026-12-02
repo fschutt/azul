@@ -48,7 +48,7 @@ use azul::{
     option::OptionString,
     prelude::*,
     screen::ScreenCaptureConfig,
-    shells::{CallShell, ShellThemeAccent, ShellThemeScope},
+    shells::CallShell,
     str::String as AzString,
     vec::{DomVec, StringVec, U8VecRef},
     widgets::{

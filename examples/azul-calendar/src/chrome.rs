@@ -613,7 +613,7 @@ fn keys_said(combo: &str) -> String {
 /// Runs `f` on the app's state.
 fn with_state(data: &mut RefAny, f: impl FnOnce(&mut CalState) -> Update) -> Update {
     match data.downcast_mut::<CalState>() {
-        Some(mut s) => f(&mut *s),
+        Some(mut s) => f(&mut s),
         None => Update::DoNothing,
     }
 }
@@ -1030,7 +1030,7 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
 /// Imports the .ics `text` read from `path` (`writes::read_import` hands it over).
 pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
     let typed = path.display().to_string();
-    let parsed = match ics::parse(&text, &chrono::Local) {
+    let parsed = match ics::parse(text, &chrono::Local) {
         Ok(parsed) => parsed,
         // The one refusal: the text is no iCalendar file.
         Err(e) => {
@@ -1193,7 +1193,7 @@ fn export(s: &mut CalState) {
         .filter(|e| {
             chosen
                 .as_ref()
-                .map_or(true, |id| s.calendar_id_of(e) == *id)
+                .is_none_or(|id| s.calendar_id_of(e) == *id)
         })
         .collect();
     let text = ics::write(&events, &name, chrono::Utc::now().naive_utc());

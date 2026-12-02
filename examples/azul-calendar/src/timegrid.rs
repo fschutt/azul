@@ -96,7 +96,7 @@ pub(crate) fn days(s: &CalState) -> Vec<NaiveDate> {
 }
 
 /// The timed events of the shown calendars on `day`, in the order `views::occurrences` gives.
-fn timed_on<'a>(s: &'a CalState, day: NaiveDate) -> Vec<&'a Event> {
+fn timed_on(s: &CalState, day: NaiveDate) -> Vec<&Event> {
     s.occurrences(day, day)
         .into_iter()
         .map(|o| &s.events[o.index])
@@ -903,7 +903,7 @@ extern "C" fn on_popover_dismissed(mut data: RefAny, _info: CallbackInfo) -> Upd
     let Some(mut s) = app.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
-    if !s.draft.as_ref().is_some_and(|d| d.serial == serial) {
+    if s.draft.as_ref().is_none_or(|d| d.serial != serial) {
         return Update::DoNothing;
     }
     s.draft = None;

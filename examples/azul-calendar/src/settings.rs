@@ -95,7 +95,7 @@ pub fn language_line(language: azul_appkit::args::LanguagePref) -> String {
 pub fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines()
         .filter_map(|line| line.trim().strip_prefix(key))
-        .last()
+        .next_back()
         .map(str::trim)
 }
 

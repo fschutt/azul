@@ -136,6 +136,9 @@ pub fn sample_events(today: NaiveDate, work: &str, mut ids: impl FnMut() -> Stri
 
 /// Puts the sample into the data folder's drive unless it holds events already; answers how many
 /// events were written.
+// `DriveError` is azul-storage's type (168 bytes): boxing it here would change the storage crate's
+// trait for every caller, so the size is accepted at the three places that return it.
+#[allow(clippy::result_large_err)]
 pub fn write(drive: &dyn Drive, today: NaiveDate) -> Result<usize, DriveError> {
     if !event::load(drive).0.is_empty() {
         return Ok(0);

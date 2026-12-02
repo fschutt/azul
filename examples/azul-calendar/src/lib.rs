@@ -1400,9 +1400,13 @@ fn shared_meeting_server() -> Option<String> {
     };
     let resolved = azlin_config::resolve_endpoints(file, &env, &EndpointFlags::default());
     let meet = resolved.get(Endpoint::Meet);
+    // the built-in server is set at build time (`AZMEET_DEFAULT_WORKER`): empty in a build without it,
+    // which is the constant's value here and not the answer of every build
+    #[allow(clippy::const_is_empty)]
+    let none_built_in = meeting::BUILT_IN_WORKER.is_empty();
     match meet.source {
         Source::File(_) => meet.value.clone(),
-        Source::Profile(_) | Source::BuiltIn if meeting::BUILT_IN_WORKER.is_empty() => {
+        Source::Profile(_) | Source::BuiltIn if none_built_in => {
             meet.value.clone()
         }
         _ => None,

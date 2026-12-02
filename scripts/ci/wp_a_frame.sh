@@ -3,7 +3,7 @@
 # generated first):
 #
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/wp_a_frame.sh' --codegen \
-#       --artifacts $'target/pictures/wp-a/*/*.png\ntarget/pictures/wp-a/*.txt'
+#       --artifacts $'target/pictures/wp-a/*/*.png\ntarget/pictures/wp-a/*.txt\ntarget/pictures/wp-a/*.patch'
 #
 # One app only (the other is skipped):  bash scripts/ci/wp_a_frame.sh AzCalendar
 #
@@ -20,6 +20,31 @@ set +e
 only="${1:-}"
 out=target/pictures/wp-a
 mkdir -p "$out"
+
+# 0. clippy on both apps over a stub libazul (a lint run links nothing; azul-dll's build script refuses a library in the
+# profile directory, so the stub lies in a folder of its own): the findings of `-D warnings`, then the patch of what clippy
+# can fix by itself (`--fix`: the machine-applicable suggestions), taken as a diff and put back, so the build below is of
+# the tree as it was pushed. The patch is an artifact (`target/pictures/wp-a/clippy-fix.patch`): `git apply` it locally.
+stub=$(mktemp -d)
+: > "$stub/libazul.so"
+AZ_LINK_PATH="$stub" cargo clippy -p AzCalendar -p AzMeet --tests --no-deps -- -D warnings > "$out/clippy.txt" 2>&1
+clippy_code=$?
+echo "=== clippy exit $clippy_code ($(grep -c '^error' "$out/clippy.txt") errors)"
+awk '/^(error|warning)/ {msg=$0} /^ *--> examples\// {print msg " @ " $2}' "$out/clippy.txt" | head -400
+if [ "$clippy_code" != 0 ]; then
+  AZ_LINK_PATH="$stub" cargo clippy --fix --allow-dirty --allow-no-vcs -p AzCalendar -p AzMeet --tests --no-deps > "$out/clippy-fix.txt" 2>&1
+  git diff -- examples/azul-meet examples/azul-calendar > "$out/clippy-fix.patch"
+  echo "=== clippy --fix: $(grep -c '^diff --git' "$out/clippy-fix.patch") files, $(wc -c < "$out/clippy-fix.patch") bytes of patch"
+  git checkout -- examples/azul-meet examples/azul-calendar
+fi
+
+# a compile error (E....) of the apps: nothing to build or run until it is fixed
+if grep -q '^error\[E' "$out/clippy.txt"; then
+  echo "=== compile errors above: the library, the tests and the scenarios are not built"
+  ls -la "$out"
+  exit 1
+fi
+
 cargo build -p azul-dll --features "${AZ_DLL_FEATURES:-build-dll,test-hooks}" 2>&1 | tail -3
 link=$(mktemp -d)
 cp target/debug/libazul.so "$link/"
@@ -28,6 +53,7 @@ cargo build -p AzCalendar -p AzMeet 2>&1 | grep -E "^(error|warning: unused)|-->
 # the binaries find the library in the folder the build was pointed at
 export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
+[ "$clippy_code" = 0 ] || status=1
 
 # The unit tests of both apps first, over the same libazul (build-dll holds what the tests need):
 # one library build serves them and the scenarios.
