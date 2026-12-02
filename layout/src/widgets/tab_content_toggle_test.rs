@@ -236,7 +236,13 @@ fn a_ribbon_of_a_window_of_compact_height_shows_the_chevron_whether_the_app_aske
     assert!(!band_folded(&unfolded), "unfolded: the band shows");
 
     // Upright, or on a desk: the ribbon is as the app made it, whatever the flag says (a band with no chevron never folds).
-    for (width, height, phone) in [(411.0, 914.0, true), (1280.0, 800.0, true), (1280.0, 800.0, false), (865.0, 411.0, false)] {
+    for (width, height, phone) in [
+        (411.0, 914.0, true),
+        (1280.0, 800.0, true),
+        (1280.0, 800.0, false),
+        (865.0, 411.0, false),
+        (800.0, 450.0, false),
+    ] {
         for hidden in [false, true] {
             let dom = built(width, height, phone, hidden, false);
             assert_eq!(chevrons_in(&dom), 0, "{width} x {height}, a phone's preset {phone}: no chevron the app did not ask for");

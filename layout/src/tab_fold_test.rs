@@ -70,6 +70,7 @@ fn a_phone_held_upright_and_a_desktop_window_start_as_they_were_made() {
         (phone(false), 480.0, "a window exactly 480 dp high"),
         (desktop(false), DESK, "a desktop window"),
         (desktop(false), SIDEWAYS, "a desktop window made short"),
+        (desktop(false), 450.0, "a desktop window of 800 x 450"),
     ] {
         let mut fold = TabFold::new();
         let mut flags = flags;

@@ -147,6 +147,7 @@ fn a_desk_sized_window_and_a_phone_held_upright_keep_their_band() {
         (865.0, 480.0, DisplayPreset::Pixel8),
         // A desktop window made short is the desktop's: whoever did it chose its chrome.
         (1280.0, 400.0, DisplayPreset::Off),
+        (800.0, 450.0, DisplayPreset::Off),
     ] {
         let mut window = window_of(width, height, preset, false);
         start(&mut window);
