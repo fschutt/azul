@@ -1,0 +1,39 @@
+# What `cargo clippy` reads for every crate of the workspace (clippy looks for this file in the crate's folder and then in the
+# folders above it). The lint LEVELS stay where they are (the crate attributes of css, core and layout, `-D warnings` in the CI's
+# clippy job); this file holds configuration only. The `disallowed-methods` of the azul-apps lane are in lints/clippy.toml: that
+# lane's run points CLIPPY_CONF_DIR at it, and a run with CLIPPY_CONF_DIR set does not read this file.
+
+# `clippy::doc_markdown` asks for backticks around everything in documentation that looks like code (an `_` or a `::` in a word,
+# CamelCase). These words look like code and are not: names of products, platforms, file formats and keys, written as prose
+# (the same kind as clippy's own list: macOS, iOS, GitHub, OpenGL, ...). `".."` keeps that list. An identifier of this code base
+# (a type, a function, a constant, a field, a path) is NO entry here: it goes in backticks in the documentation.
+doc-valid-idents = [
+    "..",
+    # platforms and frameworks
+    "AppKit",
+    "CoreLocation",
+    "LocationManager",
+    "StatusNotifierItem",
+    "UIKit",
+    "WebRender",
+    "WinRT",
+    # file formats, specifications and libraries
+    "AcroForm",
+    "CommonMark",
+    "MapCSS",
+    "SQLite",
+    "UnifiedFFI",
+    "WebVTT",
+    # languages
+    "FreeBASIC",
+    "LuaJIT",
+    "PowerShell",
+    # products and devices
+    "DualSense",
+    "ExpressKeys",
+    "PowerPoint",
+    # keys and terms
+    "AltGr",
+    "SysRq",
+    "VoIP",
+]

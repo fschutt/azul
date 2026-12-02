@@ -440,7 +440,9 @@ pub fn parse_style_font_variant_numeric(
 
 // --- Font Variant Caps ---
 
-/// Represents the inherited `font-variant-caps` CSS property (CSS Fonts 4, s6.6): `small-caps` (`smcp`), `all-small-caps` (`smcp` + `c2sc`), `petite-caps` / `all-petite-caps` (`pcap`, `c2pc`), `unicase` (`unic`), and `titling-caps` (`titl`).
+/// Represents the inherited `font-variant-caps` CSS property (CSS Fonts 4, s6.6).
+///
+/// Values: `small-caps` (`smcp`), `all-small-caps` (`smcp` + `c2sc`), `petite-caps` / `all-petite-caps` (`pcap`, `c2pc`), `unicase` (`unic`), and `titling-caps` (`titl`).
 ///
 /// Fonts lacking small capitals synthesize them from uppercase glyphs scaled by `0.7` (with petite capitals falling back to small capitals first).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -1616,25 +1618,25 @@ impl FontMetrics {
         self.min_right_side_bearing
     }
 
-    /// Returns the x_min value from the head table
+    /// Returns the `x_min` value from the head table
     #[must_use]
     pub const fn get_x_min(&self) -> i16 {
         self.x_min
     }
 
-    /// Returns the y_min value from the head table
+    /// Returns the `y_min` value from the head table
     #[must_use]
     pub const fn get_y_min(&self) -> i16 {
         self.y_min
     }
 
-    /// Returns the x_max value from the head table
+    /// Returns the `x_max` value from the head table
     #[must_use]
     pub const fn get_x_max(&self) -> i16 {
         self.x_max
     }
 
-    /// Returns the y_max value from the head table
+    /// Returns the `y_max` value from the head table
     #[must_use]
     pub const fn get_y_max(&self) -> i16 {
         self.y_max
@@ -1712,7 +1714,7 @@ impl FontMetrics {
         self.y_strikeout_position
     }
 
-    /// Returns whether typographic metrics should be used (from fs_selection flag)
+    /// Returns whether typographic metrics should be used (from `fs_selection` flag)
     #[must_use]
     pub const fn use_typo_metrics(&self) -> bool {
         // Bit 7 of fs_selection indicates USE_TYPO_METRICS

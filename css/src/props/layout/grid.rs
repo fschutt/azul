@@ -192,7 +192,7 @@ impl PrintAsCssValue for GridTemplate {
 // --- grid-auto-columns / grid-auto-rows ---
 
 /// Represents grid-auto-columns or grid-auto-rows
-/// Structurally identical to GridTemplate but semantically different
+/// Structurally identical to `GridTemplate` but semantically different
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GridAutoTracks {

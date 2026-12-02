@@ -689,7 +689,7 @@ pub static THICK_BORDER_THICKNESS: PixelValue = PixelValue {
     number: FloatValue { number: 5000 },
 };
 
-/// Same as PixelValue, but doesn't allow a "%" sign
+/// Same as `PixelValue`, but doesn't allow a "%" sign
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PixelValueNoPercent {
@@ -1100,13 +1100,13 @@ impl From<PixelValue> for PixelValueOrSystem {
 }
 
 impl PixelValueOrSystem {
-    /// Creates a PixelValueOrSystem from a concrete value.
+    /// Creates a `PixelValueOrSystem` from a concrete value.
     #[must_use]
     pub const fn value(v: PixelValue) -> Self {
         Self::Value(v)
     }
 
-    /// Creates a PixelValueOrSystem from a system metric reference.
+    /// Creates a `PixelValueOrSystem` from a system metric reference.
     #[must_use]
     pub const fn system(s: SystemMetricRef) -> Self {
         Self::System(s)

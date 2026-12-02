@@ -1,6 +1,8 @@
 //! Shared helpers for DOM-exporting backends: unused parameter detection,
 //! C/C++ string concatenation and component-library registration, [`WrapperDom`]
-//! syntax, and [`chained_dot_at_line_end`]. Language-specific syntax stays in each printer.
+//! syntax, and [`chained_dot_at_line_end`].
+//!
+//! Language-specific syntax stays in each printer.
 
 use alloc::{
     format,
@@ -224,7 +226,9 @@ fn c_family_component(
 
 /// Emits C/C++ component library registration: per-component default wrappers,
 /// render functions (`ComponentCodegen::RenderFunction`), `ComponentDef` builders,
-/// and `register_<library>_library()`. Uses `az_str` for literals and skips missing items.
+/// and `register_<library>_library()`.
+///
+/// Uses `az_str` for literals and skips missing items.
 #[must_use]
 pub fn c_family_registration(
     m: &Module,
@@ -449,8 +453,10 @@ pub fn wrapper_dom_limitation(e: &Expr) -> Option<String> {
 }
 
 /// `recv.link` in a method chain that breaks lines with the dot at the end of a
-/// line (`AzDom_createDiv().\n    withCss(..)`), for languages where a line may
-/// not start with `.` (Go ends statements after `)`, Nim continues only after `.`).
+/// line (`AzDom_createDiv().\n    withCss(..)`).
+///
+/// For languages where a line may not start with `.` (Go ends statements after `)`, Nim
+/// continues only after `.`).
 #[must_use]
 pub fn chained_dot_at_line_end(recv: Doc, link: Doc) -> Doc {
     match recv {

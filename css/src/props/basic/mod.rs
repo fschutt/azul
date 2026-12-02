@@ -1,6 +1,8 @@
 //! Basic CSS property types and parsing primitives re-exported for `layout`, `style`, and
-//! `property` modules (`angle`, `animation`, `color`, `direction`, `error`, `font`,
-//! `font_variation`, `geometry`, `length`, `pixel`, `time`; `font_shorthand` and `parse` use qualified paths).
+//! `property` modules.
+//!
+//! Modules: `angle`, `animation`, `color`, `direction`, `error`, `font`,
+//! `font_variation`, `geometry`, `length`, `pixel`, `time`; `font_shorthand` and `parse` use qualified paths.
 
 pub mod angle;
 pub mod animation;

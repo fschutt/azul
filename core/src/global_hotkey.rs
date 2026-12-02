@@ -758,6 +758,10 @@ impl GlobalHotkey {
 
     /// Parses a keyboard shortcut string (such as `"CmdOrCtrl+Shift+Space"` or `"F13"`) for the host platform (see `parse_for`).
     ///
+    /// # Errors
+    ///
+    /// Returns `GlobalHotkeyError::InvalidAccelerator` if parsing or validation fails (see `parse_for`).
+    ///
     /// # Arguments
     ///
     /// * `accelerator` - Accelerator string (for example `"Hello"`).
@@ -822,6 +826,11 @@ impl GlobalHotkey {
     }
 
     /// Converts a `VirtualKeyCodeCombo` into a platform `GlobalHotkey` (see `from_combo_for`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `GlobalHotkeyError::InvalidAccelerator` if zero or multiple keys are present, or if
+    /// `GlobalHotkey::validate` rejects the combination (see `from_combo_for`).
     ///
     /// # Arguments
     ///

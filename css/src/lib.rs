@@ -90,6 +90,7 @@ pub mod shared_bytes;
 /// Input text character filtering and replacement rules.
 pub mod input_chars;
 /// Stylesheet types: rules, selectors, declarations, and specificity.
+///
 pub mod css;
 /// CSS custom properties (`--name`) and `var()` resolution.
 pub mod custom_properties;
@@ -105,6 +106,7 @@ pub mod dynamic_selector;
 #[cfg(feature = "parser")]
 pub mod parser2;
 /// Typed CSS property values: colors, lengths, layout, backgrounds, etc.
+///
 pub mod props;
 /// CSS Shape data structures (`shape-inside`, `shape-outside`, `clip-path`).
 pub mod shape;

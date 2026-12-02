@@ -42,7 +42,7 @@ impl fmt::Display for AngleMetric {
     }
 }
 
-/// FloatValue, but associated with a certain metric (i.e. deg, rad, etc.)
+/// `FloatValue`, but associated with a certain metric (i.e. deg, rad, etc.)
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AngleValue {
