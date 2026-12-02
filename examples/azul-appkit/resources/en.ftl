@@ -10,6 +10,7 @@ kit-close-save = Save
 kit-close-discard = Don't Save
 
 ## The open documents of a document app (the sidebar's rows: the sync pie and the collaboration icon)
+kit-doc-sync = Sync
 kit-doc-saved = Saved
 kit-doc-saving = Saving
 kit-doc-unsaved = Unsaved changes

@@ -522,10 +522,15 @@ inside `info.get_safe_area_insets()`. The soft keyboard is a separate inset (`Sa
 does not shrink the root, the engine scrolls the focused text field into view above it.
 
 **Touch targets.** Material asks for 48 dp, Apple for 44 pt. On a phone the engine's `Button`, `TextInput` and
-`DropDown` and the rows of a `Backstage`'s navigation and of a popup menu (a drop-down's choices, a context menu) are at least that big in each direction (a link keeps the
+`DropDown`, the tools of a `Toolbar`, the choices of a `Segmented`, the arrows and the AM/PM toggle of a `TimePicker` and the rows of a `Backstage`'s navigation and of a popup menu (a drop-down's choices, a context menu) are at least that big in each direction (a link keeps the
 height of its line, a desktop window keeps the desktop's sizes); the application button of a `Ribbon` is a row of
-its tab picker. Check boxes, switches and radio buttons
-have no such floor yet, and a node of your own with a click callback is as big as you made it: give it 48 dp.
+its tab picker. A control that is small on purpose (a switch is a 36 x 20 dp track, a check box 14 dp, a slider's track 16 dp,
+an icon button or a row of your own with a click callback) keeps its look and is heard from further out: a finger that
+lands beside such a control, on no control's own pixels, presses the nearest one whose box grown to the floor (round its
+centre) holds it. That is the touch hit-slop of the input layer: a control's own pixels always win over a neighbour's
+reach, the edge of a scroller or of an `overflow: hidden` box cuts it, an open popup covers it, and the accessibility tree
+publishes the grown box. It gives a control reach, not size: a row you want read as a target is best 48 dp tall. A `Slider`
+is 200 dp wide; give its root `width: 100%` for a scrubber as wide as its row (the thumb follows the track's width).
 
 **Language.** The phone's language is the system style's language: on Android the activity's configuration (language
 and country, read before the window is made and again when it changes while the app runs), on iOS
@@ -643,7 +648,9 @@ below. Every other app keeps the default (the root inset below the bars).
 previous or next tab, told to the bar's `on_click` exactly as a tap on a pill is. The rules: (1) content that can scroll
 scrolls first, and a pull that starts with the panel already at the end it pulls past flips (lift, put the finger down
 again, pull); (2) content that does not scroll flips on a swipe either way; (3) a pull moves the content with
-resistance, shows a chip naming the tab a release goes to ("Next: Share"), and flips the moment it crosses 56 px of
+resistance, shows a chip naming the tab a release goes to (an arrow for the way of the finger, up for the next tab and
+down for the previous one, and the tab's name: "↑ Share"; the chip holds no word of a language, so nothing in it waits
+for a translation, and a name that is a Fluent key is translated like the pill's label), and flips the moment it crosses 56 px of
 pull: a finger that carries on flips one tab per 56 px of travel on content that does not scroll, a page that scrolls
 flips once per gesture; a lift that is fast flips on and carries over up to four more tabs in a slowing rhythm; (4)
 the first tab has no previous and the last no next: a stretch, no wrap; (5) never while the finger went down on a nested

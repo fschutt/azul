@@ -5118,6 +5118,52 @@ mod event_path_across_doms_tests {
         );
     }
 
+    /// The start and the end of a scroll gesture are aimed at the window, which is no node: the hover plan of
+    /// such a target is empty, so the boxes that listen can only hear them along the pointer's path - the box
+    /// the pointer is over and its ancestors, innermost first.
+    #[test]
+    fn the_start_and_the_end_of_a_scroll_gesture_reach_the_boxes_under_the_pointer() {
+        let (start, end) = (HoverEventFilter::ScrollStart, HoverEventFilter::ScrollEnd);
+        let (host, page) = tile_with_a_bar(
+            &[on(start, 19), on(end, 9)],
+            &[on(start, 17), on(end, 7)],
+            &[on(start, 13), on(end, 3)],
+        );
+        let doms = |d: DomId| match d.inner {
+            0 => Some(&host),
+            1 => Some(&page),
+            _ => None,
+        };
+        for (event_type, filter, ids) in [
+            (EventType::ScrollStart, start, [13, 17, 19]),
+            (EventType::ScrollEnd, end, [3, 7, 9]),
+        ] {
+            let aimed_at_the_window = event(event_type, DomNodeId::ROOT);
+            // Without a pointer nothing is on the plan: the window is no node.
+            let plan = hover_callbacks_along_paths(
+                &aimed_at_the_window,
+                EventFilter::Hover(filter),
+                None,
+                &doms,
+                &page_in_node_2,
+            );
+            assert!(plan.is_empty(), "{event_type:?}: {:?}", planned_ids(&plan));
+            // The pointer on the bar inside the page: the bar, the tile, the root.
+            let plan = hover_callbacks_along_paths(
+                &aimed_at_the_window,
+                EventFilter::Hover(filter),
+                Some(at(1, 1)),
+                &doms,
+                &page_in_node_2,
+            );
+            assert_eq!(
+                planned_ids(&plan),
+                vec![(at(1, 1), ids[0]), (at(0, 1), ids[1]), (at(0, 0), ids[2])],
+                "{event_type:?}"
+            );
+        }
+    }
+
     /// The two paths as one tree: the target's own branch, then the pointer's,
     /// then the ancestors they share - every node once.
     #[test]

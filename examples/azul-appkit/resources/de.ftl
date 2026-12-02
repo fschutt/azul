@@ -10,6 +10,7 @@ kit-close-save = Speichern
 kit-close-discard = Nicht speichern
 
 ## Die offenen Dokumente einer Dokument-App (Zeilen der Seitenleiste: das Sync-Kuchendiagramm und das Zusammenarbeits-Symbol)
+kit-doc-sync = Sync
 kit-doc-saved = Gespeichert
 kit-doc-saving = Wird gespeichert
 kit-doc-unsaved = Ungespeicherte Änderungen

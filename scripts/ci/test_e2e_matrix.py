@@ -177,5 +177,18 @@ class ShotFolderTests(unittest.TestCase):
         self.assertEqual(m.android_shot_dir("com.azul.AzWidgets", "tab_touch_phone"), "/data/user/0/com.azul.AzWidgets/cache/tab_touch_phone")
 
 
+class PermissionTests(unittest.TestCase):
+    def test_the_notification_right_is_granted_after_the_install_so_no_dialog_stays_in_front_of_the_next_start(self):
+        # AzClock's first armed alarm asks for it; the permission controller's dialog stayed on top and three files of the clock never started
+        self.assertIn("pm grant com.azul.AzClock android.permission.POST_NOTIFICATIONS", m.grant_commands("com.azul.AzClock"))
+        self.assertEqual(m.PERMISSION_DIALOG_PACKAGE, "com.android.permissioncontroller")
+
+    def test_every_grant_names_the_package_and_a_runtime_permission(self):
+        for command in m.grant_commands("com.azul.AzX"):
+            words = command.split(" ")
+            self.assertEqual(words[:3], ["pm", "grant", "com.azul.AzX"], command)
+            self.assertTrue(words[3].startswith("android.permission."), command)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

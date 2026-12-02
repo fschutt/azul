@@ -3739,6 +3739,26 @@ pub enum DebugEvent {
     /// description, value, language, states, bounds, children, parent) and
     /// the focus. `{ "op": "get_accessibility_tree" }`.
     GetAccessibilityTree,
+    /// What assistive technology is told of ONE node: its entry of the `get_accessibility_tree` dump (role,
+    /// the EFFECTIVE name - one taken from a text child included -, description, value, placeholder, language,
+    /// states, bounds), found by the node's `selector`, its `node_id` or its visible `text`, as for
+    /// `accessibility_action`. A node the tree does not publish on its own (a text node above all) answers
+    /// with the entry of the nearest enclosing node that it has (`"ancestor": true`, `"node_id"` the id of
+    /// THAT node, `"asked"` the id of the node named): the control the text is part of. `{ "found": false }`
+    /// when no node up to the root is published. Refuses a target that matches nothing and a build without
+    /// the `a11y` feature. `{ "op": "get_node_accessibility", "selector": "#save" }` then
+    /// `{ "op": "assert_response", "path": "name", "equals": "Save" }`.
+    GetNodeAccessibility {
+        /// CSS selector of the node (the first match)
+        #[serde(default)]
+        selector: Option<String>,
+        /// Node id (alternative to `selector`)
+        #[serde(default)]
+        node_id: Option<u64>,
+        /// The text the node shows (alternative to `selector`)
+        #[serde(default)]
+        text: Option<String>,
+    },
 
     // E2E Mount / Observability
     /// Mount an inline HTML/XML + CSS document as the window's DOM, replacing
@@ -13742,6 +13762,48 @@ fn accessibility_tree_json(_lw: &crate::window::LayoutWindow) -> serde_json::Val
     serde_json::json!({ "error": "this build has no accessibility tree (feature a11y)" })
 }
 
+/// The `get_node_accessibility` answer for `node` of `dom`, read from the `tree` dump
+/// ([`accessibility_tree_json`]): the entry the node has, or - for a node the tree does not publish on
+/// its own, a text node above all - the entry of the nearest enclosing node that it has (`"ancestor":
+/// true`; `"node_id"` is then the id of THAT node), `"asked"` always the id of the node named; `{ "found":
+/// false }` when no node up to the root is published. `parent` answers the parent of a node.
+#[cfg(feature = "std")]
+pub(crate) fn node_accessibility_entry(
+    tree: &serde_json::Value,
+    dom: azul_core::dom::DomId,
+    node: azul_core::id::NodeId,
+    parent: &dyn Fn(azul_core::id::NodeId) -> Option<azul_core::id::NodeId>,
+) -> serde_json::Value {
+    let nodes = tree.get("nodes").and_then(serde_json::Value::as_array);
+    let entry_of = |wanted: azul_core::id::NodeId| {
+        nodes.and_then(|list| {
+            list.iter().find(|entry| {
+                entry.get("dom_id").and_then(serde_json::Value::as_u64) == Some(dom.inner as u64)
+                    && entry.get("node_id").and_then(serde_json::Value::as_u64)
+                        == Some(wanted.index() as u64)
+            })
+        })
+    };
+    let mut at = node;
+    // a document is not deeper than this; the bound keeps a broken hierarchy from looping
+    for _ in 0..4096 {
+        if let Some(entry) = entry_of(at) {
+            let mut answer = entry.clone();
+            if let Some(object) = answer.as_object_mut() {
+                object.insert("found".to_string(), serde_json::Value::Bool(true));
+                object.insert("ancestor".to_string(), serde_json::Value::Bool(at != node));
+                object.insert("asked".to_string(), serde_json::json!(node.index()));
+            }
+            return answer;
+        }
+        match parent(at) {
+            Some(up) => at = up,
+            None => break,
+        }
+    }
+    serde_json::json!({ "found": false, "asked": node.index() })
+}
+
 /// PRESENCE-GRANULARITY ONLY, and that is a real limit worth stating: `tree` and
 /// `last_tree_update` are recorded as booleans, not as content.
 /// `update_a11y_tree` runs after EVERY successful layout and overwrites
@@ -22649,6 +22711,41 @@ fn serve_debug_event(
         DebugEvent::GetAccessibilityTree => {
             let json = accessibility_tree_json(callback_info.get_layout_window());
             send_ok(request, None, Some(ResponseData::Json(json)));
+        }
+
+        DebugEvent::GetNodeAccessibility {
+            selector,
+            node_id,
+            text,
+        } => {
+            let dom = target_dom(request);
+            let described = selector
+                .clone()
+                .or_else(|| text.as_ref().map(|t| format!("text {t:?}")))
+                .unwrap_or_else(|| {
+                    node_id.map_or_else(|| "<nothing>".to_string(), |n| format!("node {n}"))
+                });
+            let Some(node) = resolve_node_target(
+                callback_info,
+                dom,
+                selector.as_deref(),
+                *node_id,
+                text.as_deref(),
+            ) else {
+                send_err(
+                    request,
+                    format!("get_node_accessibility: no node matches '{described}'"),
+                );
+                return needs_update;
+            };
+            let tree = accessibility_tree_json(callback_info.get_layout_window());
+            if let Some(error) = tree.get("error") {
+                send_err(request, format!("get_node_accessibility: {error}"));
+                return needs_update;
+            }
+            let parent = |of: azul_core::id::NodeId| callback_info.get_parent_node(dom, of);
+            let answer = node_accessibility_entry(&tree, dom, node, &parent);
+            send_ok(request, None, Some(ResponseData::Json(answer)));
         }
 
         DebugEvent::GetCursorState => {

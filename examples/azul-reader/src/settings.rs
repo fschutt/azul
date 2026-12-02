@@ -301,7 +301,7 @@ impl ReadingSettings {
             "display: block; box-sizing: border-box; width: {}px; margin: 0px; padding: 0px; \
              font-family: {}; font-size: {}px; line-height: {}; text-align: {}; \
              letter-spacing: normal; word-spacing: normal; white-space: normal; \
-             font-weight: normal; font-style: normal;",
+             font-weight: normal; font-style: normal; --azul-text-scale-max: 1;",
             width.floor().max(1.0),
             self.font.css(flora),
             self.font_px,
@@ -423,6 +423,9 @@ mod tests {
         assert!(css.contains("line-height: 1.5;"));
         assert!(css.contains("text-align: justify;"));
         assert!(css.contains("font-family: serif;"));
+        // the column states its size and tells the engine not to scale it again by the system's
+        // text size: the pagination lays the same box out at the size it states
+        assert!(css.contains("--azul-text-scale-max: 1;"), "{css}");
         let bigger = ReadingSettings { font_px: 20, ..s };
         assert_ne!(
             s.layout_key(500.0, 700.0, false),
