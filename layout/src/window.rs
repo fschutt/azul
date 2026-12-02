@@ -13238,7 +13238,7 @@ impl LayoutWindow {
         &mut self,
         dom_id: DomId,
         node_id: NodeId,
-        props: Vec<azul_css::props::property::CssProperty>,
+        props: Vec<CssProperty>,
         override_only: bool,
     ) -> crate::overlay::ContentChangeResult {
         use crate::overlay::{ContentChangeResult, ContentDirtyTier};
@@ -13374,7 +13374,7 @@ impl LayoutWindow {
                     let before = cache
                         .get_property(nd, &node_id, &state.styled_node_state, &ty)
                         .cloned()
-                        .unwrap_or_else(|| azul_css::props::property::CssProperty::auto(ty));
+                        .unwrap_or_else(|| CssProperty::auto(ty));
                     (before != *prop).then(|| azul_core::styled_dom::ChangedCssProperty {
                         previous_state: state.styled_node_state,
                         previous_prop: before,
@@ -13432,7 +13432,7 @@ impl LayoutWindow {
                     &azul_css::props::property::CssPropertyType::Animation,
                 )
                 .and_then(|p| match p {
-                    azul_css::props::property::CssProperty::Animation(v) => {
+                    CssProperty::Animation(v) => {
                         v.get_property().cloned()
                     }
                     _ => None,
@@ -13447,7 +13447,7 @@ impl LayoutWindow {
                         let from = cache
                             .get_property(nd, &node_id, &state.styled_node_state, &ty)
                             .cloned()
-                            .unwrap_or_else(|| azul_css::props::property::CssProperty::auto(ty));
+                            .unwrap_or_else(|| CssProperty::auto(ty));
                         if from == *prop {
                             return None;
                         }
@@ -13538,7 +13538,7 @@ impl LayoutWindow {
         // transitions IT captures. One batch, one rebuild of the cascade's
         // tables. The returned restyle result is deliberately unused — the
         // tier below already schedules the rebuild.
-        let writes: Vec<(NodeId, azul_css::props::property::CssProperty)> = props
+        let writes: Vec<(NodeId, CssProperty)> = props
             .iter()
             .map(|prop| (node_id, prop.clone()))
             .chain(seeded.iter().map(|tr| (tr.node, tr.from.clone())))
@@ -13672,7 +13672,7 @@ impl LayoutWindow {
         &mut self,
         dom_id: DomId,
         node_id: NodeId,
-        props: &[azul_css::props::property::CssProperty],
+        props: &[CssProperty],
     ) -> bool {
         use azul_css::props::property::CssProperty;
 
@@ -20912,7 +20912,7 @@ impl LayoutWindow {
                         &azul_css::props::property::CssPropertyType::Animation,
                     )
                     .and_then(|p| match p {
-                        azul_css::props::property::CssProperty::Animation(v) => {
+                        CssProperty::Animation(v) => {
                             v.get_property().cloned()
                         }
                         _ => None,
@@ -20970,9 +20970,9 @@ impl LayoutWindow {
                         // Endpoints with their `system:` colours resolved,
                         // each against its own cascade's theme: the frames
                         // interpolate colours, never keyword tokens.
-                        let value = |v: Option<&azul_css::props::property::CssProperty>| {
+                        let value = |v: Option<&CssProperty>| {
                             v.map_or_else(
-                                || azul_css::props::property::CssProperty::auto(ty),
+                                || CssProperty::auto(ty),
                                 Clone::clone,
                             )
                         };
@@ -21111,7 +21111,7 @@ impl LayoutWindow {
         // its target. The override rides the same user-override channel that
         // `migrate_user_overrides_from` just migrated, and the per-tick driver
         // in `tick_animations` walks it to `to` and then removes it.
-        let holds: Vec<(NodeId, azul_css::props::property::CssProperty)> = captured_transitions
+        let holds: Vec<(NodeId, CssProperty)> = captured_transitions
             .iter()
             .map(|tr| (tr.node, tr.from.clone()))
             .collect();
@@ -21173,7 +21173,7 @@ impl LayoutWindow {
                             &st.styled_node_state,
                             &azul_css::props::property::CssPropertyType::AnimationOut,
                         )?;
-                        let azul_css::props::property::CssProperty::AnimationOut(v) = prop else {
+                        let CssProperty::AnimationOut(v) = prop else {
                             return None;
                         };
                         // A LIST of animations: the first entry whose name
@@ -21655,7 +21655,7 @@ impl LayoutWindow {
                 t.keeps_target = false;
             }
         }
-        let holds: Vec<(NodeId, azul_css::props::property::CssProperty)> = captured_transitions
+        let holds: Vec<(NodeId, CssProperty)> = captured_transitions
             .iter()
             .map(|tr| (tr.node, tr.from.clone()))
             .collect();
@@ -21758,9 +21758,9 @@ impl LayoutWindow {
                 let Some(anim) = declared_animation_for(&old_anims, ty) else {
                     continue;
                 };
-                let value = |v: Option<&azul_css::props::property::CssProperty>| {
+                let value = |v: Option<&CssProperty>| {
                     v.map_or_else(
-                        || azul_css::props::property::CssProperty::auto(ty),
+                        || CssProperty::auto(ty),
                         Clone::clone,
                     )
                 };
@@ -21806,7 +21806,7 @@ impl LayoutWindow {
             &st.styled_node_state,
             &azul_css::props::property::CssPropertyType::AnimationIn,
         )?;
-        let azul_css::props::property::CssProperty::AnimationIn(v) = prop else {
+        let CssProperty::AnimationIn(v) = prop else {
             return None;
         };
         let rect = self
@@ -22859,7 +22859,7 @@ impl LayoutWindow {
                         snap_length_to_device_pixels(&mut shown, hidpi_factor);
                     }
                     let over = if tr.t >= 1.0 && !tr.keeps_target {
-                        azul_css::props::property::CssProperty::initial(tr.prop_type)
+                        CssProperty::initial(tr.prop_type)
                     } else {
                         shown.clone()
                     };
@@ -22913,7 +22913,7 @@ impl LayoutWindow {
                                 .refresh_opacity_value_of(&result.styled_dom, tr.node)
                                 .is_some()
                             {
-                                if let azul_css::props::property::CssProperty::Opacity(v) = &shown {
+                                if let CssProperty::Opacity(v) = &shown {
                                     if let Some(o) = v.get_property() {
                                         patch_compact_opacity(
                                             &mut result.styled_dom,
@@ -26203,16 +26203,16 @@ impl LayoutWindow {
                 if (wants.0.is_some() || wants.1.is_some())
                     && z.applied_sizes.get(&node) != Some(&wants)
                 {
-                    let mut props: Vec<azul_css::props::property::CssProperty> = Vec::new();
+                    let mut props: Vec<CssProperty> = Vec::new();
                     if let Some(w) = sample.width {
-                        props.push(azul_css::props::property::CssProperty::width(
+                        props.push(CssProperty::width(
                             azul_css::props::layout::LayoutWidth::Px(
                                 azul_css::props::basic::pixel::PixelValue::px(w),
                             ),
                         ));
                     }
                     if let Some(h) = sample.height {
-                        props.push(azul_css::props::property::CssProperty::height(
+                        props.push(CssProperty::height(
                             azul_css::props::layout::LayoutHeight::Px(
                                 azul_css::props::basic::pixel::PixelValue::px(h),
                             ),
@@ -39888,8 +39888,8 @@ pub struct CssTransition {
     /// NEW-tree node id (remapped if a further rebuild happens mid-flight).
     pub node: NodeId,
     pub prop_type: azul_css::props::property::CssPropertyType,
-    pub from: azul_css::props::property::CssProperty,
-    pub to: azul_css::props::property::CssProperty,
+    pub from: CssProperty,
+    pub to: CssProperty,
     /// 0..=1 progress on the one engine clock.
     pub t: f32,
     pub duration_s: f32,
@@ -39929,8 +39929,8 @@ impl CssTransition {
     fn declared(
         node: NodeId,
         prop_type: azul_css::props::property::CssPropertyType,
-        from: azul_css::props::property::CssProperty,
-        to: azul_css::props::property::CssProperty,
+        from: CssProperty,
+        to: CssProperty,
         anim: &azul_css::props::basic::animation::StyleAnimation,
         keeps_target: bool,
     ) -> Self {
@@ -40150,7 +40150,7 @@ fn overrides_of(
     index: usize,
 ) -> &[(
     azul_css::props::property::CssPropertyType,
-    azul_css::props::property::CssProperty,
+    CssProperty,
 )] {
     cache
         .user_overridden_properties
@@ -40465,8 +40465,8 @@ fn changed_styles<'c>(
     usize,
     Vec<(
         azul_css::props::property::CssPropertyType,
-        Option<&'c azul_css::props::property::CssProperty>,
-        Option<&'c azul_css::props::property::CssProperty>,
+        Option<&'c CssProperty>,
+        Option<&'c CssProperty>,
     )>,
 ) {
     let types = types_to_compare(
@@ -40842,10 +40842,10 @@ fn declared_animation_for(
 /// accordion closing is. Browsers start such a transition at the used size
 /// too (`interpolate-size: allow-keywords`).
 fn size_transition_start(
-    from: &azul_css::props::property::CssProperty,
-    to: &azul_css::props::property::CssProperty,
+    from: &CssProperty,
+    to: &CssProperty,
     laid_out: Option<LogicalSize>,
-) -> Option<azul_css::props::property::CssProperty> {
+) -> Option<CssProperty> {
     use azul_css::{
         css::CssPropertyValue,
         props::{
@@ -40882,10 +40882,10 @@ fn size_transition_start(
 /// colour drew that colour a second time over the fade of the property that
 /// does paint it (a hover from one colour to another).
 fn background_transition_start(
-    from: &azul_css::props::property::CssProperty,
-    to: &azul_css::props::property::CssProperty,
+    from: &CssProperty,
+    to: &CssProperty,
     painted: azul_css::props::basic::color::ColorU,
-) -> Option<azul_css::props::property::CssProperty> {
+) -> Option<CssProperty> {
     use azul_css::props::{
         basic::color::ColorU, property::CssProperty, style::StyleBackgroundContent as B,
     };
@@ -40924,7 +40924,7 @@ fn background_transition_start(
 /// their `min-` / `max-` bounds given in px. Anything else (another unit, a
 /// keyword, another property) is left as it is.
 fn snap_length_to_device_pixels(
-    prop: &mut azul_css::props::property::CssProperty,
+    prop: &mut CssProperty,
     hidpi_factor: f32,
 ) {
     use azul_css::{
@@ -40956,7 +40956,7 @@ fn snap_length_to_device_pixels(
 }
 
 fn transition_patch_color(
-    prop: &azul_css::props::property::CssProperty,
+    prop: &CssProperty,
 ) -> Option<(
     azul_css::props::basic::color::ColorU,
     solver3::display_list::PaintColorSlot,
@@ -41002,7 +41002,7 @@ fn transition_patch_color(
 /// (the list holds resolved ones). A single solid colour is
 /// [`transition_patch_color`]'s and never gets here.
 fn transition_patch_layers(
-    prop: &azul_css::props::property::CssProperty,
+    prop: &CssProperty,
 ) -> Option<Vec<azul_css::props::style::StyleBackgroundContent>> {
     use azul_css::props::{property::CssProperty, style::StyleBackgroundContent as B};
     let CssProperty::BackgroundContent(v) = prop else {
