@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# font_scan_profile_ios.sh [<rust-fontconfig ref>]: where the time of a font scan goes in the iOS Simulator.
+# font_scan_profile_ios.sh [<rust-fontconfig ref: a branch, a tag or a commit>]: where the time of a font scan goes in the iOS Simulator.
 #
 # Builds the `scan_profile` example of rust-fontconfig for aarch64-apple-ios-sim, boots a Simulator (the newest runtime, a modern
 # iPhone, as ios_smoke.sh picks them) and runs the binary in it with `xcrun simctl spawn`: the scout lists the fonts through
@@ -15,7 +15,7 @@ echo "=== cpu: $(sysctl -n machdep.cpu.brand_string), cores $(sysctl -n hw.ncpu)
 rustup target add aarch64-apple-ios-sim
 dir="${RUNNER_TEMP:-/tmp}/rfc-scan-profile"
 rm -rf "$dir"
-git clone -q --depth 1 --branch "$ref" https://github.com/fschutt/rust-fontconfig "$dir" || { echo "cannot clone $ref"; exit 3; }
+git clone -q https://github.com/fschutt/rust-fontconfig "$dir" && git -C "$dir" checkout -q "$ref" || { echo "cannot clone $ref"; exit 3; }
 export CARGO_TARGET_DIR="$dir/target"
 ( cd "$dir" && echo "=== rust-fontconfig at $(git rev-parse --short HEAD) ($ref)" \
   && cargo build --release --target aarch64-apple-ios-sim --features "async-registry cache" --example scan_profile 2>&1 | tail -15 )

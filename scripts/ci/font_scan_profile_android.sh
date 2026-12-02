@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# font_scan_profile_android.sh [<rust-fontconfig ref>]: where the time of a font scan goes on an Android emulator.
+# font_scan_profile_android.sh [<rust-fontconfig ref: a branch, a tag or a commit>]: where the time of a font scan goes on an Android emulator.
 #
 # Builds the `scan_profile` example of rust-fontconfig for x86_64-linux-android (the NDK's clang as the linker), boots an emulator
 # (API 34, the Pixel 6 profile, 3 cores like the QA series), pushes the binary and runs it with `adb shell`: a cold scan (the
@@ -36,7 +36,7 @@ export AR_x86_64_linux_android="$tc/llvm-ar"
 export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$tc/x86_64-linux-android26-clang"
 dir="${RUNNER_TEMP:-/tmp}/rfc-scan-profile"
 rm -rf "$dir"
-git clone -q --depth 1 --branch "$ref" https://github.com/fschutt/rust-fontconfig "$dir" || { echo "cannot clone $ref"; exit 3; }
+git clone -q https://github.com/fschutt/rust-fontconfig "$dir" && git -C "$dir" checkout -q "$ref" || { echo "cannot clone $ref"; exit 3; }
 export CARGO_TARGET_DIR="$dir/target"
 ( cd "$dir" && echo "=== rust-fontconfig at $(git rev-parse --short HEAD) ($ref)" \
   && cargo build --release --target x86_64-linux-android --features "async-registry cache" --example scan_profile 2>&1 | tail -15 )

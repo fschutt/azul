@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# font_scan_profile.sh [<rust-fontconfig ref>] [heavy]: where the time of a font scan goes, on the machine this job runs on.
+# font_scan_profile.sh [<rust-fontconfig ref: a branch, a tag or a commit>] [heavy]: where the time of a font scan goes, on the machine this job runs on.
 #
 # Builds the `scan_profile` example of rust-fontconfig (branch feat/scan-stats unless another ref is named: the scout's and the
 # builders' statistics of the registry) and runs it: a COLD scan (the page cache dropped, Linux), a thread sweep, the slowest
@@ -33,7 +33,7 @@ esac
 
 dir="${RUNNER_TEMP:-/tmp}/rfc-scan-profile"
 rm -rf "$dir"
-git clone -q --depth 1 --branch "$ref" https://github.com/fschutt/rust-fontconfig "$dir" || { echo "cannot clone $ref"; exit 3; }
+git clone -q https://github.com/fschutt/rust-fontconfig "$dir" && git -C "$dir" checkout -q "$ref" || { echo "cannot clone $ref"; exit 3; }
 cd "$dir" || exit 3
 echo "=== rust-fontconfig at $(git rev-parse --short HEAD) ($ref)"
 export CARGO_TARGET_DIR="$dir/target"   # not the box's shared one: the binary is looked for under the clone

@@ -54,26 +54,26 @@ echo "##### cold scans, alternating (the page cache dropped before each one)"
 for round in 1 2 3; do
   for which in base new; do
     drop
-    echo "$which round $round: $(run "$which" | head -1)"
+    echo "$which round $round: $(run "$which" 2>/dev/null | head -1)"
   done
 done | tee out/equal-cold.txt
 echo "##### warm scans"
 for round in 1 2 3; do
   for which in base new; do
-    echo "$which round $round: $(run "$which" | head -1)"
+    echo "$which round $round: $(run "$which" 2>/dev/null | head -1)"
   done
 done | tee out/equal-warm.txt
 echo "##### cold scans of the new build by the number of builder threads (the page cache dropped before each one)"
 for round in 1 2 3; do
   for threads in 1 3 8 16 32; do
     drop
-    echo "new, $threads builders, round $round: $(run new $threads | head -1)"
+    echo "new, $threads builders, round $round: $(run new $threads 2>/dev/null | head -1)"
   done
 done | tee out/equal-cold-threads.txt
 echo "##### cold scans of the base build by the number of builder threads"
 for round in 1 2 3; do
   for threads in 3 16; do
     drop
-    echo "base, $threads builders, round $round: $(run base $threads | head -1)"
+    echo "base, $threads builders, round $round: $(run base $threads 2>/dev/null | head -1)"
   done
 done | tee -a out/equal-cold-threads.txt
