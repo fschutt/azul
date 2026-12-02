@@ -8,8 +8,8 @@
 #   tests      the tests of the work by name, in azul-core and azul-layout, with the CI's feature list
 #   teeth      the tests of the capture and override-dirt fixes must be red when the fix is taken out (a scratch copy)
 #   workspace  the CI's workspace test command of css, core, layout and webrender in full (the gate before a push)
-#   clippy     the CI's two clippy lines of the three crates, the test targets included (the second without the 36 findings
-#              of master's `unused_qualifications`, which are listed by file instead)
+#   clippy     the CI's two clippy lines of the three crates, the test targets included: the lines this branch wrote held to the
+#              whole lint set, master's own findings (four lints) listed by file (scripts/ci/clippy_mine.py)
 #   autofix    api.json through azul-doc: patches until there are none, normalize; a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
 #   dll_check  codegen of the bindings, cargo check of azul-dll, the srcgate tests
@@ -118,28 +118,28 @@ workspace() {
 run workspace workspace
 
 clippy() {
-  local code=0 kind found
+  local code=0 kind base
   # The CI's two clippy runs of the three crates (the default features; the feature set the tests compile), the test targets
-  # included. The CI runs them with `-D warnings`, and origin/master carries 36 `unnecessary qualification` findings in
-  # layout/src/window.rs (the paths were written before `CssProperty` was imported there), so that run is red on master; and the
-  # lint cannot be allowed from the command line, because the crate WARNS it in its own source (`#![warn(unused_qualifications)]`
-  # beats `-A`). So the runs are made without `-D warnings`, one line per diagnostic, and every diagnostic that is not that
-  # one finding fails the step: what is checked is the same set of lints, the 36 are listed by file instead.
+  # included. The CI runs them with `-D warnings`; origin/master is red under that for lines this branch did not write (36
+  # `unnecessary qualification` in layout/src/window.rs, and since the documentation rewrite of 2026-12-01 about 320 `doc_markdown`
+  # / `too_long_first_doc_paragraph` / `missing_safety_doc`), and the crate WARNS `unused_qualifications` in its own source, so
+  # `-A` on the command line cannot allow it. So the runs are made without `-D warnings`, as JSON, and scripts/ci/clippy_mine.py
+  # holds the lines THIS branch wrote (`git diff -U0 <master> HEAD`) to the whole lint set and every other line to the lints
+  # master already carries: a finding on a line the branch did not write, of one of those four lints, is listed, never fatal.
+  base=""
+  if git fetch -q --depth=1 origin master 2>/dev/null; then base="$(git rev-parse FETCH_HEAD)"; fi
+  echo "clippy: the base is master ${base:-not fetched, so every finding counts against the branch}"
   for kind in default features; do
     if [ "$kind" = features ]; then
-      cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" --message-format=short 2>&1 | tee "clippy-$kind.txt"
+      cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" --message-format=json > "clippy-$kind.json" 2> "clippy-$kind.err"
     else
-      cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --message-format=short 2>&1 | tee "clippy-$kind.txt"
+      cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --message-format=json > "clippy-$kind.json" 2> "clippy-$kind.err"
     fi
-    [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "clippy ($kind): the build failed"; code=1; }
-    found=$(grep -E '\.rs:[0-9]+:[0-9]+: (warning|error)' "clippy-$kind.txt" | grep -v 'unnecessary qualification' || true)
-    if [ -n "$found" ]; then
-      echo "clippy ($kind): findings that are not master's unnecessary qualification:"
-      echo "$found" | head -80
-      code=1
-    fi
-    echo "--- unnecessary qualifications by file ($kind; origin/master: layout/src/window.rs 36, nothing else) ---"
-    grep -E '\.rs:[0-9]+:[0-9]+: (warning|error): unnecessary qualification' "clippy-$kind.txt" | sed -E 's/:[0-9]+:[0-9]+:.*//' | sort | uniq -c
+    local built=$?
+    tail -3 "clippy-$kind.err"
+    [ "$built" -eq 0 ] || { echo "clippy ($kind): the build failed"; code=1; }
+    echo "=== clippy ($kind) ==="
+    python3 scripts/ci/clippy_mine.py "clippy-$kind.json" "${base:-HEAD}" || code=1
   done
   return "$code"
 }
