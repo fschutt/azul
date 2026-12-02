@@ -717,6 +717,12 @@ impl App {
         self.ptr.undo_manager.services().clipboard.install(Some(
             crate::desktop::shell2::common::clipboard::read_clipboard_for_callbacks,
         ));
+        // How much text that read (and a paste) takes of the clipboard: `AZ_MAX_CLIPBOARD_TEXT`, 16 MiB by default.
+        self.ptr
+            .undo_manager
+            .services()
+            .clipboard
+            .set_max_text(settings.shell.max_clipboard_text);
         startup.mark("app_run:services_ready");
 
         // Use shell2 for the actual run loop

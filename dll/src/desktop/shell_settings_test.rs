@@ -346,3 +346,31 @@ fn az_sounds_picks_what_the_shell_does_with_the_system_sounds() {
     assert_eq!(sounds_from_value(None), SoundsMode::On);
     assert_eq!(SoundsMode::default(), SoundsMode::On);
 }
+
+/// `AZ_MAX_CLIPBOARD_TEXT` (the user's input-limits rule): 16 MiB when nothing says, a number of bytes with an optional
+/// `k` / `m` / `g`, `0` or `unlimited` takes all the text, a number under 1 KiB is 1 KiB, and nothing that is no number is a
+/// limit.
+#[test]
+fn az_max_clipboard_text_is_a_byte_count_and_defaults_to_16_mib() {
+    const MIB: usize = 1024 * 1024;
+    assert_eq!(ShellSettings::from_lookup(&NoEnv).max_clipboard_text, 16 * MIB, "the default");
+    for (value, wanted) in [
+        ("33554432", 32 * MIB),
+        ("4M", 4 * MIB),
+        ("4m", 4 * MIB),
+        (" 512k ", 512 * 1024),
+        ("1g", 1024 * MIB),
+        ("0", 0),
+        ("unlimited", 0),
+        ("1", 1024),
+        ("", 16 * MIB),
+        ("lots", 16 * MIB),
+        ("-3", 16 * MIB),
+        ("1.5m", 16 * MIB),
+    ] {
+        let settings = ShellSettings::from_lookup(&MapEnv::new().with("AZ_MAX_CLIPBOARD_TEXT", value));
+        assert_eq!(settings.max_clipboard_text, wanted, "AZ_MAX_CLIPBOARD_TEXT={value:?}");
+    }
+    assert_eq!(clipboard_text_limit_from_value(None), 16 * MIB);
+    assert_eq!(clipboard_text_limit_from_value(Some(&"9".repeat(40))), 16 * MIB, "a number too big for usize is no number");
+}

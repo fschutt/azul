@@ -241,7 +241,8 @@ fn is_concealed(payload: &ClipboardPayload) -> bool {
 
 /// The clipboard as a callback reads it outside a paste
 /// (`CallbackInfo::get_system_clipboard`): installed as the engine's reader
-/// at startup.
+/// at startup. The engine's slot ([`azul_layout::managers::clipboard::SystemClipboard::read`]) cuts its
+/// text to `AZ_MAX_CLIPBOARD_TEXT`, as a paste is cut (`PlatformWindow::read_clipboard_content`).
 pub extern "C" fn read_clipboard_for_callbacks() -> azul_layout::managers::selection::OptionClipboardContent {
     get_system_clipboard(0)
         .as_ref()

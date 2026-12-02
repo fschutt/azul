@@ -25,11 +25,95 @@
 //!
 //! 3. **Cut Flow**: Same as Copy + delete selection
 
+use azul_css::{AzString, OptionString};
+
 use crate::managers::selection::{ClipboardContent, OptionClipboardContent};
+
+/// How much text one paste or one read of the system clipboard carries by default: 16 MiB.
+///
+/// The shells' transports refuse a flavour over 64 MiB before they read it; this is what the engine
+/// takes of what was read (`AZ_MAX_CLIPBOARD_TEXT` or the app's settings change it, `0` takes it all).
+pub const DEFAULT_MAX_CLIPBOARD_TEXT: usize = 16 * 1024 * 1024;
+
+/// What [`cap_clipboard_text`] cut off a clipboard's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipboardCut {
+    /// The bytes of text the clipboard offered (its longest text flavour).
+    pub offered: usize,
+    /// The bytes of plain text kept.
+    pub kept: usize,
+}
+
+impl ClipboardCut {
+    /// The diagnostic a cut is reported with.
+    #[must_use]
+    pub fn describe(&self, limit: usize) -> alloc::string::String {
+        alloc::format!(
+            "[azul][clipboard] the clipboard offered {} bytes of text; the first {} are taken (the limit is {} bytes: AZ_MAX_CLIPBOARD_TEXT, 0 takes all); the styled and HTML flavours of a cut text are dropped",
+            self.offered, self.kept, limit
+        )
+    }
+}
+
+/// Cuts the text of `content` to `max_bytes` (a char boundary at or before it) and says what it cut.
+///
+/// The plain text is cut; the styled runs and the HTML flavour describe the WHOLE text, so a text that was cut keeps
+/// neither (the plain text is what every receiver can use), and a flavour that alone exceeds `max_bytes` is dropped.
+/// Files, the image and the link are not text and stay. `None` when nothing exceeded the limit (`0` is no limit).
+pub fn cap_clipboard_text(content: &mut ClipboardContent, max_bytes: usize) -> Option<ClipboardCut> {
+    if max_bytes == 0 {
+        return None;
+    }
+    let plain = content.plain_text.as_str().len();
+    let runs: usize = content.styled_runs.as_ref().iter().map(|run| run.text.as_str().len()).sum();
+    let html = content.html.as_ref().map_or(0, |html| html.as_str().len());
+    let offered = plain.max(runs).max(html);
+    if offered <= max_bytes {
+        return None;
+    }
+    let plain_cut = plain > max_bytes;
+    if plain_cut {
+        let text = content.plain_text.as_str();
+        let mut at = max_bytes;
+        while at > 0 && !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let kept = AzString::from(&text[..at]);
+        content.plain_text = kept;
+    }
+    if plain_cut || runs > max_bytes {
+        content.styled_runs = alloc::vec::Vec::<crate::managers::selection::StyledTextRun>::new().into();
+    }
+    if plain_cut || html > max_bytes {
+        content.html = OptionString::None;
+    }
+    Some(ClipboardCut {
+        offered,
+        kept: content.plain_text.as_str().len(),
+    })
+}
 
 /// Reads the system clipboard: installed by the shell at startup
 /// ([`SystemClipboard::install`]); the engine itself cannot reach the OS.
 pub type SystemClipboardReader = extern "C" fn() -> OptionClipboardContent;
+
+/// What the app's clipboard slot holds: the shell's reader and how much text a read takes of it.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Copy)]
+struct ClipboardSlot {
+    reader: Option<SystemClipboardReader>,
+    max_text: usize,
+}
+
+#[cfg(feature = "std")]
+impl Default for ClipboardSlot {
+    fn default() -> Self {
+        Self {
+            reader: None,
+            max_text: DEFAULT_MAX_CLIPBOARD_TEXT,
+        }
+    }
+}
 
 /// The shell's clipboard reader, one per app: the clipboard is the desktop's, not a window's,
 /// so the app's windows share one slot (a clone is another handle on the SAME slot) and the
@@ -37,7 +121,7 @@ pub type SystemClipboardReader = extern "C" fn() -> OptionClipboardContent;
 #[derive(Debug, Clone, Default)]
 pub struct SystemClipboard {
     #[cfg(feature = "std")]
-    reader: alloc::sync::Arc<std::sync::Mutex<Option<SystemClipboardReader>>>,
+    slot: alloc::sync::Arc<std::sync::Mutex<ClipboardSlot>>,
 }
 
 impl SystemClipboard {
@@ -54,11 +138,12 @@ impl SystemClipboard {
     pub fn read(&self) -> Option<ClipboardContent> {
         #[cfg(feature = "std")]
         {
-            let reader = *self
-                .reader
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            reader.and_then(|read| read().into_option())
+            let (content, cut) = self.read_cut()?;
+            if let Some(cut) = cut {
+                let limit = self.max_text();
+                std::eprintln!("{}", cut.describe(limit));
+            }
+            Some(content)
         }
         #[cfg(not(feature = "std"))]
         {
@@ -66,17 +151,53 @@ impl SystemClipboard {
         }
     }
 
+    /// [`Self::read`] and what the limit cut off the text, without reporting it: what a test reads.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn read_cut(&self) -> Option<(ClipboardContent, Option<ClipboardCut>)> {
+        let slot = *self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut content = slot.reader.and_then(|read| read().into_option())?;
+        let cut = cap_clipboard_text(&mut content, slot.max_text);
+        Some((content, cut))
+    }
+
     /// Installs the shell's clipboard reader ([`Self::read`]); `None` removes it.
     pub fn install(&self, reader: Option<SystemClipboardReader>) {
         #[cfg(feature = "std")]
         {
-            *self
-                .reader
+            self.slot
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = reader;
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reader = reader;
         }
         #[cfg(not(feature = "std"))]
         drop(reader);
+    }
+
+    /// How much text a read of the clipboard takes ([`cap_clipboard_text`]; `0` takes it all).
+    pub fn set_max_text(&self, max_bytes: usize) {
+        #[cfg(feature = "std")]
+        {
+            self.slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .max_text = max_bytes;
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = max_bytes;
+    }
+
+    /// How much text a read of the clipboard takes now.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn max_text(&self) -> usize {
+        self.slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .max_text
     }
 }
 
@@ -899,3 +1020,7 @@ mod autotest_generated {
         assert!(theirs.read().is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "clipboard_cap_test.rs"]
+mod clipboard_cap_tests;

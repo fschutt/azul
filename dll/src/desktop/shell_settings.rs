@@ -68,6 +68,11 @@ const STARTUP: &str = "AZ_STARTUP";
 /// line per request ([`SoundsMode`]).
 const SOUNDS: &str = "AZ_SOUNDS";
 
+/// `AZ_MAX_CLIPBOARD_TEXT`: how much text one paste or one read of the system clipboard takes, in
+/// bytes (a `k`, `m` or `g` after the number counts KiB, MiB and GiB; `0` takes it all); the default
+/// is 16 MiB ([`clipboard_text_limit_from_value`]).
+const MAX_CLIPBOARD_TEXT: &str = "AZ_MAX_CLIPBOARD_TEXT";
+
 /// The channel the telemetry reports when the environment names none.
 const DEFAULT_TELEMETRY_CHANNEL: &str = "default";
 
@@ -92,6 +97,34 @@ pub fn sounds_from_value(value: Option<&str>) -> SoundsMode {
         Some("off" | "0" | "false" | "no" | "none") => SoundsMode::Off,
         Some("log") => SoundsMode::Log,
         _ => SoundsMode::On,
+    }
+}
+
+/// Parses `AZ_MAX_CLIPBOARD_TEXT`: bytes, with an optional `k`, `m` or `g` (KiB, MiB, GiB) after the
+/// number; `0` (or `unlimited`) takes all the text; unset, empty or not a number is the default,
+/// [`azul_layout::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT`] (16 MiB). A number smaller than
+/// 1 KiB is 1 KiB: a limit that cuts a sentence is a mistake, not a limit.
+#[must_use]
+pub fn clipboard_text_limit_from_value(value: Option<&str>) -> usize {
+    use azul_layout::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT;
+
+    const MIN: usize = 1024;
+    let Some(text) = value.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) else {
+        return DEFAULT_MAX_CLIPBOARD_TEXT;
+    };
+    if text == "unlimited" {
+        return 0;
+    }
+    let (digits, unit) = match text.chars().last() {
+        Some('k') => (&text[..text.len() - 1], 1024_usize),
+        Some('m') => (&text[..text.len() - 1], 1024 * 1024),
+        Some('g') => (&text[..text.len() - 1], 1024 * 1024 * 1024),
+        _ => (text.as_str(), 1),
+    };
+    match digits.trim().parse::<usize>() {
+        Ok(0) => 0,
+        Ok(n) => n.saturating_mul(unit).max(MIN),
+        Err(_) => DEFAULT_MAX_CLIPBOARD_TEXT,
     }
 }
 
@@ -267,6 +300,9 @@ pub struct ShellSettings {
     /// `AZ_SOUNDS` ([`sounds_from_value`]): what the shell does with the system sounds the app
     /// asks for.
     pub sounds: SoundsMode,
+    /// `AZ_MAX_CLIPBOARD_TEXT` ([`clipboard_text_limit_from_value`]): how many bytes of text one
+    /// paste or one read of the system clipboard takes; `0` takes it all. The default is 16 MiB.
+    pub max_clipboard_text: usize,
     /// The names of the knobs of [`gated_knobs`] that are set to something that is not empty.
     gated_knobs_set: Vec<&'static str>,
 }
@@ -317,6 +353,7 @@ impl ShellSettings {
             dump_system_style: env.var(DUMP_SYSTEM_STYLE).as_deref() == Some("1"),
             startup_timeline: startup_from_value(env.var(STARTUP).as_deref()),
             sounds: sounds_from_value(env.var(SOUNDS).as_deref()),
+            max_clipboard_text: clipboard_text_limit_from_value(env.var(MAX_CLIPBOARD_TEXT).as_deref()),
             gated_knobs_set: gated_knobs()
                 .iter()
                 .filter(|knob| not_empty(knob.name).is_some())
