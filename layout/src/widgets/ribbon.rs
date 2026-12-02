@@ -3998,9 +3998,10 @@ impl Ribbon {
         if !own_band {
             // Whatever the look made of the band, it is the one height of every tab's band, and
             // it scrolls sideways (without a scrollbar) where its groups do not fit.
-            // The shown tab's location block fills the band (`height: 100%`) and a reveal opens it by its height: those
-            // keep the one height; the groups' band grows with them.
+            // The shown tab's location block fills the band (`height: 100%`), a reveal opens it by its height and the phone
+            // chrome's band is stretched by the list beside it: those keep the one height; the groups' band grows with them.
             let grows = self.reveal.is_none()
+                && !matches!(mode, RibbonChromeMode::Mobile)
                 && self
                     .tabs
                     .as_slice()
