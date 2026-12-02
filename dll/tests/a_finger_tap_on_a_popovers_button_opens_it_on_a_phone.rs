@@ -11,6 +11,11 @@
 //!
 //! Each opens as a box over the page on the tap and is still there after the pass that follows (a frame, a regeneration); a tap outside closes it
 //! and the button opens it again.
+//!
+//! Every test runs twice: on a plain page, and on a page with an icon that resolves to several nodes after the build (AzMaps' keys are icons). Then
+//! the styled DOM holds more nodes than the build, so the pre-cascade exit of the layout pass (an identical build keeps the layout) never applies
+//! and the exit that keeps the layout of a DOM that reads alike is the one every pass takes: it did not lay out the box the open asked for, and
+//! the popup stayed invisible on the phone (QA's run 46970788738 of AzMaps).
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -53,15 +58,19 @@ fn layers_menu() -> Dom {
 }
 
 /// The page: a map that fills the window, AzMaps' layers key (a `Popover`) in a group over it, and AzWidgets' Popover (a non-modal `Dialog`) on a shelf.
-extern "C" fn page(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+extern "C" fn page(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+    let icon = data.downcast_ref::<bool>().is_some_and(|with_icon| *with_icon);
     let key = Popover::new(
         Button::create("Layers".into()).dom().with_id("layers".into()),
         layers_menu(),
     )
     .dom();
-    let group = Dom::create_div()
+    let mut group = Dom::create_div()
         .with_css("position: absolute; right: 12px; top: 120px;".into())
         .with_child(key);
+    if icon {
+        group = group.with_child(Dom::create_icon("layers"));
+    }
 
     let shelf = Dom::create_div()
         .with_css("position: absolute; left: 20px; top: 400px;".into())
@@ -86,8 +95,9 @@ extern "C" fn page(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         .with_child(shelf)
 }
 
-fn phone() -> HeadlessWindow {
-    let app_data = Arc::new(RefCell::new(RefAny::new(())));
+/// A headless window on a Pixel 8's display; `icon`: the page has an icon that resolves to three nodes (AzMaps' keys are icons).
+fn phone(icon: bool) -> HeadlessWindow {
+    let app_data = Arc::new(RefCell::new(RefAny::new(icon)));
     let mut options = WindowCreateOptions::default();
     options.window_state.size.dimensions = LogicalSize::new(WINDOW.0, WINDOW.1);
     options.window_state.flags.display_preset = DisplayPreset::Pixel8;
@@ -97,6 +107,14 @@ fn phone() -> HeadlessWindow {
     let fc_cache = Arc::new(FcFontCache::default());
     let mut handle = IconProviderHandle::default();
     handle.set_resolver(azul_layout::icon::default_icon_resolver);
+    azul_layout::icon::register_dom_icon(
+        &mut handle,
+        "test",
+        "layers",
+        Dom::create_div()
+            .with_child(Dom::create_div())
+            .with_child(Dom::create_div()),
+    );
     let icon_provider = SharedIconProvider::from_handle(handle);
     HeadlessWindow::new(
         options,
@@ -204,54 +222,64 @@ fn inside(window_rect: LogicalRect) -> bool {
 
 #[test]
 fn a_finger_tap_on_a_dialogs_invoker_opens_its_box_and_it_stays() {
-    let mut window = phone();
-    window.regenerate_layout().expect("layout");
-    assert_eq!(overlays(&window), 0, "nothing is open at the start");
-    assert!(window.pending_window_creates.is_empty());
+    for icon in [false, true] {
+        let mut window = phone(icon);
+        window.regenerate_layout().expect("layout");
+        assert_eq!(overlays(&window), 0, "icon={icon}: nothing is open at the start");
+        assert!(window.pending_window_creates.is_empty());
 
-    let button = centre(rect_of_id(&window, "open-popover").expect("the invoker's button is laid out"));
-    tap_at(&mut window, button);
-    settle(&mut window);
+        let button = centre(rect_of_id(&window, "open-popover").expect("the invoker's button is laid out"));
+        tap_at(&mut window, button);
+        settle(&mut window);
 
-    assert_eq!(overlays(&window), 1, "the tap opened it, as a box over the page");
-    assert!(window.pending_window_creates.is_empty(), "a phone opens no second window");
-    let body = rect_of_id(&window, "popover-body").expect("its text is laid out in this window");
-    assert!(inside(body), "the box lies inside the window: {body:?}");
-    assert!(body.origin.y >= button.y, "below its button: {body:?} against {button:?}");
+        assert_eq!(overlays(&window), 1, "icon={icon}: the tap opened it, as a box over the page");
+        assert!(window.pending_window_creates.is_empty(), "icon={icon}: a phone opens no second window");
+        let body = rect_of_id(&window, "popover-body")
+            .unwrap_or_else(|| panic!("icon={icon}: its text is not laid out in this window: the box the open asked for was never laid out"));
+        assert!(inside(body), "icon={icon}: the box lies inside the window: {body:?}");
+        assert!(body.origin.y >= button.y, "icon={icon}: below its button: {body:?} against {button:?}");
+    }
 }
 
 #[test]
 fn a_finger_tap_on_a_popovers_key_over_a_map_opens_its_menu_and_it_stays() {
-    let mut window = phone();
-    window.regenerate_layout().expect("layout");
-    assert_eq!(overlays(&window), 0);
+    for icon in [false, true] {
+        let mut window = phone(icon);
+        window.regenerate_layout().expect("layout");
+        assert_eq!(overlays(&window), 0, "icon={icon}");
 
-    let key = centre(rect_of_id(&window, "layers").expect("the layers key is laid out"));
-    assert!(key.x > 300.0, "the key stands at the right edge, over the map: {key:?}");
-    tap_at(&mut window, key);
-    settle(&mut window);
+        let key = centre(rect_of_id(&window, "layers").expect("the layers key is laid out"));
+        assert!(key.x > 300.0, "icon={icon}: the key stands at the right edge, over the map: {key:?}");
+        tap_at(&mut window, key);
+        settle(&mut window);
 
-    assert_eq!(overlays(&window), 1, "the tap opened the menu, as a box over the page");
-    let menu = rect_of_id(&window, "layers-menu").expect("the menu is laid out in this window");
-    assert!(inside(menu), "the menu lies inside the window: {menu:?}");
+        assert_eq!(overlays(&window), 1, "icon={icon}: the tap opened the menu, as a box over the page");
+        let menu = rect_of_id(&window, "layers-menu")
+            .unwrap_or_else(|| panic!("icon={icon}: the menu is not laid out in this window: the box the open asked for was never laid out"));
+        assert!(inside(menu), "icon={icon}: the menu lies inside the window: {menu:?}");
+    }
 }
 
 #[test]
 fn a_tap_outside_closes_it_and_a_tap_on_the_key_opens_it_again() {
-    let mut window = phone();
-    window.regenerate_layout().expect("layout");
-    let key = centre(rect_of_id(&window, "layers").expect("the layers key"));
+    for icon in [false, true] {
+        let mut window = phone(icon);
+        window.regenerate_layout().expect("layout");
+        let key = centre(rect_of_id(&window, "layers").expect("the layers key"));
 
-    tap_at(&mut window, key);
-    settle(&mut window);
-    assert_eq!(overlays(&window), 1, "opened");
+        tap_at(&mut window, key);
+        settle(&mut window);
+        assert_eq!(overlays(&window), 1, "icon={icon}: opened");
+        assert!(rect_of_id(&window, "layers-menu").is_some(), "icon={icon}: and laid out");
 
-    // A finger on the map, away from the menu and the key.
-    tap_at(&mut window, LogicalPosition::new(80.0, 700.0));
-    settle(&mut window);
-    assert_eq!(overlays(&window), 0, "a tap outside closed it");
+        // A finger on the map, away from the menu and the key.
+        tap_at(&mut window, LogicalPosition::new(80.0, 700.0));
+        settle(&mut window);
+        assert_eq!(overlays(&window), 0, "icon={icon}: a tap outside closed it");
 
-    tap_at(&mut window, key);
-    settle(&mut window);
-    assert_eq!(overlays(&window), 1, "and the key opens it again");
+        tap_at(&mut window, key);
+        settle(&mut window);
+        assert_eq!(overlays(&window), 1, "icon={icon}: and the key opens it again");
+        assert!(rect_of_id(&window, "layers-menu").is_some(), "icon={icon}: and laid out again");
+    }
 }
