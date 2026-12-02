@@ -97,6 +97,8 @@ struct Showcase {
     materials: materials::MaterialsDemo,
     /// The "Sidebar" section's state: the frame every heavy app shares (see `sidebar.rs`).
     sidebar: sidebar::SidebarDemo,
+    /// The "Display settings" section's sample check box (see `display_settings.rs`).
+    display: display_settings::DisplayDemo,
 }
 
 const CHOICES: &[&str] = &["Red", "Green", "Blue"];
@@ -985,6 +987,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             .into_option()
             .map_or_else(|| "unknown".to_string(), |scale| format!("{scale:.2}"));
         display_settings::display_settings_section(
+            &data,
+            &s.display,
             theme,
             &format!(
                 "text scale {scale}; bold text {:?}; contrast {:?}; reduced motion {:?}; reduced \
@@ -1536,6 +1540,7 @@ pub fn start() {
         tab_looks: tab_looks::TabLooksDemo::default(),
         materials: materials::MaterialsDemo::default(),
         sidebar: sidebar::SidebarDemo::default(),
+        display: display_settings::DisplayDemo::default(),
     });
     // `None` follows the desktop - the default, spelled out: an app that
     // starts pinned passes `OptionDarkLightMode::Some(DarkLightMode::Dark)`.
