@@ -281,7 +281,7 @@ pub(crate) extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Upd
         .into_option();
     // the system's BACK on a phone arrives as Escape: a step back, when there is one
     if pressed == Some(VirtualKeyCode::Escape) {
-        if let Some(step) = crate::ui_frame::back_step(&data) {
+        if let Some(step) = crate::ui_frame::back_step(&mut data) {
             info.prevent_default();
             return match step {
                 crate::ui_frame::BackStep::Drawer => {

@@ -155,7 +155,7 @@ pub(crate) const fn back_step_of(phone: bool, drawer_open: bool, screen: UiScree
 }
 
 /// The step BACK takes in the app now.
-pub(crate) fn back_step(data: &RefAny) -> Option<BackStep> {
+pub(crate) fn back_step(data: &mut RefAny) -> Option<BackStep> {
     let s = data.downcast_ref::<crate::MeetState>()?;
     back_step_of(
         phone_now(s.form, s.window_width),
