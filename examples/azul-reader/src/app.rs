@@ -135,6 +135,9 @@ pub struct AppState {
     /// The app theme is flora or a spin of it (from the last layout): the Auto paper and the
     /// serif are flora's.
     pub flora: bool,
+    /// The system's text size in percent (from the last layout, 100 = as designed): the pages
+    /// are laid out at the reader's type size times it.
+    pub text_scale_pct: u32,
 
     // ---- the rest ----
     /// The last notice for the user ("" = none).
@@ -186,6 +189,7 @@ impl AppState {
             registered_images: Vec::new(),
             dark: false,
             flora: false,
+            text_scale_pct: 100,
             notice: String::new(),
             sample,
             sample_done: false,
@@ -217,11 +221,23 @@ impl AppState {
         crate::settings::page_geometry(&settings, (w - across).max(120.0), (h - down).max(200.0))
     }
 
-    /// The layout key the current settings and area give ([`ReadingSettings::layout_key`]).
+    /// The settings the pages are laid out with: the reader's own, with the type size at the
+    /// system's text size (the engine scales the text of a window by it, but a page's geometry
+    /// is the pagination's: the column states its size scaled and tells the engine not to scale
+    /// it again, see [`ReadingSettings::column_css`]).
+    #[must_use]
+    pub fn effective_settings(&self) -> ReadingSettings {
+        ReadingSettings {
+            font_px: crate::chrome::scaled_px(self.settings.font_px, self.text_scale_pct),
+            ..self.settings
+        }
+    }
+
+    /// The layout key the current settings, text size and area give ([`ReadingSettings::layout_key`]).
     #[must_use]
     pub fn layout_key(&self) -> String {
         let g = self.geometry();
-        self.settings.layout_key(g.text_width, g.text_height, self.flora)
+        self.effective_settings().layout_key(g.text_width, g.text_height, self.flora)
     }
 
     /// Where the reader is (the open chapter's view start; the saved position while the

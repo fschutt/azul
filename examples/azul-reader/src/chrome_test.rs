@@ -91,3 +91,29 @@ fn the_pages_frame_takes_the_arrows_and_gutters_of_a_desktop_but_not_of_a_phone(
     assert_eq!(phone_down, LINES_PX);
     assert!(phone_across < desktop_across);
 }
+
+#[test]
+fn the_system_text_size_is_a_percent_inside_the_engines_range() {
+    assert_eq!(text_scale_percent(None), 100);
+    assert_eq!(text_scale_percent(Some(1.0)), 100);
+    assert_eq!(text_scale_percent(Some(1.3)), 130);
+    assert_eq!(text_scale_percent(Some(2.0)), 200);
+    // the engine's own range, and what is no number
+    assert_eq!(text_scale_percent(Some(0.1)), 50);
+    assert_eq!(text_scale_percent(Some(9.0)), 400);
+    assert_eq!(text_scale_percent(Some(f32::NAN)), 100);
+    assert_eq!(text_scale_percent(Some(f32::INFINITY)), 100);
+}
+
+#[test]
+fn the_readers_type_size_follows_the_system_text_size_in_whole_px() {
+    assert_eq!(scaled_px(18, 100), 18);
+    assert_eq!(scaled_px(18, 130), 23);
+    assert_eq!(scaled_px(18, 200), 36);
+    assert_eq!(scaled_px(32, 400), 128);
+    assert_eq!(scaled_px(8, 50), 4);
+    // never under one px, and no overflow
+    assert_eq!(scaled_px(1, 50), 1);
+    assert_eq!(scaled_px(0, 100), 1);
+    assert_eq!(scaled_px(u32::MAX, u32::MAX), u32::MAX);
+}

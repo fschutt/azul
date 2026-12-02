@@ -193,9 +193,17 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let theme = info.get_theme();
     let size = (info.get_window_width(), info.get_window_height());
     let phone = phone_window(&info);
+    // Reading the system's text size declares that this pass depends on it: a change builds the
+    // window again, and the pages are laid out again at the new size.
+    let text_scale = chrome::text_scale_percent(info.get_accessibility_preferences().text_scale.into_option());
     let app = data.clone();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         st.dark = matches!(mode, DarkLightMode::Dark);
+        if st.text_scale_pct != text_scale {
+            st.text_scale_pct = text_scale;
+            // The pages' size changed: measured again after this frame, laid out again by the tick.
+            st.area = None;
+        }
         // flora and its spins ("flora:green") - a switch lays the open chapter out again
         // (the theme is part of the layout key: flora's serif is another face).
         st.flora = theme.as_str() == "flora" || theme.as_str().starts_with("flora:");

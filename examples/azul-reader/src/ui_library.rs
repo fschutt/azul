@@ -96,7 +96,8 @@ fn tile(app: &RefAny, st: &AppState, index: usize, entry: &LibraryEntry) -> Dom 
                     "display: flex; flex-direction: column; justify-content: center; width: 120px; \
                      height: 180px; flex-shrink: 0; box-sizing: border-box; padding: 12px; \
                      background: {background}; color: {text}; font-family: serif; \
-                     font-size: 14px; text-align: center; overflow: hidden;"
+                     font-size: 14px; text-align: center; overflow: hidden; \
+                     --azul-text-scale-max: 1;"
                 ))
                 .with_child(Dom::create_span_with_text(entry.info.title.as_str()))
         }
@@ -115,12 +116,12 @@ fn tile(app: &RefAny, st: &AppState, index: usize, entry: &LibraryEntry) -> Dom 
         .with_child(cover)
         .with_child(
             Dom::create_div()
-                .with_css("padding-top: 6px; font-size: 13px; font-weight: 600; color: system:text; overflow: hidden; max-height: 34px;")
+                .with_css("padding-top: 6px; font-size: 13px; font-weight: 600; color: system:text; overflow: hidden; max-height: 2.8em;")
                 .with_child(Dom::create_span_with_text(entry.info.title.as_str())),
         )
         .with_child(
             Dom::create_div()
-                .with_css("font-size: 12px; color: system:secondary-text; overflow: hidden; max-height: 16px;")
+                .with_css("font-size: 12px; color: system:secondary-text; overflow: hidden; max-height: 1.4em;")
                 .with_child(Dom::create_span_with_text(entry.info.author_line())),
         );
     opens.add_callback(

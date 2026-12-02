@@ -65,6 +65,24 @@ pub fn zoom_percent(font_px: u32) -> u32 {
     ((exact / 5.0).round() as u32) * 5
 }
 
+/// The system's text size as a percent (`150` = one and a half times), in the range the engine itself
+/// keeps (0.5 to 4.0); a size the system does not report (or a number that is none) is 100.
+#[must_use]
+pub fn text_scale_percent(scale: Option<f32>) -> u32 {
+    match scale {
+        Some(s) if s.is_finite() => (s.clamp(0.5, 4.0) * 100.0).round() as u32,
+        _ => 100,
+    }
+}
+
+/// The reader's type size `font_px` at `percent` of the system's text size, in whole px (never
+/// under 1): the size the pages are laid out at, so that the pagination and the screen agree.
+#[must_use]
+pub fn scaled_px(font_px: u32, percent: u32) -> u32 {
+    let scaled = (u64::from(font_px) * u64::from(percent) + 50) / 100;
+    u32::try_from(scaled).unwrap_or(u32::MAX).max(1)
+}
+
 /// The lowest and the highest zoom the text sizes allow, in percent.
 #[must_use]
 pub fn zoom_range() -> (u32, u32) {

@@ -196,7 +196,7 @@ fn spread(
         if let Some((run, k)) = picture {
             row.add_child(page_picture(run, k, geometry, colors, i, gutter));
         } else if page < pages.page_count() {
-            let column = paginate::column_dom(xml, &st.settings, geometry.text_width, st.flora)
+            let column = paginate::column_dom(xml, &st.effective_settings(), geometry.text_width, st.flora)
                 .with_class(ids::COLUMN_CLASS);
             row.add_child(page_frame(column, pages.span(page), geometry, colors, i, gutter));
         } else {
@@ -235,7 +235,7 @@ pub fn pages(app: &RefAny, st: &AppState) -> Dom {
     area.add_child(
         text(
             &head,
-            "height: 20px; padding-bottom: 4px; font-size: 12px; color: system:secondary-text;",
+            "height: 20px; padding-bottom: 4px; font-size: 12px; --azul-text-scale-max: 1; color: system:secondary-text;",
         )
         .with_id(ids::RUNNING_HEAD),
     );
@@ -276,7 +276,7 @@ pub fn pages(app: &RefAny, st: &AppState) -> Dom {
     area.add_child(
         text(
             &folio,
-            "height: 20px; padding-top: 4px; font-size: 12px; color: system:secondary-text;",
+            "height: 20px; padding-top: 4px; font-size: 12px; --azul-text-scale-max: 1; color: system:secondary-text;",
         )
         .with_id(ids::FOLIO),
     );
