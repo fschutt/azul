@@ -98,6 +98,22 @@
     "selector": "#__aztasks_board-switch"
    },
    {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.layout",
+    "equals": "board"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.board_column",
+    "equals": "todo"
+   },
+   {
     "op": "assert_exists",
     "selector": "#__aztasks_column-todo"
    },
@@ -134,6 +150,14 @@
     "selector": "#__aztasks_column-doing"
    },
    {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.board_column",
+    "equals": "doing"
+   },
+   {
     "op": "assert_not_exists",
     "selector": "#__aztasks_column-todo"
    },
@@ -164,6 +188,14 @@
    {
     "op": "assert_exists",
     "selector": "#__aztasks_column-done"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.board_column",
+    "equals": "done"
    },
    {
     "op": "print",

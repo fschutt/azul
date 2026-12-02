@@ -9,8 +9,11 @@
 //!   asks the load to add it.
 //! - `aztasks_show_layout` shows the list, the first list's board or Scheduled's planned month: a phone's
 //!   ribbon has icons and no words, a scenario file cannot click View > Layout by name.
+//! - `aztasks_state` says what the window holds as JSON (`state_json`: the view and layout, the board's column and the
+//!   month's picked day, how many tasks, the selected one, the sheet and the sidebar): a scenario checks the STATE it
+//!   drove the window into with `assert_response` and a path (`result.board_column`), not only the words on the screen.
 
-use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff};
+use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff, widgets::SidebarState};
 
 use crate::{
     chrome::{self, Command},
@@ -24,6 +27,8 @@ use crate::{
 pub const OP_NAME: &str = "aztasks_load_sample";
 /// The layout op's name.
 pub const LAYOUT_OP: &str = "aztasks_show_layout";
+/// The state op's name.
+pub const STATE_OP: &str = "aztasks_state";
 
 /// Adds the debug server's ops to `config`.
 pub fn register_ops(config: &mut AppConfig) {
@@ -39,7 +44,15 @@ pub fn register_ops(config: &mut AppConfig) {
          or month (Scheduled as the planned month).\",\
          \"args\":[{{\"name\":\"layout\",\"type\":\"string\"}}],\"examples\":[]}}"
     );
-    for (name, def) in [(OP_NAME, sample), (LAYOUT_OP, layout)] {
+    let state = format!(
+        "{{\"name\":\"{STATE_OP}\",\"summary\":\"what the window holds: the view, the layout, the selection, the sheet\",\
+         \"description\":\"Answers one JSON object: view, layout (list, board or month), phone, board_column (todo, doing or done), \
+         month (yyyy-mm), month_day (the picked day or null), listed_day (the day a phone's month lists), tasks, open, \
+         flagged, selected (id, title, list, flagged, done, started, due: or null), sheet (none, task or file), sidebar \
+         (expanded, rail or handle), notice. A scenario reads one with assert_response and a path such as result.board_column.\",\
+         \"args\":[],\"examples\":[]}}"
+    );
+    for (name, def) in [(OP_NAME, sample), (LAYOUT_OP, layout), (STATE_OP, state)] {
         let json = Json::parse(AzString::from(def.as_str()))
             .into_result()
             .unwrap_or_else(|_| Json::null());
@@ -58,10 +71,74 @@ fn text_of(args: &str, key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// `aztasks_state`: the window's state as one JSON object (a reading changes nothing: the window is not built again).
+#[must_use]
+pub(crate) fn state_json(s: &Tasks) -> String {
+    use serde_json::json;
+    let today = state::now().date();
+    let in_list = matches!(s.view, View::List(_));
+    let in_scheduled = matches!(s.view, View::Smart(Smart::Scheduled));
+    let layout = match nav::layout_now(in_list, in_scheduled, s.board, s.planned_month) {
+        Layout::List => "list",
+        Layout::Board => "board",
+        Layout::Month => "month",
+    };
+    let column = views::Column::ALL[s.board_column.min(views::Column::ALL.len() - 1)].key();
+    let selected = s.selected_task().map_or(serde_json::Value::Null, |t| {
+        json!({
+            "id": t.id,
+            "title": t.title,
+            "list": t.list,
+            "flagged": t.flagged,
+            "done": t.is_done(),
+            "started": t.started.is_some(),
+            "due": t.due.map(crate::model::format_date),
+        })
+    });
+    json!({
+        "success": true,
+        "view": s.view.name(),
+        "layout": layout,
+        "phone": s.phone,
+        "board_column": column,
+        "month": s.month.format("%Y-%m").to_string(),
+        "month_day": s.month_day.map(crate::model::format_date),
+        "listed_day": crate::model::format_date(views::day_listed(s.month, s.month_day, today)),
+        "tasks": s.tasks.len(),
+        "open": s.tasks.iter().filter(|t| !t.is_done()).count(),
+        "flagged": s.tasks.iter().filter(|t| !t.is_done() && t.flagged).count(),
+        "selected": selected,
+        "sheet": match &s.sheet {
+            None => "none",
+            Some(state::Sheet::Task(_)) => "task",
+            Some(state::Sheet::File) => "file",
+        },
+        "sidebar": match s.sidebar {
+            SidebarState::Expanded => "expanded",
+            SidebarState::Rail => "rail",
+            SidebarState::Handle => "handle",
+        },
+        "notice": s.notice,
+    })
+    .to_string()
+}
+
+fn state_op(mut data: RefAny) -> CustomE2eOpResult {
+    let json = match data.downcast_ref::<Tasks>() {
+        Some(s) => state_json(&s),
+        None => "{\"success\":false,\"error\":\"no app state\"}".to_string(),
+    };
+    CustomE2eOpResult {
+        handled: true,
+        json: AzString::from(json.as_str()),
+    }
+}
+
 extern "C" fn on_op(data: RefAny, info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
     match name.as_str() {
         OP_NAME => load_sample(data, info),
         LAYOUT_OP => show_layout(data, info, args.as_str()),
+        STATE_OP => state_op(data),
         _ => CustomE2eOpResult {
             handled: false,
             json: AzString::from(""),

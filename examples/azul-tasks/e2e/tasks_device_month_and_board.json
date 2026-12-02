@@ -75,6 +75,22 @@
     "selector": "#__aztasks_planned-month"
    },
    {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.layout",
+    "equals": "month"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.phone",
+    "equals": true
+   },
+   {
     "op": "assert_exists",
     "selector": "#__aztasks_month-day-list"
    },
@@ -111,6 +127,14 @@
     "selector": "#__aztasks_month-day-list"
    },
    {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.month_day",
+    "not_equals": null
+   },
+   {
     "op": "print",
     "text": "SHOT A busy day tapped with a finger's tap: its tasks under the grid"
    },
@@ -137,6 +161,22 @@
    {
     "op": "assert_exists",
     "selector": "#__aztasks_board-switch"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.layout",
+    "equals": "board"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.board_column",
+    "equals": "todo"
    },
    {
     "op": "assert_exists",
@@ -169,6 +209,14 @@
    {
     "op": "assert_exists",
     "selector": "#__aztasks_column-doing"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.board_column",
+    "equals": "doing"
    },
    {
     "op": "print",

@@ -141,7 +141,7 @@ pub fn view(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
                         .with_kind(AlertKind::Danger)
                         .with_icon("error")
                         .dom()
-                        .with_css("flex-grow: 1; min-width: 12rem;"),
+                        .with_css("flex-grow: 1; min-width: 0px; max-width: 100%;"),
                 ),
             );
         }
@@ -182,7 +182,7 @@ fn reminder_banner(s: &Tasks, app: &RefAny, _now: NaiveDateTime) -> Option<Dom> 
                     .with_action(label("aztasks-group-show"))
                     .with_on_action(app.clone(), on_banner_show as ButtonOnClickCallbackType)
                     .dom()
-                    .with_css("flex-grow: 1; min-width: 12rem;"),
+                    .with_css("flex-grow: 1; min-width: 0px; max-width: 100%;"),
             )
             .with_child(
                 Button::create(label("aztasks-snooze"))

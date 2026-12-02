@@ -94,6 +94,22 @@
     "selector": "#__aztasks_planned-month"
    },
    {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.layout",
+    "equals": "month"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.phone",
+    "equals": true
+   },
+   {
     "op": "assert_exists",
     "selector": "#__aztasks_month-day-list"
    },
@@ -132,6 +148,14 @@
    {
     "op": "assert_exists",
     "selector": "#__aztasks_month-day-list"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.month_day",
+    "not_equals": null
    },
    {
     "op": "print",

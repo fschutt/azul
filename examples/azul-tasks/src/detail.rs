@@ -58,7 +58,7 @@ const TITLE_ROW: &str = "display: flex; flex-direction: row; align-items: center
 const FACTS: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; \
                      gap: 6px; padding: 0px 12px 8px 12px; font-size: 0.75rem; \
                      color: system:secondary-text;";
-const POPOVER: &str = "display: flex; flex-direction: column; gap: 10px; min-width: 14rem;";
+const POPOVER: &str = "display: flex; flex-direction: column; gap: 10px; min-width: 0px; max-width: 100%;";
 const FIELD: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px; \
                      flex-wrap: wrap;";
 const LABEL: &str = "font-size: 0.75rem; color: system:secondary-text; min-width: 4.5rem;";
@@ -248,7 +248,7 @@ pub fn notes_dom(s: &Tasks, app: &RefAny, t: &Task) -> Dom {
             .with_on_focus_lost(app.clone(), on_notes_blur as TextAreaOnFocusLostCallbackType)
             .dom()
             .with_id(ids::DETAIL_NOTES)
-            .with_css("min-height: 6rem; min-width: 14rem;"),
+            .with_css("min-height: 6rem; min-width: 0px; width: 100%;"),
     )
 }
 

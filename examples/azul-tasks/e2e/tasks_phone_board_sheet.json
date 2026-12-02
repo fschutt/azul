@@ -118,6 +118,22 @@
     "selector": ".__azul-native-action-sheet-panel"
    },
    {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.sheet",
+    "equals": "task"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.selected.started",
+    "equals": false
+   },
+   {
     "op": "find_node_by_text",
     "text": "Start"
    },
@@ -154,6 +170,22 @@
     "selector": ".__azul-native-action-sheet-panel"
    },
    {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.sheet",
+    "equals": "none"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.selected.started",
+    "equals": true
+   },
+   {
     "op": "click",
     "text": "Doing"
    },
@@ -173,6 +205,14 @@
    {
     "op": "assert_exists",
     "selector": ".__aztasks_board-card"
+   },
+   {
+    "op": "aztasks_state"
+   },
+   {
+    "op": "assert_response",
+    "path": "result.board_column",
+    "equals": "doing"
    },
    {
     "op": "print",

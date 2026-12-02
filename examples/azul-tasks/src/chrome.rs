@@ -772,7 +772,7 @@ pub fn confirm_bar(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Dom> {
                     .with_kind(AlertKind::Warning)
                     .with_icon("warning")
                     .dom()
-                    .with_css("flex-grow: 1; min-width: 12rem;"),
+                    .with_css("flex-grow: 1; min-width: 0px; max-width: 100%;"),
             )
             .with_child(
                 Button::with_type(label("aztasks-cmd-delete"), ButtonType::Danger)
