@@ -245,6 +245,25 @@ class Drive(e2e.App):
 
     # ---- the ribbon ----
 
+    def ribbon_texts(self, limit=40):
+        """What the ribbon says now (the texts of its nodes), for the message of a wait that found
+        none of what it looked for."""
+        nodes, inside = self._within("#" + I("ribbon"))
+        return [norm(n.get("text")) for n in nodes if norm(n.get("text")) and inside(n)][:limit]
+
+    def until(self, what, check, interval=0.25):
+        """`App.until`; a wait for a part of the ribbon that times out says what the ribbon holds."""
+        try:
+            return super().until(what, check, interval)
+        except Failure as failure:
+            if "ribbon" not in what:
+                raise
+            try:
+                held = self.ribbon_texts()
+            except (OSError, ValueError, KeyError):
+                held = ["(the ribbon could not be read)"]
+            raise Failure("%s [the ribbon holds: %s]" % (failure, held)) from failure
+
     def ribbon_node(self, label, prefix=False):
         """The node of the ribbon's control or tab labelled `label` (`prefix`: a label starting
         with it, as the Undo button names what it undoes), or None. Only a node with a box: the
@@ -1128,8 +1147,9 @@ def run(args, logs):
                 app.after("up to Home", "AZDRIVE_PLACE", r"home /", lambda: app.key("backspace"))
                 app.after("Music", "AZDRIVE_LISTED", r"home Music/ \d+",
                           lambda: open_item(app, "Music"))
-                app.after("an audio preview", "AZDRIVE_PREVIEW", r"audio Music/chime\.wav",
-                          lambda: select_item(app, "chime.wav"))
+                # Music holds one file, which the first-row rule of a folder selects and previews as the folder opens
+                app.until("an audio preview", lambda: app.printed("AZDRIVE_PREVIEW", r"audio Music/chime\.wav"))
+                select_item(app, "chime.wav")
                 app.until("the sound's preview", lambda: app.has("#" + I("preview-audio")))
                 app.until("its Play button", lambda: app.has("#" + I("preview-play")))
                 log("13b. chime.wav previews as a sound with Play")

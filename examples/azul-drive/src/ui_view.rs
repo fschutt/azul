@@ -1258,8 +1258,11 @@ fn icon_cell(s: &DriveState, app: &RefAny, entry: &Entry, layout: ViewLayout) ->
             ))
             .with_class(ids::NAME_CLASS)
             .with_css(
-                "font-size: 12px; text-align: center; max-width: 100%; overflow: hidden; \
-                 max-height: 32px; margin-top: 4px;",
+                format!(
+                    "font-size: 12px; text-align: center; max-width: 100%; overflow: hidden; \
+                     max-height: {}px; margin-top: 4px;",
+                    model::grown_by(ICON_NAME_PX, ICON_NAME_PX, s.text_scale)
+                ),
             ),
         );
     }
@@ -1286,6 +1289,15 @@ fn inline_cell(s: &DriveState, app: &RefAny, entry: &Entry, layout: ViewLayout) 
 
 /// The box of a tile of the Tiles layout, its margin outside it.
 const TILE_BOX: (f32, f32) = (250.0, 72.0);
+
+/// The line of the kind under a name in the Content layout (12 px text), px.
+const CONTENT_KIND_LINE_PX: f32 = 16.8;
+
+/// The box of an icon cell's name, px: two lines of 12 px text, its max height.
+const ICON_NAME_PX: f32 = 32.0;
+
+/// Two lines of 12 px text, px: what the IconGrid's cells hold under their icon, as they grow with the text.
+const ICON_NAME_LINES_PX: f32 = 33.6;
 
 /// A tile of the Tiles layout (the Tile widget: icon, name, type and size) in a box of the
 /// layout's fixed size.
@@ -1346,11 +1358,13 @@ pub(crate) fn line_px(s: &DriveState, layout: ViewLayout) -> f32 {
         ViewLayout::Details | ViewLayout::List | ViewLayout::SmallIcons => s.row_px(),
         // Two lines of text (the name and what there is to say of it) sit in these, so they grow
         // twice as much with the system's text size.
-        ViewLayout::Content => model::grown(56.0, 2.0, s.text_scale),
+        // The icon (32 px) and the kind's line (12 px) are stacked: both grow with the text.
+        ViewLayout::Content => model::grown_by(56.0, 32.0 + CONTENT_KIND_LINE_PX, s.text_scale),
         ViewLayout::Tiles => model::grown(TILE_BOX.1 + 8.0, 2.0, s.text_scale),
         ViewLayout::ExtraLargeIcons | ViewLayout::LargeIcons | ViewLayout::MediumIcons => {
             let checks = if s.settings.item_checkboxes { 22.0 } else { 0.0 };
-            model::grown(layout.icon_px() + 62.0 + checks, 2.0, s.text_scale)
+            // The icon glyph and the name's box (two lines of 12 px) grow with the text.
+            model::grown_by(layout.icon_px() + 62.0 + checks, layout.icon_px() + ICON_NAME_PX, s.text_scale)
         }
     }
 }
@@ -1458,7 +1472,7 @@ pub(crate) fn items_in_view(s: &DriveState) -> Range<usize> {
         let (width, height) = s.content_estimate();
         let layout = s.view_layout();
         let columns = ((width / layout.cell_width()).floor().max(1.0)) as usize;
-        let rows = ((height / model::grown(layout.icon_px() + 40.0, 2.0, s.text_scale)).ceil() as usize)
+        let rows = ((height / model::grown_by(layout.icon_px() + 40.0, layout.icon_px() + ICON_NAME_LINES_PX, s.text_scale)).ceil() as usize)
             .max(1)
             .saturating_add(1);
         let start = s.grid_view.top_row.saturating_mul(columns);
@@ -1973,7 +1987,7 @@ fn icon_grid(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
                 .with_accessibility_name(s.place_name())
                 .with_cell_size(
                     layout.cell_width(),
-                    model::grown(icon + 40.0, 2.0, s.text_scale),
+                    model::grown_by(icon + 40.0, icon + ICON_NAME_LINES_PX, s.text_scale),
                     icon,
                 )
                 .with_view(view)

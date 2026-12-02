@@ -1146,13 +1146,29 @@ pub(crate) fn start_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
     }
     focus_input(info);
     if fresh {
-        caret_to_end(info);
+        // The focus a callback gives starts the line's editing session only after the callback, and a caret moves only
+        // inside a session (a move before it is dropped): the move waits one short tick.
+        let get_time = info.get_system_time_fn();
+        info.add_timer(
+            TimerId::unique(),
+            Timer::create(app.clone(), on_caret_to_end, get_time)
+                .with_interval(Duration::System(SystemTimeDiff::from_millis(CARET_TICK_MS))),
+        );
     }
 }
 
+/// How long the caret of a fresh search waits for the line's editing session, ms.
+const CARET_TICK_MS: u64 = 30;
+
+/// The tick after a fresh search was opened: the caret goes behind the `?`, once.
+extern "C" fn on_caret_to_end(_data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let mut callback_info = info.callback_info;
+    caret_to_end(&mut callback_info);
+    TimerCallbackReturn::terminate_unchanged()
+}
+
 /// The caret goes behind the text of the line, which the app has just set: the engine keeps the caret of an empty
-/// field where it was, before the text it was given, and what is typed next belongs after the `?`. The changes of a
-/// callback are applied in order, so this follows the focus the line was given.
+/// field where it was, before the text it was given, and what is typed next belongs after the `?`.
 fn caret_to_end(info: &mut CallbackInfo) {
     let dom = DomId { inner: 0 };
     let node = info.get_node_id_by_id_attribute(dom, AzString::from(INPUT_ID));

@@ -1,5 +1,5 @@
 use crate::model::{
-    box_scale, clamped_preview_size, grown, Density, Settings, SidebarMode, MAX_BOX_SCALE, PREVIEW_SIZE_MAX,
+    box_scale, clamped_preview_size, grown, grown_by, Density, Settings, SidebarMode, MAX_BOX_SCALE, PREVIEW_SIZE_MAX,
     TOUCH_ROW_PX,
 };
 
@@ -102,4 +102,17 @@ fn a_row_grows_with_the_text_and_a_touch_row_is_never_smaller_than_a_finger() {
     }
     assert_eq!(Density::Comfortable.row_px_for(true, 3.0), 31.0 + 35.0, "past a finger's size the text decides");
     assert_eq!(Density::Normal.row_px_for(false, 0.5), Density::Normal.row_px());
+}
+
+/// A row that stacks a glyph and a line of text of fixed px sizes (the Content layout's icon and kind line, an icon cell's
+/// icon over its name) grows by what both add for every step of the text scale: the engine scales an icon glyph's
+/// font size as it scales a text's, the box in px stays. At the default text size nothing grows, and the cap holds.
+#[test]
+fn a_box_that_stacks_a_glyph_and_a_line_grows_by_both() {
+    assert_eq!(grown_by(56.0, 48.8, 1.0), 56.0);
+    assert!((grown_by(56.0, 48.8, 2.0) - 104.8).abs() < 1.0e-3, "{}", grown_by(56.0, 48.8, 2.0));
+    assert!((grown_by(56.0, 48.8, 1.3) - 70.64).abs() < 1.0e-3);
+    assert_eq!(grown_by(56.0, 48.8, 0.5), 56.0, "a smaller text keeps the box");
+    assert_eq!(grown_by(56.0, 48.8, 9.0), grown_by(56.0, 48.8, MAX_BOX_SCALE));
+    assert_eq!(grown(25.0, 2.0, 2.0), grown_by(25.0, 2.0 * 17.5, 2.0), "a line count is a step of lines of text");
 }

@@ -766,7 +766,15 @@ pub fn box_scale(scale: f32) -> f32 {
 /// the same.
 #[must_use]
 pub fn grown(base: f32, lines: f32, scale: f32) -> f32 {
-    base + (box_scale(scale) - 1.0) * TEXT_LINE_PX * lines
+    grown_by(base, lines * TEXT_LINE_PX, scale)
+}
+
+/// `base` px grown for the text scale `scale` by `per_step` px for every step above 1.0: what a box holds when it
+/// stacks glyphs and text of fixed px sizes (the engine scales every px font size once, an icon glyph's too, a box in
+/// px stays), as a row of an icon over a line of text: `per_step` is what those sizes add together.
+#[must_use]
+pub fn grown_by(base: f32, per_step: f32, scale: f32) -> f32 {
+    base + (box_scale(scale) - 1.0) * per_step
 }
 
 impl Density {
