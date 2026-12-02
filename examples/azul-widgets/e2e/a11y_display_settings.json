@@ -27,6 +27,9 @@
         "text_scale": 1.3
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -53,6 +56,9 @@
         "text_scale": 2.0
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -70,6 +76,9 @@
       {
         "op": "set_system_accessibility",
         "text_scale": "ax5"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -92,6 +101,9 @@
         "bold_text": true
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -101,6 +113,9 @@
         "op": "set_system_accessibility",
         "reset": true,
         "contrast": "more"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -131,6 +146,9 @@
         "reduced_transparency": true
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -140,6 +158,9 @@
         "op": "set_system_accessibility",
         "reset": true,
         "differentiate_without_color": true
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"
@@ -153,6 +174,9 @@
         "reduced_motion": true
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -161,6 +185,9 @@
       {
         "op": "set_system_accessibility",
         "reset": true
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_settled"

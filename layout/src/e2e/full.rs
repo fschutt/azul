@@ -3232,7 +3232,10 @@ pub enum DebugEvent {
     /// true` drops the earlier override first, so `{"op":"set_system_accessibility","reset":
     /// true}` alone puts back what the platform reports. A key that is no option, or a value that
     /// is none of the words, is refused with the list of the options. The window restyles; the
-    /// same file of a scenario runs on a desktop, an emulator and a phone.
+    /// same file of a scenario runs on a desktop, an emulator and a phone. Like every op that
+    /// changes the window, it takes effect with the next frame: put a `wait_frame` after it before
+    /// reading the setting back or looking at the page (on a phone the steps that follow run in the
+    /// same turn as the op, and see the window as it was).
     ///
     /// `curl -s -X POST localhost:8765/ -d '{"op":"set_system_accessibility","text_scale":2.0}'`
     SetSystemAccessibility {
@@ -3255,7 +3258,8 @@ pub enum DebugEvent {
     /// changing the phone's language, live and without a restart: the laid-out text is translated
     /// again in place, `layout()` runs again where it read the locale
     /// (`LayoutCallbackInfo::get_locale`), `SystemStyleChanged` is told. An app that chose its
-    /// own language keeps it. A `locale` that names no language is refused.
+    /// own language keeps it. A `locale` that names no language is refused. Takes effect with the
+    /// next frame: put a `wait_frame` after it (see `set_system_accessibility`).
     ///
     /// `curl -s -X POST localhost:8765/ -d '{"op":"set_system_language","locale":"de-DE"}'`
     SetSystemLanguage {

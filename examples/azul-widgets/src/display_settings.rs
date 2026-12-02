@@ -50,7 +50,9 @@ fn language_block(locale: &str) -> Dom {
         )
 }
 
-/// A line that is there only while `query` (the inside of `@media (..)`) holds.
+/// A line that is there only while `query` (the inside of `@media (..)`) holds. Every feature names its value
+/// (`prefers-reduced-motion: reduce`, not the bare `(prefers-reduced-motion)`): a media query the parser does not
+/// understand has no condition, and a block without a condition applies always.
 fn read_by(query: &str, words: &str) -> Dom {
     Dom::create_span_with_text(words).with_css(format!(
         "display: none; font-size: 13px; color: system:text; margin-bottom: 2px; \
@@ -68,7 +70,7 @@ fn what_this_window_reads() -> Dom {
                  @media (min-text-scale: 1.01) { display: none; } \
                  @media (prefers-bold-text: bold) { display: none; } \
                  @media (prefers-contrast: more) { display: none; } \
-                 @media (prefers-reduced-motion) { display: none; } \
+                 @media (prefers-reduced-motion: reduce) { display: none; } \
                  @media (prefers-reduced-transparency: reduce) { display: none; } \
                  @media (differentiate-without-color: active) { display: none; }",
             ),
@@ -79,7 +81,7 @@ fn what_this_window_reads() -> Dom {
         .with_child(read_by("prefers-bold-text: bold", "Bold text"))
         .with_child(read_by("prefers-contrast: more", "Increased contrast"))
         .with_child(read_by("forced-colors: active", "A contrast theme (forced colours)"))
-        .with_child(read_by("prefers-reduced-motion", "Reduced motion"))
+        .with_child(read_by("prefers-reduced-motion: reduce", "Reduced motion"))
         .with_child(read_by("prefers-reduced-transparency: reduce", "Reduced transparency"))
         .with_child(read_by("differentiate-without-color: active", "Differentiate without colour"))
         .with_child(read_by("screen-reader: active", "A screen reader is running"))

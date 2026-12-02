@@ -207,7 +207,7 @@ let _ = Dom::create_div().with_css("
   (`AppConfig::with_theme`).
 - `@media (orientation: ...)` accepts `portrait` or `landscape`.
 - `@media (min-width: Npx)` and friends match numeric viewport ranges.
-- `@media (prefers-reduced-motion)` is the accessibility query for motion.
+- `@media (prefers-reduced-motion: reduce)` is the accessibility query for motion.
 - `@media (prefers-contrast: more)` is the accessibility query for contrast.
 - `@media (min-text-scale: 1.3)`, `(prefers-bold-text: bold)`, `(forced-colors: active)`,
   `(prefers-reduced-transparency: reduce)`, `(differentiate-without-color: active)` and the

@@ -228,6 +228,17 @@ for mode in "${mode_list[@]}"; do
     n=0
     for set in default font-1.3 font-2.0 default bold default contrast default contrast-dark default reduce-transparency default; do
       a11y_reset; a11y_apply "$set"; sleep 5
+      # Is the app still in front of the phone? A setting that the system answers with a restart of the activity (a native app cannot restart in
+      # its process: the 2026-12-02 run lost the app when the contrast level changed) leaves the launcher where the app was. Say so, keep the
+      # log of the system around it, and start the app again (that picture then is a cold start under the setting, and its name says so).
+      if ! adb shell pidof "$pkg" >/dev/null 2>&1; then
+        echo "a11y live: the app is gone after '$set'" | tee -a "$d/a11y-live/gone.txt"
+        adb logcat -d -b crash -v threadtime >"$d/a11y-live/crash-after-$set.txt" 2>&1 || true
+        adb logcat -d -v threadtime 2>/dev/null | grep -E "AndroidRuntime|FATAL|Fatal signal|am_crash|am_proc_died|am_kill|am_destroy_activity|am_relaunch|ActivityManager.*(Force|Killing|died)|Configuration.*$pkg|libc " | tail -n 80 >"$d/a11y-live/gone-after-$set.log" || true
+        if [ -n "${act:-}" ]; then adb shell am start -n "$pkg/$act" >/dev/null 2>&1; else adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; fi
+        sleep 30
+        set="$set-restarted"
+      fi
       n=$((n + 1)); adb exec-out screencap -p >"$d/a11y-live/$(printf '%02d' "$n")-$set.png" 2>/dev/null || true
     done
     a11y_reset

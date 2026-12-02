@@ -4,6 +4,13 @@
     "description": "The chevron of the tab strip folds the content away: frames at 0, 60, 120, 240 and 400 ms of the engine's clock after the click. Motion as it is by default: the intermediate frames show the fold on its way.",
     "steps": [
       {
+        "op": "toggle_tab_content",
+        "hidden": false
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "set_mode",
         "mode": "light"
       },
@@ -99,6 +106,13 @@
     "name": "azul_widgets_reduced_motion_on_the_content_is_folded_at_once",
     "description": "The same click and the same frames with the system's reduced motion on (set_system_accessibility): the first frame after the click is the folded one and the later ones do not differ; no declared animation runs.",
     "steps": [
+      {
+        "op": "toggle_tab_content",
+        "hidden": false
+      },
+      {
+        "op": "wait_frame"
+      },
       {
         "op": "set_mode",
         "mode": "light"

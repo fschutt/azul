@@ -367,7 +367,9 @@ The same file of a scenario runs on a desktop, an emulator and a phone:
 and the `simctl` names) or `null`; the other keys are the option names (`bold_text`,
 `contrast`, `reduced_motion`, `reduced_transparency`, ...) with `true`, `false`,
 `"on"`, `"off"`, `"unknown"`. `reset: true` puts back what the platform says.
-The window's override is its own: it does not change the system.
+The window's override is its own: it does not change the system. Like every step that changes
+the window it takes effect with the next frame: put a `wait_frame` after it before reading the
+setting back or looking at the page.
 
 The language is part of the same style, and has its own pair of steps:
 
