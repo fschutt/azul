@@ -555,3 +555,21 @@ azmail-sync-protocol = the server answered unexpectedly: { $detail }
 azmail-sync-storage = could not write the mail folder: { $detail }
 azmail-sync-stopped = stopped
 azmail-sent-notice = Sent: { $subject }
+
+# The sidebar family's own words (the sidebar's status slot, the Preview)
+azmail-sidebar-unread = Unread
+azmail-preview-title = Message
+azmail-preview-details = Message details
+azmail-preview-attachments = Attachments
+azmail-preview-people = People
+azmail-preview-pictures-held = Pictures held back: { $held }
+azmail-cmd-share = Share
+azmail-cmd-open-with = Open with...
+azmail-share-unsupported = Sharing is not available here: { $reason }
+azmail-share-failed = Could not share: { $reason }
+azmail-share-refused = The system refused to share: { $reason }
+azmail-share-too-big = This file is too big to share ({ $size }).
+azmail-share-nothing = There is nothing to share.
+azmail-more-attachments = ({ $count } more attachments)
+azmail-sidebar-up-to-date = Up to date
+azmail-sidebar-failed = Failed

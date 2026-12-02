@@ -9,9 +9,11 @@ set +e
 # Which checks run: the names given (windows, ios, android, macos), all four by default.
 wanted="${*:-windows ios android macos}"
 mkdir -p out
-rustup target add x86_64-pc-windows-gnu aarch64-apple-ios aarch64-apple-darwin >/dev/null 2>&1
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sdk_install.sh"
+# (the two downloads below were `>/dev/null 2>&1`: a target or the cross compiler that did not arrive showed up as an error of a cargo check much later)
+az_rustup_target_add x86_64-pc-windows-gnu aarch64-apple-ios aarch64-apple-darwin || { echo "rustup targets could not be installed (the lines of the tries are above)"; exit 3; }
 # ring's build script compiles C for the Windows target: the MinGW cross compiler (the runner image does not ship it)
-sudo apt-get install -y -qq gcc-mingw-w64-x86-64 >/dev/null 2>&1
+az_retry 3 20 sudo apt-get install -y -qq gcc-mingw-w64-x86-64 || { echo "gcc-mingw-w64-x86-64 could not be installed (the lines of the tries are above)"; exit 3; }
 echo "=== runner: $(uname -a), cores $(nproc), checks: $wanted, mingw: $(command -v x86_64-w64-mingw32-gcc)"
 
 check() {

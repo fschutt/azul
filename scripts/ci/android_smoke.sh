@@ -41,8 +41,9 @@ else
 fi
 
 yes | sdkmanager --licenses >/dev/null 2>&1 || true
-sdkmanager --install "emulator" "platform-tools" "build-tools;34.0.0" "$image" >"$out/sdkmanager.log" 2>&1 \
-  || { echo "sdkmanager failed:"; tail -n 20 "$out/sdkmanager.log"; exit 2; }
+. "$(dirname "${BASH_SOURCE[0]}")/sdk_install.sh"
+AZ_SDK_LOG="$out/sdkmanager.log" az_sdk_install sdkmanager "emulator" "platform-tools" "build-tools;34.0.0" "$image" \
+  || { echo "sdkmanager failed (the lines of the failed tries are above and in $out/sdkmanager.log)"; exit 2; }
 echo no | avdmanager create avd --force -n smoke -k "$image" -d pixel_6 >"$out/avd.log" 2>&1 \
   || { cat "$out/avd.log"; exit 2; }
 
