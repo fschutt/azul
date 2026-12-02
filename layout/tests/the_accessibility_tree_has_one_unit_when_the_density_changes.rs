@@ -138,3 +138,35 @@ fn a_density_change_with_no_layout_republishes_every_node_in_the_new_unit() {
     let second = lw.a11y_manager.full_tree();
     assert_scaled(menu, bounds_of(&second, "Menu"), "the retained node");
 }
+
+/// A control smaller than the touch floor is reported at its OWN size. The touch hit-slop of the hit tester (`hit_slop.rs`) grows
+/// where a finger listens to 48 dp round a small control and leaves its look alone; the grown box is not in the tree (it would overlap
+/// the boxes of the neighbours). A screen reader activates a node by its action (the node is asked to click), not by the point of a
+/// touch, so the activation does not need the slop; the focus rectangle it draws is the control's own.
+#[test]
+fn a_control_smaller_than_the_touch_floor_is_reported_at_its_own_size() {
+    let small = |dpi: u32| {
+        let mut lw = LayoutWindow::new(FcFontCache::build()).unwrap();
+        let dom = Dom::create_body().with_child(
+            Dom::create_div()
+                .with_css("width: 28px; height: 28px;")
+                .with_tab_index(TabIndex::Auto)
+                .with_accessibility_info(AccessibilityInfo {
+                    role: AccessibilityRole::PushButton,
+                    accessibility_name: Some(AzString::from("Small")).into(),
+                    ..AccessibilityInfo::default()
+                }),
+        );
+        bounds_of(&lay_out_at(&mut lw, dom, dpi), "Small")
+    };
+    let at_one = small(96);
+    assert!(close(at_one[2] - at_one[0], 28.0) && close(at_one[3] - at_one[1], 28.0), "28 x 28 dp at the density 1.0: {at_one:?}");
+    let at_pixel = small(PIXEL_DPI);
+    assert_scaled(at_one, at_pixel, "the 28 dp control");
+    assert!(
+        close(at_pixel[2] - at_pixel[0], 28.0 * PIXEL_SCALE),
+        "28 dp = {} px on a Pixel 8, not the 48 dp = {} px of its hit box: {at_pixel:?}",
+        28.0 * PIXEL_SCALE,
+        48.0 * PIXEL_SCALE
+    );
+}
