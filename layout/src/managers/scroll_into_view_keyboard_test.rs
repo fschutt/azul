@@ -312,3 +312,19 @@ fn the_scroll_of_a_views_host_takes_the_target_out_of_place_once_for_the_contain
     );
     assert!(adjustments.is_empty(), "{adjustments:?}");
 }
+
+/// QA's iOS run at the largest system text size (AX5): the PAGE itself, the viewport, is wider than the window by 100 px and scrolls sideways, and
+/// a strip of pills in it is scrolled so that a pill that stands at 960..1020 of its content is on show (drawn at 260..320 of a 390 px window). A click
+/// reveals that pill first: the strip needs nothing and neither does the page. The page was scrolled to its end, the 100 px, for a pill the strip showed.
+#[test]
+fn a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone() {
+    let mut sm = ScrollManager::new();
+    // node 0 is the body: the root, whose scroller is the viewport
+    register(&mut sm, 0, area(0.0, 0.0, 390.0, 844.0), extent(490.0, 844.0));
+    register(&mut sm, INNER, area(24.0, 0.0, 300.0, 56.0), extent(1400.0, 56.0));
+    scroll_by(&mut sm, INNER, 700.0, 0.0);
+    assert!(close(offset_of(&sm, INNER).x, 700.0), "harness: the strip is scrolled");
+    let adjustments = reveal(&mut sm, area(960.0, 8.0, 60.0, 40.0), ScrollLogicalPosition::Nearest, ScrollLogicalPosition::Nearest);
+    assert!(adjustments.is_empty(), "{adjustments:?}");
+    assert!(close(offset_of(&sm, 0).x, 0.0), "the page stays: {:?}", offset_of(&sm, 0));
+}
