@@ -32,6 +32,8 @@ struct Told {
     sidebar: Vec<SidebarEvent>,
     preview: Vec<PreviewEvent>,
     location: Vec<LocationEvent>,
+    /// The clicks of the diagnostic pages' plain nodes.
+    plain: u32,
 }
 
 /// The app's sidebar callback, as an app writes it: it notes the event and does not rebuild.
@@ -626,6 +628,65 @@ fn diag_click_at(x: f32) -> String {
 #[test]
 fn diag_slop_clicks() {
     panic!("DIAG clicks\n{}\n{}\n{}", diag_click_at(8.0), diag_click_at(18.0), diag_click_at(30.0));
+}
+
+/// A plain click handler of the diagnostic pages.
+extern "C" fn plain_click(mut data: RefAny, _info: CallbackInfo) -> Update {
+    if let Some(mut told) = data.downcast_mut::<Told>() {
+        told.plain += 1;
+    }
+    Update::DoNothing
+}
+
+/// A face with a transparent child that reaches out of it (the rail button's slop), the click on the face only; `scroller`: the
+/// face's group clips as the rail's nav group does (`overflow-y: auto; overflow-x: hidden`).
+fn overhang_page(told: &RefAny, scroller: bool) -> StyledDom {
+    use azul_core::{
+        callbacks::{CoreCallback, CoreCallbackData},
+        dom::{EventFilter, HoverEventFilter},
+        refany::OptionRefAny,
+    };
+    let slop = Dom::create_div()
+        .with_css("position: absolute; left: -1px; top: -3px; width: 36px; height: 30px; z-index: 1; cursor: pointer;");
+    let face = Dom::create_div()
+        .with_css("position: relative; width: 16px; height: 24px; margin: 3px 0px 3px 1px; cursor: pointer;")
+        .with_callbacks(
+            alloc::vec![CoreCallbackData {
+                event: EventFilter::Hover(HoverEventFilter::Click),
+                callback: CoreCallback { cb: plain_click as usize, ctx: OptionRefAny::None },
+                refany: told.clone(),
+            }]
+            .into(),
+        )
+        .with_child(slop);
+    let group_css = if scroller {
+        "display: flex; flex-direction: column; width: 36px; height: 200px; overflow-y: auto; overflow-x: hidden; padding: 4px 0px;"
+    } else {
+        "display: flex; flex-direction: column; width: 36px; height: 200px; padding: 4px 0px;"
+    };
+    let root = Dom::create_div()
+        .with_css("position: relative; width: 300px; height: 300px;")
+        .with_child(Dom::create_div().with_css(group_css).with_child(face));
+    let mut dom = Dom::create_body().with_child(root);
+    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 300px; height: 300px; }");
+    StyledDom::create(&mut dom, css)
+}
+
+fn diag_overhang(scroller: bool, x: f32) -> u32 {
+    let steps = vec![frame(), mouse("mouse_move", x, 19.0), frame(), mouse("mouse_down", x, 19.0), frame(), mouse("mouse_up", x, 19.0), frame()];
+    let (_, told) = run_page("diag_overhang", (300, 300), &steps, |t| overhang_page(t, scroller));
+    told.plain
+}
+
+#[test]
+fn diag_overhang_clicks() {
+    let mut out = String::new();
+    for scroller in [false, true] {
+        for x in [8.0, 18.0, 30.0] {
+            out.push_str(&format!("scroller={scroller} x={x}: {} click(s)\n", diag_overhang(scroller, x)));
+        }
+    }
+    panic!("DIAG overhang\n{out}");
 }
 
 #[test]
