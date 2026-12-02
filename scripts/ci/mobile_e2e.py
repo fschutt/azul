@@ -883,7 +883,43 @@ def e2e_session(args):
         device_shot(s, "notes-page-chosen")
         s.check("choosing a page closes the drawer", not tree_says("Notebooks"), "")
 
-    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code, "notes": s_script_notes}
+    def s_script_tasks(s):
+        """AzTasks on a phone (WP-B): the planned month and the board for a finger. The sample is loaded by the app's op, the month is shown by the layout op (a phone's
+        ribbon has icons and no words), a REAL tap picks a busy day (its tasks stand under the grid), a REAL swipe through Android's input steps the month; then the
+        board: one column under a switch, a real swipe steps the column (the engine's SwipeLeft / SwipeRight on the board) and the picture changes."""
+        dev.settle(8.0)
+        device_shot(s, "tasks-first-start")
+        loaded = srv.op("aztasks_load_sample", timeout=60)
+        s.note(f"the sample op answered {json.dumps(loaded)[:160]}")
+        dev.settle(5.0)
+        shown = srv.op("aztasks_show_layout", layout="month", timeout=60)
+        s.check("the layout op shows the planned month", "\"success\":true" in json.dumps(shown).replace(" ", ""), json.dumps(shown)[:160])
+        dev.settle(3.0)
+        month = device_shot(s, "tasks-month")
+        busy = tap_node(s, ".__aztasks_month-busy")
+        s.check("a busy day of the month has a box a finger can tap", bool(busy), str(busy))
+        dev.settle(2.0)
+        picked = device_shot(s, "tasks-month-day-picked")
+        s.check("a real tap on a busy day changes the picture (the day is picked, its tasks are listed)", q.sig_diff(picked, month) > q.SAME_BELOW, f"differs {q.sig_diff(picked, month):.3f}", required=False)
+        w, h = dev.dims
+        dev.swipe(w * 0.8, h * 0.4, w * 0.2, h * 0.4, 300)
+        dev.settle(2.0)
+        swiped = device_shot(s, "tasks-month-swiped-left")
+        s.check("a real swipe to the left steps the month (the grid changes)", q.sig_diff(swiped, picked) > q.SAME_BELOW, f"differs {q.sig_diff(swiped, picked):.3f}", required=False)
+        shown = srv.op("aztasks_show_layout", layout="board", timeout=60)
+        s.check("the layout op shows the first list's board", "\"success\":true" in json.dumps(shown).replace(" ", ""), json.dumps(shown)[:160])
+        dev.settle(3.0)
+        todo = device_shot(s, "tasks-board")
+        dev.swipe(w * 0.8, h * 0.55, w * 0.2, h * 0.55, 300)
+        dev.settle(2.0)
+        doing = device_shot(s, "tasks-board-swiped-left")
+        s.check("a real swipe to the left shows the next column (the picture changes)", q.sig_diff(doing, todo) > q.SAME_BELOW, f"differs {q.sig_diff(doing, todo):.3f}", required=False)
+        dev.swipe(w * 0.2, h * 0.55, w * 0.8, h * 0.55, 300)
+        dev.settle(2.0)
+        back = device_shot(s, "tasks-board-swiped-right")
+        s.check("a real swipe to the right comes back to the first column", q.sig_diff(back, todo) < q.sig_diff(doing, todo), f"differs {q.sig_diff(back, todo):.3f} from the first, the second column differed {q.sig_diff(doing, todo):.3f}", required=False)
+
+    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code, "notes": s_script_notes, "tasks": s_script_tasks}
     if args.script and args.platform == "android":
         run.step(f"e40-script-{args.script}", f"the scripted check of the {args.script} app", scripts[args.script])
 
@@ -1233,7 +1269,7 @@ def main(argv):
     ap.add_argument("--server-timeout", type=int, default=60)
     ap.add_argument("--logical-scale", type=float, default=0.0, help="device pixels per logical pixel of the window (the touch ops take logical pixels)")
     ap.add_argument("--audit-only", action="store_true", help="the phone-fit session of any app: frames, the layout audit in both orientations, the dark mode, --script")
-    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code", "notes"], default="", help="the scripted check of one app (Android)")
+    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code", "notes", "tasks"], default="", help="the scripted check of one app (Android)")
     args = ap.parse_args(argv)
     run = e2e_session(args)
     failed = [s.name for s in run.steps if not s.ok]

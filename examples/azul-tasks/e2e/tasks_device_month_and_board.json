@@ -1,0 +1,182 @@
+[
+ {
+  "name": "aztasks_device_the_planned_month_and_the_board_on_the_phone_itself",
+  "description": "On a phone itself: the planned month is a day grid with a dot per task and the picked day's tasks under it, the board is one column per screen under a switch of the three columns (the layout op stands in for View > Layout: the ribbon's tabs are icons on a phone).",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-app-frame-phone"
+   },
+   {
+    "op": "aztasks_load_sample"
+   },
+   {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "aztasks_show_layout",
+    "layout": "month"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_planned-month"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_month-day-list"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__aztasks_month-today"
+   },
+   {
+    "op": "print",
+    "text": "SHOT The planned month on the phone itself: the day grid with its dots, today on the accent, today's tasks under it"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": ".__aztasks_month-busy"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_month-day-list"
+   },
+   {
+    "op": "print",
+    "text": "SHOT A busy day tapped with a finger's tap: its tasks under the grid"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "aztasks_show_layout",
+    "layout": "board"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_board-switch"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_column-todo"
+   },
+   {
+    "op": "print",
+    "text": "SHOT The board on the phone itself: the switch of the three columns, one column with its count and cards"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "text": "Doing"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_column-doing"
+   },
+   {
+    "op": "print",
+    "text": "SHOT Doing chosen"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]

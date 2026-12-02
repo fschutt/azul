@@ -1661,15 +1661,44 @@ class NotesScriptTests(unittest.TestCase):
         self.assertIn("AzNotes-*) ascript=notes", self.SHELL)
 
     def test_the_script_loads_the_sample_through_the_apps_op_and_uses_the_apps_ids(self):
-        body = self.TEXT[self.TEXT.index("def s_script_notes(s):"):self.TEXT.index('scripts = {"paint"')]
+        body = self.TEXT[self.TEXT.index("def s_script_notes(s):"):self.TEXT.index("def s_script_tasks(s):")]
         self.assertIn('srv.op("aznotes_load_sample"', body)
         for selector in ("#__aznotes_note-body", "#__aznotes_footer", ".__azul-native-sidebar-quick-button:last-child", ".__azul-native-sidebar-toggle"):
             self.assertIn(selector, body, selector)
 
     def test_the_keyboard_and_the_typing_use_the_device_not_the_server(self):
-        body = self.TEXT[self.TEXT.index("def s_script_notes(s):"):self.TEXT.index('scripts = {"paint"')]
+        body = self.TEXT[self.TEXT.index("def s_script_notes(s):"):self.TEXT.index("def s_script_tasks(s):")]
         self.assertIn("dev.ime_shown()", body)
         self.assertIn('dev.sh("input text hello")', body)
+
+
+class TasksScriptTests(unittest.TestCase):
+    """The audit script of AzTasks (mobile_e2e.py s_script_tasks, WP-B 2026-12-02): the sample op, the layout op for the planned month and the board (a phone's ribbon
+    has icons and no words), a REAL tap on a busy day, REAL swipes through Android's input that step the month and the board's column"""
+
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+    SHELL = (Path(__file__).resolve().parent / "android_qa.sh").read_text(encoding="utf-8")
+
+    def body(self):
+        return self.TEXT[self.TEXT.index("def s_script_tasks(s):"):self.TEXT.index('scripts = {"paint"')]
+
+    def test_the_script_is_registered_and_selectable_and_named_after_the_apk(self):
+        self.assertIn('"tasks": s_script_tasks', self.TEXT)
+        start = self.TEXT.index('choices=["", "paint"')
+        self.assertIn('"tasks"', self.TEXT[start:start + 160])
+        self.assertIn("AzTasks-*) ascript=tasks", self.SHELL)
+
+    def test_the_script_uses_the_apps_ops_and_ids(self):
+        body = self.body()
+        self.assertIn('srv.op("aztasks_load_sample"', body)
+        self.assertIn('srv.op("aztasks_show_layout", layout="month"', body)
+        self.assertIn('srv.op("aztasks_show_layout", layout="board"', body)
+        self.assertIn(".__aztasks_month-busy", body)
+
+    def test_the_taps_and_the_swipes_are_the_devices_own(self):
+        body = self.body()
+        self.assertIn("tap_node(s,", body)
+        self.assertGreaterEqual(body.count("dev.swipe("), 3, "the month once, the board's columns twice")
 
 class LocaleStepTests(unittest.TestCase):
     """The language step of the audit ends with a cold start back in English: the engine does not read the language while it runs, so without it every step after the
