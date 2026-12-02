@@ -115,6 +115,8 @@ pub struct AppState {
     pub chrome: bool,
     /// The window is a phone's (a touch platform, a narrow window), from the last layout.
     pub phone: bool,
+    /// The system can show a share sheet (asked once, when the window is created): the copies of a book are offered where there is no save dialog.
+    pub can_share: bool,
     /// The toolbar's measured fit: what the bar did with its tools at its width.
     pub toolbar_fit: ToolbarFit,
     /// The place the slider asked for last (thousandths of the book): a drag asks once a place.
@@ -179,6 +181,7 @@ impl AppState {
             pane_chosen: false,
             chrome: false,
             phone: false,
+            can_share: false,
             toolbar_fit: ToolbarFit::default(),
             last_seek: None,
             settings,
