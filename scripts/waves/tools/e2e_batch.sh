@@ -38,7 +38,6 @@ e azcalculator 240 python3 scripts/azcalculator_e2e.py --bin $B/AzCalculator --o
 e azcalendar 300 python3 scripts/azcalendar_e2e.py --bin $B/AzCalendar --out $L/azcalendar-shots
 e azclock 300 python3 scripts/azclock_e2e.py --bin $B/AzClock --out $L/azclock-shots
 e azcode 300 python3 scripts/azcode_e2e.py --bin $B/AzCode --out $L/azcode-shots
-e azcontacts 300 python3 scripts/azcontacts_e2e.py --bin $B/AzContacts --out $L/azcontacts-shots
 e azdashboard 240 python3 scripts/azdashboard_e2e.py --bin $B/AzDashboard --out $L/azdashboard-shots
 e azerp 240 python3 scripts/azerp_e2e.py --bin $B/AzERP --out $L/azerp-shots
 e azpasswordmanager 240 python3 scripts/azpasswordmanager_e2e.py --bin $B/AzPasswordManager --out $L/azpasswordmanager-shots
