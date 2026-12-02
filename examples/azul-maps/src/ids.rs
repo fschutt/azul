@@ -52,6 +52,8 @@ names! {
     CONTROLS = "controls";
     /// The notice that Share copied a link.
     LINK_COPIED = "link-copied";
+    /// The credit line at the lower edge of the map (two lines at most; a tap opens the settings at the Credits category).
+    MAP_CREDITS = "map-credits";
     // ---- the travel panel ----
     TRAVEL = "travel";
     TRAVEL_FROM = "travel-from";

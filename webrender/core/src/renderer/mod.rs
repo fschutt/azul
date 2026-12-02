@@ -821,6 +821,8 @@ pub struct Renderer {
     external_image_handler: Option<Box<dyn ExternalImageHandler>>,
 
     pub renderer_errors: Vec<RendererError>,
+    /// How many programs of [`shade::WARM_UP_FIRST`] `warm_up_shaders` has tried (each is tried once, whatever came of it).
+    warm_up_cursor: usize,
 
     pub async_frame_recorder: Option<AsyncScreenshotGrabber>,
     pub async_screenshots: Option<AsyncScreenshotGrabber>,
@@ -925,6 +927,31 @@ impl Renderer {
 
     pub fn get_max_texture_size(&self) -> i32 {
         self.device.max_texture_size()
+    }
+
+    /// Compiles the programs the first frame of a typical page needs (`shade::WARM_UP_FIRST`) one after the other, until `budget` is spent (a program that
+    /// has been started is finished), and says whether the whole list has been tried. Called once per display tick before the first frame, it spreads the
+    /// compile of an app's start over several ticks: a GL that compiles slowly (a software renderer, a driver without a program cache) otherwise makes the
+    /// first frame as long as all of them put together, with the window empty and the main thread busy. A program that fails to compile is reported through
+    /// `render` like any other and is not tried again here.
+    pub fn warm_up_shaders(&mut self, budget: Duration) -> bool {
+        let started = std::time::Instant::now();
+        let _ = self.device.begin_frame();
+        {
+            let mut shaders = self.shaders.borrow_mut();
+            while self.warm_up_cursor < shade::WARM_UP_FIRST.len() {
+                let name = shade::WARM_UP_FIRST[self.warm_up_cursor];
+                self.warm_up_cursor += 1;
+                if let Err(error) = shaders.warm_up_one(name, &mut self.device, &mut self.profile) {
+                    self.renderer_errors.push(RendererError::from(error));
+                }
+                if started.elapsed() >= budget {
+                    break;
+                }
+            }
+        }
+        self.device.end_frame();
+        self.warm_up_cursor >= shade::WARM_UP_FIRST.len()
     }
 
     pub fn get_graphics_api_info(&self) -> GraphicsApiInfo {

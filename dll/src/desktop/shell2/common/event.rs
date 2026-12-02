@@ -5263,6 +5263,18 @@ pub trait PlatformWindow {
                     }
                 }
 
+                // The ROOT stands on the insets it was last laid out for: the simulated device
+                // (`WindowFlags::display_preset`) and a window that starts or stops drawing under the bars
+                // (`extend_into_safe_area`) move them with no change of size, and the layout pass that puts the root
+                // where they leave it is owed - what the shells ask for when the system's insets arrive. (A flag alone
+                // carried no pass: the root stayed where the last one had left it until something else asked for one.)
+                let insets_moved = self
+                    .get_layout_window()
+                    .is_some_and(|lw| lw.safe_area_moved_since_layout(self.get_current_window_state()));
+                if insets_moved {
+                    self.request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
+                }
+
                 // App-initiated theme mode change: run the same restyle/rebuild decision as an OS mode switch.
                 if theme_changed {
                     result = result.max(self.mode_change_tier());

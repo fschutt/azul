@@ -211,6 +211,19 @@ fn a_tap_on_the_grip_steps_a_detent_up_and_tells_the_app_once() {
 }
 
 #[test]
+fn a_finger_in_the_16_px_under_the_grip_pulls_the_sheet_too() {
+    // The grip is the first 32 px (the pill); a finger's target is 48 (`TOUCH_FLOOR`): 40 px under the sheet's top edge (y 710 at the
+    // peek) drags as well. 10 px up decides the drag (140), 12 px at a time on to 540 (130 + 170 = 300), lifted after a stop: half.
+    let mut steps = vec![frame(), down(710.0), frame(), to(700.0), frame(), frame(), height_is(140.0)];
+    steps.extend(finger(700.0, 540.0, 12.0));
+    steps.extend([height_is(300.0), tick(150), up(), frame(), frame(), height_is(400.0)]);
+    let (result, events) = run("sheet_floor", SheetDetent::Peek, &steps);
+    assert_passes(&result, &events);
+    let last = events.last().expect("the app was told");
+    assert_eq!((last.kind, last.detent), (BottomSheetEventKind::Settled, SheetDetent::Half), "{events:?}");
+}
+
+#[test]
 fn a_finger_in_the_content_is_not_the_sheets_and_moves_nothing() {
     // 100 px below the sheet's top edge is the content (the grip is the first 32 px).
     let (result, events) = run(
@@ -264,6 +277,43 @@ fn a_mouse_that_leaves_the_sheet_with_the_button_down_keeps_dragging_it() {
     assert_passes(&result, &events);
     let last = events.last().expect("the app was told");
     assert_eq!((last.kind, last.detent), (BottomSheetEventKind::Settled, SheetDetent::Half), "{events:?}");
+}
+
+#[test]
+fn a_mouse_that_stays_on_the_grip_moves_the_sheet_at_every_small_step() {
+    // The pointer stays on the grip row, the sheet's top edge follows it: the node under the pointer does not change, so an event of
+    // ENTRY (`MouseOver`) is made for the first step only, and the sheet would stop after it. Down on the grip's middle (686), 10 px up
+    // decides the drag (130 + 10 = 140), then 6 px at a time: 146, 152; let go, a short fling, nearest the peek.
+    let (result, events) = run(
+        "sheet_mouse_small_steps",
+        SheetDetent::Peek,
+        &[
+            frame(),
+            mouse("mouse_move", 686.0),
+            frame(),
+            mouse("mouse_down", 686.0),
+            frame(),
+            mouse("mouse_move", 676.0),
+            frame(),
+            height_is(140.0),
+            mouse("mouse_move", 670.0),
+            frame(),
+            height_is(146.0),
+            mouse("mouse_move", 664.0),
+            frame(),
+            height_is(152.0),
+            tick(150),
+            mouse("mouse_up", 664.0),
+            frame(),
+            frame(),
+            height_is(130.0),
+        ],
+    );
+    assert_passes(&result, &events);
+    let last = events.last().expect("the app was told");
+    assert_eq!((last.kind, last.detent), (BottomSheetEventKind::Settled, SheetDetent::Peek), "{events:?}");
+    let steps = events.iter().filter(|e| e.kind == BottomSheetEventKind::Dragged).count();
+    assert!(steps >= 3, "one report per move: {events:?}");
 }
 
 #[test]
