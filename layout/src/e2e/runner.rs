@@ -119,6 +119,10 @@ struct Runner {
     /// asserted afterwards was asserted against a window where that something
     /// never happened.
     unsupported_changes: Vec<String>,
+    /// The tooltip a callback asked to show and has not hidden. A desktop shows it in a window of its own; the runner has none, so the
+    /// request is a recorded fact of the run (as a sound or a haptic is), not work the runner skipped: a pointer that rests on a
+    /// button with a tooltip is no failure.
+    tooltip: Option<String>,
     /// The redraw a rendered frame asked for, i.e. the platform loop's
     /// `request_redraw()`.
     ///
@@ -241,6 +245,7 @@ impl Runner {
             accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
             system_language_override: None,
             unsupported_changes: Vec::new(),
+            tooltip: None,
             pending_redraw: false,
             close_unconfirmed: false,
             webview_recorder: crate::managers::webview::WebViewRecorder::new(),
@@ -605,6 +610,16 @@ impl Runner {
             } else {
                 ProcessEventResult::ShouldIncrementalRelayout
             });
+        }
+        // The ROOT stands on the insets it was last laid out for: the simulated device (`display_preset`) or a
+        // window that starts or stops drawing under the bars (`extend_into_safe_area`) moves them with no change of
+        // size, and the layout pass that puts the root where they leave it is owed - what the shells ask for when
+        // the system's insets arrive (port of the check the DLL's `ModifyWindowState` arm makes).
+        if self
+            .layout_window
+            .safe_area_moved_since_layout(&self.window_state)
+        {
+            result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
         }
 
         self.layout_window.sync_frame_report();
@@ -3049,6 +3064,28 @@ impl Runner {
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
+            // The runner has no window stack and shows no overlays: BACK does what Escape does to a popup.
+            CallbackChange::PressBack => {
+                if self.layout_window.dismiss_top_overlay_on_escape() {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
+            // The shells' arm: Ctrl+A over the host of the node (`LayoutWindow::select_all_text`).
+            CallbackChange::SelectAllText { dom_id, node_id } => {
+                let target = DomNodeId {
+                    dom: *dom_id,
+                    node: NodeHierarchyItemId::from_crate_internal(Some(*node_id)),
+                };
+                if self.layout_window.select_all_text(target) {
+                    ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
             // === Multi-cursor / selection ===
             CallbackChange::AddCursor {
                 dom_id,
@@ -3617,11 +3654,14 @@ impl Runner {
                 });
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::ShowTooltip { .. } => {
-                self.unsupported("ShowTooltip", "tooltips are a second platform window")
+            CallbackChange::ShowTooltip { text, .. } => {
+                // No tooltip window headless: the request is recorded, nothing is drawn.
+                self.tooltip = Some(text.as_str().to_string());
+                ProcessEventResult::DoNothing
             }
             CallbackChange::HideTooltip => {
-                self.unsupported("HideTooltip", "tooltips are a second platform window")
+                self.tooltip = None;
+                ProcessEventResult::DoNothing
             }
 
             // css-id registrations go through the content chokepoint into the

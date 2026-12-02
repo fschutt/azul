@@ -642,6 +642,10 @@ pub mod menu_overlay;
 /// The Dom pass of those menus: the popup that holds the rows of each, at the end of the page.
 #[cfg(all(feature = "text_layout", feature = "widgets"))]
 pub mod menu_overlay_dom;
+/// The app bar of a window pushed over another one (a second window of the app on a phone): the room it takes in the top
+/// inset and the Dom pass that draws it.
+#[cfg(feature = "text_layout")]
+pub mod view_bar;
 /// The pointer captures of an event pass (the node a button was pressed on and the node that holds the pointer get the
 /// release), one body for the shells and the e2e runner.
 #[cfg(feature = "text_layout")]

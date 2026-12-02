@@ -739,12 +739,84 @@ fn pixel_to_lp_ctx(pv: PixelValue, em_size: f32, rem_size: f32) -> LengthPercent
         .unwrap_or(LengthPercentage::ZERO)
 }
 
+/// Whether the main axis of `id`, as a flex item, is its width.
+///
+/// That is so where its parent is a flex container whose `flex-direction` is `row` (the default) or `row-reverse`.
+fn main_axis_is_the_width(styled_dom: &StyledDom, id: NodeId) -> bool {
+    let Some(parent) = styled_dom.node_hierarchy.as_ref()[id.index()].parent_id() else {
+        return false;
+    };
+    if !matches!(get_display_type(styled_dom, parent), LayoutDisplay::Flex | LayoutDisplay::InlineFlex) {
+        return false;
+    }
+    let parent_state = &styled_dom.styled_nodes.as_container()[parent].styled_node_state;
+    !matches!(
+        get_flex_direction(styled_dom, parent, parent_state),
+        MultiValue::Exact(LayoutFlexDirection::Column | LayoutFlexDirection::ColumnReverse)
+    )
+}
+
+/// Clears the `width` of an item that a `flex-basis` other than `auto` stands in for.
+///
+/// The basis takes the place of the width where the width is the item's main axis, so the width is cleared for taffy there. That is
+/// a workaround older than taffy 0.10, which prefers the basis to the size by itself; it is kept for rows as it was. In a column the
+/// basis is the item's HEIGHT and its `width` is its cross size, which the basis does not touch: clearing it laid a
+/// `width: 36px; flex-basis: 0px` item out as wide as its 18 px column, and the column's `overflow-x: hidden` cut off what stood out
+/// of the item (the rail's hit slop). Where the parent is no flex container the basis has no meaning and the width stays.
+fn definite_basis_takes_the_width(styled_dom: &StyledDom, id: NodeId, basis: Dimension, taffy_style: &mut Style) {
+    if basis != Dimension::auto() && main_axis_is_the_width(styled_dom, id) {
+        taffy_style.size.width = Dimension::auto();
+    }
+}
+
+/// The DOM node of the layout node `node_idx`, if its taffy layout takes the gutter of a scrollbar out of its children.
+///
+/// That is a flex or grid container that scrolls vertically (`overflow-y: auto | scroll`) and has a parent: the root of the layout
+/// tree is the viewport's, whose bar is an overlay.
+fn gutter_dom_id<T: ParsedFontTrait>(
+    ctx: &LayoutContext<'_, T>,
+    tree: &LayoutTree,
+    node_idx: usize,
+) -> Option<NodeId> {
+    use azul_css::props::layout::LayoutOverflow;
+    let node = tree.get(LayoutNodeId::new(node_idx))?;
+    node.parent?;
+    let dom_id = node.dom_node_id?;
+    let state = ctx
+        .styled_dom
+        .styled_nodes
+        .as_container()
+        .get(dom_id)
+        .map(|s| s.styled_node_state)
+        .unwrap_or_default();
+    matches!(
+        get_overflow_y(ctx.styled_dom, dom_id, &state).unwrap_or_default(),
+        LayoutOverflow::Auto | LayoutOverflow::Scroll
+    )
+    .then_some(dom_id)
+}
+
+/// The gutter the taffy layout of the container `node_idx` is laid out inside, in px.
+///
+/// It is what `scrollbar_reservation` says of a scroll container and nothing of any other node. The formatting context reports
+/// it (`BfcLayoutResult::reserved_scrollbar_width`), so a container that then needs exactly this much asks for no other pass.
+pub(crate) fn container_gutter<T: ParsedFontTrait>(
+    ctx: &LayoutContext<'_, T>,
+    tree: &LayoutTree,
+    node_idx: usize,
+) -> f32 {
+    gutter_dom_id(ctx, tree, node_idx).map_or(0.0, |dom_id| {
+        crate::solver3::scrollbar::scrollbar_reservation(ctx, tree, node_idx, dom_id)
+    })
+}
+
 /// Slow path for flex-basis: full property cache lookup + decode.
 /// Extracted to avoid duplicating the logic in the compact fast-path fallback.
 #[allow(clippy::trivially_copy_pass_by_ref)] // <=8B Copy param kept by-ref intentionally (hot
                                              // pixel/coord path or to avoid churning call sites for
                                              // a perf-neutral change)
 fn flex_basis_slow_path(
+    styled_dom: &StyledDom,
     cache: &azul_core::prop_cache::CssPropertyCache,
     node_data: &azul_core::dom::NodeData,
     id: &NodeId,
@@ -762,12 +834,7 @@ fn flex_basis_slow_path(
                         .or_else(|| pv.to_percent().map(|p| Dimension::percent(p.get())))
                         .unwrap_or_else(Dimension::auto),
                 };
-                // WORKAROUND: If flex-basis is set and not auto, clear width to let flex-basis
-                // take precedence. Workaround for Taffy not properly prioritizing flex-basis over
-                // width
-                if !matches!(basis, auto if auto == Dimension::auto()) {
-                    taffy_style.size.width = Dimension::auto();
-                }
+                definite_basis_takes_the_width(styled_dom, *id, basis, taffy_style);
                 Some(basis)
             } else {
                 None
@@ -1814,9 +1881,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                                         pv.to_percent().map(|p| Dimension::percent(p.get()))
                                     })
                                     .unwrap_or_else(Dimension::auto);
-                                if !matches!(basis, auto if auto == Dimension::auto()) {
-                                    taffy_style.size.width = Dimension::auto();
-                                }
+                                definite_basis_takes_the_width(styled_dom, id, basis, &mut taffy_style);
                                 Some(basis)
                             } else {
                                 Some(Dimension::auto())
@@ -1828,7 +1893,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                 None
             };
             compact.unwrap_or_else(|| {
-                flex_basis_slow_path(cache, node_data, &id, node_state, &mut taffy_style)
+                flex_basis_slow_path(styled_dom, cache, node_data, &id, node_state, &mut taffy_style)
             })
         };
         taffy_style.align_self = cache.compact_cache.as_ref().map_or_else(
@@ -2249,6 +2314,9 @@ pub fn layout_taffy_subtree<T: ParsedFontTrait>(
     let text_cache_ptr = core::ptr::from_mut::<crate::font_traits::TextLayoutCache>(text_cache);
 
     let mut bridge = TaffyBridge::new(ctx, tree, text_cache_ptr);
+    // a scroll container takes the gutter its last layout's bar asked for out of its children (the pass that finds a bar asks
+    // for another, as a block container's does)
+    bridge.reserve_gutter_in_style(node_idx);
     let node = bridge.tree.get(LayoutNodeId::new(node_idx)).unwrap();
 
     let output = match node.formatting_context {
@@ -2699,8 +2767,9 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
             let writes_before = tree.unrestored_writes();
             tree.set_final_layout_current(node_idx, false);
             let output = match fc {
-                FormattingContext::Flex => compute_flexbox_layout(tree, node_id, inputs),
-                FormattingContext::Grid => compute_grid_layout(tree, node_id, inputs),
+                FormattingContext::Flex | FormattingContext::Grid => {
+                    tree.compute_container_inside_its_gutter(node_id, inputs, fc)
+                }
                 // For Block, Inline, Table, InlineBlock - delegate to layout_formatting_context
                 // This ensures proper recursive layout of all formatting contexts
                 _ => tree.compute_non_flex_layout_inside_its_gutter(node_idx, inputs),
@@ -3160,6 +3229,100 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             intrinsic.max_content_width
         };
         (content > 0.0).then_some(content + padding_border)
+    }
+
+    /// Writes the gutter of the scroll container `node_idx` into its memoised taffy style and returns it.
+    ///
+    /// The gutter is what its vertical bar takes (`scrollbar_reservation`). Taffy takes `scrollbar_width` out of the container's
+    /// content box on the axis whose `overflow` is `Scroll` (`auto` is `scroll` to it), so the horizontal axis is `Hidden` to
+    /// taffy while a gutter is reserved: it makes room for the vertical bar only, as the block formatting context does.
+    ///
+    /// The style is a function of the styled DOM alone, except for this gutter, which the container's last layout decided.
+    fn reserve_gutter_in_style(&mut self, node_idx: usize) -> f32 {
+        let Some(dom_id) = gutter_dom_id(self.ctx, self.tree, node_idx) else {
+            return 0.0;
+        };
+        let reservation =
+            crate::solver3::scrollbar::scrollbar_reservation(self.ctx, self.tree, node_idx, dom_id);
+        // the cell of the pass's memo is filled before it is written
+        let _ = self.translate_style_to_taffy_cached(Some(dom_id));
+        let state = self
+            .ctx
+            .styled_dom
+            .styled_nodes
+            .as_container()
+            .get(dom_id)
+            .map(|s| s.styled_node_state)
+            .unwrap_or_default();
+        let overflow_x = azul_overflow_to_taffy(get_overflow_x(self.ctx.styled_dom, dom_id, &state));
+        if let Some(style) = self
+            .ctx
+            .pass_memo
+            .taffy
+            .dom_styles
+            .get_mut(dom_id.index())
+            .and_then(std::cell::OnceCell::get_mut)
+        {
+            style.scrollbar_width = reservation;
+            style.overflow.x = if reservation > 0.0 && overflow_x == taffy::Overflow::Scroll {
+                taffy::Overflow::Hidden
+            } else {
+                overflow_x
+            };
+        }
+        reservation
+    }
+
+    /// The taffy layout of the flex or grid container `node_id`, inside the gutter its vertical scrollbar takes.
+    ///
+    /// A container that scrolls (`overflow-y: auto | scroll`) takes the gutter its last layout's bar asked for out of its
+    /// children, and only a layout of its children shows whether it needs a bar: when the final layout decides a bar whose
+    /// gutter it did not reserve, or drops one it did, the children are laid out once more inside the gutter that is
+    /// right, as a block box's are ([`Self::compute_non_flex_layout_inside_its_gutter`]). Before, they stayed as wide as the box
+    /// BESIDE the bar on a platform whose bars are classic: the right edge of every row was cut off and a horizontal bar
+    /// appeared for it.
+    fn compute_container_inside_its_gutter(
+        &mut self,
+        node_id: taffy::NodeId,
+        inputs: LayoutInput,
+        fc: FormattingContext,
+    ) -> LayoutOutput {
+        let run = |this: &mut Self| match fc {
+            FormattingContext::Grid => compute_grid_layout(this, node_id, inputs),
+            _ => compute_flexbox_layout(this, node_id, inputs),
+        };
+        let node_idx: usize = node_id.into();
+        if gutter_dom_id(self.ctx, self.tree, node_idx).is_none() {
+            return run(self);
+        }
+        let reserved = self.reserve_gutter_in_style(node_idx);
+        let output = run(self);
+        // a measure answers a question and decides no bar; the sizing pass of a layout has no content size yet
+        if inputs.run_mode != RunMode::PerformLayout
+            || (output.content_size.width <= 0.0 && output.content_size.height <= 0.0)
+        {
+            return output;
+        }
+        let (info, _, _) = compute_taffy_scrollbar_info(
+            self.ctx,
+            self.tree,
+            node_idx,
+            output.size.width,
+            output.size.height,
+            output.content_size.width,
+            output.content_size.height,
+            ContentSizeOrigin::BorderBox,
+        );
+        let wanted = if info.needs_vertical { info.scrollbar_width } else { 0.0 };
+        if (wanted - reserved).abs() < 0.01 {
+            return output;
+        }
+        // the bar this layout found is the one the next reads
+        if let Some(warm) = self.tree.warm_mut(LayoutNodeId::new(node_idx)) {
+            warm.scrollbar_info = Some(info);
+        }
+        self.reserve_gutter_in_style(node_idx);
+        run(self)
     }
 
     /// Compute layout for non-flex/grid nodes by delegating to `layout_formatting_context`.

@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_widgets_selecting_a_tab_of_the_ribbon_in_the_band_keeps_its_pills_in_the_lanes",
-    "description": "The ribbon in the status bar's band on a Pixel 8: every tab is clicked in turn (Insert, Review - the last -, Home, Layout), and after each the picture, the scrollable nodes with their offsets, the scroll states and where the selected tab stands. The host frames of tab_touch_pictures.json show both lanes of the ribbon EMPTY after the click on Review (the row scrolled by 300 px before is fine), so the question is where the strip's scroll offset and the pills stand after a selection. Every step runs whatever the one before said. After each click the strip's own box and its computed properties and the selected tab's computed properties are asked for too (display, margins, overflow), and scripts/ci/e2e_host_probe.py runs the file against the headless host build and prints every answer. Each click is followed by an assertion: the selected tab has its box (32 px, the touch pill's height on every phone); after the first click both lanes of the row were empty, the tab bar's display resolved to none while the pointer was over a tab.",
+    "description": "The ribbon in the status bar's band on a Pixel 8: every tab is clicked in turn (Insert, Review - the last -, Home, Layout), and after each the picture, the scrollable nodes with their offsets, the scroll states and where the selected tab stands. The host frames of tab_touch_pictures.json show both lanes of the ribbon EMPTY after the click on Review (the row scrolled by 300 px before is fine), so the question is where the strip's scroll offset and the pills stand after a selection. Every step runs whatever the one before said. After each click the strip's own box and its computed properties and the selected tab's computed properties are asked for too (display, margins, overflow), and scripts/ci/e2e_host_probe.py runs the file against the headless host build and prints every answer. Each click is followed by an assertion: the selected tab has its box (a touch pill: 32 px on the host, the row's own 44 / 48 on a phone, so 31 to 49 is asked); after the first click both lanes of the row were empty, the tab bar's display resolved to none while the pointer was over a tab. The strip's own class (`.__azul-native-tabs-touch-band`) is not asked for: it exists only where the window is a phone's (a landscape iPhone is 1311 pt wide).",
     "config": {
       "continue_on_failure": true
     },
@@ -66,14 +66,6 @@
         "selector": ".__azul-native-ribbon-tab-active"
       },
       {
-        "op": "get_node_layout",
-        "selector": ".__azul-native-tabs-touch-band"
-      },
-      {
-        "op": "get_node_css_properties",
-        "selector": ".__azul-native-tabs-touch-band"
-      },
-      {
         "op": "get_node_css_properties",
         "selector": ".__azul-native-ribbon-tab-active"
       },
@@ -94,8 +86,8 @@
         "op": "assert_layout",
         "selector": ".__azul-native-ribbon-tab-active",
         "property": "height",
-        "expected": 32,
-        "tolerance": 1
+        "expected": 40,
+        "tolerance": 9
       },
       {
         "op": "take_screenshot"
@@ -109,14 +101,6 @@
       {
         "op": "get_node_layout",
         "selector": ".__azul-native-ribbon-tab-active"
-      },
-      {
-        "op": "get_node_layout",
-        "selector": ".__azul-native-tabs-touch-band"
-      },
-      {
-        "op": "get_node_css_properties",
-        "selector": ".__azul-native-tabs-touch-band"
       },
       {
         "op": "get_node_css_properties",
@@ -139,8 +123,8 @@
         "op": "assert_layout",
         "selector": ".__azul-native-ribbon-tab-active",
         "property": "height",
-        "expected": 32,
-        "tolerance": 1
+        "expected": 40,
+        "tolerance": 9
       },
       {
         "op": "take_screenshot"
@@ -154,14 +138,6 @@
       {
         "op": "get_node_layout",
         "selector": ".__azul-native-ribbon-tab-active"
-      },
-      {
-        "op": "get_node_layout",
-        "selector": ".__azul-native-tabs-touch-band"
-      },
-      {
-        "op": "get_node_css_properties",
-        "selector": ".__azul-native-tabs-touch-band"
       },
       {
         "op": "get_node_css_properties",
@@ -184,8 +160,8 @@
         "op": "assert_layout",
         "selector": ".__azul-native-ribbon-tab-active",
         "property": "height",
-        "expected": 32,
-        "tolerance": 1
+        "expected": 40,
+        "tolerance": 9
       },
       {
         "op": "take_screenshot"
@@ -199,14 +175,6 @@
       {
         "op": "get_node_layout",
         "selector": ".__azul-native-ribbon-tab-active"
-      },
-      {
-        "op": "get_node_layout",
-        "selector": ".__azul-native-tabs-touch-band"
-      },
-      {
-        "op": "get_node_css_properties",
-        "selector": ".__azul-native-tabs-touch-band"
       },
       {
         "op": "get_node_css_properties",
@@ -229,8 +197,8 @@
         "op": "assert_layout",
         "selector": ".__azul-native-ribbon-tab-active",
         "property": "height",
-        "expected": 32,
-        "tolerance": 1
+        "expected": 40,
+        "tolerance": 9
       },
       {
         "op": "take_screenshot"
@@ -244,14 +212,6 @@
       {
         "op": "get_node_layout",
         "selector": ".__azul-native-ribbon-tab-active"
-      },
-      {
-        "op": "get_node_layout",
-        "selector": ".__azul-native-tabs-touch-band"
-      },
-      {
-        "op": "get_node_css_properties",
-        "selector": ".__azul-native-tabs-touch-band"
       },
       {
         "op": "get_node_css_properties",

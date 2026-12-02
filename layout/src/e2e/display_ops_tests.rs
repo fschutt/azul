@@ -178,3 +178,51 @@ fn set_display_preset_refuses_a_name_that_is_no_preset_and_keeps_the_window_as_i
         failures(&result)
     );
 }
+
+/// A document with one box at the very top of the root, margins off: where the root is laid out is where this box is.
+fn a_box_at_the_top() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "op": "mount",
+            "html": ["<div id=\"t\">display</div>"],
+            "css": ["html, body { margin: 0; }", "#t { margin: 0; height: 20px; }"],
+        }),
+        serde_json::json!({ "op": "wait_frame" }),
+    ]
+}
+
+/// The box's distance from the window's top, px.
+fn top_is(expected: f64) -> serde_json::Value {
+    serde_json::json!({
+        "op": "assert_layout", "selector": "#t", "property": "y", "expected": expected, "tolerance": 0.5
+    })
+}
+
+/// The simulated device moves where the ROOT is laid out (the engine insets the root by the bars the device has), and it does so
+/// at a CONSTANT window size: a preset is a window flag, and a flag alone asked for no layout pass - the root stayed where the
+/// last pass had put it until something else (a resize) asked for one. The `*_phone_insets` scenarios of the apps (resize, preset
+/// off, snapshot, preset on, damage check) passed because nothing had moved between the snapshot and the check.
+#[test]
+fn a_preset_that_moves_the_safe_area_lays_the_root_out_again_at_a_constant_window_size() {
+    let mut steps = a_box_at_the_top();
+    steps.extend([
+        top_is(0.0),
+        serde_json::json!({ "op": "set_display_preset", "preset": "pixel8" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        // the Pixel 8's status bar is 48 dp: the root starts under it
+        top_is(48.0),
+        serde_json::json!({ "op": "set_display_preset", "preset": "iphone_island" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        top_is(59.0),
+        serde_json::json!({ "op": "set_display_preset", "preset": "off" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        top_is(0.0),
+    ]);
+    assert_passes(&run(
+        "display_preset_moves_the_root",
+        360,
+        720,
+        false,
+        serde_json::Value::Array(steps),
+    ));
+}

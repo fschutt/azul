@@ -1,7 +1,7 @@
 [
   {
-    "name": "azul_widgets_reduced_motion_off_the_content_folds_over_time",
-    "description": "The chevron of the tab strip folds the content away: frames at 0, 60, 120, 240 and 400 ms of the engine's clock after the click. Motion as it is by default: the intermediate frames show the fold on its way.",
+    "name": "azul_widgets_tab_fold_with_motion_as_it_is",
+    "description": "The chevron of the tab strip folds the content away: frames at 0, 60, 120, 240 and 400 ms of the engine's clock after the click, with the motion settings as they are. The fold is an instant hide (the content is not built while the window's tab_content_hidden flag is set: there is no transition), so every frame after the first is the folded one - measured: the frames after the click are pixel-identical (desktop run 46933431291, and the emulator's). There is no motion here for a setting to calm; what moves in the tab strip is the slide of the panel when a tab SWITCHES (TabContent::with_switch, -azul-animation-in), which this scenario does not click yet. The end of the test asserts that the fold happened.",
     "steps": [
       {
         "op": "toggle_tab_content",
@@ -26,6 +26,9 @@
         "text": "A phone to try it on",
         "block": "center",
         "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -106,8 +109,8 @@
     ]
   },
   {
-    "name": "azul_widgets_reduced_motion_on_the_content_is_folded_at_once",
-    "description": "The same click and the same frames with the system's reduced motion on (set_system_accessibility): the first frame after the click is the folded one and the later ones do not differ; no declared animation runs.",
+    "name": "azul_widgets_tab_fold_with_reduced_motion_on",
+    "description": "The same click and the same frames with the system's reduced motion on (set_system_accessibility): the folded frame and the later ones do not differ, as without the setting (see the first test: the fold has no transition). The end of the test asserts that the fold happened and puts the setting back.",
     "steps": [
       {
         "op": "toggle_tab_content",
@@ -132,6 +135,9 @@
         "text": "A phone to try it on",
         "block": "center",
         "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
