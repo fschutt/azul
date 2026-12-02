@@ -9,8 +9,11 @@
 //!   read, the file the command line named (`--import`) and, once the platform hands files to the
 //!   app ("Open with AzERP" in a files app or a mail), the file it handed over. A file bigger than
 //!   the kit's cap is refused with the kit's sentence, never imported.
+//! * [`on_open`]: what the system hands to the app (`CallbackInfo::set_open_handler`, registered
+//!   when the window is up): the first CSV of the request starts the import preview through
+//!   [`open_arrived`], a file that did not arrive says why.
 
-use azul::prelude::CallbackInfo;
+use azul::prelude::{CallbackInfo, RefAny, Update};
 use azul_appkit::{docs, share};
 
 use super::Erp;
@@ -36,6 +39,47 @@ pub(crate) fn open_in(s: &mut Erp, name: &str, bytes: &[u8]) {
     let text = String::from_utf8_lossy(bytes);
     s.state.start_import(name, &text);
     println!("AZERP_IMPORT_PREVIEW {name}");
+}
+
+/// The files the system handed to the app ([`share::arrived_files`]: the working copies, or the
+/// reason one did not arrive): the first file that can be opened starts the import preview
+/// ([`open_in`]; the import page holds one file at a time), a file over the kit's cap is refused
+/// with its sentence before it is read, one that did not arrive says why.
+pub(crate) fn open_arrived(s: &mut Erp, files: Vec<share::Arrived>) {
+    let mut opened = false;
+    for file in files {
+        match file {
+            share::Arrived::File { name, path } => {
+                if opened {
+                    continue;
+                }
+                if let Some(refusal) = share::open_refusal_at(&path, docs::MAX_OPEN_BYTES) {
+                    s.state.notice = format!("{name}: {refusal}");
+                    continue;
+                }
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        open_in(s, &name, &bytes);
+                        opened = true;
+                    }
+                    Err(e) => s.state.notice = format!("{name}: {e}"),
+                }
+            }
+            share::Arrived::Failed { sentence } => s.state.notice = sentence,
+        }
+    }
+}
+
+/// What the system hands to the app ("Open with AzERP" in a files app, a CSV shared from a mail).
+pub extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    let arrived = share::arrived_files(&request);
+    if arrived.is_empty() {
+        return Update::DoNothing;
+    }
+    super::with_erp(&mut data, &mut info, move |s, _| open_arrived(s, arrived))
 }
 
 #[cfg(test)]

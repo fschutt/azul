@@ -492,6 +492,16 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too (desktop and phones): the audit pictures and the scenario files of the UI refactor (an artifact, never shipped)
 
+# The one way records come into AzERP from outside is a CSV (the register's own export, a list from a spreadsheet or a mail): the system offers the app for
+# these files and its open handler (`set_open_handler`, examples/azul-erp/src/ui/share.rs) starts the import page with the preview. A viewer: the app
+# reads the file and never writes back into the origin.
+[[app.documents]]
+name = "CSV list"
+role = "viewer"
+extensions = ["csv"]
+mime = ["text/csv"]
+uti = "public.comma-separated-values-text"
+
 [[app]]
 package = "AzWorkspace"
 status = "demo"

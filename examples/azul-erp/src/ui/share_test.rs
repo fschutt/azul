@@ -46,3 +46,55 @@ fn a_file_over_the_kits_cap_is_refused_with_its_sentence_and_nothing_is_imported
     open_in(&mut s, "ok.csv", b"Name;Cost\nPress;10,00\n");
     assert!(s.state.import.is_some());
 }
+
+/// The system hands the app a CSV (the working copy of the file and the name the sender gave it): the import page shows its preview, the
+/// first file of the request that can be opened and no more; a file that is gone says so and a file that did not arrive says why.
+#[test]
+fn a_file_the_system_hands_over_opens_the_import_page_and_one_that_did_not_arrive_says_why() {
+    let dir = std::env::temp_dir().join(format!("azerp-open-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder of its own");
+    let csv = dir.join("handed.csv");
+    std::fs::write(&csv, b"Name;Category;Date;Cost;Life\nDrill press;Tools;01.03.2026;2.400,00;8\n")
+        .expect("the working copy");
+
+    let mut s = empty_erp();
+    open_arrived(
+        &mut s,
+        vec![
+            share::Arrived::Failed {
+                sentence: String::from("a.csv did not arrive"),
+            },
+            share::Arrived::File {
+                name: String::from("handed.csv"),
+                path: csv.clone(),
+            },
+        ],
+    );
+    assert_eq!(s.state.page, "/assets/import");
+    assert_eq!(s.state.import.as_ref().expect("the import's draft").name, "handed.csv");
+
+    // a file that is gone says so and starts nothing
+    let mut s = empty_erp();
+    open_arrived(
+        &mut s,
+        vec![share::Arrived::File {
+            name: String::from("gone.csv"),
+            path: dir.join("gone.csv"),
+        }],
+    );
+    assert!(s.state.import.is_none());
+    assert!(s.state.notice.starts_with("gone.csv:"), "{}", s.state.notice);
+
+    // a file that did not arrive says why
+    let mut s = empty_erp();
+    open_arrived(
+        &mut s,
+        vec![share::Arrived::Failed {
+            sentence: String::from("b.csv did not arrive"),
+        }],
+    );
+    assert_eq!(s.state.notice, "b.csv did not arrive");
+
+    std::fs::remove_file(&csv).ok();
+    std::fs::remove_dir(&dir).ok();
+}
