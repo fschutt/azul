@@ -661,7 +661,9 @@ fn cb(filter: azul_core::dom::EventFilter, data: &RefAny, f: extern "C" fn(RefAn
 /// A face with a transparent child that reaches out of it (the rail button's slop), the click on the face only. `flags` switch the
 /// ingredients of the real rail on: 1 the face's look (flex, radius, :hover / :active / :focus-visible), 2 a tab stop and a name,
 /// 4 the tooltip handlers (enter, long press, leave), 8 the rail root (18 px, z-index 6, overflow visible, the swipe handlers on it,
-/// the group inside it 36 px and scrolling), 16 a main view beside it that clips.
+/// the group inside it 36 px and scrolling), 16 a main view beside it that clips, 32 the rail root a `nav`, 64 the group named as an
+/// outline, 128 an icon beside the slop in the face, 256 the root's width animation, 512 the group's flex-basis, min-height and
+/// scrollbar-width.
 fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
     use azul_core::{
         a11y::{AccessibilityInfo, AccessibilityRole},
@@ -685,8 +687,14 @@ fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
     };
     let mut face = Dom::create_div()
         .with_css(&format!("position: relative; width: 16px; height: 24px; margin: 3px 0px 3px 1px; cursor: pointer; {look}"))
-        .with_callbacks(callbacks.into())
-        .with_child(slop);
+        .with_callbacks(callbacks.into());
+    if flags & 128 != 0 {
+        face = face.with_child(
+            Dom::create_icon(AzString::from("computer"))
+                .with_css("font-size: 13px; width: 15px; flex-shrink: 0; text-align: center; color: #555;"),
+        );
+    }
+    let mut face = face.with_child(slop);
     if flags & 2 != 0 {
         face = face
             .with_tab_index(TabIndex::Auto)
@@ -697,7 +705,13 @@ fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
     } else {
         "display: flex; flex-direction: column; width: 36px; height: 200px; padding: 4px 0px;"
     };
-    let group = Dom::create_div().with_css(group_css).with_child(face);
+    let mut group = Dom::create_div().with_css(group_css).with_child(face);
+    if flags & 512 != 0 {
+        group = group.with_css("flex-shrink: 1; flex-basis: 0px; min-height: 0px; scrollbar-width: none;");
+    }
+    if flags & 64 != 0 {
+        group = group.with_accessibility_info(AccessibilityInfo::named("Places", AccessibilityRole::Outline));
+    }
     let rail = if flags & 8 != 0 {
         let swipe = vec![
             cb(EventFilter::Hover(HoverEventFilter::MouseDown), told, nothing),
@@ -707,8 +721,9 @@ fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
             cb(EventFilter::Window(WindowEventFilter::MouseUp), told, nothing),
             cb(EventFilter::Window(WindowEventFilter::TouchEnd), told, nothing),
         ];
-        Dom::create_div()
-            .with_css("display: flex; flex-direction: column; flex-shrink: 0; width: 18px; height: 100%; box-sizing: border-box; overflow: visible; position: relative; z-index: 6; user-select: none; border-right: 1px solid #888;")
+        let root = if flags & 32 != 0 { Dom::create_nav() } else { Dom::create_div() };
+        let animation = if flags & 256 != 0 { "animation: width 200ms ease-out;" } else { "" };
+        root.with_css(&format!("display: flex; flex-direction: column; flex-shrink: 0; flex-grow: 0; width: 18px; height: 100%; box-sizing: border-box; overflow: visible; position: relative; z-index: 6; user-select: none; border-right: 1px solid #888; {animation}"))
             .with_callbacks(swipe.into())
             .with_child(group)
     } else {
@@ -778,16 +793,22 @@ fn rail_page(told: &RefAny, variant: u32) -> StyledDom {
 #[test]
 fn diag_rail_pages() {
     let mut out = String::new();
-    for variant in 1u32..=4 {
+    for (variant, settle) in [(1u32, false), (1, true), (4, true)] {
         let counts: Vec<String> = [8.0f32, 18.0, 30.0]
             .iter()
             .map(|x| {
-                let steps = vec![frame(), mouse("mouse_move", *x, 19.0), frame(), mouse("mouse_down", *x, 19.0), frame(), mouse("mouse_up", *x, 19.0), frame()];
+                let mut steps = vec![frame()];
+                if settle {
+                    steps.push(tick(500));
+                    steps.push(serde_json::json!({ "op": "wait_settled", "timeout_ms": 3000 }));
+                    steps.push(frame());
+                }
+                steps.extend([mouse("mouse_move", *x, 19.0), frame(), mouse("mouse_down", *x, 19.0), frame(), mouse("mouse_up", *x, 19.0), frame()]);
                 let (_, told) = run_page("diag_rail", (300, 300), &steps, |t| rail_page(t, variant));
                 format!("x={x}: {}", told.sidebar.iter().filter(|e| e.kind == SidebarEventKind::RowClicked).count())
             })
             .collect();
-        out.push_str(&format!("variant {variant}: {}\n", counts.join("  ")));
+        out.push_str(&format!("variant {variant} settle={settle}: {}\n", counts.join("  ")));
     }
     panic!("DIAG rail pages\n{out}");
 }
@@ -795,7 +816,7 @@ fn diag_rail_pages() {
 #[test]
 fn diag_overhang_clicks() {
     let mut out = String::new();
-    for flags in [0u32, 1, 2, 4, 8, 16, 8 | 16, 31] {
+    for flags in [8u32, 8 | 32, 8 | 64, 8 | 128, 8 | 256, 8 | 512, 8 | 32 | 64 | 128 | 256 | 512, 1023] {
         let counts: Vec<String> = [8.0, 18.0, 30.0].iter().map(|x| format!("x={x}: {}", diag_overhang(flags, *x))).collect();
         out.push_str(&format!("flags={flags:2}: {}\n", counts.join("  ")));
     }
