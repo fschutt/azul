@@ -24,7 +24,9 @@ use core::ops::Range;
 
 use azul_css::{
     impl_option, impl_vec, impl_vec_clone, impl_vec_debug, impl_vec_eq,
-    impl_vec_mut, impl_vec_partialeq, AzString, OptionString, StringVec,
+    impl_vec_mut, impl_vec_partialeq,
+    props::basic::color::{ColorU, OptionColorU},
+    AzString, OptionString, StringVec,
 };
 
 // ==== Formats ====
@@ -137,6 +139,7 @@ impl_option!(
 /// Font family and size override for a rich-text run (empty/unset values inherit the editor's body font).
 ///
 /// - Size is stored as an exact integer in half-points (e.g. `22` = 11 pt, `21` = 10.5 pt) for exact comparison, merging, and serialization, rendered relative to `RichTextEditor::body_points`.
+/// - A run may also carry an ink (`color`) and a highlight behind its text (`highlight`), each `None` for the editor's own; they travel in a style attribute as hex colours (`color: #cc0000; background-color: #ffff00`).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RichFont {
@@ -145,6 +148,12 @@ pub struct RichFont {
     pub family: OptionString,
     /// The size in half points; 0 is the editor's body size.
     pub half_points: u16,
+    /// The ink of the run's text; `None` is the editor's own. APPENDED for ABI
+    /// stability.
+    pub color: OptionColorU,
+    /// The highlight behind the run's text (a marker); `None` is none. APPENDED
+    /// for ABI stability.
+    pub highlight: OptionColorU,
 }
 
 impl RichFont {
@@ -158,13 +167,15 @@ impl RichFont {
         Self {
             family: OptionString::None,
             half_points: 0,
+            color: OptionColorU::None,
+            highlight: OptionColorU::None,
         }
     }
 
-    /// Neither a family nor a size of its own.
+    /// Neither a family nor a size nor a colour of its own.
     #[must_use]
     pub const fn is_default(&self) -> bool {
-        self.family.is_none() && self.half_points == 0
+        self.family.is_none() && self.half_points == 0 && self.color.is_none() && self.highlight.is_none()
     }
 
     /// The font with this family (`None`: the editor's).
@@ -178,6 +189,20 @@ impl RichFont {
     #[must_use]
     pub const fn with_half_points(mut self, half_points: u16) -> Self {
         self.half_points = half_points;
+        self
+    }
+
+    /// The font with this ink (`None`: the editor's).
+    #[must_use]
+    pub const fn with_color(mut self, color: OptionColorU) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// The font with this highlight behind its text (`None`: none).
+    #[must_use]
+    pub const fn with_highlight(mut self, highlight: OptionColorU) -> Self {
+        self.highlight = highlight;
         self
     }
 
@@ -203,11 +228,18 @@ impl RichFont {
         if self.half_points > 0 {
             parts.push(alloc::format!("font-size: {}pt", half_points_text(self.half_points)));
         }
+        if let Some(color) = self.color.as_ref() {
+            parts.push(alloc::format!("color: {}", hex_text(*color)));
+        }
+        if let Some(highlight) = self.highlight.as_ref() {
+            parts.push(alloc::format!("background-color: {}", hex_text(*highlight)));
+        }
         parts.join("; ")
     }
 
-    /// The font a `style` attribute names: its `font-family` and its
-    /// `font-size` (in `pt`, or `px` at 96 dpi); everything else is ignored.
+    /// The font a `style` attribute names: its `font-family`, its
+    /// `font-size` (in `pt`, or `px` at 96 dpi), its `color` and its
+    /// `background-color` (hex values); everything else is ignored.
     ///
     /// # Arguments
     ///
@@ -242,11 +274,34 @@ impl RichFont {
                         font.half_points = half.max(1);
                     }
                 }
+                "color" => font.color = parse_hex_color(value),
+                "background-color" => font.highlight = parse_hex_color(value),
                 _ => {}
             }
         }
         font
     }
+}
+
+/// `color` as a style attribute writes it: `#rrggbb`, with the alpha last (`#rrggbbaa`) when it is not opaque.
+#[must_use]
+pub fn hex_text(color: ColorU) -> String {
+    if color.a == 255 {
+        alloc::format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+    } else {
+        alloc::format!("#{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a)
+    }
+}
+
+/// The colour a style attribute's hex value names (`#rgb`, `#rrggbb`, `#rrggbbaa`); none for anything else (a
+/// keyword, `rgb(..)`: the model keeps what it can write back).
+#[must_use]
+pub fn parse_hex_color(value: &str) -> OptionColorU {
+    let value = value.trim();
+    if !value.starts_with('#') {
+        return OptionColorU::None;
+    }
+    ColorU::parse_hex(value).into()
 }
 
 /// `half_points` as a point count: `21` -> `10.5`, `48` -> `24`.
@@ -1953,6 +2008,71 @@ impl RichTextDoc {
         family: Option<OptionString>,
         half_points: Option<u16>,
     ) -> bool {
+        // One spelling per family list, so equal fonts merge and compare.
+        let family = family.map(|f| match f.as_ref() {
+            Some(name) => normalize_family(name.as_str()),
+            None => OptionString::None,
+        });
+        self.edit_font(index, start, end, |font| {
+            let mut changed = false;
+            if let Some(family) = &family {
+                if font.family != *family {
+                    font.family = family.clone();
+                    changed = true;
+                }
+            }
+            if let Some(half_points) = half_points {
+                if font.half_points != half_points {
+                    font.half_points = half_points;
+                    changed = true;
+                }
+            }
+            changed
+        })
+    }
+
+    /// Sets the ink (`color`, when given) and the highlight (`highlight`,
+    /// when given) of bytes `start..end` of block `index`; `Some(None)` takes
+    /// one away. The rest of each run's font stays. Returns whether anything
+    /// changed.
+    pub fn set_font_paint(
+        &mut self,
+        index: usize,
+        start: usize,
+        end: usize,
+        color: Option<OptionColorU>,
+        highlight: Option<OptionColorU>,
+    ) -> bool {
+        self.edit_font(index, start, end, |font| {
+            let mut changed = false;
+            if let Some(color) = color {
+                if font.color != color {
+                    font.color = color;
+                    changed = true;
+                }
+            }
+            if let Some(highlight) = highlight {
+                if font.highlight != highlight {
+                    font.highlight = highlight;
+                    changed = true;
+                }
+            }
+            changed
+        })
+    }
+
+    /// Runs `edit` on the font of every run that covers bytes `start..end` of
+    /// block `index` (the runs are cut at both ends first, so the edit reaches
+    /// exactly those bytes); equal neighbours merge again afterwards. A code
+    /// block and a block without text have no fonts. Returns whether `edit`
+    /// changed anything.
+    fn edit_font(
+        &mut self,
+        index: usize,
+        start: usize,
+        end: usize,
+        mut edit: impl FnMut(&mut RichFont) -> bool,
+    ) -> bool {
         let Some(block) = self.block_mut(index) else {
             return false;
         };
@@ -1965,27 +2085,11 @@ impl RichTextDoc {
         if start == end {
             return false;
         }
-        // One spelling per family list, so equal fonts merge and compare.
-        let family = family.map(|f| match f.as_ref() {
-            Some(name) => normalize_family(name.as_str()),
-            None => OptionString::None,
-        });
         let mut runs = block.runs_vec();
         let covered = isolate(&mut runs, start, end);
         let mut changed = false;
         for run in &mut runs[covered] {
-            if let Some(family) = &family {
-                if run.font.family != *family {
-                    run.font.family = family.clone();
-                    changed = true;
-                }
-            }
-            if let Some(half_points) = half_points {
-                if run.font.half_points != half_points {
-                    run.font.half_points = half_points;
-                    changed = true;
-                }
-            }
+            changed |= edit(&mut run.font);
         }
         if changed {
             normalize_runs(&mut runs);
@@ -2736,3 +2840,7 @@ mod tests {
         assert_eq!((doc.checklist_done(), doc.checklist_total()), (1, 2));
     }
 }
+
+#[cfg(test)]
+#[path = "font_paint_test.rs"]
+mod font_paint_test;

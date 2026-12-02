@@ -384,6 +384,8 @@ class E2eVariantTest(unittest.TestCase):
                           "AzNotes",
                           "AzPaint",
                           "AzReader",
+                          "AzSheets",
+                          "AzShow",
                           "AzTasks",
                           "AzWidgets",
                           "AzWriter"])
@@ -1890,6 +1892,8 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzNotes",
                                       "AzPaint",
                                       "AzReader",
+                                      "AzSheets",
+                                      "AzShow",
                                       "AzTasks",
                                       "AzWidgets",
                                       "AzWriter"])
@@ -1903,6 +1907,8 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                                 "AzNotes",
                                                 "AzPaint",
                                                 "AzReader",
+                                                "AzSheets",
+                                                "AzShow",
                                                 "AzTasks",
                                                 "AzWidgets",
                                                 "AzWriter"])

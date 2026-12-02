@@ -124,6 +124,29 @@ fn a_hosted_view_takes_its_hosts_text_size_once() {
     assert_eq!(font_size(&hosted, 1), 20.0, "no text scale: the host's size");
 }
 
+/// The px grids (a code view, a terminal) pin the text scale on their host (`--azul-text-scale-max: 1`) and on the root of the DOM they host: the app
+/// gives them the font size it wants, in px, and the grid's rows and columns are laid out for exactly that. What the host hands its hosted DOM is the size
+/// its cascade has, and under a cap of 1 that size carries no scale, so nothing may be taken out of it (a seed divided by the WINDOW's scale instead of the
+/// host's own would hand over half of it at a scale of 2); the hosted root, which pins the scale as well, draws its text at that size at every window scale.
+#[test]
+fn a_hosted_view_of_a_pinned_host_keeps_the_size_its_host_was_given() {
+    let pin = azul_css::parser2::new_from_str("p { --azul-text-scale-max: 1; }").0;
+    for scale in [1.0_f32, 1.3, 2.0, 3.1] {
+        // the host: 26px under a cap of 1, in a window whose user chose `scale`
+        let host = document("body { font-size: 26px; --azul-text-scale-max: 1; }", Some(scale));
+        assert_eq!(font_size(&host, 0), 26.0, "the pinned host at a window scale of {scale}: no growth");
+        let inherited = crate::window::LayoutWindow::inherited_values_of_host(&host, NodeId::new(0));
+        let hosted = StyledDom::create_from_dom_inheriting(
+            Dom::create_p_with_text("hosted"),
+            Some(context_with_text_scale(scale)),
+            std::slice::from_ref(&pin),
+            inherited,
+        );
+        assert_eq!(font_size(&hosted, 0), 26.0, "the hosted root that pins the scale too, at a window scale of {scale}: the size its host was given");
+        assert_eq!(font_size(&hosted, 1), 26.0, "and so is its text, at a window scale of {scale}");
+    }
+}
+
 #[test]
 fn the_default_size_scales_with_the_setting() {
     for (scale, expected) in [(0.85_f32, 13.6_f32), (1.3, 20.8), (2.0, 32.0)] {

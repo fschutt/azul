@@ -2,10 +2,13 @@
 //! (the second window: the current slide, the next one, the notes, the
 //! elapsed time, the controls and a strip to jump), and the show's keys.
 
+use std::collections::HashMap;
+
 use azul::{
     callbacks::{ButtonOnClickCallbackType, RefAny},
     css::{EventFilter, HoverEventFilter},
     dom::{Dom, VirtualKeyCode},
+    image::ImageRef,
     str::String as AzString,
     widgets::Button,
 };
@@ -62,7 +65,7 @@ pub fn show_key_command(key: VirtualKeyCode, typed: &mut String) -> Option<Comma
 /// `step`, the build `playing` (its elements, its progress), every box with
 /// its id (the DOM is rebuilt every frame of a play).
 fn show_options<'a>(
-    st: &'a AppState,
+    media: &'a HashMap<String, ImageRef>,
     scale: f32,
     step: usize,
     playing: Option<(&'a [u64], f32)>,
@@ -74,7 +77,7 @@ fn show_options<'a>(
         prompts: false,
         step: Some(step),
         playing,
-        media: &st.media,
+        media,
         hooks: None,
         element_ids: true,
     }
@@ -85,7 +88,7 @@ fn show_options<'a>(
 /// end otherwise (the presenter: its DOM stays the same while a build plays,
 /// so its rebuilds per frame cost nothing).
 fn shown_slide(
-    st: &AppState,
+    media: &HashMap<String, ImageRef>,
     deck: &Deck,
     rt: &ShowRuntime,
     index: usize,
@@ -95,7 +98,7 @@ fn shown_slide(
 ) -> Dom {
     let index = index.min(deck.slides.len() - 1);
     let play = rt.play.as_ref().filter(|p| playing && p.slide == index && !p.ids.is_empty());
-    let opts = show_options(st, scale, step, play.map(|p| (p.ids.as_slice(), p.progress())));
+    let opts = show_options(media, scale, step, play.map(|p| (p.ids.as_slice(), p.progress())));
     render::slide_dom(deck, &deck.slides[index], &opts)
 }
 
@@ -116,10 +119,11 @@ pub fn show_screen(app: &RefAny, st: &AppState, window_w: f32, window_h: f32) ->
             )
             .with_child(child)
     };
-    let (Some(ed), Some(rt)) = (st.editor.as_ref(), st.show.as_ref()) else {
+    let (Some(d), Some(rt)) = (st.deck(), st.show.as_ref()) else {
         return root(Dom::create_div(), "#000000");
     };
-    let deck = &ed.deck;
+    let deck = &d.editor.deck;
+    let media = &d.media;
     if rt.state.ended {
         return root(
             Dom::create_p_with_text(label("azshow-show-ended-click")).with_css("margin: 0px; color: #f0f0f0; font-size: 20px;"),
@@ -151,11 +155,11 @@ pub fn show_screen(app: &RefAny, st: &AppState, window_w: f32, window_h: f32) ->
                 TransitionFrom::Black => None,
             };
             let to = &deck.slides[index];
-            let opts = show_options(st, scale, rt.state.step, None);
+            let opts = show_options(media, scale, rt.state.step, None);
             render::transition_layers(deck, from, to, to.transition.kind, p, &opts)
         }
         None => {
-            let current = shown_slide(st, deck, rt, index, rt.state.step, scale, true);
+            let current = shown_slide(media, deck, rt, index, rt.state.step, scale, true);
             vec![render::stage_layer(crate::ids::LAYER_TO, current, w, h, 0.0, 1.0, w)]
         }
     };
@@ -180,18 +184,19 @@ pub fn clock(secs: u64) -> String {
 /// elapsed time and the slide number, the controls, the strip to jump.
 #[must_use]
 pub fn presenter(app: &RefAny, st: &AppState) -> Dom {
-    let (Some(ed), Some(rt)) = (st.editor.as_ref(), st.show.as_ref()) else {
+    let (Some(d), Some(rt)) = (st.deck(), st.show.as_ref()) else {
         return Dom::create_div()
             .with_css("display: flex; align-items: center; justify-content: center; flex-grow: 1;")
             .with_child(Dom::create_p_with_text(label("azshow-show-ended")));
     };
-    let deck = &ed.deck;
+    let deck = &d.editor.deck;
+    let media = &d.media;
     let current_scale = 640.0 / deck.size.width();
     let next_scale = 360.0 / deck.size.width();
     // At the end of a playing build: see `shown_slide`.
-    let current = shown_slide(st, deck, rt, rt.state.slide, rt.state.step, current_scale, false);
+    let current = shown_slide(media, deck, rt, rt.state.slide, rt.state.step, current_scale, false);
     let next = match rt.state.upcoming(deck) {
-        Some(n) => shown_slide(st, deck, rt, n, 0, next_scale, false),
+        Some(n) => shown_slide(media, deck, rt, n, 0, next_scale, false),
         None => Dom::create_div()
             .with_css(format!(
                 "width: 360px; height: {:.0}px; background: #202020; color: #d0d0d0; display: flex; \
