@@ -1632,6 +1632,29 @@ class LiveLanguageTests(unittest.TestCase):
         self.assertLess(body.index("if lb[\"changed\"] == 0:\n            return"), body.index("a cold start back in English"))
 
 
+class CodePanTests(unittest.TestCase):
+    """AzCode, 2 Dec 2026: one finger pans rows AND columns; the app's marker gets the first column from its next commit on"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_column_is_the_second_number_of_the_last_value_that_has_one(self):
+        import mobile_e2e as e
+        self.assertIsNone(e.scrolled_column([]))
+        self.assertIsNone(e.scrolled_column(["1", "2"]))                      # the app prints only the line so far
+        self.assertEqual(e.scrolled_column(["1 0", "1 12"]), 12)
+        self.assertEqual(e.scrolled_column(["1 12", "3"]), 12)                # a value without a column does not hide the earlier one
+        self.assertEqual(e.scrolled_column(["4 0"]), 0)
+        self.assertIsNone(e.scrolled_column(["4 x"]))
+
+    def test_the_sideways_pan_is_an_optional_check_with_two_pictures_and_a_pan_back(self):
+        body = self.TEXT[self.TEXT.index("def s_script_code(s):"):self.TEXT.index('scripts = {"paint"')]
+        self.assertIn('"code-before-pan-left"', body)
+        self.assertIn('"code-after-pan-left"', body)
+        self.assertIn("scrolled_column(panned)", body)
+        pan = body[body.index("a swipe LEFT over the code pans it sideways"):]
+        self.assertIn("required=False", pan[:400])
+        self.assertLess(body.index("dev.swipe(int(w * 0.85)"), body.index("dev.swipe(int(w * 0.25)"))       # left, then back right
+
+
 class HeldPullProbeTests(unittest.TestCase):
     """AZ_QA_PROBES=heldpull: TABS' flip chip (2 Dec 2026): one finger pulls on the tab panel of AzWidgets and holds, pictures at rest / held short / released / held past the flip / released"""
     TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
