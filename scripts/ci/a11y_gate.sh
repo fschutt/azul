@@ -219,6 +219,15 @@ dll_tests() {
 }
 run dll_tests dll_tests
 
+# (BEFORE apps_tests on purpose: apps_tests builds libazul.so into target/debug, and azul-dll's build script refuses to build a link-dynamic
+# crate into a directory that holds the real libazul.so - the 2026-12-02 job that ran the two in the other order failed here, with apps_tests green)
+# AzWidgets over the C ABI: the page of this work type-checks against the bindings of the api.json as it stands
+widgets_check() {
+  cargo run -r -p azul-doc -- codegen all || return 1
+  cargo check -p AzWidgets --lib --tests
+}
+run widgets_check widgets_check
+
 # the CI's tests of the example apps that this work touches: libazul.so (the C ABI the link-dynamic example lib tests run against), then
 # `cargo test -p AzWidgets --lib` against it, and azul-appkit's two runs (the shipped branch and `test-hooks`): the appkit holds the
 # source sweeps over every example (danger_ink_tests: no literal red) that a demo of this work can break
@@ -239,13 +248,6 @@ apps_tests() {
   return "$code"
 }
 run apps_tests apps_tests
-
-# AzWidgets over the C ABI: the page of this work type-checks against the bindings of the api.json as it stands
-widgets_check() {
-  cargo run -r -p azul-doc -- codegen all || return 1
-  cargo check -p AzWidgets --lib --tests
-}
-run widgets_check widgets_check
 
 echo
 bad=0
