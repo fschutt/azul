@@ -8820,7 +8820,39 @@ mod tests {
                 .and_then(|n| n.used_size)
                 .map(|s| (s.width, s.height));
             let parent = hierarchy.internal.get(i).and_then(|h| h.parent_id()).map(|p| p.index());
-            out.push_str(&format!("[{i} parent {parent:?} {classes:?} boxes {boxes:?} size {size:?}] "));
+            // The `display` the cascade resolved for the node and every `display` its own style declares, in order
+            // (priority, number of conditions, value): the tab bar hides itself on a phone-width viewport by a conditional
+            // declaration that the chrome's own unconditional one comes after.
+            let resolved = {
+                use azul_css::props::property::CssPropertyType;
+                let cache = result.styled_dom.get_css_property_cache();
+                let state = &result.styled_dom.styled_nodes.as_container()[id].styled_node_state;
+                cache
+                    .get_property(data, &id, state, &CssPropertyType::Display)
+                    .map(|p| format!("{p:?}"))
+            };
+            let declared: Vec<String> = data
+                .style
+                .rules
+                .as_ref()
+                .iter()
+                .flat_map(|rule| {
+                    rule.declarations.as_ref().iter().filter_map(move |d| match d {
+                        azul_css::css::CssDeclaration::Static(p)
+                            if p.get_type() == azul_css::props::property::CssPropertyType::Display =>
+                        {
+                            Some(format!("{:?}/{}/{p:?}", rule.priority, rule.conditions.as_ref().len()))
+                        }
+                        _ => None,
+                    })
+                })
+                .collect();
+            let shown = if classes.iter().any(|c| c.ends_with("tabbar") || c.ends_with("touch-band")) {
+                format!(" resolved display {resolved:?} declared {declared:?}")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("[{i} parent {parent:?} {classes:?} boxes {boxes:?} size {size:?}{shown}] "));
         }
         out
     }
