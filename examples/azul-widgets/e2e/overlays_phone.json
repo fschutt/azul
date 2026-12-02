@@ -92,14 +92,14 @@
         "op": "scroll_into_view",
         "block": "center",
         "behavior": "instant",
-        "text": "Blue"
+        "selector": "#dropdown"
       },
       {
         "op": "wait_frame"
       },
       {
         "op": "click",
-        "text": "Blue"
+        "selector": "#dropdown"
       },
       {
         "op": "wait_frame"
@@ -352,14 +352,14 @@
         "op": "scroll_into_view",
         "block": "center",
         "behavior": "instant",
-        "text": "Blue"
+        "selector": "#dropdown"
       },
       {
         "op": "wait_frame"
       },
       {
         "op": "click",
-        "text": "Blue"
+        "selector": "#dropdown"
       },
       {
         "op": "wait_frame"
@@ -596,14 +596,14 @@
         "op": "scroll_into_view",
         "block": "center",
         "behavior": "instant",
-        "text": "Blue"
+        "selector": "#dropdown"
       },
       {
         "op": "wait_frame"
       },
       {
         "op": "click",
-        "text": "Blue"
+        "selector": "#dropdown"
       },
       {
         "op": "wait_frame"
