@@ -966,6 +966,65 @@ compact entries and all ~200 properties per node in three states equal a DOM sty
 - severity: medium (as the row), low for what remains
 - status: open: three walks per styled DOM remain on the full path (about 1-3 % of its cascade); merging `scope_inline_css` into `take_css_from_dom` is the local remedy, not made
 
+### diff-first-21 a context that moved in what nothing reads sent the rebuild down the full path (E78)
+- file:line: `core/src/prop_cache.rs` `CssPropertyCache::context_is_alike_to` / `context_moves_the_cascade`;
+  `layout/src/window.rs` `begin_reconciliation_before_styling`, `style_reconciled_dom`, `css_diff_between_knowing`,
+  `InheritedIds::contexts_alike`; `core/src/styled_dom.rs` `cascade_reusing`; `css/src/dynamic_selector.rs`
+  `with_environment_of`, `differs_in`
+- class: wasted-work, large: the exits 1.45 to 1.47 and the CSS diff each gave up when the selector context differed
+  AT ALL (`dynamic_context !=`), and the safe area, the keyboard inset, the title bar area and the system metrics are
+  part of it. The bars of a phone arrive after its first frame, the keyboard comes and goes, a window is a few pixels
+  taller: no node of the page reads any of it, and the rebuild paid the full path. Host table (2,702 nodes): bars +
+  one text 200.2 ms against 43.9 ms for the same text alone, a taller window + one class 86.6 against 50.3. Emulator
+  (AzWidgets, run 46139307636): 570 ms for the rebuild that came with the bars, 62 ms for the identical one.
+- fix: one predicate, used by the four gates: two contexts are ALIKE for a cascade when they differ only in what no
+  node of it reads (`CssPropertyCache::env_readers` says who reads the environment, `with_environment_of` puts the old
+  environment back before the comparison; a viewport move that crosses no breakpoint is no move either:
+  `resize_flips_a_condition`). A node that reads the environment, or any other field (mode, language, focus, the
+  accessibility preferences), keeps the full path. The startup timeline names the fields that moved
+  (`DynamicSelectorContext::differs_in`) and, for every pass, the exit it took and why the cheaper ones refused it
+  (`layout_exit`).
+- tests: css `dynamic_selector_context_difference_test`; core `an_environment_nothing_reads_is_no_change_of_context`;
+  dll `every_kind_of_change_takes_the_exit_the_design_gives_it`,
+  `a_rebuild_that_comes_with_the_window_environment_leaves_what_the_full_path_leaves` (the walk of the diff-first path
+  against the full path under random bars and heights, and the counter-test of a page whose padding reads the bars);
+  layout `a_view_rendered_again_in_a_wider_window_that_crosses_no_breakpoint_is_compared_with_its_old_cascade` and its
+  twin under a context a style can read.
+- what it does not save: the solver's O(page) pass for the dirty nodes themselves (diff-first-08 for the cascade side;
+  the solver side is E78 rank 3: ~15 us a node, 43.9 ms for one text at 2,702 nodes).
+- severity: high
+- status: fixed (E78, landed with the table and the timeline tools)
+
+### diff-first-22 a step of text editing built the page's display list twice (E78)
+- file:line: `layout/src/window.rs` `reshape_text_node` and its callers `apply_preedit_to_text_cache`,
+  `apply_seat_preedit_to_text_cache`, `end_preedit_shaping`, `end_seat_preedit_shaping`, `reapply_dirty_text_node`
+- class: wasted-work: `reshape_text_node` ends with `regenerate_display_list_for_dom` (the screen must show what was
+  typed); each of the five callers then called it again for the same tree. The composing step of the table (26.2 ms at
+  2,702 nodes) was two builds of 10.8 ms and the rest; `reapply_dirty_text_node` runs after every layout pass for every
+  unsynced edit of the overlay, so a page with edited fields paid two builds per field per pass.
+- fix: `reshape_text_node` answers whether it made the list; the callers build it only when it did not
+  (`reshape_text_node_and_list`).
+- tests: layout `a_step_of_text_editing_builds_the_list_of_the_page_once` (RED on c1829a68d4: the composing step,
+  the end of a composition, the landing again and the pass after an edit built two).
+- severity: medium
+- status: fixed (E78)
+
+### diff-first-23 a re-shaped paragraph repainted every box of the page (E78)
+- file:line: `layout/src/window.rs` `regenerate_display_list_repainting`, `boxes_an_edit_can_repaint`,
+  `reshape_text_node`
+- class: wasted-work: one typed character wrote ONE box's inline layout in place and built the whole list (every box
+  painted again, 4 us a node: 10.8 ms at 2,702 nodes, ten times that on a phone).
+- fix: the box, what is laid out inside it and the boxes around it are painted again; every other box's run is copied
+  from the list before through the layout pass's own `PatchState` (zero deltas: the tree, the positions and the sizes
+  are the ones that list was built from). Under `AZ_PATCH_VERIFY` (the e2e suites and the headless widget tests) every
+  such list is compared item for item with a build of the whole page.
+- tests: layout `an_edit_of_text_paints_only_the_boxes_it_changed` (the counters of the patch; the list equals a full
+  build around plain blocks and around a scroll container with an inline box).
+- what it does not save: the walk of the page that copies the runs (still O(page), about a quarter of the cost of
+  painting), the renderers' diff of the two lists.
+- severity: medium
+- status: coded on ci-wip/engperf-textlist, gates pending
+
 ### Checked: fine
 - `Css::sort_by_specificity` / `sort_rules_in_cascade_order` run in `recascade_nodes` on the retained sheet: the
   sheet was sorted by the cascade that made the rows, sorting it again does not move a rule (the rule order the
