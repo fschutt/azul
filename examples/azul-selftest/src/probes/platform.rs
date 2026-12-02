@@ -135,7 +135,8 @@ fn settings(ctx: &mut Ctx<'_>) -> Step {
             return Step::Done(Verdict::Fail(format!("the style names another platform than this one ({expected:?}): {detail}")));
         }
     }
-    if !(access.text_scale_factor > 0.0) {
+    // not a number counts as not positive, as before: the negated comparison read the same way
+    if access.text_scale_factor.is_nan() || access.text_scale_factor <= 0.0 {
         return Step::Done(Verdict::Fail(format!("the text scale is not a positive number: {detail}")));
     }
     if style.language.id.as_str().is_empty() {
