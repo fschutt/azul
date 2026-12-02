@@ -141,7 +141,7 @@ fn the_desktop_pills_are_a_scrolling_row_between_the_application_button_and_the_
         assert!(in_bar(TAB_SCROLL), "the row");
         // The row is the one that scrolls, with no bar, and takes the room the button and the end leave.
         let own = crate::widgets::theme_probe::unconditional(row);
-        let has = |want: &dyn Fn(&azul_css::props::property::CssProperty) -> bool| own.iter().any(|p| want(p));
+        let has = |want: &dyn Fn(&azul_css::props::property::CssProperty) -> bool| own.iter().any(want);
         use azul_css::props::{layout::LayoutOverflow, property::CssProperty as P};
         assert!(has(&|p| matches!(p, P::OverflowX(v) if v.get_property() == Some(&LayoutOverflow::Auto))), "scrolls sideways");
         assert!(has(&|p| matches!(p, P::OverflowY(v) if v.get_property() == Some(&LayoutOverflow::Hidden))), "not up and down");

@@ -8650,7 +8650,7 @@ mod tests {
     const BAND_H: f32 = 800.0;
 
     /// A ribbon of six tabs in the status bar's band of a Pixel 8 (`TabStyle::TouchPills`, the camera between two lanes),
-    /// the tab shown from [`RibbonUiState::active_tab`]: what the showcase's "Ribbon in the band" and a phone's AzWriter show.
+    /// the tab shown from [`RibbonUiState::active_tab`]: what the showcase's "Ribbon in the band" and a phone's `AzWriter` show.
     extern "C" fn ribbon_band_layout(data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         six_tab_ribbon(data, true)
     }

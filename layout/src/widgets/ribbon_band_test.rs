@@ -482,7 +482,7 @@ fn the_application_button_is_the_first_icon_pill_where_it_names_an_icon() {
 
 /// The desktop chrome pins its tab bar shown (`display: flex`, written after the phone chrome's viewport-conditional
 /// `display: none`). A tab under the pointer - the bar is hovered with it, pressed, focused - must not bring that `none` back:
-/// in a window of 720 px or less (a phone, the AzWidgets page at 640 px) the bar was gone after the first tap on a tab, with its
+/// in a window of 720 px or less (a phone, the `AzWidgets` page at 640 px) the bar was gone after the first tap on a tab, with its
 /// pills, in every look.
 #[test]
 fn the_desktop_chromes_tab_bar_stays_shown_while_a_tab_is_under_the_pointer() {

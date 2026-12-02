@@ -1487,7 +1487,7 @@ mod autotest_generated {
     /// the node, as it does at rest, and the gate itself still holds. It matched in every state tier before, so a
     /// hovered, pressed or focused node took the conditional `display: none` over the `display: flex` that the ribbon's
     /// desktop chrome pins after it, and its tab bar was gone while the pointer was over one of its tabs in a window of
-    /// 720 px or less (AzWriter on a phone, the AzWidgets page at 640 px).
+    /// 720 px or less (`AzWriter` on a phone, the `AzWidgets` page at 640 px).
     #[test]
     fn a_viewport_conditional_declaration_does_not_outrank_a_later_unconditional_one_in_any_state() {
         use azul_css::{

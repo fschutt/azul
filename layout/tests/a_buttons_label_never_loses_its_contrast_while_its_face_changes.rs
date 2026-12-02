@@ -36,7 +36,7 @@
 //! off) starts its fade from the sunken face, which is darker than the resting one. For a stone that becomes
 //! paper the dark ink reads from about a fifth of the way and the light ink of the leaf and amber stones has
 //! lost its 3:1 by 7.5 %, so the one step of the label has no point that serves both starts: the label reads
-//! at 2.3:1 for about 100 ms in that one change (DECISIONS_FOR_REVIEW item 44, (7)).
+//! at 2.3:1 for about 100 ms in that one change (`DECISIONS_FOR_REVIEW` item 44, (7)).
 
 use azul_core::{
     app_theme::ThemeScope,
