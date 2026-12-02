@@ -1727,9 +1727,12 @@ pub(crate) fn open_duplicates(s: &mut ContactsApp) {
 
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
-    let Some(s) = data.downcast_ref::<ContactsApp>() else {
+    let Some(mut s) = data.downcast_mut::<ContactsApp>() else {
         return Update::DoNothing;
     };
+    // whether the platform has a share sheet is known from the start: the first layouts after it show the Share button and the sheet's Share row
+    // (the answer is asked again whenever a callback runs, `with_app_if`)
+    s.can_share = crate::share::can_share(&info);
     kit::on_window_created(&s.kit, &mut info);
     // The files other apps open with AzContacts or share to it (the types it opens are declared in scripts/demo_apps.toml): the request that
     // started the app waits for this handler and arrives when it is set.
