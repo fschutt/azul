@@ -400,17 +400,18 @@ pub(crate) fn card(state: &State) -> Option<Card> {
 
 // ==== The widget ====
 
-/// A row of facts: the name and what it says.
+/// A row of facts: the name and what it says. Where the pane is too narrow for both at the system's text size (the name is 6.5 rem wide)
+/// the value goes under the name, rather than breaking a word in a column of a few letters.
 fn fact(name: &str, value: &str) -> Dom {
     Dom::create_div()
-        .with_css("display: flex; flex-direction: row; gap: 10px; font-size: 0.8125rem; padding: 1px 0px;")
+        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 1px 10px; font-size: 0.8125rem; padding: 1px 0px;")
         .with_child(
             text(name).with_css(format!(
                 "flex-shrink: 0; width: 6.5rem; opacity: 0.75; {}",
                 super::QUIET_FLORA
             )),
         )
-        .with_child(text(value).with_css("flex-grow: 1; min-width: 0px; overflow-wrap: anywhere;"))
+        .with_child(text(value).with_css("flex-grow: 1; flex-basis: 7rem; min-width: 0px; overflow-wrap: anywhere;"))
 }
 
 /// The lines behind a (?): one to a line.
