@@ -187,8 +187,8 @@ def cross_invariants():
     """
     src = read(FULL_RS)
     known = re.search(r"const KNOWN_CROSS: &\[&str\] = &\[(.*?)\];", src, re.S)
-    unimpl = re.search(r"const UNIMPLEMENTED_CROSS: &\[\(&str, &str\)\] = &\[(.*?)\n    \];",
-                       src, re.S)
+    # Up to the first `];`: the list may be empty (`= &[];`).
+    unimpl = re.search(r"const UNIMPLEMENTED_CROSS: &\[\(&str, &str\)\] = &\[(.*?)\];", src, re.S)
     assert known and unimpl, "gen_e2e_cases: KNOWN_CROSS/UNIMPLEMENTED_CROSS not found in full.rs"
     return (set(re.findall(r'"(X\d+)"', known.group(1))),
             set(re.findall(r'"(X\d+)"', unimpl.group(1))))
@@ -256,6 +256,7 @@ FAMILIES = OrderedDict([
     ("g3", "state-machine leak (the interaction ended, the manager did not)"),
     ("g4", "dangling NodeId under mutation"),
     ("g5", "incrementality (the repaint is a patch, never Full)"),
+    ("h", "API contract (an op's answer agrees with what the engine then does)"),
 ])
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1512,6 +1513,13 @@ MGR_TRIGGER = {
     "keyring": "storing and reading a keyring secret from a callback",
     "sensors": "reading a sensor value from a callback",
     "gamepad": "reading gamepad state from a callback",
+    "device_events": "reading get_hid_devices and get_hid_reports from a callback",
+    "eyedropper": "calling pick_screen_color and then get_picked_screen_color",
+    "global_hotkey": "registering a global hotkey and firing it with the global_hotkey op",
+    "media_player": "calling media_play, media_seek and media_pause on a <video> node",
+    "thread_owner": "listing get_thread_ids before and after a background task finishes",
+    "webview": "navigating a webview node with webview_navigate and "
+               "simulate_webview_load_finished",
 }
 # A manager with no named trigger used to fall back to "exercising it from a
 # callback", which tells the generator nothing. Fail loudly instead.
@@ -1986,6 +1994,362 @@ def self_audit(lines):
     return bad
 
 
+# ─────────────────────────────────────────────────────────────────────────
+# RANK 60 — API contracts: the callback ops checked against each other
+# ─────────────────────────────────────────────────────────────────────────
+# Every family above asks whether the engine repaints, settles and frees what
+# it should. None asks whether an op's ANSWER is right. These lines do: each
+# pairs a call with an independent reader of the same state (an inspect_*
+# prediction against the move it predicts, a setter against its getter, a
+# DOM walk against the parent/child links it must agree with), so a wrong
+# answer is red without any reference image. Every fixture, position and
+# expected value is spelled out: the model must not have to guess one.
+
+EDIT_FIXTURES = [
+    ("ascii", "a contenteditable div#ed holding the single line \"hello world\" (11 bytes)", 11),
+    ("two-lines", "a contenteditable div#ed, width 120px, font-size 16px, holding \"alpha beta gamma "
+                  "delta epsilon\" so it wraps onto at least two visual lines", 28),
+    ("combining", "a contenteditable div#ed holding \"cafe\\u0301 ok\" (the e and the combining acute "
+                  "accent are ONE grapheme cluster, 3 bytes)", 9),
+    ("emoji", "a contenteditable div#ed holding \"a\\U0001F468\\u200D\\U0001F469\\u200D\\U0001F467b\" "
+              "(one family emoji ZWJ sequence, 18 bytes, between two ASCII letters)", 20),
+    ("rtl", "a contenteditable div#ed with dir=\"rtl\" holding the Hebrew word \"\\u05e9\\u05dc\\u05d5"
+            "\\u05dd\" (4 letters, 8 bytes)", 8),
+    ("empty", "an EMPTY contenteditable div#ed (zero bytes of text)", 0),
+]
+DIRECTIONS = ["left", "right", "up", "down", "to_line_start", "to_line_end",
+              "to_document_start", "to_document_end"]
+
+
+def caret_positions(n):
+    """Start, middle and end of a text of `n` bytes, deduplicated."""
+    return sorted({0, n // 2, n}) if n else [0]
+
+
+for fk, fixture, nbytes in EDIT_FIXTURES:
+    for d in DIRECTIONS:
+        for pos in caret_positions(nbytes):
+            emit("contract/inspect-move",
+                 "mount %s, focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", "
+                 "\"cursor\": %d} and wait_frame, then call inspect_move_cursor_%s on #ed and keep "
+                 "its result, then call move_cursor_%s {\"target\": \"#ed\", \"extend_selection\": "
+                 "false}, wait_frame, call get_node_cursor_position on #ed and assert it EQUALS the "
+                 "cursor inspect_move_cursor_%s predicted (same byte, same affinity); a grapheme "
+                 "cluster is never split, so the byte is never inside a multi-byte cluster"
+                 % (fixture, pos, d, d, d),
+                 cb=["inspect_move_cursor_" + d, "move_cursor_" + d, "get_node_cursor_position"],
+                 fam="h", rank=60)
+            if pos == nbytes // 2 and nbytes:
+                emit("contract/extend-selection",
+                     "mount %s, focus_node #ed, place the caret with move_cursor {\"node_id\": "
+                     "\"#ed\", \"cursor\": %d}, wait_frame, call move_cursor_%s {\"target\": "
+                     "\"#ed\", \"extend_selection\": true}, wait_frame, then assert "
+                     "get_node_selection_ranges on #ed returns exactly ONE range whose start (the "
+                     "anchor, ranges are not sorted) has offset %d and whose end (the focus) is where inspect_move_cursor_%s (called before the "
+                     "move) said the caret would go, node_has_selection is true unless the caret "
+                     "could not move, and get_selection_state agrees with both"
+                     % (fixture, pos, d, pos, d),
+                     cb=["move_cursor_" + d, "get_node_selection_ranges", "node_has_selection"],
+                     fam="h", rank=61)
+
+for fk, fixture, nbytes in EDIT_FIXTURES:
+    for kind, inspect, do in [("backspace", "inspect_backspace", "delete_backward"),
+                              ("delete", "inspect_delete", "delete_forward")]:
+        for pos in caret_positions(nbytes):
+            emit("contract/inspect-delete",
+                 "mount %s, focus_node #ed, place the caret with move_cursor {\"node_id\": \"#ed\", "
+                 "\"cursor\": %d}, wait_frame, call %s on #ed and keep the range and text it "
+                 "predicts, then call %s {\"target\": \"#ed\"}, wait_frame, and assert "
+                 "get_node_text_content on #ed is the original text with EXACTLY that range "
+                 "removed (byte-exact, a whole grapheme cluster or nothing), get_node_text_length "
+                 "dropped by the predicted length, and at the edge where nothing can be deleted "
+                 "the prediction is null AND the text is unchanged"
+                 % (fixture, pos, inspect, do),
+                 cb=[inspect, do, "get_node_text_content", "get_node_text_length"],
+                 fam="h", rank=62)
+
+for fk, fixture, nbytes in EDIT_FIXTURES:
+    if not nbytes:
+        continue
+    emit("contract/select-all",
+         "mount %s, focus_node #ed, call inspect_select_all_changeset on #ed and keep its range, "
+         "press primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} then the matching key_up), wait_frame, and assert get_node_selection_ranges on #ed "
+         "is that same single range covering bytes 0..%d, then call inspect_cut_changeset on #ed "
+         "and assert the text it would cut is the whole original text" % (fixture, nbytes),
+         cb=["inspect_select_all_changeset", "inspect_cut_changeset", "get_node_selection_ranges"],
+         fam="h", rank=62)
+    emit("contract/clipboard",
+         "mount %s, focus_node #ed, select bytes 0..%d with set_selection {\"node_id\": \"#ed\", "
+         "\"selection\": {\"start\": 0, \"end\": %d}}, wait_frame, press primary+c (key_down {\"key\": \"c\", \"modifiers\": {\"primary\": true}} then key_up), wait_frame, and "
+         "assert get_clipboard_content's plain_text is exactly the selected text; then call "
+         "set_clipboard_content {\"content\": \"XY\"}, move the caret to the end with "
+         "move_cursor_to_document_end, call paste_from_clipboard, wait_frame, and assert "
+         "get_node_text_content ends with \"XY\" and get_node_text_length grew by exactly 2"
+         % (fixture, max(1, nbytes // 2), max(1, nbytes // 2)),
+         cb=["set_selection", "get_clipboard_content", "set_clipboard_content",
+             "paste_from_clipboard", "move_cursor_to_document_end"],
+         fam="h", rank=63)
+
+UNDO_SCRIPTS = [
+    ("type", "text_input \"abc\""),
+    ("type-move-type", "text_input \"ab\", move_cursor_left with extend_selection false, "
+                       "text_input \"X\""),
+    ("type-delete", "text_input \"abcd\", then delete_backward twice"),
+    ("select-replace", "select all with primary+a (key_down {\"key\": \"a\", \"modifiers\": {\"primary\": true}} + key_up), then text_input \"new\""),
+    ("insert-api", "insert_text {\"node_id\": \"#ed\", \"text\": \"zz\"} (the callback API, not "
+                   "typing)"),
+]
+for uk, script in UNDO_SCRIPTS:
+    emit("contract/undo",
+         "mount a contenteditable div#ed holding \"start\", focus_node #ed, move_cursor_to_document_end, "
+         "wait_frame, assert can_undo on #ed is false, then %s with a wait_frame after each step, "
+         "assert can_undo is now true, then press primary+z (key_down {\"key\": \"z\", \"modifiers\": {\"primary\": true}} + key_up) once per edit made (wait_frame after each) "
+         "and assert get_node_text_content is exactly \"start\" again, can_undo is false and "
+         "can_redo is true, then press primary+shift+z (modifiers {\"primary\": true, \"shift\": true}) the same number of times and assert the text "
+         "is byte-identical to what it was before the first undo" % script,
+         cb=["can_undo", "can_redo", "get_node_text_content"], fam="h", rank=63)
+    emit("contract/undo-text",
+         "mount a contenteditable div#ed holding \"start\", focus_node #ed, wait_frame, %s with a "
+         "wait_frame after each step and get_node_text_content read before the last edit, then "
+         "assert get_undo_text on #ed EQUALS that text from before the last edit (it is the text an "
+         "undo restores), press primary+z (key_down {\"key\": \"z\", \"modifiers\": {\"primary\": true}} + key_up), wait_frame, and assert "
+         "get_node_text_content now equals it too while get_redo_text equals the text from after "
+         "the last edit" % script,
+         cb=["get_undo_text", "get_redo_text"], fam="h", rank=64)
+
+FOCUS_FIXTURES = [
+    ("plain", "three buttons #a, #b, #c in document order", ["#a", "#b", "#c"]),
+    ("tabindex", "buttons #a tabindex=3, #b (no tabindex), #c tabindex=1, #d tabindex=2 in "
+                 "document order", ["#c", "#d", "#a", "#b"]),
+    ("skip", "buttons #a, #b tabindex=-1, #c style=\"display:none\", #d disabled, #e in document "
+             "order", ["#a", "#e"]),
+    ("nested", "a div#outer tabindex=0 containing buttons #x and #y, followed by button #z",
+     ["#outer", "#x", "#y", "#z"]),
+    ("editable", "an input#i, a contenteditable div#ed and a textarea#t in document order",
+     ["#i", "#ed", "#t"]),
+]
+for fk, fixture, order in FOCUS_FIXTURES:
+    seq = ", ".join(order)
+    emit("contract/focus-order",
+         "mount %s, wait_frame, call focus_first, wait_frame, then call focus_next %d times with a "
+         "wait_frame after each, calling get_focused_node after every step, and assert the focused "
+         "nodes are, in order, %s and then %s again (the sequential focus order the HTML spec "
+         "defines: positive tabindex ascending, then tabindex 0 / natural order in document order; "
+         "tabindex=-1, display:none and disabled are skipped; focus_next wraps)"
+         % (fixture, len(order), seq, order[0]),
+         cb=["focus_first", "focus_next", "get_focused_node"], fam="h", rank=64)
+    emit("contract/focus-reverse",
+         "mount %s, wait_frame, call focus_last, wait_frame, assert get_focused_node is %s, then "
+         "call focus_previous %d times with a wait_frame after each and assert the focus visits %s "
+         "in reverse and wraps back to %s; after clear_focus and a wait_frame, get_focused_node is "
+         "null, is_dom_focused is false and get_focus_state reports no focus"
+         % (fixture, order[-1], len(order), seq, order[-1]),
+         cb=["focus_last", "focus_previous", "clear_focus", "is_dom_focused"], fam="h", rank=64)
+    emit("contract/focus-readers",
+         "mount %s, wait_frame, focus %s with focus_node, wait_frame, and assert every focus reader "
+         "agrees: get_focused_node names %s, has_focus and is_node_focused on %s are true and on "
+         "every other listed node false, is_node_focused_for_seat for seat 0 matches, and "
+         "get_focus_state names the same node" % (fixture, order[-1], order[-1], order[-1]),
+         cb=["has_focus", "is_node_focused", "is_node_focused_for_seat", "get_focused_node"],
+         fam="h", rank=64)
+emit("contract/tab-index",
+     "mount buttons #a, #b, #c in document order, wait_frame, call set_tab_index {\"node_id\": "
+     "\"#c\", \"tab_index\": 1}, wait_frame, call focus_first, wait_frame, and assert "
+     "get_focused_node is #c (the node with a positive tabindex now comes first), then set_tab_index "
+     "#c to \"none\", wait_frame, focus_first again and assert the focus is #a and #c is never "
+     "visited by focus_next",
+     cb=["set_tab_index", "focus_first"], fam="h", rank=64)
+for d, start, want in [("right", "#a", "#b"), ("down", "#a", "#d"), ("left", "#e", "#d"),
+                       ("up", "#e", "#b")]:
+    emit("contract/spatial-nav",
+         "mount a 3x2 grid of 80x40px buttons with 10px gaps, ids #a #b #c on the top row and "
+         "#d #e #f on the bottom row, wait_frame, call spatial_navigation_search {\"node_id\": "
+         "\"%s\", \"direction\": \"%s\", \"options\": null} and assert the answer is %s (the "
+         "nearest focusable in that direction), and get_focusable_areas on the body with mode "
+         "\"visible\" lists exactly the six buttons" % (start, d, want),
+         cb=["spatial_navigation_search", "get_focusable_areas"], fam="h", rank=65)
+
+TREE_FIXTURES = [
+    ("flat", "a div#root with children p#a, p#b, p#c", "#root", ["#a", "#b", "#c"]),
+    ("deep", "a div#root containing div#m containing span#a, span#b", "#m", ["#a", "#b"]),
+    ("single", "a div#root with exactly one child p#a", "#root", ["#a"]),
+]
+for tk, fixture, parent, kids in TREE_FIXTURES:
+    emit("contract/dom-walk",
+         "mount %s, wait_frame, and assert the DOM walk ops agree with each other and with the "
+         "markup: get_children_count on %s is %d, get_first_child is %s, get_last_child is %s, "
+         "get_parent of every child is %s, get_next_sibling of each child is the next one (null "
+         "after the last), get_previous_sibling mirrors it (null before the first), and the "
+         "NodeId variants (get_parent_node, get_first_child_node, get_last_child_node, "
+         "get_next_sibling_node, get_previous_sibling_node, get_all_children_nodes) return the "
+         "same node indices" % (fixture, parent, len(kids), kids[0], kids[-1], parent),
+         cb=["get_children_count", "get_first_child", "get_last_child", "get_parent",
+             "get_next_sibling", "get_previous_sibling", "get_all_children_nodes"],
+         fam="h", rank=65)
+    emit("contract/dom-walk-mutated",
+         "mount %s, wait_frame, insert_node a new p#new as the last child of %s, delete_node %s, "
+         "wait_frame, then assert get_children_count on %s is %d, get_first_child and "
+         "get_last_child name the right nodes, no walk op returns the deleted node's index, and "
+         "get_node_id_by_id_attribute {\"id\": \"%s\"} is null while {\"id\": \"new\"} finds the "
+         "inserted node" % (fixture, parent, kids[0], parent, len(kids), kids[0][1:]),
+         cb=["get_children_count", "get_node_id_by_id_attribute"], fam="h", rank=66)
+emit("contract/attributes",
+     "mount a div#t with class=\"x y\", data-k=\"v\" and title=\"hint\", wait_frame, assert "
+     "get_node_attribute for \"title\" is \"hint\" and for \"data-k\" is \"v\" and for \"nope\" is "
+     "null, get_node_classes lists exactly x and y, get_node_tag_name is div, then "
+     "set_node_classes to [\"z\"], wait_frame, and assert get_node_classes is exactly [\"z\"]",
+     cb=["get_node_attribute", "get_node_classes", "get_node_tag_name"], fam="h", rank=65)
+
+CSS_CONTRACTS = [
+    ("set_css_property", "width: 123px", "get_computed_width", "123"),
+    ("override_css_property", "width: 77px", "get_computed_width", "77"),
+    ("set_css_property", "height: 55px", "get_computed_height", "55"),
+    ("override_css_property", "height: 31px", "get_computed_height", "31"),
+]
+for setter, decl, getter, num in CSS_CONTRACTS:
+    emit("contract/css",
+         "mount a div#t with width 50px and height 20px and a red background, wait_frame, call %s "
+         "{\"node_id\": \"#t\", \"property\": \"%s\"}, wait_frame, and assert %s on #t contains "
+         "%s, get_node_size on #t reports exactly %s px on that axis, the frame's damage covers the "
+         "old and the new box (assert_damage_covers_changes) and the pixels match the full-repaint "
+         "oracle" % (setter, decl, getter, num, num),
+         cb=[setter, getter, "get_node_size"], fam="h", rank=66)
+
+for setter, target, want in [("scroll_to", "{\"x\": 0, \"y\": 150}", "150"),
+                             ("scroll_to", "{\"x\": 0, \"y\": 99999}", "the maximum scroll offset "
+                                                                      "(content height minus "
+                                                                      "viewport height)"),
+                             ("scroll_to_unclamped", "{\"x\": 0, \"y\": 150}", "150"),
+                             ("scroll_to_animated", "{\"x\": 0, \"y\": 150}", "150")]:
+    field = "target" if setter == "scroll_to_animated" else "position"
+    emit("contract/scroll",
+         "mount a div#list 200px tall with overflow-y:auto holding 50 rows of 30px each, "
+         "wait_frame, call %s {\"node_id\": \"#list\", \"%s\": %s}, then tick_ms 16 twenty times, "
+         "and assert get_scroll_offset_for_node on #list reports y equal to %s, assert_scroll "
+         "agrees, the visible rows changed (pixels differ from before the scroll) and the window "
+         "settles to zero damage" % (setter, field, target, want),
+         cb=[setter, "get_scroll_offset_for_node"], fam="h", rank=66)
+
+emit("contract/multi-cursor",
+     "mount a contenteditable div#ed holding \"hello world\", focus_node #ed, wait_frame, call "
+     "add_cursor {\"node_id\": \"#ed\", \"cursor\": 2} and add_cursor with cursor 8 and keep both "
+     "returned ids, assert they differ and get_selection_count is at least 2, "
+     "get_multi_cursor_selections lists both, then remove_selection_by_id with the first id "
+     "returns true, a second remove with the same id returns false, and get_selection_count "
+     "dropped by exactly one",
+     cb=["add_cursor", "get_selection_count", "get_multi_cursor_selections",
+         "remove_selection_by_id"], fam="h", rank=67)
+emit("contract/multi-cursor-type",
+     "mount a contenteditable div#ed holding \"aaa bbb\", focus_node #ed, wait_frame, set carets "
+     "at bytes 0 and 4 with move_cursor then add_cursor, wait_frame, text_input \"X\", wait_frame, "
+     "and assert get_node_text_content is exactly \"Xaaa Xbbb\" (each caret typed once, the second "
+     "caret shifted by the first insert)",
+     cb=["add_cursor", "move_cursor", "get_node_text_content"], fam="h", rank=67)
+emit("contract/selection-range",
+     "mount a contenteditable div#ed holding \"hello world\", focus_node #ed, call add_selection_range "
+     "{\"node_id\": \"#ed\", \"range\": {\"start\": 0, \"end\": 5}}, wait_frame, and assert "
+     "get_node_selection_ranges contains a range 0..5, the selected glyphs are painted with the "
+     "selection colour (pixels differ from before) and the damage covers only the first word's "
+     "line box",
+     cb=["add_selection_range", "get_node_selection_ranges"], fam="h", rank=67)
+emit("contract/remote-selection",
+     "mount a contenteditable div#ed holding \"hello world\", wait_frame, snapshot_frame as "
+     "\"before\", call set_remote_selections {\"owner\": 7, \"selections\": [{\"start\": 0, "
+     "\"end\": 5}]} and set_selection_owner_color {\"owner\": 7, \"color\": \"#00ff00\"}, "
+     "wait_frame, assert pixels differ from \"before\" inside the first word only, then "
+     "clear_remote_selections {\"owner\": 7}, wait_frame, and assert the frame is pixel-identical "
+     "to \"before\" and the damage drains to none",
+     cb=["set_remote_selections", "set_selection_owner_color", "clear_remote_selections"],
+     fam="h", rank=67)
+for fmt in ["bold", "italic", "underline", "strikethrough"]:
+    emit("contract/format",
+         "mount a contenteditable div#ed holding \"hello world\", focus_node #ed, select bytes 0..5 "
+         "with set_selection, wait_frame, call toggle_text_format {\"host\": \"#ed\", \"format\": "
+         "\"%s\"}, wait_frame, and assert get_typing_formats on #ed reports %s on, the text content "
+         "is unchanged, the first word's pixels changed and the rest of the line is pixel-identical; "
+         "toggling it again restores the original pixels exactly" % (fmt, fmt),
+         cb=["toggle_text_format", "get_typing_formats"], fam="h", rank=67)
+emit("contract/reset-editor",
+     "mount a contenteditable div#ed holding \"hello\", focus_node #ed, text_input \"XYZ\", "
+     "wait_frame, call reset_editor_content {\"host\": \"#ed\", \"caret_at_end\": true}, "
+     "wait_frame, and assert get_node_text_content is \"hello\" again, the caret "
+     "(get_node_cursor_position) has offset 5 (the end), and can_undo is false",
+     cb=["reset_editor_content", "get_node_cursor_position"], fam="h", rank=67)
+
+emit("contract/route",
+     "mount a p#t, wait_frame, call switch_route {\"pattern\": \"/user/:id\", \"params\": "
+     "{\"id\": \"42\"}}, wait_frame, assert get_route_pattern is \"/user/:id\" and get_route_param "
+     "{\"key\": \"id\"} is \"42\", then set_route_param id to \"7\", wait_frame, and assert "
+     "get_route_param now answers \"7\" and an unknown key answers an empty string",
+     cb=["switch_route", "get_route_pattern", "get_route_param", "set_route_param"],
+     fam="h", rank=68)
+emit("contract/sound-log",
+     "mount a p#t, wait_frame, call play_system_sound with \"click\" then \"error\", wait_frame, and "
+     "assert get_sound_log has exactly 2 entries, the first containing \"Click\" and the second "
+     "\"Error\" (a headless run records each request and skips the playback, so assert on the "
+     "log, not on a played sound); then set_sounds_muted true, play \"tick\", wait_frame, and "
+     "assert the log's third entry contains \"Tick\" and \"app-muted\"",
+     cb=["play_system_sound", "get_sound_log", "set_sounds_muted", "get_sound_route"],
+     fam="h", rank=68)
+emit("contract/a11y-value",
+     "mount an input#i with value \"a\", wait_frame, call set_accessibility_value {\"node_id\": "
+     "\"#i\", \"value\": \"hello\"}, wait_frame, and assert get_accessibility_tree reports value "
+     "\"hello\" for #i and nothing else in the tree changed",
+     cb=["set_accessibility_value"], fam="h", rank=68)
+emit("contract/transient",
+     "mount a button#b hosting a <transient-window> popup, wait_frame, call "
+     "set_transient_window_open {\"node\": \"#b\", \"open\": true}, wait_frame, assert "
+     "is_transient_window_open on #b is true and list_doms shows the popup's DOM, then close it "
+     "the same way and assert it is false, the popup DOM is gone and no manager keeps a key into it",
+     cb=["set_transient_window_open", "is_transient_window_open"], fam="h", rank=68)
+emit("contract/drag-data",
+     "mount a draggable div#src and a div#dst, start a drag from #src with mouse_down and two "
+     "mouse_move steps, call set_drag_data {\"mime_type\": \"text/plain\", \"data\": \"payload\"}, "
+     "assert get_drag_data for text/plain is the bytes of \"payload\" and get_drag_types lists "
+     "text/plain, drop on #dst with mouse_up, wait_frame, and assert is_drag_active is false and "
+     "get_drag_types is empty afterwards",
+     cb=["set_drag_data", "get_drag_data", "get_drag_types", "is_drag_active"], fam="h", rank=68)
+for vis_css, want in [("", "true"), ("display:none", "false"), ("visibility:hidden", "false"),
+                      ("position:absolute; left:-9999px", "false")]:
+    emit("contract/visibility",
+         "mount a div#t 40x40px%s inside a 400x300 window, wait_frame, and assert is_node_visible "
+         "on #t is %s, get_node_rect agrees (inside the window exactly when visible), and a "
+         "set_node_css_override that flips it back to a plain visible box makes is_node_visible "
+         "true after the next wait_frame"
+         % ((" with " + vis_css) if vis_css else "", want),
+         cb=["is_node_visible", "get_node_rect"], fam="h", rank=68)
+
+# Chains of API mutators: each is harmless alone; together they make the
+# managers agree on a node, a caret and a selection at once.
+CHAIN_STEPS = [
+    ("focus", "focus_node #ed"),
+    ("caret", "move_cursor {\"node_id\": \"#ed\", \"cursor\": 3}"),
+    ("select", "set_selection {\"node_id\": \"#ed\", \"selection\": {\"start\": 1, \"end\": 4}}"),
+    ("insert", "insert_text {\"node_id\": \"#ed\", \"text\": \"QQ\"}"),
+    ("delete", "delete_backward {\"target\": \"#ed\"}"),
+    ("css", "set_css_property {\"node_id\": \"#ed\", \"property\": \"width: 180px\"}"),
+    ("classes", "set_node_classes on #ed to [\"big\"] (CSS: .big { font-size: 24px })"),
+    ("clear", "clear_focus"),
+    ("rerender", "replace the whole document with mount of the same markup"),
+]
+for i, (ak, a) in enumerate(CHAIN_STEPS):
+    for j, (bk, b) in enumerate(CHAIN_STEPS):
+        if i == j:
+            continue
+        for k, (ck, c) in enumerate(CHAIN_STEPS):
+            if k in (i, j) or (i + j + k) % 3:
+                continue
+            emit("contract/chain",
+                 "mount a contenteditable div#ed holding \"hello world\" with CSS .big { font-size: "
+                 "24px }, wait_frame, then in ONE step each without a frame in between: %s, %s, %s; "
+                 "then wait_frame and assert the engine stays consistent: no panic, "
+                 "assert_manager_invariants passes, get_node_cursor_position and "
+                 "get_node_selection_ranges on #ed name byte offsets inside get_node_text_length, "
+                 "get_focused_node is #ed exactly when focus was not cleared last, and the frame "
+                 "matches the full-repaint oracle pixel for pixel" % (a, b, c),
+                 cb=["get_node_cursor_position", "get_node_selection_ranges"], fam="h", rank=69)
+
+
 # --------------------------------------------------------------------------
 # 4. WRITE + COVERAGE
 # --------------------------------------------------------------------------
@@ -2066,16 +2430,20 @@ UNSUPPORTED_FNS = unsupported_callback_fns()
 REFUSED_CHANGE_OPS = {
     "InjectNativeGesture": ["swipe", "pinch", "rotate", "long_press"],
     "AddTimer": ["add_timer"], "RemoveTimer": ["remove_timer"],
-    "StartCursorBlinkTimer": [], "StopCursorBlinkTimer": [],
-    "AddThread": ["add_thread"], "RemoveThread": ["remove_thread"],
-    "SetCopyContent": [], "SetCutContent": [],
-    "CreateNewWindow": ["create_window"], "BeginInteractiveMove": [],
-    "OpenMenu": [], "ShowTooltip": [], "HideTooltip": [],
+    "StartCursorBlinkTimer": ["start_cursor_blink_timer"],
+    "StopCursorBlinkTimer": ["stop_cursor_blink_timer"],
+    "AddThread": ["add_thread"], "RemoveThread": ["remove_thread"], "StopThread": [],
+    "SetCopyContent": ["set_copy_content"], "SetCutContent": ["set_cut_content"],
+    "CreateNewWindow": ["create_window"], "BeginInteractiveMove": ["begin_interactive_move"],
+    "OpenMenu": ["open_menu", "open_menu_at", "open_menu_for_node", "open_menu_for_hit_node"],
+    "ShowTooltip": ["show_tooltip", "show_tooltip_at"], "HideTooltip": ["hide_tooltip"],
+    "PasteFromClipboard": ["paste_from_clipboard"],
+    "SetSystemAudioTakeover": ["set_system_audio_takeover"],
     "AddImageToCache": ["add_image_to_cache"],
     "RemoveImageFromCache": ["remove_image_from_cache"],
     "CommitUndoSnapshot": ["commit_undo_snapshot"],
     "UndoAppState": ["undo_app_state"], "RedoAppState": ["redo_app_state"],
-    "SwitchRoute": [],
+    "SwitchRoute": ["switch_route"],
 }
 _unmapped = REFUSED_CHANGES - set(REFUSED_CHANGE_OPS)
 assert not _unmapped, (
@@ -2092,7 +2460,7 @@ if "StartCursorBlinkTimer" in REFUSED_CHANGES:
 # managers whose state is filled only by an OS facility the headless runner has
 # no mock for; a `manager/<x>` line for one of them cannot be driven at all.
 HOSTLESS_MANAGERS = {"biometric", "clipboard", "file_drop", "gamepad", "geolocation",
-                     "keyring", "permission", "sensors"}
+                     "keyring", "permission", "sensors", "device_events", "eyedropper"}
 
 
 def wave1_defer(line):
