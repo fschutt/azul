@@ -126,8 +126,19 @@ mod dom_pass {
     use azul_core::{a11y::AccessibilityRole, dom::Dom};
 
     use super::super::{
-        present_view_bar, VIEW_BAR_BACK_CLASS, VIEW_BAR_CLASS, VIEW_BAR_TITLE_CLASS,
+        present_view_bar, ViewBarBand, VIEW_BAR_BACK_CLASS, VIEW_BAR_CLASS, VIEW_BAR_TITLE_CLASS,
     };
+
+    /// A phone with a 24 px status bar: the band is that and the bar's row, over the top edge of the
+    /// page's viewport.
+    fn band() -> ViewBarBand {
+        ViewBarBand {
+            height: 72.0,
+            reach_top: 72.0,
+            reach_left: 0.0,
+            reach_right: 0.0,
+        }
+    }
 
     fn page() -> Dom {
         Dom::create_body().with_child(Dom::create_div_with_text("The page"))
@@ -162,7 +173,7 @@ mod dom_pass {
     #[test]
     fn the_bar_is_the_last_child_of_the_page_with_a_back_button_and_the_title() {
         let mut page = page();
-        assert!(present_view_bar(&mut page, "Compose", true));
+        assert!(present_view_bar(&mut page, "Compose", true, band()));
         assert_eq!(page.children.as_ref().len(), 2, "the page's own child, then the bar");
 
         let bar = page.children.as_ref().last().unwrap();
@@ -185,13 +196,13 @@ mod dom_pass {
     #[test]
     fn the_bar_has_what_the_window_has() {
         let mut no_controls = page();
-        assert!(present_view_bar(&mut no_controls, "Compose", false));
+        assert!(present_view_bar(&mut no_controls, "Compose", false, band()));
         let bar = no_controls.children.as_ref().last().unwrap();
         assert!(descendant(bar, VIEW_BAR_BACK_CLASS).is_none(), "no controls: no back button");
         assert!(descendant(bar, VIEW_BAR_TITLE_CLASS).is_some());
 
         let mut untitled = page();
-        assert!(present_view_bar(&mut untitled, "", true));
+        assert!(present_view_bar(&mut untitled, "", true, band()));
         let bar = untitled.children.as_ref().last().unwrap();
         assert!(descendant(bar, VIEW_BAR_BACK_CLASS).is_some());
         assert!(descendant(bar, VIEW_BAR_TITLE_CLASS).is_none(), "no title, no empty line");
@@ -205,8 +216,8 @@ mod dom_pass {
     #[test]
     fn a_second_run_leaves_the_bar_as_it_is() {
         let mut page = page();
-        assert!(present_view_bar(&mut page, "Compose", true));
-        assert!(!present_view_bar(&mut page, "Compose", true), "the bar is there");
+        assert!(present_view_bar(&mut page, "Compose", true, band()));
+        assert!(!present_view_bar(&mut page, "Compose", true, band()), "the bar is there");
         assert_eq!(page.children.as_ref().len(), 2);
     }
 }

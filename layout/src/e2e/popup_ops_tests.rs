@@ -54,8 +54,7 @@ fn back_on_a_page_without_a_popup_changes_nothing() {
         { "op": "wait_frame" },
         { "op": "list_popups" },
         { "op": "assert_response", "contains": "\"popup_count\":0" },
-        { "op": "get_state" },
-        { "op": "assert_response", "contains": "\"logical_width\":411" },
+        { "op": "assert_text", "selector": "div", "expected": "A page" },
     ]));
     let reds: Vec<String> = result
         .steps

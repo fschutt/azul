@@ -7393,7 +7393,7 @@ impl CallbackInfo {
     ///
     /// `true` during the key pass of a BACK, `false` for a keyboard's Escape and outside a key callback.
     #[must_use]
-    pub fn is_system_back(&self) -> bool {
+    pub const fn is_system_back(&self) -> bool {
         self.get_layout_window().is_back_key_pass()
     }
 
