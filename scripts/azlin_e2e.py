@@ -501,10 +501,16 @@ class App:
     def shows(self, text, every_dom=False):
         return any(text in t for t in self.texts(every_dom))
 
-    def hierarchy(self, window=None):
+    def hierarchy(self, window=None, dom_id=None):
         """The window's nodes (`index`, `type`, `text`, `classes`, `parent`, `children`): the
-        app's first window's, or `window`'s (an open Modal's, `popup()`)."""
-        answer = self.op("get_node_hierarchy", **({"window_id": window} if window else {}))
+        app's first window's, or `window`'s (an open Modal's, `popup()`); of its own document
+        (DOM 0), or of the DOM `dom_id` names (a VirtualView's: `dom_ids()`)."""
+        params = {}
+        if window:
+            params["window_id"] = window
+        if dom_id is not None:
+            params["dom_id"] = dom_id
+        answer = self.op("get_node_hierarchy", **params)
         return [d for d in dicts(answer) if "index" in d and "type" in d]
 
     def classes(self):
@@ -514,10 +520,11 @@ class App:
     def nodes_with_class(self, cls):
         return [n["index"] for n in self.hierarchy() if cls in (n.get("classes") or [])]
 
-    def _within(self, scope):
-        """The window's nodes, and a test: does a node lie inside the node(s) `scope` names -
-        `#id` an id, anything else a class (a leading `.` optional)?"""
-        nodes = self.hierarchy()
+    def _within(self, scope, dom_id=None):
+        """The window's nodes (of DOM `dom_id`, else its own document), and a test: does a node lie
+        inside the node(s) `scope` names - `#id` an id, anything else a class (a leading `.`
+        optional)?"""
+        nodes = self.hierarchy(dom_id=dom_id)
         by_index = {n["index"]: n for n in nodes}
         if scope.startswith("#"):
             def matches(node):
@@ -545,29 +552,32 @@ class App:
         nodes, inside = self._within(scope)
         return [n["text"] for n in nodes if n.get("text") and inside(n)]
 
-    def click_within(self, scope, text, frames=2):
+    def click_within(self, scope, text, frames=2, every_dom=False):
         """Clicks the node holding exactly `text` inside the node(s) `scope` names (`#id` or a
         class), once it is there (a click by text takes the first node CONTAINING the text
-        anywhere: a chart's "Sales by row" before the table's "Sales" header)."""
+        anywhere: a chart's "Sales by row" before the table's "Sales" header). `every_dom`: the
+        node is in a VirtualView's DOM (a DataTable renders its header and rows into one), so
+        every DOM of the window is searched and the click goes to the DOM that holds the node."""
         def found():
-            nodes, inside = self._within(scope)
-            by_index = {n["index"]: n for n in nodes}
-            for n in nodes:
-                if n.get("text") == text and inside(n):
-                    # a text node, and an inline span around it (flora's capitals on a
-                    # segment), have no box of their own: the click goes to the nearest
-                    # ancestor that has one - the segment, the button, the cell
-                    at = by_index.get(n.get("parent"))
-                    while at is not None and not at.get("rect"):
-                        at = by_index.get(at.get("parent"))
-                    return (at or n)["index"]
+            for dom in (self.dom_ids() if every_dom else [None]):
+                nodes, inside = self._within(scope, dom)
+                by_index = {n["index"]: n for n in nodes}
+                for n in nodes:
+                    if n.get("text") == text and inside(n):
+                        # a text node, and an inline span around it (flora's capitals on a
+                        # segment), have no box of their own: the click goes to the nearest
+                        # ancestor that has one - the segment, the button, the cell
+                        at = by_index.get(n.get("parent"))
+                        while at is not None and not at.get("rect"):
+                            at = by_index.get(at.get("parent"))
+                        return (at or n)["index"], dom
             return None
-        node = self.until('the text "%s" in %s' % (text, scope), found)
+        node, dom = self.until('the text "%s" in %s' % (text, scope), found)
         self.settle(limit=2.0)
         # found again after the settle: a rebuild in it (a page's data arriving) renumbers the
         # nodes, and the index found before it may name nothing or another node
-        node = found() or node
-        self.must("click", node_id=node)
+        node, dom = found() or (node, dom)
+        self.must("click", node_id=node, **({"dom_id": dom} if dom is not None else {}))
         self.frame(frames)
 
     def exact(self, text, window=None):
