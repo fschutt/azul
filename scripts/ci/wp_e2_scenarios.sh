@@ -88,14 +88,19 @@ if [ -n "${WP_E2_LEGACY:-}" ]; then
   }
   if [ -f "$bin" ]; then
     chmod +x "$bin"
-    legacy azmaps_e2e 900 python3 scripts/azmaps_e2e.py --bin "$bin"
-    legacy azmaps_nav_e2e 900 python3 scripts/azmaps_nav_e2e.py --bin "$bin"
+    # WP_E2_LEGACY=text: only the guided drive under WP_E2_LEGACY_TEXT, not the three drivers at the default size
+    if [ "$WP_E2_LEGACY" != "text" ]; then
+      legacy azmaps_e2e 900 python3 scripts/azmaps_e2e.py --bin "$bin"
+      legacy azmaps_nav_e2e 900 python3 scripts/azmaps_nav_e2e.py --bin "$bin"
+    fi
     if [ -n "${WP_E2_LEGACY_TEXT:-}" ]; then
       # the guided drive's banner and bar under a system text size (AZ_A11Y_TEXT_SCALE pins it for the app): its pictures are in
       # legacy/azmaps_nav_text_e2e/
       AZ_A11Y_TEXT_SCALE="$WP_E2_LEGACY_TEXT" legacy azmaps_nav_text_e2e 900 python3 scripts/azmaps_nav_e2e.py --bin "$bin" --only simulate
     fi
-    if cargo build --release -p azul-routing --bin routing-tiles > "$ldir/routing-tiles-build.log" 2>&1; then
+    if [ "$WP_E2_LEGACY" = "text" ]; then
+      :
+    elif cargo build --release -p azul-routing --bin routing-tiles > "$ldir/routing-tiles-build.log" 2>&1; then
       legacy azmaps_routing_e2e 900 python3 scripts/azmaps_routing_e2e.py --bin "$bin" --routing-tiles-bin target/release/routing-tiles --download
     else
       echo "routing-tiles did not build:"

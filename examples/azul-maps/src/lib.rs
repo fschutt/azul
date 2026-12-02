@@ -280,8 +280,8 @@ const TO_MARK: &str = "width: 10px; height: 10px; border-radius: 6px; border: 2p
 /// The typeahead's suggestions under the travel fields.
 const SUGGESTIONS: &str = "display: flex; flex-direction: column; gap: 2px;";
 const NO_SUGGESTIONS: &str = "font-size: 12px; color: system:secondary-text; padding: 4px 6px;";
-/// A suggestion's row: the place, then its source, small.
-const SUGGESTION_ROW: &str = "display: flex; flex-direction: row; align-items: center; gap: 4px;";
+/// A suggestion's row: the place, then (for a saved place) its list, small; the tag goes under the place when the two do not fit one line.
+const SUGGESTION_ROW: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px;";
 const SOURCE_TAG: &str = "font-size: 10px; color: system:secondary-text; white-space: nowrap;";
 /// The search results' credits under the list.
 const CREDITS: &str = "font-size: 10px; color: system:secondary-text; padding: 2px 6px; white-space: normal;";
@@ -1242,31 +1242,32 @@ fn suggestion_list(list: &Suggestions, app: &RefAny) -> Dom {
         );
     }
     for (index, place) in list.list.iter().enumerate() {
-        rows.add_child(
-            Dom::create_div()
-                .with_css(SUGGESTION_ROW)
-                .with_child(
-                    Dom::create_div().with_css(FIELD_GROW).with_child(
-                        Button::create(place.label(german))
-                            .with_icon(place.kind.icon())
-                            .with_toggled(index == list.highlighted)
-                            .with_on_click(
-                                RefAny::new(SuggestionRef {
-                                    app: app.clone(),
-                                    index,
-                                }),
-                                on_suggestion as ButtonOnClickCallbackType,
-                            )
-                            .dom()
-                            .with_id(ids::indexed("suggestion", index)),
-                    ),
-                )
-                .with_child(
-                    Dom::create_div()
-                        .with_css(SOURCE_TAG)
-                        .with_child(Dom::create_span_with_text(source_tag(&place.source))),
-                ),
+        let mut row = Dom::create_div().with_css(SUGGESTION_ROW).with_child(
+            Dom::create_div().with_css(FIELD_GROW).with_child(
+                Button::create(place.label(german))
+                    .with_icon(place.kind.icon())
+                    .with_toggled(index == list.highlighted)
+                    .with_on_click(
+                        RefAny::new(SuggestionRef {
+                            app: app.clone(),
+                            index,
+                        }),
+                        on_suggestion as ButtonOnClickCallbackType,
+                    )
+                    .dom()
+                    .with_id(ids::indexed("suggestion", index)),
+            ),
         );
+        // A saved place names its list; the online and the own results are credited in full under the list: a tag on every row
+        // ('OSM') stood in the way of the place on a panel as short as a phone's on its side (the list's scrollbar clipped it).
+        if let Some(saved) = saved_list_of(&place.source) {
+            row.add_child(
+                Dom::create_div()
+                    .with_css(SOURCE_TAG)
+                    .with_child(Dom::create_span_with_text(saved.to_string())),
+            );
+        }
+        rows.add_child(row);
     }
     // The sources of what is listed, credited in full under the list.
     let mut credits: Vec<String> = Vec::new();
@@ -1289,12 +1290,11 @@ fn suggestion_list(list: &Suggestions, app: &RefAny) -> Dom {
     rows
 }
 
-/// A suggestion's source as the row says it, short: `OSM`, `AzMaps`, the saved list's name.
-fn source_tag(source: &SuggestionSource) -> String {
+/// The name of the saved list a suggestion comes from, which its row says; the other sources are credited under the list.
+fn saved_list_of(source: &SuggestionSource) -> Option<&str> {
     match source {
-        SuggestionSource::Places => "AzMaps".to_string(),
-        SuggestionSource::Transitous => "OSM".to_string(),
-        SuggestionSource::Saved(list) => list.clone(),
+        SuggestionSource::Saved(list) => Some(list.as_str()),
+        SuggestionSource::Places | SuggestionSource::Transitous => None,
     }
 }
 

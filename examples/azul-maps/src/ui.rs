@@ -95,7 +95,7 @@ const CHIPS: &str = "display: flex; flex-direction: row; gap: 8px; overflow-x: a
 const CHIPS_WRAPPED: &str = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; flex-shrink: 0; padding: 2px 0px;";
 const CHIP: &str = "flex-shrink: 0; display: flex; flex-direction: row;";
 /// What a view holds: it scrolls when it is longer than the panel or the sheet.
-const BODY: &str = "display: flex; flex-direction: column; gap: 10px; flex-grow: 1; min-height: 0px; overflow-y: auto;";
+const BODY: &str = "display: flex; flex-direction: column; gap: 10px; flex-grow: 1; min-height: 0px; overflow-y: auto; overflow-x: hidden;";
 const VIEW: &str = "display: flex; flex-direction: column; gap: 10px; padding: 0px 14px 14px 14px; box-sizing: border-box;";
 const VIEW_IN_PANEL: &str = "display: flex; flex-direction: column; gap: 10px;";
 const HEAD_ROW: &str = "display: flex; flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0;";
