@@ -162,6 +162,8 @@ pub struct TypeDefinition {
     pub source_code: String,
     /// Methods from impl blocks (non-trait impls only)
     pub methods: Vec<MethodDef>,
+    /// Rustdoc comments on the type definition itself (`/// ...`)
+    pub doc: Vec<String>,
 }
 
 /// The kind of type definition
@@ -669,6 +671,11 @@ impl TypeDefinition {
         };
 
         // Convert TypeDefKind to TypeKind
+        let type_doc = if self.doc.is_empty() {
+            None
+        } else {
+            Some(self.doc.clone())
+        };
         let kind = match expanded_kind {
             TypeDefKind::Struct {
                 fields,
@@ -698,7 +705,7 @@ impl TypeDefinition {
                     })
                     .collect(),
                 repr,
-                doc: None,
+                doc: type_doc.clone(),
                 generic_params,
                 implemented_traits: custom_impls,
                 derives,
@@ -729,7 +736,7 @@ impl TypeDefinition {
                     })
                     .collect(),
                 repr,
-                doc: None,
+                doc: type_doc.clone(),
                 generic_params,
                 implemented_traits: custom_impls,
                 derives,
@@ -742,7 +749,7 @@ impl TypeDefinition {
                 target,
                 generic_base,
                 generic_args,
-                doc: None,
+                doc: type_doc.clone(),
             },
             TypeDefKind::CallbackTypedef { args, returns } => {
                 TypeKind::CallbackTypedef {
@@ -759,7 +766,7 @@ impl TypeDefinition {
                         })
                         .collect(),
                     returns,
-                    doc: None,
+                    doc: type_doc.clone(),
                 }
             }
             TypeDefKind::MacroGenerated { .. } => {
@@ -1020,6 +1027,8 @@ pub struct TypeIndex {
     /// its type on every target (`azul_dll::desktop` is not built on wasm32);
     /// the facade path does
     facade_sources: std::collections::BTreeSet<String>,
+    /// Extracted `///` doc lines for public free functions, keyed by path (`crate::mod::fn_name`)
+    free_fn_docs: BTreeMap<String, Vec<String>>,
     /// Errors encountered during indexing
     pub errors: Vec<String>,
 }
@@ -1063,6 +1072,7 @@ impl TypeIndex {
                     facts.private.extend(file_facts.private);
                     facts.public.extend(file_facts.public);
                     facts.reexports.extend(file_facts.reexports);
+                    facts.free_fns.extend(file_facts.free_fns);
                 }
                 Err(e) => {
                     index.errors.push(e);
@@ -1114,6 +1124,34 @@ impl TypeIndex {
                 typedef.full_path = path;
             }
             index.add_type(typedef);
+        }
+
+        for (fn_path, fn_doc) in facts.free_fns {
+            let entry = index.free_fn_docs.entry(fn_path.clone()).or_default();
+            if entry.is_empty() && !fn_doc.is_empty() {
+                *entry = fn_doc.clone();
+            }
+            if let Some(pub_path) = fn_path
+                .rsplit_once("::")
+                .filter(|(module, _)| first_private_module(module, &index.private_modules).is_some())
+                .and_then(|(module, name)| {
+                    public_path(module, name, &index.private_modules, &facts.reexports, 0)
+                })
+            {
+                let pe = index.free_fn_docs.entry(pub_path).or_default();
+                if pe.is_empty() && !fn_doc.is_empty() {
+                    *pe = fn_doc.clone();
+                }
+            }
+            if let Some(fac_path) = fn_path
+                .rsplit_once("::")
+                .and_then(|(module, name)| facade_path(module, name, &facts.reexports, &all_private))
+            {
+                let fe = index.free_fn_docs.entry(fac_path).or_default();
+                if fe.is_empty() && !fn_doc.is_empty() {
+                    *fe = fn_doc;
+                }
+            }
         }
 
         // Phase 2: Collect cross-file impl blocks and attach methods to types
@@ -1179,6 +1217,11 @@ impl TypeIndex {
                     .insert(typedef.full_path.clone(), Arc::clone(arc));
             }
         }
+    }
+
+    /// Look up extracted `///` docs for a public free function by path.
+    pub fn get_free_fn_doc(&self, path: &str) -> Option<&[String]> {
+        self.free_fn_docs.get(path).map(Vec::as_slice)
     }
 
     /// Add a type definition to the index
@@ -1740,6 +1783,8 @@ struct ModuleFacts {
     public: Vec<String>,
     /// `pub use` items
     reexports: Vec<Reexport>,
+    /// Public free function docs: `(full_path, doc_lines)`
+    free_fns: Vec<(String, Vec<String>)>,
 }
 
 /// One item of a `pub use`.
@@ -1771,6 +1816,26 @@ fn module_facts(crate_name: &str, module_path: &str, items: &[Item]) -> ModuleFa
                 } else {
                     facts.private.push(path);
                 }
+                if !is_wasm32_only(&m.attrs) {
+                    if let Some((_, inner)) = &m.content {
+                        let sub_mod = if module_path.is_empty() {
+                            m.ident.to_string()
+                        } else {
+                            format!("{module_path}::{}", m.ident)
+                        };
+                        let nested = module_facts(crate_name, &sub_mod, inner);
+                        facts.private.extend(nested.private);
+                        facts.public.extend(nested.public);
+                        facts.reexports.extend(nested.reexports);
+                        facts.free_fns.extend(nested.free_fns);
+                    }
+                }
+            }
+            Item::Fn(f) if !is_wasm32_only(&f.attrs) && matches!(f.vis, syn::Visibility::Public(_)) => {
+                facts.free_fns.push((
+                    format!("{at}::{}", f.sig.ident),
+                    extract_doc_comments(&f.attrs),
+                ));
             }
             Item::Use(u) if matches!(u.vis, syn::Visibility::Public(_)) => {
                 let mut flat = Vec::new();
@@ -2183,7 +2248,10 @@ fn infer_module_path(crate_name: &str, file_path: &Path) -> String {
     // Extract path components after "src/"
     let path_str = file_path.to_string_lossy();
 
-    let after_src = if let Some(idx) = path_str.find("/src/") {
+    // The LAST `/src/`: the crate's own. A checkout that itself lives under a folder named `src`
+    // (`.../slot2/src/layout/src/widgets/x.rs`) has an earlier one, which made every module path of
+    // such a checkout `layout::src::widgets::x` and every new widget type land in `misc`.
+    let after_src = if let Some(idx) = path_str.rfind("/src/") {
         &path_str[idx + 5..]
     } else {
         return String::new();
@@ -2430,7 +2498,7 @@ fn extract_struct(
     // Check if this is a tuple struct (unnamed fields) vs named struct
     let is_tuple_struct = matches!(s.fields, syn::Fields::Unnamed(_));
 
-    let mut fields = IndexMap::new();
+    let mut fields: IndexMap<String, FieldDef> = IndexMap::new();
     for (idx, field) in s.fields.iter().enumerate() {
         let field_name = if let Some(ident) = field.ident.as_ref() {
             // Named field
@@ -2445,13 +2513,21 @@ fn extract_struct(
             }
         };
         let (field_ty, ref_kind) = extract_struct_field_type(&field.ty);
+        let mut doc = extract_doc_comments(&field.attrs);
+        if doc.is_empty() {
+            if let Some(prev) = fields.get(&field_name) {
+                if !prev.doc.is_empty() {
+                    doc = prev.doc.clone();
+                }
+            }
+        }
         fields.insert(
             field_name.clone(),
             FieldDef {
                 name: field_name,
                 ty: field_ty,
                 ref_kind,
-                doc: extract_doc_comments(&field.attrs),
+                doc,
             },
         );
     }
@@ -2476,6 +2552,7 @@ fn extract_struct(
         },
         source_code: s.to_token_stream().to_string(),
         methods: Vec::new(), // Will be filled in by second pass
+        doc: extract_doc_comments(&s.attrs),
     })
 }
 
@@ -2539,6 +2616,7 @@ fn extract_enum(
         },
         source_code: e.to_token_stream().to_string(),
         methods: Vec::new(), // Will be filled in by second pass
+        doc: extract_doc_comments(&e.attrs),
     })
 }
 
@@ -2624,6 +2702,7 @@ fn extract_type_alias(
             kind: TypeDefKind::CallbackTypedef { args, returns },
             source_code: t.to_token_stream().to_string(),
             methods: Vec::new(),
+            doc: extract_doc_comments(&t.attrs),
         });
     }
 
@@ -2646,6 +2725,7 @@ fn extract_type_alias(
         },
         source_code: t.to_token_stream().to_string(),
         methods: Vec::new(),
+        doc: extract_doc_comments(&t.attrs),
     })
 }
 
@@ -2836,6 +2916,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
 
                 // DestructorType (enum)
@@ -2854,6 +2935,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
 
                 // DestructorTypeType (callback_typedef for the External variant's fn pointer)
@@ -2873,6 +2955,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
 
                 // SliceType (C-compatible slice struct with ptr and len)
@@ -2891,6 +2974,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -2922,6 +3006,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
 
                 // EnumWrapperType (only if 3rd arg is a type name, not "copy" or similar)
@@ -2941,6 +3026,7 @@ fn extract_macro_generated_types(
                         },
                         source_code: m.to_token_stream().to_string(),
                         methods: Vec::new(),
+                        doc: Vec::new(),
                     });
                 }
             }
@@ -2969,6 +3055,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3013,6 +3100,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
 
                 // OptionCallbackWrapper (via nested impl_option!)
@@ -3031,6 +3119,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
 
                 // CallbackValue struct - has field: cb (CallbackType)
@@ -3049,6 +3138,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3098,6 +3188,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3145,6 +3236,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3199,6 +3291,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3246,6 +3339,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3288,6 +3382,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3329,6 +3424,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3370,6 +3466,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3411,6 +3508,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3462,6 +3560,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3550,6 +3649,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -3601,6 +3701,7 @@ fn extract_macro_generated_types(
                     },
                     source_code: m.to_token_stream().to_string(),
                     methods: Vec::new(),
+                    doc: Vec::new(),
                 });
             }
         }
@@ -4548,6 +4649,7 @@ mod tests {
             },
             source_code: String::new(),
             methods: Vec::new(),
+            doc: Vec::new(),
         });
         let method = MethodDef {
             name: "get_form_data".to_string(),
@@ -5907,3 +6009,7 @@ mod opaque_handle_fields {
 #[cfg(test)]
 #[path = "type_index_custom_impls_test.rs"]
 mod type_index_custom_impls_test;
+
+#[cfg(test)]
+#[path = "type_index_paths_test.rs"]
+mod type_index_paths_test;

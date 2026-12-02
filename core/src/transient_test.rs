@@ -8,8 +8,7 @@ mod extract_tests {
         styled_dom::StyledDom,
     };
 
-    /// The extracted DOM holds exactly the popup's content, re-rooted as a
-    /// plain block, and nothing from outside the subtree.
+    /// Extracted DOM holds only the popup's content, re-rooted as a plain block.
     #[test]
     fn extracts_exactly_the_subtree_re_rooted_as_a_div() {
         let popup = Dom::create_from_data(NodeData::create_node(NodeType::TransientWindow(
@@ -52,18 +51,14 @@ mod extract_tests {
         assert_eq!(texts, vec!["inside".to_string()]);
     }
 
-    /// Only a TransientWindow can be extracted - asking for a div is a caller
-    /// bug and must not quietly open a window onto arbitrary content.
+    /// Rejects non-`TransientWindow` roots so callers cannot extract arbitrary nodes.
     #[test]
     fn refuses_a_non_transient_root() {
         let styled = StyledDom::create_from_dom(Dom::create_body().with_child(Dom::create_div()));
         assert!(extract_subtree_as_dom(&styled, crate::id::NodeId::new(1)).is_none());
     }
 
-    /// Author CSS attached with `Dom::with_css` is SCOPED - it is consumed
-    /// into the property cache when the tree is styled - so cloning node data
-    /// alone would drop it. The extracted copy must carry the resolved style,
-    /// including what the root inherited from ancestors it leaves behind.
+    /// Preserves scoped `Dom::with_css` styles and inherited ancestor properties in the extracted subtree.
     #[test]
     fn resolved_style_travels_with_the_extracted_subtree() {
         use azul_css::props::{
@@ -78,7 +73,7 @@ mod extract_tests {
         )))
         .with_child(Dom::create_div().with_css("width: 240px;"));
         let full = Dom::create_body()
-            .with_css("color: #123456;") // inherited by the popup root from OUTSIDE the subtree
+            .with_css("color: #123456;") // inherited by the popup root from outside the subtree
             .with_child(Dom::create_div().with_child(popup));
         let styled = StyledDom::create_from_dom(full);
 
@@ -94,7 +89,7 @@ mod extract_tests {
             .expect("the transient node");
         let out = extract_subtree_as_dom(&styled, tw).expect("extracts");
 
-        // The popup's root inherited the body's colour.
+        // The popup's root inherited the body's color.
         let root_color = out
             .root
             .style

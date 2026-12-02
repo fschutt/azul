@@ -1,13 +1,9 @@
-//! A2-gpu, signs and matrices on the GPU path, CPU values against GPU values.
+//! A2-gpu: verifies GPU spatial-tree translation against CPU rasterizer coordinates.
 //!
-//! What `compositor2::translate_displaylist_to_wr` hands `WebRender` for a sample,
-//! followed by hand through the spatial tree it built (reference frames: `M(p) +
-//! origin`; scroll frames: content at minus their offset, which
-//! `wr_translate2::scroll_all_nodes` sets to the scroll position x dpi), out to the
-//! device pixel. The CPU rasteriser's pixels for the same samples are in azul-layout's
-//! `audit_tests::a2_gpu` (same lists, same hand-computed numbers): the two must agree.
-//! No GL context is needed for any of this: the translation builds a plain
-//! `BuiltDisplayList`.
+//! Traces `compositor2::translate_displaylist_to_wr` output through reference frames
+//! (`M(p) + origin`) and scroll frames (`p - offset`, scaled by DPI in
+//! `wr_translate2::scroll_all_nodes`) to device pixels. Results must match
+//! `azul-layout::audit_tests::a2_gpu`. Builds a plain `BuiltDisplayList` without a GL context.
 
 use std::collections::BTreeMap;
 
@@ -122,9 +118,8 @@ fn first_rect(list: &BuiltDisplayList) -> (LayoutRect, SpatialId) {
     panic!("the rect reaches WebRender");
 }
 
-/// Where `WebRender` draws `point` of the spatial node `node`, in device px of the
-/// pipeline: through every frame around it, with the scroll frames scrolled by
-/// `scroll` (scroll id -> the offset in DEVICE px that `scroll_all_nodes` sends).
+/// Computes where `WebRender` draws `point` of spatial `node` in device pixels,
+/// walking ancestor frames and applying `scroll` offsets (`scroll_id -> device-px offset`).
 fn drawn_at(
     nodes: &[(SpatialId, Node)],
     mut node: SpatialId,
@@ -170,17 +165,12 @@ fn framed_box(key: usize, matrix: ComputedTransform3D, b: WindowLogicalRect) -> 
     ]
 }
 
-/// THE example of the area, on the GPU side: a 100 x 40 box at (300, 200),
-/// `transform-origin: 50% 50%`, `scale(2)`, inside a scroll frame scrolled by (0, 50),
-/// at 2 device px per logical px. By hand: the matrix about the box's corner is
-/// `p -> 2 p - (50, 20)`; the corner goes to (250, 180), the scroll takes it to
-/// (250, 130), the device pixel is (500, 260), and the far corner (900, 420).
-/// The CPU rasteriser paints the same box there
-/// (`a_scaled_box_in_a_scrolled_frame_is_painted_where_the_gpu_values_put_it`).
+/// Verifies GPU spatial transforms for a 100x40 box at `(300, 200)` with
+/// `transform-origin: 50% 50%`, `scale(2)`, scroll `(0, 50)`, and 2x DPI.
 ///
-/// Mutations this fails: `LayoutPoint::new(-corner.x, -corner.y)` -> `+` for the inner
-/// frame (x 1700), the outer frame opened at zero (x -100), `m[3][0] * dpi_scale` ->
-/// `m[3][0]` (x 550), the scroll frame given a new offset origin for its items.
+/// Maps corner `(300, 200)` via `p -> 2p - (50, 20)` to `(250, 180)`, scrolls to `(250, 130)`,
+/// and scales to device `(500, 260)..(900, 420)`, matching the CPU rasterizer
+/// (`a_scaled_box_in_a_scrolled_frame_is_painted_where_the_gpu_values_put_it`).
 #[test]
 fn a_scaled_box_in_a_scrolled_frame_reaches_webrender_where_the_cpu_paints_it() {
     let b = wlr(300.0, 200.0, 100.0, 40.0);
@@ -280,22 +270,13 @@ fn iframe_of(list: &BuiltDisplayList) -> (LayoutRect, LayoutRect, PipelineId) {
     panic!("the view reaches WebRender as an iframe");
 }
 
-/// The Z1 class on the GPU side: where a panned view's content is drawn. The host's
-/// translation only NAMES the child's pipeline, at the view's box x dpi - the content
-/// offset is not in it - and the child's list is a pipeline of its own in its own
-/// 0-relative coordinates x dpi; `scroll_all_nodes` scrolls that pipeline's root frame
-/// by `virtual_view_frame_scroll_offsets() x dpi`, and `WebRender` draws scrolled content
-/// at minus its offset.
+/// Verifies GPU pipeline and scroll-offset placement for a panned virtual view at 2x DPI.
 ///
-/// By hand, at 2x: the view is at x 200 (device 400), the picture panned 37 px to the
-/// left (scroll offset +37, device 74), the first blue stripe at child x 40 (device 80):
-/// 400 + 80 - 74 = 406. The CPU rasteriser paints it from device x 406
+/// The host iframe names the child pipeline at `box * dpi` without the content offset, and
+/// `scroll_all_nodes` scrolls the child root frame by `virtual_view_frame_scroll_offsets() * dpi`.
+/// View at x=200 (device 400), pan +37 (device 74), and child stripe at x=40 (device 80) yields
+/// device x = 406, matching the CPU rasterizer
 /// (`a_panned_views_content_is_painted_where_the_gpu_scroll_offset_puts_it`).
-///
-/// Mutations this fails: the iframe pushed at `bounds + content_offset` (the offset
-/// applied twice: 332), `-content.x` -> `content.x` in
-/// `virtual_view_frame_scroll_offsets` (554), the child's items translated in the
-/// host's coordinates (806).
 #[test]
 fn a_panned_views_content_reaches_webrender_where_the_cpu_paints_it() {
     let dpi = 2.0_f32;
@@ -356,12 +337,8 @@ fn a_panned_views_content_reaches_webrender_where_the_cpu_paints_it() {
         }
     }
     let (stripe, node) = blue.expect("the child's list paints a blue stripe");
-    // The stripe is moved by the pan and by nothing else: it is in the root scroll frame
-    // of the child's pipeline - the one a pan scrolls - or under it through scroll frames
-    // of the list that move nothing themselves (the view's own frame of audit A4-08, which
-    // has no scroll range and is never given an offset; `AZ_WR_VIEW_SLICE=0` leaves it
-    // out). A reference frame on the way, or a frame with a range, would put the stripe
-    // somewhere else than the CPU paints it.
+    // The stripe is moved exclusively by the child pipeline's root scroll frame (the pan);
+    // intermediate view scroll frames apply no offset (zero scroll range).
     let pan_frame = SpatialId::root_scroll_node(child_pipeline);
     let mut space = node;
     let mut frames_between = 0;
@@ -407,23 +384,12 @@ fn a_panned_views_content_reaches_webrender_where_the_cpu_paints_it() {
     );
 }
 
-/// A2-gpu-01. NEEDS the change of `audit/A2-gpu.md`, "For area A4", item A2-gpu-01
-/// (`compositor2.rs`, `PushReferenceFrame`: `initial_transform.m[0][3]`, `m[1][3]` and
-/// `m[2][3]` divided by `dpi_scale`; the same three lines in
-/// `wr_translate2::synchronize_gpu_values`): until it is applied this test fails at 2x
-/// and says so.
+/// Verifies perspective matrix scaling at 2x DPI against the CPU rasterizer.
 ///
-/// A 100 x 40 box at (300, 200) under `perspective(400px) rotateY(60deg)` about its
-/// centre. By hand: its top-right corner, logical (100, 0) from the box's corner, is
-/// drawn at (72.558, 1.954) from it; at 2 device px per logical px that is device
-/// (745.116, 403.907). With only the translation of the matrix scaled by the dpi the
-/// frame's `w` is `1 + 2 x 100 x m03` instead of `1 + 100 x m03` and the corner lands
-/// at (721.400, 403.269), 23.7 device px short - while the CPU rasteriser, which divides
-/// the perspective terms by the dpi, paints it at 745
-/// (`a_box_under_perspective_is_painted_where_the_gpu_values_put_it_at_two_device_px`).
-///
-/// Mutation: `initial_transform.m[0][3] / dpi_scale` -> `initial_transform.m[0][3]` in
-/// `compositor2`'s `PushReferenceFrame` arm fails this test.
+/// For a 100x40 box at `(300, 200)` with `perspective(400px) rotateY(60deg)` around its center,
+/// the top-right corner projects to device `(745.116, 403.907)` at 2x. Perspective terms
+/// (`m[0][3]`, `m[1][3]`, `m[2][3]`) must be divided by `dpi_scale` (unscaled terms shift the
+/// corner to `(721.400, 403.269)`).
 #[test]
 fn a_box_under_perspective_reaches_webrender_where_the_cpu_paints_it_at_two_device_px() {
     use azul_core::transform::RotationMode;

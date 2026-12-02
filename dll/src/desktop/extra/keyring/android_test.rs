@@ -1,10 +1,8 @@
-//! The codes the Java helper answers and what they mean to the engine. No device.
+//! Unit tests mapping `AzulKeyring.java` helper codes to engine types.
 
 use super::*;
 
-/// The numbers are a contract with `AzulKeyring.java` (its header and its constants): each names ONE cause.
-///
-/// Mutation: 4 and 12 swapped (a protected read answering Denied: the app would say 'refused' instead of 'ask the user').
+/// Maps each `AzulKeyring.java` result code to its `KeyringResult` (`4` -> `Denied`, `12` -> `WouldPrompt`).
 #[test]
 fn every_code_of_the_java_helper_names_one_result() {
     let secret = || Some("s3cret".to_string());
@@ -23,7 +21,7 @@ fn every_code_of_the_java_helper_names_one_result() {
     assert_eq!(result_of(12, None), KeyringResult::WouldPrompt);
 }
 
-/// A secret that did not arrive, and a code nobody sends, are errors: never a Retrieved of nothing.
+/// Missing secrets on code `2` and unknown status codes map to `KeyringResult::Error`.
 #[test]
 fn a_retrieved_without_its_secret_and_an_unknown_code_are_errors() {
     assert_eq!(result_of(2, None), KeyringResult::Error);

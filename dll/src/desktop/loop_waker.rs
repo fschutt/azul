@@ -1,37 +1,12 @@
-//! The run loops' wake-up line for the APP-LEVEL event sources: the system
-//! tray, native notifications and global hotkeys.
+//! Cross-thread run-loop wakeup for app-level event sources (system tray, notifications, global hotkeys).
 //!
-//! None of the three belongs to a window, and none reports through a
-//! window's own connection:
+//! Unlike window events, these sources use app-wide channels (D-Bus, X11 hotkey display connection,
+//! macOS `NSStatusItem` / UserNotifications / Carbon, Windows hidden/message-only windows).
 //!
-//! | source | Linux | macOS | Windows |
-//! |---|---|---|---|
-//! | tray | SNI + dbusmenu calls on the session bus | `NSStatusItem` actions inside `sendEvent:` | (no backend yet) |
-//! | notifications | `ActionInvoked` / `NotificationClosed` on the session bus | the UN delegate, on UN's own queue | `NIN_BALLOON*` to a hidden window |
-//! | hotkeys | X11: `KeyPress` on a second display connection; Wayland: the portal's `Activated` on a listener thread | Carbon handler inside `sendEvent:` | `WM_HOTKEY` to a message-only window |
-//!
-//! The X11 and Wayland loops park in `poll(2)`, and none of those Linux
-//! channels was in the poll set, so the loops used to cap their park at
-//! 100 ms whenever a tray, an outstanding notification or a hotkey existed -
-//! ten wake-ups a second for the life of a tray icon, and up to 100 ms of
-//! latency on every click. This module replaces that with:
-//!
-//! * [`wait_fds`]: the descriptors that announce the sources - the shared D-Bus session connection
-//!   ([`watch_dbus_connection`]), the hotkey grab connection, and one wake descriptor;
-//! * [`wake`]: callable from ANY thread (the portal listener, a D-Bus burst that outgrew one
-//!   iteration), it raises the wake descriptor on Linux and posts an app-defined `NSEvent` on
-//!   macOS;
-//! * [`must_not_park`]: work no descriptor can announce any more - messages libdbus already parsed
-//!   during a blocking call, X events Xlib already queued, a mailbox a callback filled on the loop
-//!   thread itself;
-//! * [`service_sources`]: the per-iteration half, run by the app-event collector
-//!   (`desktop::app_events`) before it takes the mailboxes: it acknowledges the wake, drains
-//!   D-Bus completely and reads the hotkey connection.
-//!
-//! On macOS and Windows every source already wakes the loop by itself (an
-//! NSEvent, a window message), so [`wake`] only adds the NSEvent post that
-//! the notification delegate used to make privately; the loops there have to
-//! DELIVER before they park, which is the collector's job.
+//! - [`wait_fds`]: exposes Linux `poll(2)` fds (wake fd, shared D-Bus session bus, hotkey fd).
+//! - [`wake`]: thread-safe wakeup that signals the wake fd on Linux or posts an `NSEvent` on macOS.
+//! - [`must_not_park`]: checks for buffered D-Bus/X11 work or queued loop-thread mailboxes before parking.
+//! - [`service_sources`]: acknowledges wakes, drains D-Bus, and polls hotkeys before collector dispatch.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -40,10 +15,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// `poll(2)` round while the work it announced is taken by the next.
 static PENDING: AtomicBool = AtomicBool::new(false);
 
-/// Ask the event-loop thread to come around once more, from any thread.
+/// Wakes the event-loop thread from any thread.
 ///
-/// Call it AFTER the work is in its mailbox (a fire parked, an event queued):
-/// the loop takes the mailboxes after it saw the wake, never before.
+/// Call after enqueueing work into its mailbox so the loop processes it on the wakeup turn.
 pub fn wake() {
     // SeqCst with `LOOP_AWAKE` (see `loop_may_park`): a wake and a loop going
     // to park always see each other.
@@ -55,11 +29,8 @@ pub fn wake() {
             crate::desktop::shell2::linux::timer::signal_wake_fd(fd);
         }
     }
-    // The event only ends a park. A loop that runs takes the wake on its
-    // next turn without it; posted anyway, it is one more event for the
-    // loop's event drain, which runs until no event is left - and a WebRender
-    // frame finished on every turn of an animation wakes the loop again, so
-    // that drain never ended.
+    // Only post an NSEvent while parked; posting on every active animation frame would
+    // keep the event drain loop spinning indefinitely.
     #[cfg(target_os = "macos")]
     if !LOOP_AWAKE.load(Ordering::SeqCst) {
         #[cfg(test)]
@@ -89,14 +60,9 @@ pub fn loop_stopped() {
     LOOP_AWAKE.store(false, Ordering::SeqCst);
 }
 
-/// The macOS event loop is about to block in `runMode:beforeDate:`: from
-/// here on a [`wake`] posts its event. `false` when it must not block,
-/// because a wake (or other work, [`must_not_park`]) arrived while it ran -
-/// it stays awake and comes around again.
+/// Marks the macOS event loop as about to block in `runMode:beforeDate:`, enabling wakeup events.
 ///
-/// The loop clears its flag before it looks for pending work, and a wake
-/// raises `PENDING` before it looks at the flag (both `SeqCst`): either the
-/// loop sees the wake, or the wake sees the loop parked and posts.
+/// Returns `false` and restores `LOOP_AWAKE` if pending work arrived (via `SeqCst` ordering with `PENDING`).
 #[must_use]
 pub fn loop_may_park() -> bool {
     LOOP_AWAKE.store(false, Ordering::SeqCst);
@@ -120,11 +86,8 @@ pub fn take_pending() -> bool {
     PENDING.swap(false, Ordering::AcqRel)
 }
 
-/// Per-iteration work on the event-loop thread, before the mailboxes are
-/// taken: acknowledge the wake, dispatch everything the D-Bus connection
-/// holds (tray property reads and clicks, notification signals, the GNOME
-/// menu's calls - they all share the one session connection), and read the
-/// hotkey grab connection.
+/// Drains app-level sources on the event-loop thread before mailbox collection: clears the wake,
+/// dispatches the shared D-Bus session connection (tray, notifications, GNOME menu), and polls hotkeys.
 pub fn service_sources() {
     #[cfg(az_x11)]
     {
@@ -141,15 +104,8 @@ pub fn service_sources() {
     }
 }
 
-/// Is work owed that no descriptor in [`wait_fds`] will announce? The Linux
-/// loops return from their wait instead of parking when it is.
-///
-/// * a [`wake`] nobody has served yet;
-/// * D-Bus messages libdbus parsed during a blocking call (`send_with_reply_and_block` queues
-///   everything else that arrives while it waits), which have left the socket;
-/// * X events the hotkey connection's Xlib already read into its queue;
-/// * a mailbox filled on the loop thread itself - a callback posted a notification, a Carbon /
-///   D-Bus handler queued a click - after this iteration's collector ran.
+/// Returns `true` when pending work exists that [`wait_fds`] will not signal: an unserviced [`wake`],
+/// libdbus-buffered messages, Xlib-buffered hotkey events, or mailboxes filled on the loop thread.
 #[must_use]
 pub fn must_not_park() -> bool {
     if is_pending() {
@@ -171,11 +127,8 @@ pub fn must_not_park() -> bool {
     })
 }
 
-/// The descriptors the Linux loops add to their `poll(2)` set: the wake
-/// descriptor, the watched D-Bus connection(s) and the hotkey grab
-/// connection. Readability is all they mean - the loop does not read them;
-/// the collector's [`service_sources`] does, at the top of the next
-/// iteration.
+/// Returns Linux `poll(2)` descriptors (wake fd, D-Bus connections, hotkey connection) whose
+/// readability wakes the loop for [`service_sources`] to drain.
 #[cfg(az_x11)]
 #[must_use]
 pub fn wait_fds() -> Vec<i32> {
@@ -197,13 +150,8 @@ pub fn wait_fds() -> Vec<i32> {
     fds
 }
 
-/// Put `conn` - the shared session connection a tray, the notification
-/// backend or the GNOME menu exporter just opened - into the loops' wait set.
-/// Idempotent: every caller gets the same connection from `dbus_bus_get`.
-///
-/// Takes a reference of its own, held for the process: the GNOME menu
-/// exporter drops its reference with its window, and the loop must not be
-/// left polling a finalized connection.
+/// Registers the shared D-Bus session `conn` in the wait set (idempotent; retains its own ref
+/// so window teardown in the GNOME menu exporter cannot leave a dangling fd).
 #[cfg(az_x11)]
 pub fn watch_dbus_connection(
     lib: &std::sync::Arc<crate::desktop::shell2::linux::dbus::DBusLib>,
@@ -212,10 +160,7 @@ pub fn watch_dbus_connection(
     dbus_watch::watch(lib, conn);
 }
 
-/// The wake descriptor: an eventfd on Linux, a kqueue `EVFILT_USER` for the
-/// X11 backend on a macOS host - `linux::timer`'s wake descriptors, the ones
-/// the theme watcher and the WebRender frame-ready wake use. Created on first
-/// use; `-1` if it could not be.
+/// Returns the lazily created wake descriptor (eventfd on Linux, kqueue `EVFILT_USER` on macOS X11), or `-1`.
 #[cfg(az_x11)]
 fn wake_fd() -> i32 {
     static WAKE_FD: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
@@ -273,9 +218,7 @@ mod dbus_watch {
         })
     }
 
-    /// Drain every watched connection. A connection that reports itself
-    /// closed is dropped from the set: its socket would report POLLHUP to
-    /// every `poll(2)` from now on, and the loop would spin on it.
+    /// Drains every watched D-Bus connection, dropping closed ones so `poll(2)` does not spin on `POLLHUP`.
     pub(super) fn drain_all() {
         // Handlers run inside the dispatch and may reach `watch` (a tray
         // created from a callback), so the lock is not held across it.
@@ -305,10 +248,7 @@ mod dbus_watch {
     }
 }
 
-/// macOS: wake `runMode:beforeDate:` / `nextEventMatchingMask:` with an
-/// app-defined `NSEvent`. `process_event` routes unknown event types to a
-/// no-op arm, and under `NSApplication.run()` the event is discarded (the
-/// 33 ms drain timer serves that mode), so posting is always safe.
+/// Posts an application-defined `NSEvent` on macOS to unblock `runMode:beforeDate:` / `nextEventMatchingMask:`.
 #[cfg(target_os = "macos")]
 mod macos {
     use objc2::{
@@ -322,11 +262,8 @@ mod macos {
 
     #[link(name = "AppKit", kind = "framework")]
     extern "C" {
-        /// The global `NSApp`: nil until `+[NSApplication sharedApplication]`
-        /// has run on the main thread. Read (not `sharedApplication`) because
-        /// a wake may come from any thread, and calling that off the main
-        /// thread would CREATE the application object there when none exists
-        /// yet.
+        /// Global `NSApp` pointer (null until `+[NSApplication sharedApplication]` runs on the main thread).
+        /// Read directly instead of calling `sharedApplication`, which must not create the app off the main thread.
         #[allow(non_upper_case_globals)]
         static NSApp: *mut AnyObject;
     }
@@ -384,12 +321,7 @@ mod tests {
         assert!(!take_pending(), "exactly once");
     }
 
-    /// The wake-up event exists to end a park. Posted to a loop that runs,
-    /// it is one more event for the loop's event drain, which takes events
-    /// until none is left - and every turn that steps an animation finishes
-    /// a WebRender frame whose notifier wakes the loop again, so the drain
-    /// never ended, never reached the blocking run, and the main queue and
-    /// the vsync tick waited behind it.
+    /// Verifies [`wake`] only posts an `NSEvent` when parked, avoiding infinite event-drain spinning during animations.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_wake_posts_a_wake_up_event_only_to_a_parked_loop() {

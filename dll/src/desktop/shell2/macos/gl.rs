@@ -1,7 +1,4 @@
-//! macOS OpenGL function-pointer loader.
-//!
-//! Opens `OpenGL.framework` via `dlopen` and resolves every GL entry point
-//! with `dlsym`, storing them in a [`GenericGlContext`] for the renderer.
+//! macOS OpenGL function-pointer loader via `dlopen`/`dlsym` on `OpenGL.framework`.
 
 use std::{
     ffi::{c_char, c_void, CString},
@@ -81,10 +78,7 @@ impl GlFunctions {
 
 impl Drop for GlFunctions {
     fn drop(&mut self) {
-        // Intentionally do NOT call dlclose here.
-        // The Rc<GenericGlContext> returned by get_context() may outlive this
-        // struct (e.g. in GLView ivars via prepare_opengl), and closing the
-        // handle would invalidate those function pointers.
-        // On macOS, dlclose on system frameworks is a no-op anyway.
+        // Omit `dlclose`: returned `Rc<GenericGlContext>` handles may outlive this struct, and
+        // `dlclose` on macOS system frameworks is a no-op anyway.
     }
 }

@@ -203,6 +203,17 @@ fn sort_arrow(look: &ListViewLook) -> Dom {
         .with_ids_and_classes(SORT_ARROW_CLASS)
 }
 
+/// Callback type invoked when a `ListView` scrolls near its end and requests additional lazy-loaded rows.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ListViewState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ListViewOnLazyLoadScrollCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ListViewState) -> Update;
 impl_widget_callback!(
@@ -226,6 +237,18 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: ListViewState ],
 }
 
+/// Callback type invoked when a column header is clicked inside a `ListView` widget.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ListViewState` reflecting the latest user interaction.
+/// * `column_clicked` - Zero-based index of the clicked column (for example `0` for the first column).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ListViewOnColumnClickCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ListViewState, column_clicked: usize) -> Update;
 impl_widget_callback!(
@@ -249,6 +272,18 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: ListViewState, column_clicked: usize ],
 }
 
+/// Callback type invoked when a row is clicked inside a `ListView` widget.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ListViewState` reflecting the latest user interaction.
+/// * `row_clicked` - Zero-based index of the clicked row (for example `0` for the first row).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ListViewOnRowClickCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ListViewState, row_clicked: usize) -> Update;
 impl_widget_callback!(
@@ -319,16 +354,11 @@ pub struct ListView {
     /// What to do when the user left-clicks a row
     /// (usually used for selecting the row depending on the state)
     pub on_row_click: OptionListViewOnRowClick,
-    /// The selected row, if any (default = None).
+    /// Currently selected row index (`None` by default), acting as the roving focus target in the tab order (WAI-ARIA `listbox`).
     ///
-    /// The list is ONE stop in the Tab order (WAI-ARIA listbox): Tab lands on
-    /// this row, or on the first row when none is selected, and the arrow keys
-    /// move between the rows from there. Up/Down/Home/End report the row they
-    /// land on through `on_row_click`, like a click - store it here on rebuild.
+    /// Up, Down, Home, and End keys move selection and report the new row through `on_row_click` to be persisted on rebuild.
     pub selected_row: OptionUsize,
-    /// The widget theme this list is PINNED to (`with_theme`), or `None` to
-    /// follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: OptionUiTheme,
 }
 
@@ -352,7 +382,7 @@ impl Default for ListView {
     }
 }
 
-/// Row of the `ListView`
+/// Row of the ListView
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct ListViewRow {
@@ -376,6 +406,15 @@ impl_vec_mut!(ListViewRow, ListViewRowVec);
 impl_vec_debug!(ListViewRow, ListViewRowVec);
 
 impl ListView {
+    /// Creates a `ListView` table/list with header `columns`.
+    ///
+    /// # Arguments
+    ///
+    /// * `columns` - Columns parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ListView` instance ready for configuration or use.
     #[must_use]
     pub fn create(columns: StringVec) -> Self {
         Self {
@@ -384,6 +423,7 @@ impl ListView {
         }
     }
 
+    /// Swaps `self` with an empty `ListView` and returns the previous instance.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut m = Self::default();
@@ -391,22 +431,26 @@ impl ListView {
         m
     }
 
+    /// Replaces column header titles and returns `self`.
     #[must_use]
     pub fn with_columns(mut self, columns: StringVec) -> Self {
         self.set_columns(columns);
         self
     }
 
+    /// Replaces column header titles in-place.
     pub fn set_columns(&mut self, columns: StringVec) {
         self.columns = columns;
     }
 
+    /// Populates the table rows and returns `self`.
     #[must_use]
     pub fn with_rows(mut self, rows: ListViewRowVec) -> Self {
         self.set_rows(rows);
         self
     }
 
+    /// Replaces row data in-place.
     pub fn set_rows(&mut self, rows: ListViewRowVec) {
         self.rows = rows;
     }
@@ -450,25 +494,26 @@ impl ListView {
         (first, last)
     }
 
+    /// Sets the active sort column index and returns `self`.
     #[must_use]
     pub const fn with_sorted_by(mut self, sorted_by: OptionUsize) -> Self {
         self.set_sorted_by(sorted_by);
         self
     }
 
+    /// Sets the active sort column index in-place.
     pub const fn set_sorted_by(&mut self, sorted_by: OptionUsize) {
         self.sorted_by = sorted_by;
     }
 
-    /// Builder form of [`Self::set_selected_row`].
+    /// Builder form of `set_selected_row`.
     #[must_use]
     pub const fn with_selected_row(mut self, selected_row: OptionUsize) -> Self {
         self.set_selected_row(selected_row);
         self
     }
 
-    /// Which row is selected: the row Tab lands on (the list is one Tab stop).
-    /// `None` - or an index past the last row - puts the stop on the first row.
+    /// Sets the selected row index that holds the list's single Tab stop (defaults to the first row when `None` or out of range).
     pub const fn set_selected_row(&mut self, selected_row: OptionUsize) {
         self.selected_row = selected_row;
     }
@@ -479,43 +524,59 @@ impl ListView {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
+    /// Sets the initial vertical scroll offset and returns `self`.
     #[must_use]
     pub const fn with_scroll_offset(mut self, scroll_offset: PixelValueNoPercent) -> Self {
         self.set_scroll_offset(scroll_offset);
         self
     }
 
+    /// Sets the vertical scroll offset in-place.
     pub const fn set_scroll_offset(&mut self, scroll_offset: PixelValueNoPercent) {
         self.scroll_offset = scroll_offset;
     }
 
+    /// Sets explicit virtual row-area height for virtualization and returns `self`.
     #[must_use]
     pub fn with_content_height(mut self, content_height: PixelValueNoPercent) -> Self {
         self.set_content_height(content_height);
         self
     }
 
+    /// Sets explicit virtual row-area height in-place.
     pub fn set_content_height(&mut self, content_height: PixelValueNoPercent) {
         self.content_height = Some(content_height).into();
     }
 
+    /// Attaches a right-click context menu on column headers and returns `self`.
     #[must_use]
     pub fn with_column_context_menu(mut self, context_menu: Menu) -> Self {
         self.set_column_context_menu(context_menu);
         self
     }
 
+    /// Attaches a right-click context menu on column headers in-place.
     pub fn set_column_context_menu(&mut self, column_context_menu: Menu) {
         self.column_context_menu = Some(column_context_menu).into();
     }
 
+    /// Attaches a column-header click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_column_click` - Callback of type `ListViewOnColumnClickCallback` invoked by `ListView::with_on_column_click` (`ListViewOnColumnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ListView` with `on column click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_column_click<C: Into<ListViewOnColumnClickCallback>>(
         mut self,
@@ -526,6 +587,12 @@ impl ListView {
         self
     }
 
+    /// Registers a callback fired when a column header is clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_column_click` - Callback of type `ListViewOnColumnClickCallback` invoked by `ListView::set_on_column_click` (`ListViewOnColumnClickCallback` callback wrapper).
     pub fn set_on_column_click<C: Into<ListViewOnColumnClickCallback>>(
         &mut self,
         refany: RefAny,
@@ -538,6 +605,16 @@ impl ListView {
         .into();
     }
 
+    /// Attaches a row click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_row_click` - Callback of type `ListViewOnRowClickCallback` invoked by `ListView::with_on_row_click` (`ListViewOnRowClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ListView` with `on row click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_row_click<C: Into<ListViewOnRowClickCallback>>(
         mut self,
@@ -548,6 +625,12 @@ impl ListView {
         self
     }
 
+    /// Registers a callback fired when a row is clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_row_click` - Callback of type `ListViewOnRowClickCallback` invoked by `ListView::set_on_row_click` (`ListViewOnRowClickCallback` callback wrapper).
     pub fn set_on_row_click<C: Into<ListViewOnRowClickCallback>>(
         &mut self,
         refany: RefAny,
@@ -560,7 +643,16 @@ impl ListView {
         .into();
     }
 
-    /// Builder form of [`Self::set_on_lazy_load_scroll`].
+    /// Builder form of `set_on_lazy_load_scroll`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_lazy_load_scroll` - Callback of type `ListViewOnLazyLoadScrollCallback` invoked by `ListView::with_on_lazy_load_scroll` (`ListViewOnLazyLoadScrollCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ListView` with `on lazy load scroll` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_lazy_load_scroll<C: Into<ListViewOnLazyLoadScrollCallback>>(
         mut self,
@@ -571,11 +663,12 @@ impl ListView {
         self
     }
 
-    /// The lazy-load hook: hears every SETTLED scroll of the row box (the
-    /// `ListViewState` it gets carries the live scroll position and the
-    /// box's size, so `visible_row_range` tells which rows came into view
-    /// and the app loads them and rebuilds). A settled gesture, not the
-    /// wheel: the list never takes the wheel from the page.
+    /// Sets a callback invoked when scrolling settles so the application can load rows entering `visible_row_range`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_lazy_load_scroll` - Callback of type `ListViewOnLazyLoadScrollCallback` invoked by `ListView::set_on_lazy_load_scroll` (`ListViewOnLazyLoadScrollCallback` callback wrapper).
     pub fn set_on_lazy_load_scroll<C: Into<ListViewOnLazyLoadScrollCallback>>(
         &mut self,
         refany: RefAny,
@@ -588,14 +681,11 @@ impl ListView {
         .into();
     }
 
-    /// The list's DOM: [header [column [title, arrow?]..], rows [row
-    /// [cell..]..]].
+    /// Builds the list view DOM (`[header [column [title, arrow?]..], rows [row [cell..]..]]`) using the pinned theme or both `@theme(<name>)` rule sets when `theme` is `None`.
     ///
-    /// The look comes from the theme module (`themes::flat::list_view_look` /
-    /// `themes::flora::list_view_look`); with no theme pinned every part
-    /// carries both looks, each in its `@theme(<name>)` block, and the app
-    /// theme picks. The rows, the roving Tab stop, the clicks, the arrow keys
-    /// and the lazy-load hook are the same in every theme.
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ListView::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = look_for(self.theme);

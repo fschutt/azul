@@ -1,18 +1,7 @@
-//! COMPONENT-AWARE lowering (`azul_core::codegen::dom`): a component instance
-//! in the markup is a CALL of that component's function, never its tree
-//! inlined, and every component used is lowered ONCE into its own item.
+//! Component-aware DOM codegen tests (`azul_core::codegen::dom`, requires `codegen` feature).
 //!
-//! How code calls a component is part of the component itself,
-//! language-neutral: `ComponentDef::codegen` (`ComponentCodegen`) replaced the
-//! per-language string hook `compile_fn` / `CompileTarget`:
-//!
-//! - `RenderFunction`: its own render function `render_<name>(<fields>)`,
-//!   defined from its template (or what it renders);
-//! - `Element`: an HTML element of the builtin library (`Dom::create_<tag>`);
-//! - `Call(..)`: a constructor in api.json vocabulary, a widget
-//!   (`Button::create(label).dom()`).
-//!
-//! Needs azul-core's `codegen` feature.
+//! Component instances lower as function calls rather than inlined trees via
+//! `ComponentDef::codegen` (`RenderFunction`, builtin `Element`, or widget `Call`).
 
 use azul_core::{
     codegen::{
@@ -34,7 +23,7 @@ use azul_css::{
     AzString, StringVec,
 };
 
-// ── markup helpers ──
+// Markup helpers
 
 fn node(tag: &str, attrs: &[(&str, &str)], children: Vec<XmlNodeChild>) -> XmlNode {
     XmlNode {
@@ -60,7 +49,7 @@ fn txt(s: &str) -> XmlNodeChild {
     XmlNodeChild::Text(AzString::from(s))
 }
 
-// ── IR helpers ──
+// IR helpers
 
 fn dom(m: &str, args: Vec<Expr>) -> Expr {
     Expr::call("Dom", m, args)
@@ -70,7 +59,7 @@ fn with(recv: Expr, m: &str, args: Vec<Expr>) -> Expr {
     Expr::method(recv, "Dom", m, args)
 }
 
-// ── the component map: two user components, one nested in the other, and a widget ──
+// Component map: two user components (nested) and a widget
 
 fn string_field(name: &str, default: &str) -> ComponentDataField {
     ComponentDataField {
@@ -215,7 +204,7 @@ fn item<'a>(m: &'a Module, name: &str) -> &'a Item {
         .unwrap_or_else(|| panic!("no item {name} in {:?}", m.items.iter().map(|i| &i.name).collect::<Vec<_>>()))
 }
 
-// ── the IR ──
+// IR assertions
 
 #[test]
 fn a_page_with_nested_user_components_and_a_widget_has_one_function_per_component_and_calls_them() {
@@ -464,7 +453,7 @@ fn every_builtin_component_says_how_code_builds_it() {
     }
 }
 
-// ── printed in Rust, C and Python ──
+// Rust, C, and Python emission assertions
 
 fn print(lang: &str) -> String {
     backend(lang).expect(lang).emit_module(&lowered_page())

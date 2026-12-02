@@ -175,6 +175,15 @@ pub mod backstage;
 ///
 /// A small rounded count/status pill (stateless); see `badge.rs`.
 pub mod badge;
+/// Bottom sheet widget.
+///
+/// A panel that floats over the lower part of its container (an overlay, not a split) and is
+/// dragged between detents - collapsed, peek, half, full - by its grip, a tap on it or the keys
+/// on it: a map's place card and results, a code editor's terminal panel; see `bottom_sheet.rs`.
+pub mod bottom_sheet;
+/// Detents: the pure part of a pane that rests at a few heights (collapsed, peek, half, full) - the heights, where a drag
+/// settles, what the keys on a grip do - shared by the bottom sheet and the Preview's bottom pane; see `detents.rs`.
+pub mod detents;
 /// Breadcrumb widget.
 ///
 /// A horizontal trail of clickable crumb links separated by "/", ending in the current
@@ -377,6 +386,43 @@ pub mod tabs;
 /// with a wedge, coloured by what the number means, breathing while busy,
 /// in a 15 x 25 hit area that is a button; see `pie_marker.rs`.
 pub mod pie_marker;
+/// The numbers of the sidebar family.
+///
+/// How wide the left sidebar is in each state (rail, expanded, 16 px handle), how a phone's
+/// drawer pushes the main view aside, the OS window controls' room, the Preview's limits and
+/// where its pane settles, as plain functions with their tests; see `sidebar_layout.rs`.
+pub mod sidebar_layout;
+/// The standard Sidebar: the full-height left column every heavy app shares.
+///
+/// Sections with small titles, rows (icon, label, count, disclosure triangles, a selected row as a
+/// rounded highlight), a status slot (pies, badges) with a short popover above the toggle, an
+/// 18 px icon rail as its collapsed state (navigation icons at the top, the app's quick-access
+/// buttons at the bottom), a 16 px handle, and on a phone a drawer that pushes the main view
+/// aside; see `sidebar.rs`.
+pub mod sidebar;
+/// The Preview: one widget with two docks.
+///
+/// Opt-in. Docked at the right below the tab ribbon on a desktop (resized by dragging its left
+/// border), at the bottom on a phone as a pane with a grip bar and four detents; it shows the item
+/// itself, everything else is behind (?) buttons, a banner appears only when something needs
+/// saying; see `preview.rs`.
+pub mod preview;
+/// The phone's quick-action sheet.
+///
+/// An overlay list of icon + label rows under a grab handle, over a light scrim; see
+/// `action_sheet.rs`.
+pub mod action_sheet;
+/// The location block of the first tab.
+///
+/// The parent folders as one breadcrumb line, the current name big and bold on the next line with a
+/// pen to edit it; see `location_bar.rs`.
+pub mod location_bar;
+/// The frame every heavy app shares.
+///
+/// The full-height left sidebar, the tab ribbon over the full width, the body with the Preview
+/// beside it (right on a desktop) or under it (bottom pane on a phone), the footer line; see
+/// `app_frame.rs`.
+pub mod app_frame;
 /// Tab overview widget.
 ///
 /// A window's location tabs as a list over a grey scrim, anchored under
@@ -1108,6 +1154,41 @@ mod label_convention {
         }
     }
 
+    /// A sidebar with what an app gives it: a section of rows, a quick-access button, a status pie and
+    /// a badge, in `state`.
+    fn family_sidebar(state: super::sidebar_layout::SidebarState) -> super::sidebar::Sidebar {
+        use super::{
+            pie_marker::PieTone,
+            sidebar::{Sidebar, SidebarQuickAction, SidebarRow, SidebarSection, SidebarStatus},
+            sidebar_layout::FormFactor,
+        };
+        Sidebar::create()
+            .with_section(
+                SidebarSection::create(AzString::from("Favourites"))
+                    .with_row(SidebarRow::create(AzString::from("Inbox")).with_icon(AzString::from("inbox")).with_badge(AzString::from("3")))
+                    .with_row(SidebarRow::create(AzString::from("Sent")).with_icon(AzString::from("send")).with_selected(true)),
+            )
+            .with_quick_action(SidebarQuickAction::create(AzString::from("Bold"), AzString::from("format_bold")))
+            .with_status(SidebarStatus::create(AzString::from("Sync"), 0.5, PieTone::Busy).with_text(AzString::from("50 %")))
+            .with_status(SidebarStatus::badge(AzString::from("Unread"), AzString::from("3"), PieTone::Danger))
+            .with_help(AzString::from("Help"))
+            .with_state(state)
+            .with_form(FormFactor::Desktop)
+    }
+
+    /// A Preview with a (?) button and a banner, docked for `form`.
+    fn family_preview(form: super::sidebar_layout::FormFactor) -> Dom {
+        use super::preview::{Preview, PreviewBanner, PreviewBannerTone, PreviewDetail};
+        Preview::create(user_content(), user_content())
+            .with_detail(PreviewDetail::create(AzString::from("Properties"), user_content()))
+            .with_banner(
+                PreviewBanner::create(AzString::from("Unverified signer"), PreviewBannerTone::Warning)
+                    .with_details(user_content()),
+            )
+            .with_form(form)
+            .dom()
+    }
+
     /// Every widget in the crate, built with defaults that actually exercise
     /// its label paths (a widget with no labels proves nothing).
     ///
@@ -1127,6 +1208,7 @@ mod label_convention {
             avatar::Avatar,
             backstage::{Backstage, BackstageNavItem, BackstageNavItemVec},
             badge::Badge,
+            bottom_sheet::BottomSheet,
             breadcrumb::Breadcrumb,
             button::Button,
             card::Card,
@@ -1197,6 +1279,12 @@ mod label_convention {
                 .dom(),
             ),
             ("badge", Badge::create(AzString::from("99+")).dom()),
+            (
+                "bottom_sheet",
+                BottomSheet::create(user_content())
+                    .with_label(AzString::from("Place"))
+                    .dom(),
+            ),
             (
                 "breadcrumb",
                 Breadcrumb::create(labels(&["Home", "Docs", "Page"])).dom(),
@@ -1340,6 +1428,53 @@ mod label_convention {
             (
                 "segmented",
                 Segmented::create(labels(&["Day", "Week", "Month"])).dom(),
+            ),
+            // the sidebar family: every part in both form factors, with what an app gives it
+            (
+                "action_sheet",
+                super::action_sheet::ActionSheet::create()
+                    .with_title(AzString::from("a.pdf"), AzString::from("1.2 MB"))
+                    .with_item(super::action_sheet::ActionSheetItem::create(
+                        AzString::from("Rename"),
+                        AzString::from("edit"),
+                        1,
+                    ))
+                    .with_open(true)
+                    .with_form(super::sidebar_layout::FormFactor::Phone)
+                    .dom(),
+            ),
+            (
+                "app_frame",
+                super::app_frame::AppFrame::create(user_content(), user_content())
+                    .with_sidebar(family_sidebar(super::sidebar_layout::SidebarState::Rail))
+                    .with_preview(super::preview::Preview::create(user_content(), user_content()))
+                    .with_footer(user_content())
+                    .with_form(super::sidebar_layout::FormFactor::Desktop)
+                    .dom(),
+            ),
+            (
+                "location_bar",
+                super::location_bar::LocationBar::create(AzString::from("Fonts"))
+                    .with_parent(super::location_bar::LocationCrumb::create(AzString::from("azul"), 1))
+                    .with_more(true)
+                    .with_form(super::sidebar_layout::FormFactor::Desktop)
+                    .dom(),
+            ),
+            (
+                "preview (right)",
+                family_preview(super::sidebar_layout::FormFactor::Desktop),
+            ),
+            (
+                "preview (bottom)",
+                family_preview(super::sidebar_layout::FormFactor::Phone),
+            ),
+            (
+                "sidebar (expanded)",
+                family_sidebar(super::sidebar_layout::SidebarState::Expanded).dom(),
+            ),
+            (
+                "sidebar (rail)",
+                family_sidebar(super::sidebar_layout::SidebarState::Rail).dom(),
             ),
             ("slider", Slider::create(0.5, 0.0, 1.0).dom()),
             ("spinner", Spinner::create().dom()),
@@ -2912,6 +3047,7 @@ pub(crate) mod theme_contrast {
     const CONTAINERS: &[&str] = &[
         "accordion",
         "accordion (groups)",
+        "bottom_sheet",
         "card",
         "details_pane",
         "tile",
@@ -3001,6 +3137,15 @@ pub(crate) mod theme_contrast {
     ];
     /// Navigation and application chrome.
     const CHROME: &[&str] = &[
+        // The sidebar family (`sidebar.rs`, `preview.rs`, `location_bar.rs`, `action_sheet.rs`,
+        // `app_frame.rs`): the app frame every heavy app shares, on the theme's own grounds.
+        "action_sheet",
+        "app_frame",
+        "location_bar",
+        "preview (bottom)",
+        "preview (right)",
+        "sidebar (expanded)",
+        "sidebar (rail)",
         "address_bar",
         "address_bar (editing)",
         "backstage",

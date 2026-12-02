@@ -1,4 +1,4 @@
-//! When a held pointer has left the point it pressed at (the drag autoscroll of a text selection waits for it). No window.
+//! Unit tests for `has_left_press_point`, used to trigger text-selection autoscroll.
 
 use azul_core::geom::LogicalPosition;
 
@@ -10,9 +10,7 @@ fn at(dx: f32, dy: f32) -> LogicalPosition {
     LogicalPosition::new(PRESS.x + dx, PRESS.y + dy)
 }
 
-/// A pointer that has not moved since its press has left nothing, whatever the threshold: a click, not a drag.
-///
-/// Mutation: `>=` of the squared distance alone (a zero threshold then counts the press point as left).
+/// A stationary pointer has not left its press point under any threshold (including zero or non-finite).
 #[test]
 fn a_pointer_still_on_its_press_point_has_not_left_it_whatever_the_threshold() {
     for threshold in [0.0, 1.0, 5.0, f32::NAN, f32::INFINITY, -3.0] {
@@ -33,8 +31,7 @@ fn a_pointer_leaves_its_press_point_at_the_threshold_by_the_straight_line() {
     assert!(has_left_press_point(PRESS, at(0.0, -5.0), 5.0), "upwards, as downwards");
 }
 
-/// A zero (or an unusable) threshold means "moved at all": a window that was configured with nothing sensible
-/// still stops a press that did not move from scrolling, and a move of any size is a drag.
+/// Zero, negative, or non-finite thresholds treat any non-zero movement as leaving the press point.
 #[test]
 fn an_unusable_threshold_means_the_pointer_has_moved_at_all() {
     for threshold in [0.0, -1.0, f32::NAN, f32::NEG_INFINITY] {
@@ -45,7 +42,7 @@ fn an_unusable_threshold_means_the_pointer_has_moved_at_all() {
     }
 }
 
-/// A pointer without a finite position has left nothing (never a drag out of a NaN).
+/// Non-finite pointer coordinates do not trigger a drag from the press point.
 #[test]
 fn a_pointer_without_a_finite_position_has_not_left_the_press_point() {
     assert!(!has_left_press_point(PRESS, LogicalPosition::new(f32::NAN, 523.0), 5.0));

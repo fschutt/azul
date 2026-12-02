@@ -1,22 +1,7 @@
-//! Hydration payload: single postcard envelope containing everything
-//! the wasm client needs to reconstruct the App at bootstrap.
+//! Postcard hydration payload sent from the server to bootstrap the wasm client (`AzStartup_init`).
 //!
-//! The server serializes the entire `HeadlessApp` via postcard and
-//! embeds the bytes as base64 in
-//! `<script id="az-state" type="application/octet-stream">`, the
-//! wasm `AzStartup_init` postcard-deserializes to reconstruct.
-//!
-//! Wrapper-type approach: rather than adding serde derives to every
-//! upstream struct (AppConfig, FullWindowState, FcFontCache,
-//! CompactDom, NodeData, ...) which would be a multi-week change
-//! touching azul-core/azul-layout/rust-fontconfig, this module
-//! defines *narrow projection* types with only the fields the wasm
-//! client actually needs + serde derives. `From`/`Into` impls
-//! bridge between the upstream types and these wrappers.
-//!
-//! Trade-off: any field we forget at this stage becomes inaccessible
-//! to the wasm-side dispatch. M8.7d-onward will expand the wrappers
-//! as new dispatch features need new fields.
+//! Uses narrow projection structs with `serde` derives rather than deriving `Serialize`/`Deserialize`
+//! across upstream types in `azul-core`, `azul-layout`, and `rust-fontconfig`.
 
 use serde::{Deserialize, Serialize};
 
@@ -29,10 +14,7 @@ pub struct HydrationPayload {
     pub window: HydratedWindow,
     /// Root layout callback (resolved by dladdr on the server).
     pub layout_cb: HydratedCallbackRef,
-    /// User's RefAny serialized to JSON via the registered
-    /// `<Type>_toJson`. Embedded as a raw string so the wasm side
-    /// can hand it back to `<Type>_fromJson` (via the cb table)
-    /// without parsing on the wasm side.
+    /// User's `RefAny` serialized to JSON via `<Type>_toJson` for wasm-side `<Type>_fromJson`.
     pub refany_json: String,
     /// CompactDom-like projection: nodes + parent/child links + per-node
     /// callback bindings + hit-test bboxes.
@@ -61,10 +43,7 @@ pub struct HydratedCallbackRef {
     pub fn_addr: u64,
 }
 
-/// DOM tree projection. Flat node array indexed by `az_id` (the
-/// synthetic `az_N` ID that html_render emits). Parent/child links
-/// + hit-test bboxes (computed at server-render time + cached so
-/// the wasm side doesn't need to re-layout for the initial paint).
+/// Flat DOM projection indexed by synthetic `az_N` ID with parent/child links and server-computed hit-test boxes.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct HydratedDom {
     pub nodes: Vec<HydratedNode>,
@@ -83,14 +62,9 @@ pub struct HydratedNode {
     pub last_child: Option<u32>,
     pub prev_sibling: Option<u32>,
     pub next_sibling: Option<u32>,
-    /// (event_kind, cb_fn_addr) bindings — empty for non-interactive
-    /// nodes. Multiple entries when the node has e.g. both
-    /// `on_click` and `on_hover`.
+    /// Callback bindings (`event_kind`, `cb_fn_addr`) for interactive nodes.
     pub callbacks: Vec<HydratedNodeCallback>,
-    /// Hit-test bounding box (CSS pixels, relative to viewport).
-    /// Server fills these from the rendered StyledDom's layout
-    /// output. `(0,0,0,0)` if the node wasn't laid out (off-screen,
-    /// display:none, etc.).
+    /// Layout hit-test bounding box in viewport CSS pixels (`(0, 0, 0, 0)` if unlaid-out).
     pub bbox: HydratedBbox,
 }
 
@@ -99,9 +73,7 @@ pub struct HydratedNodeCallback {
     /// Event-kind discriminator (matches `event_kind::*` constants
     /// in `eventloop.rs`).
     pub event_kind: u32,
-    /// Native fn-addr — the key the wasm side uses for
-    /// `__az_resolve_callback` to find the per-callback wasm in the
-    /// JS-owned table.
+    /// Native function address used by `__az_resolve_callback` to locate the callback wasm module.
     pub fn_addr: u64,
 }
 

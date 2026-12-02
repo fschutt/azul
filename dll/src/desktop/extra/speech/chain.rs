@@ -1,12 +1,9 @@
-//! The chain: the recognizers a session listens with, in order, and what a call does with them.
+//! Ordered recognizer fallback chain for speech sessions (`std` only).
 //!
-//! The first one that is not marked refused listens. A refusal (`Denied`, `Unavailable`) marks
-//! that recognizer refused for the rest of the session and the next one listens in the SAME call,
-//! with the whole time: the fallback happens once, not on every call. A `Failed` is passed over
-//! within the call the same way but only marks the recognizer refused after two in a row (a
-//! hiccup is not a pattern). `NothingHeard` is an answer: a quiet room does not hand the call
-//! over. The answer says which recognizer gave it ([`Heard::by`]) and, once, what happened to the
-//! ones before it. std only.
+//! Tries the first non-refused recognizer: `Denied` or `Unavailable` immediately falls back to
+//! the next recognizer for the rest of the session, while `Failed` falls back within the call
+//! and marks a recognizer refused only after two consecutive failures. `NothingHeard` succeeds
+//! without falling back.
 
 use std::cell::Cell;
 
@@ -97,8 +94,7 @@ impl Chain {
         }
     }
 
-    /// Puts `recognizer` where the one of its kind is (the end when there is none); what the
-    /// session learned about the old one is forgotten.
+    /// Replaces any existing recognizer of the same kind (or appends one), clearing its refusal state.
     pub fn replace(&mut self, recognizer: Box<dyn Recognizer>) {
         let kind = recognizer.kind();
         match self.links.iter_mut().find(|l| l.recognizer.kind() == kind) {
@@ -107,9 +103,8 @@ impl Chain {
         }
     }
 
-    /// Puts the recognizer of `kind` first: the others keep their order, and what the session
-    /// learned about each (a refusal) stays with it. Does nothing when the chain has none of
-    /// that kind.
+    /// Moves the recognizer of `kind` to the front while preserving existing refusal states;
+    /// no-op if `kind` is absent.
     pub fn set_first(&mut self, kind: Kind) {
         if let Some(at) = self.links.iter().position(|link| link.recognizer.kind() == kind) {
             if at > 0 {
@@ -128,7 +123,7 @@ impl Chain {
             .is_some_and(|link| link.health == Health::Ready && matches!(link.recognizer.readiness(), Readiness::Ready))
     }
 
-    /// Whether a recognizer of the chain is initialised.
+    /// Whether a recognizer of the chain is initialized.
     #[must_use]
     pub fn is_warm(&self) -> bool {
         self.links.iter().any(|link| link.recognizer.warm())
@@ -260,12 +255,11 @@ impl Chain {
         Self::nobody(&notes, &trail, partial)
     }
 
-    /// Listens as a stream with the first recognizer that is not refused (the same order and the
-    /// same hand-over on a refusal as [`Self::listen`], but a recognizer that gave an event
-    /// before it failed or refused is not replaced: its end is the stream's). `emit` gets every
-    /// event, stamped with the time since the stream began and who gave it, and at the end an
-    /// `Ended` event with the answer this returns. `flowing` is called once, with the `Ready`
-    /// event. `stop` ends the stream after the utterance that runs, `cancel` now.
+    /// Streams audio through the first non-refused recognizer, forwarding timestamped events to
+    /// `emit` and calling `flowing` once on `EventKind::Ready`.
+    ///
+    /// Unlike [`Self::listen`], a recognizer that has already emitted an event does not fall back
+    /// if it later fails or refuses; `stop` ends after the current utterance and `cancel` aborts.
     pub fn stream_with(
         &mut self,
         language: &str,
@@ -439,9 +433,8 @@ impl Chain {
         }
     }
 
-    /// Nobody could listen: the refusal that helps most (a "no" the user can change comes before
-    /// a missing piece the app has to provide, before a failure), every message with its
-    /// recognizer, and the words of a failure that had some.
+    /// Builds the combined failure [`Heard`] when no recognizer could listen, prioritizing `Denied`
+    /// over `Unavailable` over `Failed` and aggregating each recognizer's message.
     fn nobody(notes: &[String], trail: &[Refusal], partial: Option<Answer>) -> Heard {
         let outcome = if trail.iter().any(|r| r.outcome == Outcome::Denied) {
             Outcome::Denied

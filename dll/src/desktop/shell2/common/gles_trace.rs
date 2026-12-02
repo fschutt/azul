@@ -1,5 +1,4 @@
-//! What the GL context and the pixels of a frame say at the points where a window that stays black has to be told apart from one
-//! that draws: reads of the context's state and of a few pixels. Nothing here is part of a frame.
+//! Read-only GL context state and pixel sampling helpers for diagnosing black-screen frames.
 
 use azul_core::glconst;
 use gl_context_loader::GenericGlContext;
@@ -20,8 +19,8 @@ pub fn read_pixel(gl: &GenericGlContext, x: u32, y: u32) -> String {
     format!("#{:02x}{:02x}{:02x}{:02x}", rgba[0], rgba[1], rgba[2], rgba[3])
 }
 
-/// Five pixels of the window's framebuffer (the centre and the four quarter points), as `#rrggbbaa` each: what the frame left in the
-/// back buffer before the swap. Finishes the pending commands first, and leaves the default framebuffer bound.
+/// Reads five pixels of the default framebuffer (center and four quarter points) as `#rrggbbaa`
+/// after finishing pending GL commands; binds the default framebuffer (`0`) on return.
 #[must_use]
 pub fn sample_pixels(gl: &GenericGlContext, size: (u32, u32)) -> String {
     gl.bind_buffer(glconst::PIXEL_PACK_BUFFER, 0);
@@ -38,8 +37,8 @@ pub fn sample_pixels(gl: &GenericGlContext, size: (u32, u32)) -> String {
     )
 }
 
-/// The state of the context that decides where a frame lands: the framebuffers bound for drawing and reading, the buffer pixels are
-/// read into, the viewport, the scissor test, the colour mask, and whether the bound framebuffer is complete.
+/// Formats current GL draw/read framebuffer bindings, pixel pack buffer, viewport, scissor test,
+/// color mask, and framebuffer completeness status.
 #[must_use]
 pub fn state_line(gl: &GenericGlContext) -> String {
     let ints = |name: u32, n: usize| {

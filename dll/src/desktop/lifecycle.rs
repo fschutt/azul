@@ -1,19 +1,9 @@
-//! The app's life in the shells: where a shell hands the system's lifecycle callbacks to the app.
+//! Platform lifecycle event delivery (`Paused`, `Resumed`, `LowMemory`, `WillTerminate`).
 //!
-//! A shell calls [`raise`] from the handler of the platform's callback - Android's `onPause` / `onResume` /
-//! `onTrimMemory`, iOS's `applicationDidEnterBackground` / `applicationWillEnterForeground` /
-//! `applicationDidReceiveMemoryWarning` / `applicationWillTerminate` - on the thread that owns its window. The event
-//! is queued in the app's mailbox (`AppServices::lifecycle`) and the handler the app installed
-//! (`CallbackInfo::set_lifecycle_handler`) runs against that window at once, with the event installed as the one
-//! `CallbackInfo::get_lifecycle_event` reports; what the handler asked for (a timer, a changed window state, a rebuild)
-//! is applied the way every other callback's changes are.
-//!
-//! A callback of the system on a thread without a window (a JNI call on Java's UI thread) uses [`queue`]: it parks the
-//! event and wakes the loop, and the loop thread calls [`deliver`] with its window. A handler is the app's own code:
-//! it runs on the loop thread like a menu click, never on the thread the system called.
-//!
-//! The same call serves a test: `HeadlessWindow` is a `PlatformWindow`, so a host test raises `Paused` and sees the
-//! handler run (`dll/tests/lifecycle_headless.rs`), and the e2e ops of the debug server reach it the same way.
+//! Shells on the window's thread call [`raise`]; off-thread callbacks (e.g., Android's Java UI
+//! thread) call [`queue`] to wake the event loop, which invokes [`deliver`] on the loop thread.
+//! Handlers receive the active event via `CallbackInfo::get_lifecycle_event`, and any requested
+//! updates are applied through standard callback regeneration.
 
 use azul_core::{events::ProcessEventResult, lifecycle::LifecycleEvent};
 use azul_layout::managers::lifecycle::{route_lifecycle_events, LifecycleDelivery};
@@ -35,8 +25,8 @@ pub fn raise<W: PlatformWindow + ?Sized>(window: &mut W, event: LifecycleEvent) 
     deliver(window)
 }
 
-/// Park `event` for the loop, from a thread that has no window: the loop's next [`deliver`] runs it. Nothing is
-/// queued before an App registered its services.
+/// Queue `event` from a non-window thread and wake the loop for the next [`deliver`] pass.
+/// Drops the event if no app has registered services yet.
 pub fn queue(event: LifecycleEvent) {
     if let Some(services) = process_app::services() {
         if services.lifecycle.queue_lifecycle_event(event) {
@@ -45,8 +35,7 @@ pub fn queue(event: LifecycleEvent) {
     }
 }
 
-/// Run every queued lifecycle event against `window`, in the order they arrived. An app without a handler hears
-/// nothing: the events are dropped.
+/// Deliver all queued lifecycle events to `window` in FIFO order; drops events if no handler is set.
 pub fn deliver<W: PlatformWindow + ?Sized>(window: &mut W) -> ProcessEventResult {
     let Some(events) = window
         .get_layout_window()

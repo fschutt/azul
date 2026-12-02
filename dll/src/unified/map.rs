@@ -1,9 +1,4 @@
-//! Unified `map` widget helper. See [`crate::unified`].
-//!
-//! `map_widget_dom` is the only desktop-only entry point (it wires the
-//! background tile-fetch worker behind the `map-tiles` feature). The
-//! `MapWidget` type itself lives in `azul_layout` and resolves on every target,
-//! so only this wrapper needs a target-stable home.
+//! Unified `map` widget helper (see [`crate::unified`]), isolating desktop `map-tiles` worker wiring from WASM/stub targets.
 
 #[cfg(az_desktop)]
 pub use crate::desktop::extra::map::*;

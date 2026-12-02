@@ -1,24 +1,12 @@
-//! Android file picker via Storage Access Framework.
+//! Android file picker via Storage Access Framework (`Intent.ACTION_OPEN_DOCUMENT`).
 //!
-//! Flow:
+//! `dispatch_open_file` registers the [`FilePickerHandle`] in `PENDING_PICKERS` and invokes
+//! `com.azul.picker.AzulFilePicker.pickDocument` via JNI. `AzulActivity.onActivityResult`
+//! copies selected `content://` URIs to the app cache directory and delivers file paths back
+//! through [`Java_com_azul_picker_AzulFilePicker_nativeOnResult`].
 //!
-//! 1. `dispatch_open_file` registers the caller's `FilePickerHandle` in `PENDING_PICKERS` keyed by
-//!    a fresh request ID.
-//! 2. We use the `jni` crate to attach the current thread to the JavaVM* published by
-//!    `shell2::android::publish_jni_context`, find the `com.azul.picker.AzulFilePicker` class, and
-//!    invoke `pickDocument(activity, requestId, mimeTypes, allowMultiple)`. The Java side fires
-//!    `Intent.ACTION_OPEN_DOCUMENT`.
-//! 3. `AzulActivity.onActivityResult` routes the result back to
-//!    `AzulFilePicker.onActivityResultProxy`, which reads each
-//!    `content://` URI, copies it into the app's cache dir (so the
-//!    caller gets a regular `file://`-style path), and calls
-//!    `nativeOnResult(requestId, paths, errorOrNull)`.
-//! 4. The `nativeOnResult` JNI symbol below pops the handle out of `PENDING_PICKERS` and writes the
-//!    resulting status.
-//!
-//! Permissions: SAF intents grant per-URI read permission via the
-//! intent flags — no `READ_EXTERNAL_STORAGE` / `READ_MEDIA_*` is
-//! required for the picker itself.
+//! SAF grants per-URI read permissions via intent flags, so `READ_EXTERNAL_STORAGE` /
+//! `READ_MEDIA_*` permissions are not required.
 
 #![allow(non_snake_case)]
 
@@ -197,86 +185,7 @@ pub fn dispatch_open_file(
     handle.set_status(FilePickerStatus::Cancelled);
 }
 
-#[cfg(target_os = "android")]
-pub fn dispatch_save_file(handle: FilePickerHandle, title: AzString, _default_path: OptionString) {
-    let request_id = register_handle(handle.clone());
-
-    let result = with_env(|env, activity| {
-        let suggested = env.new_string(title.as_str())?;
-        // Via the Activity's class loader: this thread has no Java frame, so a
-        // bare find_class resolves against the system loader, which knows no
-        // APK class. See `extra::find_app_class`.
-        let class =
-            crate::desktop::extra::find_app_class(env, &activity, "com/azul/picker/AzulFilePicker")
-                .ok_or(jni::errors::Error::JavaException)?;
-        env.call_static_method(
-            class,
-            "saveDocument",
-            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;)V",
-            &[
-                jni::objects::JValue::Object(&activity),
-                jni::objects::JValue::Long(request_id as i64),
-                jni::objects::JValue::Object(&suggested),
-                jni::objects::JValue::Object(&jni::objects::JObject::null()),
-            ],
-        )?;
-        Ok(())
-    });
-
-    if let Err(msg) = result {
-        let _ = pop_handle(request_id);
-        handle.set_status(FilePickerStatus::Error(AzString::from(msg)));
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-pub fn dispatch_save_file(handle: FilePickerHandle, _title: AzString, _default_path: OptionString) {
-    handle.set_status(FilePickerStatus::Cancelled);
-}
-
-#[cfg(target_os = "android")]
-pub fn dispatch_open_directory(
-    handle: FilePickerHandle,
-    _title: AzString,
-    _default_path: OptionString,
-) {
-    let request_id = register_handle(handle.clone());
-
-    let result = with_env(|env, activity| {
-        // Via the Activity's class loader: this thread has no Java frame, so a
-        // bare find_class resolves against the system loader, which knows no
-        // APK class. See `extra::find_app_class`.
-        let class =
-            crate::desktop::extra::find_app_class(env, &activity, "com/azul/picker/AzulFilePicker")
-                .ok_or(jni::errors::Error::JavaException)?;
-        env.call_static_method(
-            class,
-            "pickDirectory",
-            "(Landroid/app/Activity;J)V",
-            &[
-                jni::objects::JValue::Object(&activity),
-                jni::objects::JValue::Long(request_id as i64),
-            ],
-        )?;
-        Ok(())
-    });
-
-    if let Err(msg) = result {
-        let _ = pop_handle(request_id);
-        handle.set_status(FilePickerStatus::Error(AzString::from(msg)));
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-pub fn dispatch_open_directory(
-    handle: FilePickerHandle,
-    _title: AzString,
-    _default_path: OptionString,
-) {
-    handle.set_status(FilePickerStatus::Cancelled);
-}
-
-// ───────── JNI inbound: Java → Rust ─────────────────────────────────
+// JNI inbound: Java -> Rust
 
 /// Receives the activity-result paths from `AzulFilePicker.nativeOnResult`.
 /// Argument JNI signature: `(JLjava/lang/String;Ljava/lang/String;)V`

@@ -1,13 +1,8 @@
-//! What a phase of a touch gesture does to the mouse the engine mirrors it with.
+//! Maps Android touch gesture phases to mouse events mirrored into the layout engine.
 //!
-//! The shell turns the primary finger into a mouse (position, left button) and runs the engine's
-//! ordinary event pass over it. Most phases map one to one; `ACTION_CANCEL` is the exception.
-//! The `MotionEvent` documentation: "The current gesture has been aborted. You will not receive any
-//! more points in it. You should treat this as an up event, but not perform any action that you
-//! normally would." The system sends it when it takes the gesture over (the notification shade is
-//! pulled down, the back gesture starts at the edge, a parent view intercepts, the activity loses
-//! the focus). The shell released the left button over the node under the finger, which is a CLICK:
-//! a finger that slid off a Delete button towards the shade deleted whatever the button deleted.
+//! Most `MotionEvent` phases map 1:1; `ACTION_CANCEL` (gesture aborted by system shade, back
+//! navigation, or focus loss) must release the button outside any hit target so it does not trigger
+//! a click on the node under the finger.
 
 /// A phase of a `MotionEvent`, as the shell reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +65,8 @@ pub const fn mouse_effect(phase: Phase, primary_lifting: bool) -> MouseEffect {
             hit_test: HitTest::AtCursor,
             may_scroll: true,
         },
-        // The gesture was aborted: the button comes up, but over NOTHING, so no node is clicked and
-        // the hover chain is cleared. The scroll physics still get their end phase (a pan must end).
+        // Gesture aborted: release button off-target (`HitTest::Nowhere`) to suppress clicks and
+        // clear hover while letting scroll physics finish the pan.
         Phase::Cancel => MouseEffect {
             left_down: Some(false),
             pointer_leaves: true,
@@ -97,10 +92,8 @@ pub const fn mouse_effect(phase: Phase, primary_lifting: bool) -> MouseEffect {
 /// sticks, triggers and hat.
 pub const SOURCE_CLASS_JOYSTICK: u32 = 0x0000_0010;
 
-/// Whether a `MotionEvent` of `source` (the `AInputEvent_getSource` bits) is a game pad's axes: sticks, triggers, hat.
-/// Those events reach the native input queue like a finger's and carry no position: reading them as a pointer made a
-/// stick deflection a phantom touch near (0, 0), and the pad's own path (`AzulGamepad.onMotion`, which the event
-/// reaches when the native loop leaves it unhandled) never needed them as one.
+/// Returns whether `source` (`AInputEvent_getSource`) is a gamepad axis source, excluded from
+/// touch pointer handling (handled separately by `AzulGamepad.onMotion`).
 #[must_use]
 pub const fn is_a_pad_stick(source: u32) -> bool {
     source & SOURCE_CLASS_JOYSTICK != 0

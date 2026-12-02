@@ -63,9 +63,8 @@ mod autotest_generated {
         Dom::create_div()
     }
 
-    // Statics for `shared_resolve_receives_icon_data_and_original_dom` ONLY.
-    // (`extern "C" fn` cannot capture, and tests run in parallel — never share
-    // one recording resolver between two tests.)
+    // Statics dedicated to `shared_resolve_receives_icon_data_and_original_dom`
+    // (`extern "C" fn` cannot capture, and parallel tests must not share state).
     static REC_CALLS: AtomicUsize = AtomicUsize::new(0);
     static REC_SAW_DATA: AtomicBool = AtomicBool::new(false);
     static REC_SAW_ICON_NODE: AtomicBool = AtomicBool::new(false);
@@ -118,8 +117,7 @@ mod autotest_generated {
         let orig = Dom::create_div().root;
         let style = SystemStyle::default();
 
-        // The core default resolver renders nothing; azul-layout installs the
-        // real one that understands image / font / Dom icon data.
+        // The core default resolver returns `None`; `azul-layout` installs the real resolver.
         let none = default_icon_resolver(OptionRefAny::None, &orig, &style);
         assert!(matches!(none.root.get_node_type(), NodeType::Div));
         assert!(none.children.as_ref().is_empty());
@@ -370,7 +368,7 @@ mod autotest_generated {
         assert!(h.has_icon(&long));
         // One char shorter -> no match, still no panic/hang.
         assert!(h.lookup(&"x".repeat(999_999)).is_none());
-        // A 1M-char miss against a small map.
+        // A 1-million-char miss against a small map.
         let mut h2 = IconProviderHandle::new();
         h2.register_icon("p", "home", RefAny::new(TestIconData { id: 1 }));
         assert!(h2.lookup(&long).is_none());
@@ -472,7 +470,7 @@ mod autotest_generated {
     #[test]
     fn lookup_with_pack_first_match_is_the_first_registered_pack() {
         let mut h = IconProviderHandle::new();
-        // Registered in reverse-alphabetical order: the pack NAME must not decide.
+        // Registered in reverse-alphabetical order so pack name alone does not determine priority.
         h.register_icon("zzz", "home", RefAny::new(TestIconData { id: 26 }));
         h.register_icon("mmm", "home", RefAny::new(TestIconData { id: 13 }));
         h.register_icon("aaa", "home", RefAny::new(TestIconData { id: 1 }));
@@ -496,8 +494,7 @@ mod autotest_generated {
         h.register_icon("user", "home", RefAny::new(TestIconData { id: 2 }));
         assert_eq!(resolved_id(&h, "home"), Some(1), "unranked: registration order");
 
-        // The user's pack is registered AFTER the app's (the app registers at
-        // startup) and must still win: that is what a rank is for.
+        // Registered after the app pack, the user pack still wins via explicit rank.
         h.set_pack_rank("user", 0);
         assert_eq!(resolved_id(&h, "home"), Some(2));
         let (pack, _) = h.lookup_with_pack("home").unwrap();
@@ -737,8 +734,7 @@ mod autotest_generated {
         h.register_icon("p", "home", RefAny::new(TestIconData { id: 1 }));
         let shared = SharedIconProvider::from_handle(h);
 
-        // The resolver is handed the ICON NODE itself now, not a one-node
-        // StyledDom carved out of the tree.
+        // The resolver receives the icon node directly rather than a synthetic single-node StyledDom.
         let icon_node = Dom::create_icon("home").root;
 
         let out = shared.resolve(&icon_node, "HOME", &SystemStyle::default());
@@ -881,13 +877,8 @@ mod autotest_generated {
 
     #[test]
     fn a_resolved_icon_keeps_the_nodes_id_classes_tab_stop_and_callbacks() {
-        // `Dom::create_icon("play").with_id(..).with_class(..).with_tab_index(..)
-        // .with_callback(Click, ..)` is a clickable icon button. Resolution
-        // replaced the whole node with the resolver's, which carried only the
-        // style: the click, the id the E2E finds it by, the class its CSS
-        // selects and its tab stop were gone (AzMusic's row play icon; every
-        // icon-only button whose handler sat on the icon).
-        // A stand-in handler: only its presence on the node is checked.
+        // Icon resolution must preserve the original node's ID, classes, tab stop, and callbacks.
+        // Stand-in handler whose presence on the resolved node is asserted below.
         let on_click = crate::callbacks::CoreCallback {
             cb: 0usize,
             ctx: crate::refany::OptionRefAny::None,
@@ -945,10 +936,7 @@ mod autotest_generated {
         assert!(icon_paths(&dom).is_empty());
     }
 
-    /// The whole point of resolving on the tree: a replacement may be MORE than
-    /// one node, and all of it survives. The old StyledDom splice flattened
-    /// every replacement to its root plus a single glyph character, which is
-    /// why registering a `Dom` as an icon was impossible.
+    /// Multi-node `Dom` replacements must survive resolution intact with all children.
     #[test]
     fn a_multi_node_replacement_is_spliced_in_whole() {
         extern "C" fn subtree_resolver(_d: OptionRefAny, _n: &NodeData, _s: &SystemStyle) -> Dom {
@@ -973,17 +961,7 @@ mod autotest_generated {
         );
     }
 
-    /// REGRESSION: an icon that resolves to ANOTHER icon must keep the
-    /// stylesheets attached along the way.
-    ///
-    /// `Dom::with_css` attaches a scoped stylesheet to `Dom::css`, NOT inline
-    /// properties - so `Dom::create_icon("favorite").with_css("color: red")`,
-    /// the natural way to register a recoloured icon, carries the colour in
-    /// `css`. Replacing the node wholesale dropped it, and the icon rendered in
-    /// the default colour while every step reported success.
-    ///
-    /// This is the mechanism that lets an icon carry its own appearance instead
-    /// of every call site threading a tint parameter down to the renderer.
+    /// Icons that resolve to another icon must preserve scoped stylesheets attached via `Dom::with_css`.
     #[test]
     fn stylesheets_survive_an_icon_resolving_to_another_icon() {
         extern "C" fn to_div(_d: OptionRefAny, _n: &NodeData, _s: &SystemStyle) -> Dom {
@@ -1021,13 +999,8 @@ mod autotest_generated {
     }
 }
 
-/// Tests for the resolution CACHE — the reproduction of the per-regeneration
-/// waste (RSS_MAP_2026_08_07.md §36c) and the properties of the fix.
-///
-/// The engine calls `resolve_icons_in_styled_dom` once per DOM regeneration on
-/// a FRESH StyledDom each time (the layout callback rebuilds it), so "two
-/// frames" here means two identically-built DOMs — exactly what a drag-resize
-/// produces 373 times in five seconds.
+/// Tests for the icon resolution cache across repeated `resolve_icons_in_styled_dom` calls
+/// on freshly rebuilt `StyledDom` frames.
 #[cfg(test)]
 #[allow(clippy::float_cmp)]
 mod icon_cache_tests {
@@ -1065,11 +1038,7 @@ mod icon_cache_tests {
         Dom::create_div()
     }
 
-    /// THE REPRODUCTION. Before the cache, this counted one resolver call per
-    /// icon per frame — 3 icons × 2 frames = 6 calls for six bit-identical
-    /// results (scaled up in production: 66 icons × 373 regenerations in one
-    /// measured drag ≈ 24 600 calls, each running a full throwaway single-node
-    /// cascade). With the cache: ONE call, ever, for identical inputs.
+    /// Identical icon inputs across two frames invoke the resolver once per distinct icon.
     #[test]
     fn identical_icons_across_frames_resolve_exactly_once() {
         let mut h = IconProviderHandle::with_resolver(frame_counting_resolver);
@@ -1106,9 +1075,7 @@ mod icon_cache_tests {
         Dom::create_div()
     }
 
-    /// The resolver copies inline styles off the original node, so the same
-    /// icon NAME with different inline styles is a different resolution and
-    /// must occupy a different cache entry.
+    /// Distinct inline styles on the same icon name must produce separate cache entries.
     #[test]
     fn distinct_inline_styles_are_distinct_cache_entries() {
         use azul_css::{
@@ -1162,11 +1129,7 @@ mod icon_cache_tests {
         Dom::create_div()
     }
 
-    /// Resolvers read the SystemStyle (theme, tint, grayscale), so a style
-    /// change must flush. The policy is flush-on-change, not per-style keying:
-    /// flipping BACK re-resolves too. That trade is deliberate — a style flip
-    /// is a rare, user-visible event; keying every entry by style would bloat
-    /// every comparison for it.
+    /// SystemStyle changes flush the resolution cache (re-resolving even when flipping back).
     #[test]
     fn system_style_change_flushes_the_cache() {
         let shared =
@@ -1208,8 +1171,7 @@ mod icon_cache_tests {
             props::{layout::dimensions::LayoutWidth, property::CssProperty},
         };
         PARITY_CALLS.fetch_add(1, AtomicOrdering::SeqCst);
-        // A realistic replacement: styled text (what a font-icon resolver
-        // produces), reading nothing but producing node type + props + a11y.
+        // Realistic replacement: styled glyph text node with node type, props, and accessibility info.
         let mut dom = Dom::create_text_do_not_use_without_block_level_wrapper("\u{e88a}");
         dom.root.set_css_props(
             vec![CssPropertyWithConditions::simple(CssProperty::width(
@@ -1223,8 +1185,7 @@ mod icon_cache_tests {
         dom
     }
 
-    /// A cache hit must produce a node BIT-IDENTICAL to what the fresh
-    /// resolver produced on frame 1 — node type, inline style, the lot.
+    /// A cache hit must produce a node bit-identical to the initial resolution (node type and inline style).
     #[test]
     fn cached_hit_produces_an_identical_node() {
         let shared =
@@ -1260,7 +1221,7 @@ mod icon_cache_tests {
         Dom::create_div()
     }
 
-    /// "Icon not found → empty div" is also a resolution and is also cached.
+    /// Missing-icon resolutions (empty div) are also cached.
     #[test]
     fn empty_resolutions_are_cached_too() {
         let shared =
@@ -1290,9 +1251,7 @@ mod icon_cache_tests {
             .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("x"))
     }
 
-    /// Multi-node replacements go through the same cache, stored as a whole
-    /// `Dom` and cloned per hit - and, unlike the old arena splice, they are
-    /// spliced in ENTIRELY, children and all.
+    /// Multi-node replacement `Dom` trees are cached and spliced intact on cache hits.
     #[test]
     fn subtree_resolutions_are_cached() {
         let shared =
@@ -1328,9 +1287,7 @@ mod icon_cache_tests {
         Dom::create_div()
     }
 
-    /// Unbounded distinct specs must not grow the cache without limit; the
-    /// flush-all overflow policy degrades to uncached behaviour, never to
-    /// unbounded memory.
+    /// Unbounded distinct specs trigger a flush-all cap instead of unbounded cache growth.
     #[test]
     fn cache_is_capped_and_correct_past_the_cap() {
         let shared =
@@ -1363,11 +1320,8 @@ mod icon_cache_tests {
     }
 }
 
-/// Tests for the SWAPPABLE icon - `Dom::create_icon_view`. The shape of the
-/// node is the whole contract: `CallbackInfo::set_icon` finds the view's spec
-/// through the node's DATASET, so a view that does not carry one (or carries
-/// something else) cannot be swapped, and the failure would only show up as
-/// "the icon never changes" in a running app.
+/// Tests for swappable `Dom::create_icon_view` nodes, ensuring the dataset required by
+/// `CallbackInfo::set_icon` is attached.
 #[cfg(test)]
 mod icon_view_tests {
     use super::*;
@@ -1394,10 +1348,7 @@ mod icon_view_tests {
 
     #[test]
     fn the_node_dataset_and_the_callbacks_payload_are_the_same_data() {
-        // Not merely equal - the SAME `RefAny`. `set_icon` mutates the one on
-        // the node; the callback reads the one the view was constructed with.
-        // Two separate allocations would make every swap silently do nothing,
-        // and nothing else in the system would notice.
+        // Node dataset and callback must share the exact same `RefAny` allocation so `set_icon` updates are visible.
         let mut view = Dom::create_icon_view("home");
         let mut from_node = view.root.get_dataset().cloned().expect("dataset");
         {
@@ -1423,10 +1374,7 @@ mod icon_view_tests {
 
     #[test]
     fn an_icon_view_declares_its_own_overflow() {
-        // The view reports the icon's MEASURED size, which can exceed a box the
-        // caller sized itself (a 40px icon asked to sit in a 24px button).
-        // Without this the view machinery would answer that with a scrollbar,
-        // on an icon.
+        // Icon views declare `overflow: visible` so oversized measured icons do not trigger scrollbars.
         let view = Dom::create_icon_view("home");
         let overflow_decls = view
             .css
@@ -1446,10 +1394,8 @@ mod icon_view_tests {
     }
 }
 
-/// Icon remap rules (design 8): per-name rules whose `apply-if` speaks the
-/// dynamic-selector vocabulary and is evaluated at LOOKUP against the live
-/// context, remap before the spec's own fallback list, theme-directory rules
-/// ranked by the theme chain.
+/// Tests for conditional icon remap rules evaluated at lookup time against the live selector
+/// context and ranked by the theme chain.
 #[cfg(test)]
 mod remap_rules_tests {
     use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering as AtomicOrdering};
@@ -1639,7 +1585,7 @@ mod remap_rules_tests {
         assert_eq!(id_in(&h.inner, "app-icon", &ctx), Some(7));
     }
 
-    // evaluated at LOOKUP, against the live context
+    // Evaluated at lookup time against the live selector context.
 
     static SEEN_ID: AtomicU32 = AtomicU32::new(0);
     static SEEN_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -1657,10 +1603,7 @@ mod remap_rules_tests {
         Dom::create_div()
     }
 
-    /// Discovery loads the rules once, but the mode flips at runtime: a rule
-    /// evaluated only at startup would leave the light artwork on a dark
-    /// window. The context alone changes here - same `SystemStyle` - so this
-    /// also proves the resolution cache is keyed on it.
+    /// Runtime mode changes re-evaluate remap rules and invalidate the cache even when `SystemStyle` is unchanged.
     #[test]
     fn apply_if_is_evaluated_at_lookup_after_a_light_to_dark_switch() {
         let mut h = IconProviderHandle::with_resolver(id_recording_resolver);
@@ -1744,9 +1687,7 @@ mod remap_rules_tests {
         Dom::create_div()
     }
 
-    /// The resolver reads the mode off the `SystemStyle` it is handed; that
-    /// has to be the WINDOW's mode (an app pinned dark on a light desktop),
-    /// not the desktop's.
+    /// Resolvers read the window's effective mode from `SystemStyle`, not the desktop default.
     #[test]
     fn the_resolver_is_handed_the_windows_mode() {
         let mut h = IconProviderHandle::with_resolver(mode_recording_resolver);
@@ -1764,10 +1705,8 @@ mod remap_rules_tests {
     }
 }
 
-/// A pack's condition (`IconProviderHandle::set_pack_condition`): the pack
-/// takes part in the search for a bare name only while its `apply-if` holds
-/// under the lookup's live context - the flora theme's icon pack, searched
-/// before Material under flora and not at all under flat.
+/// Tests for conditional icon packs (`IconProviderHandle::set_pack_condition`), active only
+/// when their `apply-if` condition matches the live lookup context.
 #[cfg(test)]
 mod pack_condition_tests {
     use core::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
@@ -1912,10 +1851,7 @@ mod pack_condition_tests {
         Dom::create_div()
     }
 
-    /// `CallbackInfo::set_theme` rebuilds every window, whose context then
-    /// carries the new chain: the next resolution pass draws the other
-    /// theme's icon. The `SystemStyle` stays the same throughout, so this
-    /// also proves the resolution cache is keyed on the theme chain.
+    /// Switching the theme chain re-resolves icons via the cache key even when `SystemStyle` is unchanged.
     #[test]
     fn switching_the_theme_switches_the_icon_on_the_next_pass() {
         let shared = SharedIconProvider::from_handle(material_and_flora_pack(recording_resolver));

@@ -1,41 +1,13 @@
-//! Linux system tray — `org.kde.StatusNotifierItem` over D-Bus.
+//! Linux system tray via `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu` over D-Bus.
 //!
-//! Implemented: item registration with the watcher, the full property set
-//! (icon pixmaps in ARGB32 big-endian, tooltip, status, title), the
-//! `Activate` / `SecondaryActivate` / `ContextMenu` / `Scroll` methods (posted
-//! into the process-wide [`TrayEvent`] mailbox), `Introspectable`, an
-//! `org.freedesktop.DBus.Properties` handler, and the `New*` signals on
-//! update. Verified against xfce4-panel 4.18's StatusNotifier host.
-//!
-//! # Deliberately not here yet
-//!
-//! * **`com.canonical.dbusmenu`** — the panel-drawn context menu. SNI's `Menu` property points at a
-//!   *dbusmenu* object: a recursive `(id, a{sv}, av)` tree served through `GetLayout`, which is a
-//!   different protocol from the `org.gtk.Menus` scheme in `linux/gnome_menu/` (that one is roughly
-//!   30% reusable, and it is the boring 30%). Until it exists the `Menu` property answers the root
-//!   path `/` — hosts that find no dbusmenu there fall back to calling `ContextMenu()`, which
-//!   arrives as [`TrayEventType::ContextMenu`], so an app can still react.
-//! * **Watcher restarts.** The panel restarting (plasmashell/waybar do this routinely) tears down
-//!   the registration; re-registering needs a `NameOwnerChanged` match + filter, which needs
-//!   `dbus_bus_add_match` / `dbus_connection_add_filter` in the dlopen wrapper. Until then a panel
-//!   restart loses the icon until the app restarts.
-//!
-//! # The registration rules (measured conventions, not the published spec)
-//!
-//! * The bus name is `org.kde.StatusNotifierItem-<pid>-<n>` — **`org.kde.*`, not
-//!   `org.freedesktop.*`**: the published fd.o text says the latter, but the reference
-//!   implementation and the entire KDE stack use the former (Electron 43 broke Waybar by switching
-//!   — Waybar#5240).
-//! * `is_available()` checks that the watcher name is owned **AND** that
-//!   `IsStatusNotifierHostRegistered` is true — a watcher with no host is a real state, because the
-//!   watcher can win the startup race against the panel (cinnamon#13740). On a vanilla GNOME there
-//!   is no watcher at all; that is not a bug to work around.
-//! * Icons go as `IconPixmap` (`a(iiay)`, ARGB32 **big-endian** —
-//!   [`azul_core::tray::TrayIconImage::to_argb32_be`] exists for exactly this). Named icons are
-//!   rasterized through the icon registry instead of being passed as theme names the panel may not
-//!   have.
-//! * Hosts only re-read a property after the matching `New*` signal, which is why `update()` emits
-//!   them (and why `dbus_message_new_signal` is in the dlopen wrapper).
+//! - Uses bus name `org.kde.StatusNotifierItem-<pid>-<n>` (`org.kde.*` rather than
+//!   `org.freedesktop.*` per KDE/Waybar convention).
+//! - [`is_available`] requires both an owned watcher name and `IsStatusNotifierHostRegistered`
+//!   (a watcher may start before the panel, and vanilla GNOME has no watcher).
+//! - Icons serialize as `IconPixmap` (`a(iiay)`, ARGB32 big-endian via
+//!   [`azul_core::tray::TrayIconImage::to_argb32_be`]); updates emit `New*` signals so hosts re-read
+//!   properties.
+//! - Watcher restarts across panel reloads are not yet handled (`NameOwnerChanged` match/filter).
 
 use std::{
     ffi::{CStr, CString},
@@ -68,9 +40,8 @@ const MENU_IFACE: &str = "com.canonical.dbusmenu";
 const MENU_PATH: &str = "/MenuBar";
 const INTROSPECT_IFACE: &str = "org.freedesktop.DBus.Introspectable";
 
-/// Everything the property handler serves, plus the D-Bus handles it needs.
-/// Boxed by [`PlatformTray`]; the box's address is the vtable user_data, so it
-/// must stay put for the tray's lifetime (updates mutate through the box).
+/// Property and menu state boxed by [`PlatformTray`]; its heap address serves as the D-Bus vtable
+/// `user_data` and stays pinned for the tray's lifetime (updates mutate in place).
 struct SniState {
     dbus: Arc<DBusLib>,
     id: String,
@@ -78,15 +49,12 @@ struct SniState {
     tooltip: String,
     /// "Active" / "Passive" / "NeedsAttention".
     status: &'static str,
-    /// Themed-icon fallback served as `IconName` when `pixmaps` is empty —
-    /// an item with neither is invisible, which looks exactly like a bug.
+    /// Themed-icon fallback served as `IconName` when `pixmaps` is empty so the item stays visible.
     icon_name: String,
     /// `(width, height, ARGB32 big-endian bytes)`, largest last.
     pixmaps: Vec<(i32, i32, Vec<u8>)>,
-    /// The dbusmenu tree, flattened: index = dbusmenu item id, `[0]` = the
-    /// invisible root whose children are the top-level items. Length 1 (root
-    /// only) = no menu; the `Menu` property then points at `/` so hosts fall
-    /// back to `ContextMenu()`.
+    /// Flattened dbusmenu tree (`[0]` is invisible root). Length 1 means no menu (`Menu` -> `/`,
+    /// causing hosts to fall back to `ContextMenu()`).
     menu: Vec<MenuNode>,
     /// dbusmenu layout revision, bumped by `update()`.
     menu_revision: u32,
@@ -198,8 +166,7 @@ fn fresh_error() -> DBusError {
     }
 }
 
-/// Is a StatusNotifier host actually listening? Both halves matter — see the
-/// module docs.
+/// Returns `true` if a StatusNotifier watcher is owned and has a registered host.
 pub(super) fn is_available() -> bool {
     let Some(dbus) = get_shared_dbus_lib() else {
         return false;
@@ -257,7 +224,7 @@ unsafe fn watcher_host_registered(dbus: &DBusLib, conn: *mut DBusConnection) -> 
         (dbus.dbus_error_free)(&mut err);
         return None;
     }
-    // Reply: VARIANT containing BOOLEAN.
+    // Reply: variant containing boolean.
     let mut rit: DBusMessageIter = std::mem::zeroed();
     let mut result = None;
     if (dbus.dbus_message_iter_init)(reply, &mut rit) != 0
@@ -275,9 +242,9 @@ unsafe fn watcher_host_registered(dbus: &DBusLib, conn: *mut DBusConnection) -> 
     result
 }
 
-// ---- marshalling helpers -----------------------------------------------------
+// Marshalling helpers
 
-/// Append one string-ish basic value (STRING or OBJECT_PATH).
+/// Append one string-like basic value (`STRING` or `OBJECT_PATH`).
 unsafe fn append_str(dbus: &DBusLib, it: *mut DBusMessageIter, ty: c_int, s: &str) {
     let c = CString::new(s).unwrap_or_default();
     let p = c.as_ptr();
@@ -301,7 +268,7 @@ unsafe fn append_bool(dbus: &DBusLib, it: *mut DBusMessageIter, v: bool) {
     );
 }
 
-/// Open a VARIANT of `sig`, run `f` inside it, close it.
+/// Open a D-Bus variant of signature `sig`, run `f` inside it, and close it.
 unsafe fn in_variant(
     dbus: &DBusLib,
     it: *mut DBusMessageIter,
@@ -360,8 +327,7 @@ unsafe fn append_tooltip(dbus: &DBusLib, it: *mut DBusMessageIter, title: &str) 
     (dbus.dbus_message_iter_close_container)(it, &mut sit);
 }
 
-/// Every SNI property, in (name, variant-signature) order — the single source
-/// for `Get`, `GetAll` and the introspection XML.
+/// SNI properties in `(name, variant-signature)` order for `Get`, `GetAll`, and introspection XML.
 const SNI_PROPS: &[(&str, &str)] = &[
     ("Category", "s"),
     ("Id", "s"),
@@ -380,7 +346,7 @@ const SNI_PROPS: &[(&str, &str)] = &[
     ("Menu", "o"),
 ];
 
-/// Append one property's VALUE (inside a variant of its signature).
+/// Append one property's value inside a variant of its signature.
 unsafe fn append_prop_value(dbus: &DBusLib, it: &mut DBusMessageIter, st: &SniState, name: &str) {
     match name {
         "Category" => append_str(dbus, it, DBUS_TYPE_STRING, "ApplicationStatus"),
@@ -395,10 +361,7 @@ unsafe fn append_prop_value(dbus: &DBusLib, it: &mut DBusMessageIter, st: &SniSt
         }
         "OverlayIconPixmap" | "AttentionIconPixmap" => append_pixmaps(dbus, it, &[]),
         "ToolTip" => append_tooltip(dbus, it, &st.tooltip),
-        // TRUE whenever a menu exists: KDE opens the dbusmenu on LEFT click
-        // only for ItemIsMenu items - with false it sent Activate and the
-        // menu never showed (dbus-monitor capture of the user's click,
-        // 2026-08-29). Menu-less items keep false so Activate still works.
+        // KDE requires `ItemIsMenu == true` to open dbusmenu on left click; false preserves `Activate`.
         "ItemIsMenu" => append_bool(dbus, it, st.menu.len() > 1),
         // With a menu: the dbusmenu object the panel renders itself. Without:
         // the root path makes hosts fall back to ContextMenu(), surfaced as a
@@ -413,7 +376,7 @@ unsafe fn append_prop_value(dbus: &DBusLib, it: &mut DBusMessageIter, st: &SniSt
     }
 }
 
-// ---- the object-path handler -------------------------------------------------
+// Object-path handler
 
 unsafe extern "C" fn sni_message(
     conn: *mut DBusConnection,
@@ -561,7 +524,7 @@ unsafe fn error_reply(
     DBUS_HANDLER_RESULT_HANDLED
 }
 
-/// The first two STRING arguments of a message.
+/// Read the first two string arguments of a message.
 unsafe fn read_two_strings(
     dbus: &DBusLib,
     msg: *mut DBusMessage,
@@ -617,13 +580,8 @@ fn introspection_xml() -> String {
     )
 }
 
-// ---- the dbusmenu object (/MenuBar) ------------------------------------------
-//
-// com.canonical.dbusmenu, the protocol every SNI host (KDE, most Wayland
-// panels, Ayatana) uses to render a tray MENU: the panel calls GetLayout,
-// draws the tree itself, and reports clicks back through Event("clicked").
-// Serving it is what turns the silent heart-icon into a working menu - the
-// item's `Menu` property points here whenever the app supplied one.
+// dbusmenu object (`/MenuBar`, `com.canonical.dbusmenu`): serves `GetLayout` and `Event("clicked")`
+// whenever the tray item supplies a menu.
 
 /// The a{sv} property map of one layout node.
 unsafe fn append_menu_props(dbus: &DBusLib, it: *mut DBusMessageIter, node: &MenuNode) {
@@ -859,7 +817,7 @@ unsafe extern "C" fn menu_message(
         }
         (MENU_IFACE, "GetLayout") => {
             let parent = read_first_i32(dbus, msg).unwrap_or(0);
-            // recursionDepth is the SECOND i32; -1 (KDE's value) = unlimited.
+            // Second `i32` is `recursionDepth` (`-1` = unlimited, as used by KDE).
             let depth = {
                 let mut it: DBusMessageIter = std::mem::zeroed();
                 let mut depth = -1;
@@ -884,8 +842,7 @@ unsafe extern "C" fn menu_message(
             reply
         }
         (MENU_IFACE, "GetGroupProperties") => {
-            // ids: ai. Reply a(ia{sv}) for every KNOWN id requested (all of
-            // them when the array is absent/empty - KDE asks for all).
+            // `ids: ai` -> reply `a(ia{sv})` for each known ID (or all if empty/omitted).
             let mut ids: Vec<i32> = Vec::new();
             let mut it: DBusMessageIter = std::mem::zeroed();
             if (dbus.dbus_message_iter_init)(msg, &mut it) != 0
@@ -1024,7 +981,7 @@ static SNI_VTABLE: DBusObjectPathVTable = DBusObjectPathVTable {
     dbus_internal_padding4: None,
 };
 
-// ---- state building ----------------------------------------------------------
+// State building
 
 /// RGBA8 (non-premultiplied) to the ARGB32 big-endian bytes SNI wants.
 fn rgba_to_argb_be(rgba: &[u8]) -> Vec<u8> {
@@ -1125,7 +1082,7 @@ impl PlatformTray {
                 return Err(TrayError::Platform("no session bus".into()));
             }
 
-            // org.kde.*, not org.freedesktop.* — see the module docs.
+            // org.kde.* rather than org.freedesktop.* -- see module docs.
             let bus_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
             let bus_name_c = CString::new(bus_name.clone()).unwrap();
             let got = (dbus.dbus_bus_request_name)(
@@ -1218,9 +1175,8 @@ impl PlatformTray {
         provider: &azul_core::icon::SharedIconProvider,
         font_manager: &azul_layout::font_traits::FontManager<azul_css::props::basic::FontRef>,
     ) -> Result<(), TrayError> {
-        // Mutate through the SAME box the vtable points at. The layout
-        // revision must move FORWARD across the rebuild or hosts ignore the
-        // LayoutUpdated below as stale.
+        // Mutate in place behind the vtable pointer and advance `menu_revision` so hosts do not
+        // ignore `LayoutUpdated` as stale.
         let next_revision = self.state.menu_revision.wrapping_add(1);
         *self.state = build_state(self.dbus.clone(), new, provider, font_manager);
         self.state.menu_revision = next_revision;
@@ -1268,14 +1224,8 @@ impl PlatformTray {
         (self.dbus.dbus_connection_flush)(self.conn);
     }
 
-    /// Dispatch incoming D-Bus traffic (property reads, Activate calls,
-    /// dbusmenu GetLayout/Event), then hand back the menu callbacks the
-    /// host's clicks selected - the run loop invokes them against a window
-    /// through the app-event collector.
-    ///
-    /// The collector's `loop_waker::service_sources` has usually drained the
-    /// connection already; draining again is a no-op read, and keeps this
-    /// pump self-sufficient.
+    /// Dispatches pending D-Bus traffic and returns menu callbacks triggered since the last poll
+    /// (safe to call even if `loop_waker::service_sources` already drained the connection).
     pub(super) fn pump(&mut self) -> Vec<azul_core::menu::CoreMenuCallback> {
         unsafe {
             crate::desktop::shell2::linux::dbus::drain_connection(&self.dbus, self.conn);

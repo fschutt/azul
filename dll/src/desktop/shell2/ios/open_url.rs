@@ -1,14 +1,5 @@
-//! `Url::open` on iOS: ask the system to open a URL (`UIApplication openURL:options:completionHandler:`).
-//!
-//! iOS starts no process, so the core crate's opener has no program to run there and `Url::open` answered `false`: an
-//! app could not open a page, and the "permission refused: open the settings" path of every app had nowhere to go (the
-//! settings page of the app is the URL `app-settings:`, `UIApplicationOpenSettingsURLString`). The core crate declares
-//! this symbol (`extern "Rust"` in `core/src/url.rs`) and calls it for a URL; it is defined here, in the shell that
-//! has UIKit, and is the only place the call is made.
-//!
-//! UIKit is main-thread only: a call from another thread (an app may open a URL from a worker) is handed to the main
-//! queue and answers `true` ("the system was asked") at once; a call on the main thread asks directly. The system does
-//! not say whether the page opened (the completion handler is not used), so `true` means asked, not shown.
+//! iOS `Url::open` implementation (`extern "Rust"` symbol from `core/src/url.rs`) using
+//! `UIApplication openURL:options:completionHandler:`, dispatching off-main-thread calls to the main queue.
 
 use std::ffi::{c_void, CString};
 

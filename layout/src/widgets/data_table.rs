@@ -108,12 +108,10 @@ pub enum DataTableSortKind {
     /// typed text in it, `=x` asks for the whole text.
     #[default]
     Text,
-    /// A number: sorted by [`DataTableCell::value`]; the filter takes `5`
+    /// A number: sorted by `DataTableCell::value`; the filter takes `5`
     /// (what shows as 5), `>5`, `>=5`, `<5`, `<=5` and `5..10`.
     Number,
-    /// A date: [`DataTableCell::value`] is the day since 1970-01-01 (a
-    /// fraction is the time of day); the filter takes `YYYY`, `YYYY-MM`,
-    /// `YYYY-MM-DD`, comparisons and ranges of them.
+    /// Date column: `DataTableCell::value` stores days since 1970-01-01 (fractional part for time of day); filters accept `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, comparisons, and ranges.
     Date,
 }
 
@@ -140,6 +138,16 @@ pub struct DataTableColumn {
 
 impl DataTableColumn {
     /// A sortable, filterable, read-only column `width` px wide.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `width` - Horizontal size in logical pixels (for example `320.0`).
+    /// * `sort_kind` - Sort kind parameter (`DataTableSortKind`, passed as `DataTableSortKind`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DataTableColumn` instance ready for configuration or use.
     #[must_use]
     pub const fn create(title: AzString, width: f32, sort_kind: DataTableSortKind) -> Self {
         Self {
@@ -158,7 +166,7 @@ impl DataTableColumn {
         self.align = align;
     }
 
-    /// [`Self::set_align`] for the builder chain.
+    /// Builder method for `set_align`.
     #[must_use]
     pub const fn with_align(mut self, align: CellGridHorizontalAlign) -> Self {
         self.set_align(align);
@@ -170,7 +178,7 @@ impl DataTableColumn {
         self.sortable = sortable;
     }
 
-    /// [`Self::set_sortable`] for the builder chain.
+    /// Builder method for `set_sortable`.
     #[must_use]
     pub const fn with_sortable(mut self, sortable: bool) -> Self {
         self.set_sortable(sortable);
@@ -182,7 +190,7 @@ impl DataTableColumn {
         self.filterable = filterable;
     }
 
-    /// [`Self::set_filterable`] for the builder chain.
+    /// Builder method for `set_filterable`.
     #[must_use]
     pub const fn with_filterable(mut self, filterable: bool) -> Self {
         self.set_filterable(filterable);
@@ -194,7 +202,7 @@ impl DataTableColumn {
         self.editable = editable;
     }
 
-    /// [`Self::set_editable`] for the builder chain.
+    /// Builder method for `set_editable`.
     #[must_use]
     pub const fn with_editable(mut self, editable: bool) -> Self {
         self.set_editable(editable);
@@ -221,7 +229,7 @@ impl_vec_debug!(DataTableColumn, DataTableColumnVec);
 impl_vec_mut!(DataTableColumn, DataTableColumnVec);
 impl_vec_partialeq!(DataTableColumn, DataTableColumnVec);
 
-/// A cell: the APP'S row index (not where the row is shown) and the column.
+/// Cell coordinates referencing the application's underlying row index (not visual display order) and column index.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct DataTableCellRef {
@@ -233,6 +241,15 @@ pub struct DataTableCellRef {
 
 impl DataTableCellRef {
     /// Row `row` (the app's index), column `column`.
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - Row value as `u32` (for example `0` for the first item).
+    /// * `column` - Column value as `u32` (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DataTableCellRef` instance ready for configuration or use.
     #[must_use]
     pub const fn create(row: u32, column: u32) -> Self {
         Self { row, column }
@@ -245,10 +262,7 @@ impl_option!(
     [Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// One cell's content - what the DATA callback answers: the text shown
-/// (formatted already: "1,250.00", "2024-03-05") and, for a Number or a
-/// Date column, the number it sorts and range-filters by (NaN = blank;
-/// blanks sort last either way).
+/// Formatted cell content returned by the data callback, carrying display text (for example `"1,250.00"`, `"2024-03-05"`) and numeric sort/filter value for `Number`/`Date` columns (`NaN` = blank, sorted last).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DataTableCell {
@@ -263,6 +277,15 @@ pub struct DataTableCell {
 
 impl DataTableCell {
     /// A cell showing `text` that sorts by `value`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `value` - Value value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DataTableCell` instance ready for configuration or use.
     #[must_use]
     pub const fn create(text: AzString, value: f64) -> Self {
         Self {
@@ -273,6 +296,14 @@ impl DataTableCell {
     }
 
     /// A text cell (no number).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DataTableCell` instance initialized via `create_text` (for example `DataTableCell::create_text(...)`).
     #[must_use]
     pub const fn create_text(text: AzString) -> Self {
         Self {
@@ -283,6 +314,10 @@ impl DataTableCell {
     }
 
     /// An empty cell.
+    ///
+    /// # Returns
+    ///
+    /// A new `DataTableCell` instance initialized via `empty` (for example `DataTableCell::empty(...)`).
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -297,7 +332,7 @@ impl DataTableCell {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -354,6 +389,15 @@ pub struct DataTableSortKey {
 
 impl DataTableSortKey {
     /// Sort by `column`, `direction`.
+    ///
+    /// # Arguments
+    ///
+    /// * `column` - Column value as `u32` (for example `0` for the first item).
+    /// * `direction` - Direction parameter (`DataTableSortDirection`, passed as `DataTableSortDirection`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DataTableSortKey` instance ready for configuration or use.
     #[must_use]
     pub const fn create(column: u32, direction: DataTableSortDirection) -> Self {
         Self { column, direction }
@@ -473,7 +517,7 @@ pub struct DataTableDrag {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum DataTableEditTarget {
-    /// Nothing: the keys move the cursor.
+    /// No active cell editor; keyboard navigation moves the focus cursor.
     #[default]
     None,
     /// The cell `edit_row` x `edit_column`.
@@ -482,8 +526,7 @@ pub enum DataTableEditTarget {
     Filter,
 }
 
-/// The state of a table the APP keeps. Every [`DataTableEvent`] carries the
-/// next one; store it and rebuild.
+/// Application-managed view state of a `DataTable`; store the updated `DataTableView` carried by each `DataTableEvent` and rebuild.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataTableView {
@@ -501,7 +544,7 @@ pub struct DataTableView {
     pub widths: CellGridSizeVec,
     /// The edit's text (a cell's or a filter's).
     pub edit_text: AzString,
-    /// The first row shown: a POSITION among the rows shown, not an app row.
+    /// Index of the first visible row in display/filtered order (not the underlying application row index).
     pub top: u32,
     /// The first scrolled column right of the frozen ones.
     pub left_column: u32,
@@ -527,8 +570,11 @@ pub struct DataTableView {
 }
 
 impl DataTableView {
-    /// No sort, no filter (every row in the app's order), nothing
-    /// selected, scrolled to the top-left, nothing edited.
+    /// Creates a default `DataTableView` with no sort, no filters, empty selection, no active edit, and top-left scroll offset.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DataTableView` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -630,10 +676,7 @@ impl DataTableView {
             .into()
     }
 
-    /// The sort a header click on `column` makes: plain, the column alone
-    /// (ascending, then descending, then unsorted when it is already the
-    /// only key); `add` (Shift), the column as one more key (ascending,
-    /// then descending, then out). The order follows (see the module).
+    /// Cycles sort order on `column` (ascending -> descending -> unsorted); when `add` is `true`, appends or updates `column` in a multi-column sort.
     pub fn click_sort(&mut self, column: u32, add: bool) {
         use DataTableSortDirection::{Ascending, Descending};
         let mut keys = self.sort.as_slice().to_vec();
@@ -730,18 +773,7 @@ impl DataTableView {
             .map(|i| (i, self.sort.as_slice()[i].direction))
     }
 
-    /// The app's rows changed (a refresh, rows added or removed, values
-    /// edited): the order, made of the rows the app had before, no longer
-    /// fits them. The same sort and filters run again over the new rows -
-    /// a table of at most [`DATA_TABLE_SYNC_ROWS`] rows at its next build,
-    /// a bigger one when the app calls [`DataTable::start_query`] - and the
-    /// old order shows until then. The scroll position, the selection and
-    /// the sort stay. Without a sort or a filter there is nothing to redo:
-    /// every row shows in the app's order.
-    ///
-    /// The table cannot tell by itself: it holds no rows and reads only the
-    /// rows in view, and a refresh can keep the row count and change the
-    /// values.
+    /// Marks cached sort/filter row indices stale after underlying rows change so they are recomputed on the next build or `DataTable::start_query`.
     pub fn invalidate_order(&mut self) {
         self.query_serial = self.query_serial.wrapping_add(1);
         if !self.has_query() {
@@ -787,9 +819,17 @@ impl Default for DataTableView {
 // ---- filters: what a typed filter means ----
 
 impl DataTableFilter {
-    /// What `text`, typed into the filter of `column` (a column of kind
-    /// `kind`), asks - see [`DataTableSortKind`]. A Number or Date filter
-    /// that reads as neither falls back to "the shown text contains it".
+    /// Parses filter `text` for `column` according to `DataTableSortKind`, falling back to substring matching for invalid numeric or date syntax.
+    ///
+    /// # Arguments
+    ///
+    /// * `column` - Column value as `u32` (for example `0` for the first item).
+    /// * `kind` - Kind parameter (`DataTableSortKind`, passed as `DataTableSortKind`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DataTableFilter` instance initialized via `parse` (for example `DataTableFilter::parse(...)`).
     #[must_use]
     pub fn parse(column: u32, kind: DataTableSortKind, text: AzString) -> Self {
         let typed = String::from(text.as_str().trim());
@@ -822,7 +862,7 @@ impl DataTableFilter {
         filter
     }
 
-    /// Whether nothing was typed.
+    /// Returns `true` if no filter query text has been entered.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.text.as_str().trim().is_empty()
@@ -1286,7 +1326,7 @@ pub(crate) fn compute_order(row_count: u32, plan: &QueryPlan, keys: &[ColumnKeys
 // ---- events ----
 
 /// What happened in the table. Every event carries the next
-/// [`DataTableView`]; the kinds below say what ELSE the app does.
+/// `DataTableView`; the kinds below say what ELSE the app does.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DataTableEventKind {
@@ -1294,9 +1334,7 @@ pub enum DataTableEventKind {
     Select,
     /// The table scrolled (`top` / `left_column` moved): store the view.
     Scroll,
-    /// The sort changed (`index` = the clicked column): store the view; the
-    /// rows' new order follows with `OrderReady` (at once for a small table:
-    /// then this view has it already).
+    /// Sort column changed (`index` = clicked column); store the updated view while row reordering completes immediately (small tables) or via `OrderReady`.
     Sort,
     /// A filter changed (`index` = its column): as `Sort`.
     Filter,
@@ -1326,14 +1364,9 @@ pub enum DataTableEventKind {
     /// A drag started, moved or ended without anything else to do: store
     /// the view (its `drag`).
     Drag,
-    /// A right click on `cell` (its row joins the selection first), or the
-    /// Menu key / Shift+F10 on the cursor's cell, at (`x`, `y`) px in the
-    /// table: show a context menu. `cell.row` is `u32::MAX` on empty space
-    /// (the selection cleared).
+    /// Context menu requested at `(x, y)` px in the table via right-click on `cell` (selecting its row) or Menu/Shift+F10 on the cursor (`cell.row == u32::MAX` clears selection on empty space).
     ContextMenu,
-    /// A drag of the selected rows (`cell.row` under the pointer) left the
-    /// table: the rows are on the drag already ([`DATA_TABLE_DRAG_MIME`],
-    /// `text` "3,4,7"); add the app's payload (`CallbackInfo::set_drag_data`).
+    /// Row drag initiated with `cell.row` under the pointer; `DATA_TABLE_DRAG_MIME` and CSV row indices (for example `"3,4,7"`) are populated automatically, and callers may attach extra payloads via `CallbackInfo::set_drag_data`.
     DragStart,
 }
 
@@ -1366,7 +1399,16 @@ pub struct DataTableEvent {
 }
 
 impl DataTableEvent {
-    /// A `kind` event leaving `view`, nothing else set.
+    /// Creates a `DataTableEvent` of `kind` carrying `view` with all other fields defaulted.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Event discriminant specifying what occurred.
+    /// * `view` - Updated `DataTableView` produced by the table interaction.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DataTableEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: DataTableEventKind, view: DataTableView) -> Self {
         Self {
@@ -1474,6 +1516,10 @@ pub struct DataTableEditResult {
 
 impl DataTableEditResult {
     /// The edit is taken.
+    ///
+    /// # Returns
+    ///
+    /// A new `DataTableEditResult` instance initialized via `create_accepted` (for example `DataTableEditResult::create_accepted(...)`).
     #[must_use]
     pub const fn create_accepted() -> Self {
         Self {
@@ -1483,6 +1529,14 @@ impl DataTableEditResult {
     }
 
     /// The edit is refused, for `message`.
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DataTableEditResult` instance initialized via `create_refused` (for example `DataTableEditResult::create_refused(...)`).
     #[must_use]
     pub const fn create_refused(message: AzString) -> Self {
         Self {
@@ -1501,6 +1555,16 @@ impl azul_core::host_invoker::HostOut for DataTableEditResult {
 // ---- callbacks ----
 
 /// Callback invoked for an action in the table.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `DataTableEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type DataTableOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, DataTableEvent) -> Update;
 impl_widget_callback!(
@@ -1524,7 +1588,17 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: DataTableEvent ],
 }
 
-/// The EDIT callback: the app validates (and stores) an edit.
+/// The edit callback: the app validates (and stores) an edit.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Callback input argument of type `DataTableEdit` (passed as `DataTableEdit`).
+///
+/// # Returns
+///
+/// `DataTableEditResult` indicating whether the edited cell value was accepted or rejected.
 pub type DataTableOnEditCallbackType =
     extern "C" fn(RefAny, CallbackInfo, DataTableEdit) -> DataTableEditResult;
 impl_widget_callback!(
@@ -1548,7 +1622,16 @@ azul_core::impl_managed_callback! {
     extra_args:     [ edit: DataTableEdit ],
 }
 
-/// The DATA callback: the content of one cell (the app's row).
+/// The data callback: the content of one cell (the app's row).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Cell coordinate `DataTableCellRef` identifying the row and column currently requested for rendering.
+///
+/// # Returns
+///
+/// `DataTableCell` containing the cell text, alignment, or widget content for the requested row and column.
 pub type DataTableDataSourceCallbackType = extern "C" fn(RefAny, DataTableCellRef) -> DataTableCell;
 impl_widget_callback!(
     DataTableDataSource,
@@ -1620,18 +1703,14 @@ pub struct DataTable {
     pub row_count: u32,
     /// The columns frozen at the left (always shown, never scrolled).
     pub frozen_columns: u32,
-    /// The widget theme this table is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Show the filter row under the header (default on).
     pub show_filter_row: bool,
     /// A table that is looked at, not edited: no edits (sorting, filtering,
     /// selecting, resizing and copying still work).
     pub read_only: bool,
-    /// The rows drag out of the table (a file list): a press on a selected
-    /// row keeps the selection until the release, and a drag from a row
-    /// carries the selected rows out (`DragStart`) instead of extending the
-    /// selection.
+    /// Enables dragging selected rows out of the table (`DragStart`): pressing a selected row preserves the selection until release, and dragging starts a row drag instead of extending selection.
     pub rows_draggable: bool,
 }
 
@@ -1643,7 +1722,16 @@ impl Default for DataTable {
 
 impl DataTable {
     /// A table of `columns` over `row_count` rows: 26 px rows, a filter row,
-    /// no data until [`Self::with_data_source`].
+    /// no data until `with_data_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `columns` - Columns parameter (`DataTableColumnVec`, passed as `DataTableColumnVec`).
+    /// * `row_count` - Row count value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DataTable` instance ready for configuration or use.
     #[must_use]
     pub fn create(columns: DataTableColumnVec, row_count: u32) -> Self {
         Self {
@@ -1673,7 +1761,7 @@ impl DataTable {
         self.rows_draggable = draggable;
     }
 
-    /// [`Self::set_rows_draggable`] for the builder chain.
+    /// Builder method for `set_rows_draggable`.
     #[must_use]
     pub const fn with_rows_draggable(mut self, draggable: bool) -> Self {
         self.set_rows_draggable(draggable);
@@ -1685,7 +1773,7 @@ impl DataTable {
         self.view = view;
     }
 
-    /// [`Self::set_view`] for the builder chain.
+    /// Builder method for `set_view`.
     #[must_use]
     pub fn with_view(mut self, view: DataTableView) -> Self {
         self.set_view(view);
@@ -1697,7 +1785,7 @@ impl DataTable {
         self.id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -1709,7 +1797,7 @@ impl DataTable {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -1721,7 +1809,7 @@ impl DataTable {
         self.row_count = row_count;
     }
 
-    /// [`Self::set_row_count`] for the builder chain.
+    /// Builder method for `set_row_count`.
     #[must_use]
     pub const fn with_row_count(mut self, row_count: u32) -> Self {
         self.set_row_count(row_count);
@@ -1730,6 +1818,11 @@ impl DataTable {
 
     /// Where the cells come from: `callback(data, cell)` for every cell in
     /// view, and for the keys of a sort or a filter.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DataTableDataSourceCallback` invoked by `DataTable::set_data_source` (`DataTableDataSourceCallback` callback wrapper).
     pub fn set_data_source<C: Into<DataTableDataSourceCallback>>(&mut self, data: RefAny, callback: C) {
         self.data_source = Some(DataTableDataSource {
             refany: data,
@@ -1738,7 +1831,16 @@ impl DataTable {
         .into();
     }
 
-    /// [`Self::set_data_source`] for the builder chain.
+    /// Builder method for `set_data_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DataTableDataSourceCallback` invoked by `DataTable::with_data_source` (`DataTableDataSourceCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DataTable` with `data source` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_data_source<C: Into<DataTableDataSourceCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_data_source(data, callback);
@@ -1746,6 +1848,11 @@ impl DataTable {
     }
 
     /// The callback that hears every action.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DataTableOnEventCallback` invoked by `DataTable::set_on_event` (`DataTableOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<DataTableOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = Some(DataTableOnEvent {
             refany: data,
@@ -1754,7 +1861,16 @@ impl DataTable {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DataTableOnEventCallback` invoked by `DataTable::with_on_event` (`DataTableOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DataTable` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<DataTableOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -1762,6 +1878,11 @@ impl DataTable {
     }
 
     /// The callback that validates (and stores) every edit.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DataTableOnEditCallback` invoked by `DataTable::set_on_edit` (`DataTableOnEditCallback` callback wrapper).
     pub fn set_on_edit<C: Into<DataTableOnEditCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_edit = Some(DataTableOnEdit {
             refany: data,
@@ -1770,7 +1891,16 @@ impl DataTable {
         .into();
     }
 
-    /// [`Self::set_on_edit`] for the builder chain.
+    /// Builder method for `set_on_edit`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DataTableOnEditCallback` invoked by `DataTable::with_on_edit` (`DataTableOnEditCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DataTable` with `on edit` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_edit<C: Into<DataTableOnEditCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_edit(data, callback);
@@ -1783,7 +1913,7 @@ impl DataTable {
         self.viewport_height = height;
     }
 
-    /// [`Self::set_viewport`] for the builder chain.
+    /// Builder method for `set_viewport`.
     #[must_use]
     pub const fn with_viewport(mut self, width: f32, height: f32) -> Self {
         self.set_viewport(width, height);
@@ -1795,7 +1925,7 @@ impl DataTable {
         self.row_height = px;
     }
 
-    /// [`Self::set_row_height`] for the builder chain.
+    /// Builder method for `set_row_height`.
     #[must_use]
     pub const fn with_row_height(mut self, px: f32) -> Self {
         self.set_row_height(px);
@@ -1807,7 +1937,7 @@ impl DataTable {
         self.font_size = px;
     }
 
-    /// [`Self::set_font_size`] for the builder chain.
+    /// Builder method for `set_font_size`.
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
@@ -1819,7 +1949,7 @@ impl DataTable {
         self.frozen_columns = columns;
     }
 
-    /// [`Self::set_frozen_columns`] for the builder chain.
+    /// Builder method for `set_frozen_columns`.
     #[must_use]
     pub const fn with_frozen_columns(mut self, columns: u32) -> Self {
         self.set_frozen_columns(columns);
@@ -1831,7 +1961,7 @@ impl DataTable {
         self.show_filter_row = show;
     }
 
-    /// [`Self::set_show_filter_row`] for the builder chain.
+    /// Builder method for `set_show_filter_row`.
     #[must_use]
     pub const fn with_show_filter_row(mut self, show: bool) -> Self {
         self.set_show_filter_row(show);
@@ -1843,7 +1973,7 @@ impl DataTable {
         self.read_only = read_only;
     }
 
-    /// [`Self::set_read_only`] for the builder chain.
+    /// Builder method for `set_read_only`.
     #[must_use]
     pub const fn with_read_only(mut self, read_only: bool) -> Self {
         self.set_read_only(read_only);
@@ -1855,7 +1985,7 @@ impl DataTable {
         self.theme = Some(theme).into();
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -2482,10 +2612,11 @@ pub(crate) fn resolve(mut table: DataTable) -> DataTableResolved {
 }
 
 impl DataTable {
-    /// The table's DOM. The data callback is asked ONCE for the cells in
-    /// view; the look comes from the theme module
-    /// (`themes::flat::data_table` / `themes::flora::data_table`), `None`
-    /// carrying both looks.
+    /// Builds the virtualized data table DOM, querying row/cell callbacks once per visible row.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `DataTable::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
@@ -3387,14 +3518,11 @@ pub(crate) fn order_now(t: &DataTable, view: DataTableView, plan: &QueryPlan) ->
 }
 
 impl DataTable {
-    /// Starts bringing the order up to `self.view`'s query - for the app,
-    /// after it changed the sort or the filters itself
-    /// ([`DataTableView::clear_filters`], [`DataTableView::set_sort`] ...)
-    /// or its rows ([`DataTableView::invalidate_order`]; `self` then holds
-    /// the new rows). The order arrives as an `OrderReady` event (also for
-    /// a small table: never inside the app's own callback; a small table
-    /// shows it at its next build already). Nothing happens when the view
-    /// waits for nothing.
+    /// Starts asynchronous sorting and filtering against `self.view` and delivers the result as an `OrderReady` event.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
     pub fn start_query(&self, info: &mut CallbackInfo) {
         if !self.view.is_sorting() {
             return;

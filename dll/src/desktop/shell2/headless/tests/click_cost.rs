@@ -1,10 +1,7 @@
-//! A click that rebuilds the page lays it out once.
+//! Verifies that a click rebuilding the DOM triggers only one layout pass.
 //!
-//! The click is three pointer events (move, press, release). Only the release's
-//! callback changes anything: it asks for a rebuild, and that rebuild is the one
-//! layout pass the click may cost. A pointer event that changed nothing paints the
-//! layout as it stands; laying the window out for each of them made every click
-//! three or four whole-window layouts (AzWidgets: ~17 ms each, beside the rebuild).
+//! Pointer move and press events that leave state unchanged must repaint without re-running
+//! layout; only the release callback requesting a rebuild runs a layout pass.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 

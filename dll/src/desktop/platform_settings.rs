@@ -1,21 +1,11 @@
-//! The platform lookups of the dll, typed: which session the app runs in, which desktop it
-//! runs on, and where the user's files live.
+//! Typed snapshot of platform environment variables for session, desktop, locale, and paths.
 //!
-//! Every variable here used to be read with `std::env::var` at the place that needed it (a
-//! `HOME` in six functions of the Linux style discovery, `DISPLAY` in four files). They are read
-//! ONCE, at the start of the app, through the one process reader (`crate::env::ProcessEnv`), into
-//! a [`PlatformEnv`] that the app carries (`AppSettings::platform`), and the code that needs a
-//! value reads a field. A change of the environment after that is not seen.
+//! Read once at app startup via `crate::env::ProcessEnv` into [`PlatformEnv`] (`AppSettings::platform`)
+//! so later environment changes are ignored and external crates using [`EnvSource`] see only these
+//! declared variables.
 //!
-//! This file is the one place of the dll that knows which variable means what. It is also an
-//! [`EnvSource`] over exactly the names it holds, so a function of another crate that takes a
-//! source (`azul_css::system::detect_linux_desktop_env`) is handed the snapshot and cannot read
-//! anything the app did not read at its start.
-//!
-//! Values that are paths (`HOME`, the XDG directories, `PATH`, the Windows directories) are kept
-//! as the OS gave them ([`OsString`], a non-UTF-8 path survives); the accessors named after the
-//! variable give the text view (`None` when the value is not UTF-8, as `std::env::var(..).ok()`).
-//! Everything else is text.
+//! Path variables (`HOME`, XDG dirs, `PATH`, Windows dirs) are stored as [`OsString`] to preserve
+//! non-UTF-8 paths, with UTF-8 accessors returning `None` if unset or invalid UTF-8.
 
 use std::ffi::{OsStr, OsString};
 
@@ -26,11 +16,9 @@ fn text(value: &Option<OsString>) -> Option<&str> {
     value.as_deref().and_then(OsStr::to_str)
 }
 
-/// What the process environment says about the session, the desktop and the user's directories,
-/// read once at the start of the app.
+/// Process environment snapshot for session, desktop, locale, and user directories, read once at startup.
 ///
-/// `Default` is the empty environment (every field `None`): what a test, a headless build and a
-/// host that configured nothing get.
+/// `Default` leaves every field `None` for tests, headless runs, and unconfigured hosts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlatformEnv {
     // ---- the display session ----
@@ -78,7 +66,7 @@ pub struct PlatformEnv {
     pub lc_messages: Option<String>,
 
     // ---- the cursor ----
-    /// `XCURSOR_THEME`: the cursor theme every Linux window manager honours.
+    /// `XCURSOR_THEME`: the cursor theme Linux window managers honor.
     pub xcursor_theme: Option<String>,
     /// `XCURSOR_SIZE`: the cursor size in pixels.
     pub xcursor_size: Option<String>,
@@ -145,12 +133,10 @@ impl PlatformEnv {
         }
     }
 
-    /// The platform lookups of THIS process, read now.
+    /// Reads the current process environment via `ProcessEnv`.
     ///
-    /// For the entry points that have no app to carry a [`PlatformEnv`]: a public C-ABI function
-    /// of a service (`PowerState::query`, `VideoStartupCheck::run`) is called by a host with no
-    /// window and no `App` in reach. Everything that has an app or a window takes the value the
-    /// app read at its start.
+    /// Used by standalone C-ABI entry points (`PowerState::query`, `VideoStartupCheck::run`)
+    /// without an `App` or window context; callers with an `App` use its startup [`PlatformEnv`].
     #[must_use]
     pub fn of_process() -> Self {
         Self::from_lookup(&crate::env::ProcessEnv::new())
@@ -204,9 +190,7 @@ impl PlatformEnv {
         text(&self.temp)
     }
 
-    /// Whether there is an X11 session to ask (the idle time, an X display): an X display is
-    /// set and nothing says the session is a Wayland one - no Wayland socket, and the login
-    /// manager did not say `wayland`.
+    /// Returns whether the environment indicates an X11 session (`DISPLAY` set and no Wayland socket or session type).
     #[must_use]
     pub fn is_x11_session(&self) -> bool {
         self.wayland_display.is_none()

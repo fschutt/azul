@@ -1,14 +1,8 @@
-//! HTTP server for the web backend.
+//! Dependency-free HTTP server for the web backend using `std::net::TcpListener`.
 //!
-//! Uses `std::net::TcpListener` for zero external dependencies.
-//! Serves:
-//! - `GET /` and `GET /{route}` — pre-rendered HTML pages per route
-//! - `GET /az/mini.{hash}.wasm` — framework WASM (stubbed in Phase 0)
-//! - `GET /az/cb/{name}.{hash}.wasm` — callback WASMs (stubbed)
-//! - `GET /az/loader.js` — bootstrap JavaScript
-//! - `GET /az/img/{id}` — collected images
-//! - `GET /az/font/{id}` — collected fonts
-//! - `POST /az/exec/{node_id}` — server-side callback execution (Phase 0)
+//! Serves pre-rendered HTML routes (`/` and `/{route}`), lifted wasm modules (`/az/mini.*.wasm`,
+//! `/az/cb/...`, `/az/layout/...`, `/az/fn/...`), `/az/loader.js`, `/az/manifest.json`, collected
+//! images/fonts (`/az/img/{id}`, `/az/font/{id}`), and `POST /az/exec/{node_id}` callback dispatch.
 
 use std::{
     collections::HashMap,
@@ -40,10 +34,7 @@ pub struct RenderedRoute {
     pub html: String,
     /// Layout callback associated with this route.
     pub layout_callback: LayoutCallback,
-    /// `az_N → CoreCallback` map built by Phase C discovery. The
-    /// `/az/exec/{node_id}` dispatcher uses this to look up the user
-    /// callback bound to the clicked node. Empty if the route's DOM
-    /// has no callbacks.
+    /// Map from `az_N` node IDs to `CoreCallback`s for `/az/exec/{node_id}` dispatch.
     pub callback_index: HashMap<u32, CoreCallback>,
 }
 
@@ -64,25 +55,19 @@ pub struct WebServerState {
     pub window_state: FullWindowState,
     /// Compiled framework WASM module served at `/az/mini.{hash}.wasm`.
     pub mini_wasm: Vec<u8>,
-    /// Brotli-compressed `mini_wasm`, computed once at server construction so
-    /// the hot 5-25 MB module isn't re-compressed on every fetch. Served with
-    /// `Content-Encoding: br` when the client accepts it; `None` if the
-    /// encode failed (then the raw module is served). WEB_WASM_DIET_PLAN §2.2.
+    /// Pre-compressed brotli bytes of `mini_wasm` computed at startup (`None` if compression failed),
+    /// served with `Content-Encoding: br` when accepted.
     pub mini_wasm_br: Option<Vec<u8>>,
     /// Per-callback WASM modules served under `/az/cb/`.
     pub cb_wasms: Vec<CallbackWasm>,
-    /// Per-layout-callback WASM modules served under `/az/layout/`
-    /// (M8.3). Lifted from each unique `LayoutCallback.cb` referenced
-    /// by the configured routes. Deduped by fn-addr.
+    /// Per-layout-callback WASM modules served under `/az/layout/`.
+    /// Deduped by `LayoutCallback.cb` function address.
     pub layout_wasms: Vec<LayoutWasm>,
-    /// M10-D — per-boundary-fn WASM modules served under `/az/fn/`.
-    /// One per unique `api.json::Framework` symbol referenced by any
-    /// cb / layout / mini wasm. Empty in legacy bundled mode
-    /// (`AZ_BUNDLED_LEGACY=1` or `AZ_ENABLE_SHARDS` unset).
+    /// Per-boundary-function wasm modules served under `/az/fn/` (empty when sharding is disabled).
     pub boundary_wasms: Vec<BoundaryWasm>,
     /// Default layout callback used by `re_render_body`.
     pub layout_callback: LayoutCallback,
-    /// Pre-rendered routes: pattern → HTML.
+    /// Pre-rendered routes keyed by route pattern.
     pub rendered_routes: HashMap<String, RenderedRoute>,
     /// Collected images (shared across all routes).
     pub images: Vec<CollectedImage>,
@@ -101,11 +86,7 @@ pub fn run_server(bind_addr: SocketAddr, state: WebServerState) -> Result<(), St
     let loader_js = loader_js::generate_loader_js();
     let loader_js = Arc::new(loader_js);
 
-    // Bounded worker pool instead of an unbounded thread-per-connection spawn:
-    // caps concurrency (DoS-resistant) with zero extra dependencies — no async
-    // runtime. Workers pull accepted streams off a shared mpsc channel; the
-    // `Mutex<Receiver>` is held only across `recv()`, never while handling a
-    // request, so request handling stays fully concurrent.
+    // Bounded worker pool over a shared mpsc channel; the Mutex is held only across `recv()`.
     let worker_count = std::thread::available_parallelism()
         .map(|n| (n.get() * 2).clamp(4, 64))
         .unwrap_or(8);
@@ -121,11 +102,11 @@ pub fn run_server(bind_addr: SocketAddr, state: WebServerState) -> Result<(), St
             let stream = {
                 let lock = match rx.lock() {
                     Ok(l) => l,
-                    Err(_) => return, // poisoned → retire this worker
+                    Err(_) => return, // poisoned -> retire this worker
                 };
                 match lock.recv() {
                     Ok(s) => s,
-                    Err(_) => return, // channel closed → server shutting down
+                    Err(_) => return, // channel closed -> server shutting down
                 }
             };
             if let Err(e) = handle_connection(stream, &state, &loader_js) {
@@ -137,7 +118,7 @@ pub fn run_server(bind_addr: SocketAddr, state: WebServerState) -> Result<(), St
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                // All workers gone (channel closed) → stop accepting.
+                // All workers gone (channel closed) -> stop accepting.
                 if tx.send(stream).is_err() {
                     break;
                 }
@@ -196,7 +177,7 @@ fn handle_connection(
                 authorization = Some(value.trim().to_string());
             }
         } else if let Some(val) = lower.strip_prefix("accept-encoding:") {
-            // Lowercased is fine — encoding tokens (br, gzip) are case-insensitive.
+            // Lowercased is fine -- encoding tokens (br, gzip) are case-insensitive.
             accept_encoding = Some(val.trim().to_string());
         }
     }
@@ -216,16 +197,15 @@ fn handle_connection(
     let path = parts[1];
 
     match (method, path) {
-        // ── Static assets under /az/ ──
+        // Static assets under /az/
         ("GET", "/az/loader.js") => send_response(
             &mut stream,
             200,
             "application/javascript",
             loader_js.as_bytes(),
         ),
-        // the dylib's embedded fallback TTF, fetched by the loader and fed to
-        // AzStartup_setFallbackFont so the wasm-side solver shapes text with REAL bytes
-        // (the lifted const mirror only covers statically-accessed pages of the font).
+        // Embedded fallback TTF fetched by the loader for wasm-side text shaping via
+        // AzStartup_setFallbackFont.
         ("GET", "/az/fallback.ttf") => send_response_cached(
             &mut stream,
             200,
@@ -262,9 +242,7 @@ fn handle_connection(
             }
         }
         ("GET", p) if p.starts_with("/az/layout/") && p.ends_with(".wasm") => {
-            // M8.3: layout-callback WASMs. Same scheme as /az/cb/ —
-            // URL is `/az/layout/{name}.{hash}.wasm`; we dispatch by
-            // name and let the hash piece act as a cache-bust.
+            // Layout-callback WASMs: `/az/layout/{name}.{hash}.wasm` (dispatched by name; hash is cache-bust).
             let name = p
                 .strip_prefix("/az/layout/")
                 .unwrap_or("")
@@ -283,9 +261,7 @@ fn handle_connection(
             }
         }
         ("GET", p) if p.starts_with("/az/fn/") && p.ends_with(".wasm") => {
-            // M10-D: boundary-shard wasms. URL is
-            // `/az/fn/{canonical_name}.{hash}.wasm`. Dispatched by
-            // canonical name; the hash is cache-bust only.
+            // Boundary-shard WASMs: `/az/fn/{canonical_name}.{hash}.wasm` (dispatched by canonical name; hash is cache-bust).
             let name = p
                 .strip_prefix("/az/fn/")
                 .unwrap_or("")
@@ -311,13 +287,7 @@ fn handle_connection(
             if p == "/az/manifest.json"
                 || (p.starts_with("/az/manifest.") && p.ends_with(".json")) =>
         {
-            // M10-D: shard manifest. Lists every shard URL +
-            // exports + imports so loader.js can topo-sort and
-            // instantiate. Generated lazily on first hit so the
-            // manifest's hash field stays in sync with whatever
-            // bytes are actually being served. Both the unversioned
-            // `/az/manifest.json` (loader bootstrap) and hashed
-            // `/az/manifest.<hash>.json` URLs hit this branch.
+            // Lazily generated shard manifest for loader.js topological instantiation.
             let manifest = build_manifest(state);
             // No-cache for manifest.json: small payload + always wins
             // on changes; the wasms it references have their own
@@ -325,7 +295,7 @@ fn handle_connection(
             send_response(&mut stream, 200, "application/json", manifest.as_bytes())
         }
 
-        // ── Image serving ──
+        // Image serving
         ("GET", p) if p.starts_with("/az/img/") => {
             let id_str = p.strip_prefix("/az/img/").unwrap_or("0");
             let id: usize = id_str.parse().unwrap_or(usize::MAX);
@@ -336,7 +306,7 @@ fn handle_connection(
             }
         }
 
-        // ── Font serving ──
+        // Font serving
         ("GET", p) if p.starts_with("/az/font/") => {
             let id_str = p.strip_prefix("/az/font/").unwrap_or("0");
             let id: usize = id_str.parse().unwrap_or(usize::MAX);
@@ -347,20 +317,10 @@ fn handle_connection(
             }
         }
 
-        // ── Phase C → Phase E: server-side callback dispatch ──
-        //
-        // Pipeline:
-        //   1. Parse `node_id` from `/az/exec/{node_id}`.
-        //   2. Locate the source route via the `Referer` header so we can pick the right per-route
-        //      `callback_index` (different routes reuse the same `az_N` IDs).
-        //   3. Look up the user `Callback`. If found, invoke it with a Phase 0 `CallbackInfo`
-        //      skeleton — enough plumbing to mutate `RefAny` app state, which is the common case.
-        //   4. Re-run layout via `re_render_body` and return the new HTML.
+        // Server-side callback dispatch: parse node_id, locate route via Referer,
+        // invoke callback, and return re-rendered HTML.
         ("POST", p) if p.starts_with("/az/exec/") => {
-            // Auth check: when `auth_token` is configured, require a
-            // matching `Authorization: Bearer <token>` header. Compared
-            // with `constant_time_eq` to avoid leaking the token length
-            // or matching prefix via timing.
+            // Enforce Bearer auth_token using constant_time_eq when configured.
             if !auth_check(
                 state.web_config.auth_token.as_deref(),
                 authorization.as_deref(),
@@ -368,8 +328,7 @@ fn handle_connection(
                 return send_response(&mut stream, 401, "text/plain", b"Unauthorized");
             }
 
-            // Explicit node_id check — rejects empty / non-digit strings
-            // with 400 rather than silently falling through to a re-render.
+            // Reject empty / non-digit node IDs with 400 rather than falling through to re-render.
             let node_idx = match parse_node_id(p) {
                 Some(idx) => idx,
                 None => {
@@ -377,9 +336,7 @@ fn handle_connection(
                 }
             };
 
-            // Read POST body so the connection is left in a clean state.
-            // The JSON `{x, y, button, key}` payload is currently ignored —
-            // the Phase 0 invocation runs with sentinel cursor values.
+            // Drain POST body before responding; JSON payload fields are currently ignored.
             if content_length > 0 {
                 let mut body = vec![0u8; content_length];
                 reader
@@ -390,12 +347,7 @@ fn handle_connection(
             let route_pattern = referer_route(state, referer.as_deref());
             if let Some(route) = state.rendered_routes.get(&route_pattern) {
                 if let Some(core_cb) = route.callback_index.get(&node_idx) {
-                    // Best-effort invocation. If the surrounding state
-                    // can't be reconstituted (rare; logged from inside),
-                    // we silently fall through to `re_render_body` —
-                    // worst case we lose this callback's side-effects
-                    // beyond `app_data` mutations, which still flow
-                    // through the next layout pass.
+                    // Best-effort invocation: on failure, still re-render with any surviving app_data changes.
                     let _ = try_invoke_callback(state, node_idx, core_cb);
                 }
             }
@@ -411,7 +363,7 @@ fn handle_connection(
 
         ("GET", "/favicon.ico") => send_response(&mut stream, 204, "text/plain", b""),
 
-        // ── Route matching ──
+        // Route matching
         ("GET", path) => {
             // Try to match against registered routes
             if let Some(route) = state.rendered_routes.get(path) {
@@ -476,12 +428,7 @@ fn re_render_body(state: &WebServerState) -> String {
     output.html
 }
 
-/// Pick the most likely source route for a callback dispatch.
-///
-/// The browser's `Referer` is `https://host:port/path`, so we split off
-/// the host scheme and match the path against `state.rendered_routes`.
-/// On miss we fall back to `/`, then to whatever route exists first —
-/// matching the GET fallback further below.
+/// Resolves the source route from the `Referer` header, falling back to `/` or the first route.
 fn referer_route(state: &WebServerState, referer: Option<&str>) -> String {
     if let Some(r) = referer {
         // Strip `scheme://host` if present and any trailing `?query#frag`.
@@ -515,20 +462,8 @@ fn referer_route(state: &WebServerState, referer: Option<&str>) -> String {
         .unwrap_or_else(|| "/".to_string())
 }
 
-/// Invoke a discovered callback server-side with a Phase 0 `CallbackInfo`.
-///
-/// Phase 0 doesn't retain a persistent `LayoutWindow` across requests, so
-/// the helper constructs one per dispatch from `state.fc_cache`. That
-/// gives the callback enough plumbing to mutate the shared `RefAny` and
-/// push `CallbackChange`s (which we currently drop on the floor — only
-/// the `app_data` mutation survives, picked up by the next
-/// `re_render_body`). The full pipeline — applying focus/scroll/timer
-/// changes, propagating `Update` to the layout system, etc. — is the
-/// last piece of Phase E and waits on the persistent layout-window
-/// refactor.
-///
-/// Wrapped in `catch_unwind` so a panicking user callback can't kill the
-/// HTTP server thread.
+/// Invokes a callback server-side inside `catch_unwind` using a transient `LayoutWindow`
+/// (preserving `app_data` mutations for `re_render_body`; layout/scroll `CallbackChange`s are dropped).
 fn try_invoke_callback(
     state: &WebServerState,
     node_idx: u32,
@@ -632,12 +567,8 @@ pub(crate) fn parse_node_id(path: &str) -> Option<u32> {
     id_str.parse().ok()
 }
 
-/// Check the `Authorization` header against the configured `auth_token`.
-///
-/// When no token is configured, every request passes. Otherwise the
-/// header must be `Bearer <token>` (case-insensitive prefix) and the
-/// token must match `expected` exactly. The byte-wise comparison runs
-/// in constant time relative to the token length to avoid timing leaks.
+/// Validates `Authorization: Bearer <token>` against `expected` in constant time
+/// (always returns `true` when `expected` is `None`).
 pub(crate) fn auth_check(expected: Option<&str>, provided: Option<&str>) -> bool {
     let Some(expected) = expected else {
         return true;
@@ -650,10 +581,7 @@ pub(crate) fn auth_check(expected: Option<&str>, provided: Option<&str>) -> bool
     constant_time_eq(expected.as_bytes(), token.as_bytes())
 }
 
-/// Byte-wise equality whose execution time depends only on the length
-/// of the inputs, not on their contents. Returns `false` immediately
-/// for length mismatches — that leak is unavoidable, but matches the
-/// surface area of `==` itself.
+/// Constant-time byte slice comparison (returns early on length mismatch).
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -751,13 +679,8 @@ fn accepts_br(accept_encoding: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
-/// Serve an immutable wasm module, brotli-compressed on the wire when the
-/// client accepts it. Lifted wasm is extremely repetitive (State-struct
-/// load/store idioms) and brotli-compresses ~4-6x — a 25 MB mini.wasm goes
-/// out as ~4-6 MB (WEB_WASM_DIET_PLAN §2.2). `precompressed_br` is the
-/// brotli of `body` computed once at startup (used for the big, hot mini
-/// module); pass `None` for the smaller shards, which are compressed on the
-/// fly at a fast quality. Always falls back to the raw body.
+/// Serves an immutable wasm module, using brotli (~4-6x on lifted wasm) when accepted;
+/// uses `precompressed_br` if supplied or compresses payloads >= 4 KiB on the fly (q=5).
 fn send_wasm(
     stream: &mut TcpStream,
     body: &[u8],
@@ -821,26 +744,8 @@ fn send_response_encoded(
     Ok(())
 }
 
-/// M10-D — emit the shard manifest as a JSON string.
-///
-/// Shape (v1):
-/// ```json
-/// {
-///   "version": 1,
-///   "mini": { "url": "/az/mini.<hash>.wasm" },
-///   "layout": [ { "name": "...", "url": "...", "fn_addr": 0 }, ... ],
-///   "callbacks": [ { "name": "...", "url": "...", "fn_addr": 0 }, ... ],
-///   "boundaries": [
-///     { "name": "AzRefAny_clone", "url": "/az/fn/AzRefAny_clone.<hash>.wasm",
-///       "body_export": "sub_<hex>", "canonical_addr": 12345,
-///       "transitive_boundaries": [ ... ] },
-///     ...
-///   ]
-/// }
-/// ```
-///
-/// The JSON is hand-rolled (no serde_json dep here) to keep the
-/// server module dependency-free. loader.js parses it via `JSON.parse`.
+/// Builds the v1 JSON shard manifest (`version`, `mini`, `layout`, `callbacks`, `boundaries`)
+/// consumed by `loader.js`.
 pub fn build_manifest(state: &WebServerState) -> String {
     use azul_core::json::{Json, JsonKeyValue, JsonKeyValueVec, JsonVec};
     use azul_css::AzString;
@@ -938,32 +843,32 @@ pub fn build_manifest(state: &WebServerState) -> String {
 mod tests {
     use super::*;
 
-    // ── parse_node_id ──────────────────────────────────────────
+    // parse_node_id
 
     #[test]
     fn exec_rejects_non_numeric_node_id() {
-        // Empty path after prefix → 400
+        // Empty path after prefix -> 400
         assert_eq!(parse_node_id("/az/exec/"), None);
-        // Non-digit characters → 400
+        // Non-digit characters -> 400
         assert_eq!(parse_node_id("/az/exec/foo"), None);
-        // Mixed → 400 (defence against `4abc` accidentally parsing as 4)
+        // Mixed -> 400 (defense against `4abc` accidentally parsing as 4)
         assert_eq!(parse_node_id("/az/exec/4abc"), None);
-        // Negative → 400
+        // Negative -> 400
         assert_eq!(parse_node_id("/az/exec/-1"), None);
-        // Hex prefix → 400
+        // Hex prefix -> 400
         assert_eq!(parse_node_id("/az/exec/0x1f"), None);
-        // Valid digit string → Some(idx)
+        // Valid digit string -> Some(idx)
         assert_eq!(parse_node_id("/az/exec/0"), Some(0));
         assert_eq!(parse_node_id("/az/exec/42"), Some(42));
-        // Doesn't start with `/az/exec/` → None
+        // Doesn't start with `/az/exec/` -> None
         assert_eq!(parse_node_id("/az/other/42"), None);
     }
 
-    // ── auth_check ─────────────────────────────────────────────
+    // auth_check
 
     #[test]
     fn exec_passes_when_no_auth_token_configured() {
-        // No token → every header passes (including no header).
+        // No token -> every header passes (including no header).
         assert!(auth_check(None, None));
         assert!(auth_check(None, Some("Bearer anything")));
         assert!(auth_check(None, Some("garbage")));
@@ -971,13 +876,13 @@ mod tests {
 
     #[test]
     fn exec_requires_auth_token_when_set() {
-        // Configured token, no header → reject.
+        // Configured token, no header -> reject.
         assert!(!auth_check(Some("s3cr3t"), None));
-        // Configured token, wrong prefix → reject.
+        // Configured token, wrong prefix -> reject.
         assert!(!auth_check(Some("s3cr3t"), Some("Basic s3cr3t")));
-        // Configured token, wrong token → reject.
+        // Configured token, wrong token -> reject.
         assert!(!auth_check(Some("s3cr3t"), Some("Bearer wrong")));
-        // Configured token, correct token → accept.
+        // Configured token, correct token -> accept.
         assert!(auth_check(Some("s3cr3t"), Some("Bearer s3cr3t")));
         // Lowercase `bearer` prefix accepted (some clients).
         assert!(auth_check(Some("s3cr3t"), Some("bearer s3cr3t")));
@@ -992,14 +897,11 @@ mod tests {
         assert!(!constant_time_eq(b"abcd", b"abc"));
     }
 
-    // ── body cap policy ───────────────────────────────────────
+    // body cap policy
 
     #[test]
     fn exec_rejects_oversize_body_policy() {
-        // The policy: content_length > max_body_bytes → 413.
-        // Body cap is read straight from `WebConfig.max_body_bytes`;
-        // we verify the policy here, leaving the actual HTTP exchange
-        // to manual / integration testing.
+        // Policy: content_length > max_body_bytes returns 413 (checked against WebConfig.max_body_bytes).
         let max = 1024usize;
         assert!(max + 1 > max);
         assert!(!(max > max));

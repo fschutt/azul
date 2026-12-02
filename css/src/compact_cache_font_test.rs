@@ -5,17 +5,8 @@ use crate::props::basic::{
     StyleFontStretch,
 };
 
-// The font slots of the compact cache since `font-weight` left the tier-1 word:
-//
-//   * `CompactTextProps::font_weight`: the weight x 64 (`0` = undeclared = 400; two sentinels
-//     at the top stand for `lighter` / `bolder` until the builder resolves them),
-//   * `CompactTextProps::font_stretch`: the percentage x 64 (`0` = undeclared = 100%),
-//   * `CompactTextProps::font_oblique`: the angle of an `oblique` style x 64, read only when
-//     the 2-bit style code of tier 1 says oblique,
-//   * six more `DOM_HAS_*` flags, which is why the flag word is a `u64` now.
-//
-// The cascade that fills these slots is tested in `azul-core`
-// (`core/tests/font_properties_cascade.rs`); this file pins the codec and the getters.
+// Tests for compact cache text-tier font slots (`font_weight`, `font_stretch`,
+// `font_oblique`) and rare font `DOM_HAS_*` flags; cascade resolution is tested in `azul-core`.
 
 /// `encode_font_weight_slot` is a `const fn`: a weight constant is encoded at compile time.
 const BOLD_SLOT: u16 = encode_font_weight_slot(StyleFontWeight::BOLD);
@@ -72,9 +63,7 @@ fn tier1_with_style(font_style: StyleFontStyle) -> u64 {
     )
 }
 
-// ---------------------------------------------------------------------------
-// The text tier
-// ---------------------------------------------------------------------------
+// Text tier
 
 #[test]
 fn the_text_tier_stays_32_bytes_with_the_three_font_slots_in_it() {
@@ -132,9 +121,7 @@ fn an_undeclared_text_node_has_zero_font_slots_that_read_as_the_initial_values()
     assert!(c.tier2b_text.iter().all(|t| *t == d));
 }
 
-// ---------------------------------------------------------------------------
 // font-weight slot
-// ---------------------------------------------------------------------------
 
 #[test]
 fn every_integer_weight_from_1_to_1000_is_kept_exactly_in_its_slot() {
@@ -208,7 +195,7 @@ fn normal_is_the_zero_slot_in_both_directions() {
     assert_eq!(weight_slot(400.0), 0);
     assert_eq!(decode_font_weight_slot(0), StyleFontWeight::NORMAL);
     assert_eq!(BOLD_SLOT, 700 * 64);
-    // Every other weight is a slot of its own: nothing but 400 reads as undeclared.
+    // Only 400 encodes as 0 (undeclared); all other weights use distinct non-zero slots.
     for w in [1.0, 100.0, 399.0, 401.0, 500.0, 700.0, 1000.0] {
         assert_ne!(weight_slot(w), 0, "weight {w} must not read as undeclared");
     }
@@ -294,9 +281,7 @@ fn decoding_a_weight_slot_is_total_and_a_number_slot_decodes_to_a_number() {
     }
 }
 
-// ---------------------------------------------------------------------------
 // font-stretch slot
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_stretch_slot_is_percent_times_64_with_100_percent_as_zero() {
@@ -376,9 +361,7 @@ fn a_stretch_that_is_no_multiple_of_an_eighth_is_kept_to_about_a_64th() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// font-style: the 2-bit code of tier 1 and the angle in the text tier
-// ---------------------------------------------------------------------------
+// font-style (tier-1 code and text-tier oblique angle)
 
 #[test]
 fn the_tier1_style_code_is_two_bits_and_the_angle_is_not_in_it() {
@@ -506,9 +489,7 @@ fn the_style_code_decides_and_the_oblique_slot_only_gives_the_angle() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// tier 1 without the weight
-// ---------------------------------------------------------------------------
+// tier 1 layout without font-weight
 
 #[test]
 fn a_fully_populated_tier1_word_round_trips_through_every_decoder() {
@@ -579,9 +560,7 @@ fn no_single_tier1_bit_moves_the_weight_or_the_stretch() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// the cache getters read the text tier
-// ---------------------------------------------------------------------------
+// Compact cache text-tier getters
 
 #[test]
 fn the_cache_getters_read_the_weight_stretch_and_angle_from_the_text_tier() {
@@ -644,9 +623,7 @@ fn the_style_code_and_the_text_slots_do_not_read_each_other() {
     assert_eq!(c.get_font_stretch(0), stretch(50.0));
 }
 
-// ---------------------------------------------------------------------------
-// the DOM flag word
-// ---------------------------------------------------------------------------
+// DOM flag word
 
 #[test]
 fn the_dom_flags_are_a_u64_and_the_six_new_ones_fill_bits_32_to_37() {
@@ -688,7 +665,7 @@ fn dom_declared_answers_the_wide_flag_word() {
     }
     assert!(!c.dom_declared(0), "an empty query is never declared");
 
-    // One new flag declared: only that query is true, and an old flag does not answer for it.
+    // Setting one new flag enables only that query and does not affect sibling flags.
     for (declared_name, declared) in NEW_FONT_FLAGS {
         c.dom_declared_flags = declared;
         for (asked_name, asked) in NEW_FONT_FLAGS {
@@ -708,7 +685,7 @@ fn dom_declared_answers_the_wide_flag_word() {
         );
     }
 
-    // An old flag declared does not answer for a new one.
+    // Low-half DOM flags must not trigger new font flag queries.
     c.dom_declared_flags = DOM_HAS_LINE_HEIGHT | DOM_HAS_ZOOM_OR_ASPECT_RATIO;
     for (name, flag) in NEW_FONT_FLAGS {
         assert!(!c.dom_declared(flag), "{name} answered for the low half");

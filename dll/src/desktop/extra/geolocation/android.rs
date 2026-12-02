@@ -1,32 +1,18 @@
-//! Android geolocation backend.
+//! Android geolocation backend bridging `GeolocationDiffEvent` to `com.azul.geolocation.AzulGeolocation`
+//! via JNI (`subscribe` / `release`).
 //!
-//! `handle_event` turns the manager's diff events into JNI calls on a Java
-//! helper `com.azul.geolocation.AzulGeolocation` (same Rust/Java split as
-//! `AzulFilePicker`): `subscribe(Activity, long handle, boolean
-//! highAccuracy, int minIntervalMs)` and `release(long handle)`. The Java
-//! side drives `FusedLocationProviderClient.requestLocationUpdates(...)`
-//! (or framework `LocationManager`) and, for each
-//! `LocationCallback.onLocationResult` fix, calls back into the
-//! `nativeOnLocationFix` symbol below — which builds a `LocationFix` and
-//! parks it in the app's `GeolocationChannel` (`push_fix`, reached through
-//! `process_app`: a JNI entry point carries no context), where the layout
-//! pass folds it into the `GeolocationManager`.
-//!
-//! A subscription made before its permission is answered is kept by the Java side and starts at the answer; a
-//! refusal arrives here as an error (`nativeOnLocationError`), which the app reads from the manager.
-//!
-//! Pending (non-Rust): the manifest `ACCESS_FINE/COARSE/BACKGROUND_LOCATION` declarations. Without the helper
-//! class, `find_class` fails and subscribe/release degrade to a no-op.
+//! Java calls `FusedLocationProviderClient` / `LocationManager` and forwards fixes to
+//! `nativeOnLocationFix`, which pushes them into `GeolocationChannel` via `process_app` for the
+//! next layout pass. Pending permission grants start on approval; denials report via
+//! `nativeOnLocationError`. Requires `ACCESS_FINE/COARSE/BACKGROUND_LOCATION` in the manifest;
+//! without the Java helper class, `subscribe` and `release` are no-ops.
 
 #[cfg(target_os = "android")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use azul_layout::managers::geolocation::{GeolocationDiffEvent, LocationError, LocationFix};
 
-// One geolocation subscription is live at a time (the manager is
-// refcount-based). A nonzero handle lets `release` target the right
-// Java-side listener and lets a late fix from a torn-down subscription be
-// dropped instead of applied.
+// Single live subscription handle; lets `release` target the active Java listener and drop stale fixes.
 #[cfg(target_os = "android")]
 static SUBSCRIPTION_HANDLE: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "android")]
@@ -103,10 +89,8 @@ fn release() {
     });
 }
 
-/// Attach the current thread to the published JavaVM and run `f` with the
-/// `JNIEnv` + the activity `JObject`. `None` if the VM/activity aren't
-/// published or `f` short-circuits. Mirrors the file picker / permission
-/// backend attach sequence.
+/// Attaches the current thread to the published `JavaVM` and runs `f` with `JNIEnv` and the
+/// activity `JObject`. Returns `None` if the VM or activity is unavailable.
 #[cfg(target_os = "android")]
 fn attach<R>(f: impl FnOnce(&mut jni::JNIEnv, jni::objects::JObject) -> Option<R>) -> Option<R> {
     use jni::{objects::JObject, JavaVM};
@@ -124,12 +108,10 @@ fn attach<R>(f: impl FnOnce(&mut jni::JNIEnv, jni::objects::JObject) -> Option<R
     f(&mut env, activity)
 }
 
-// ───────── JNI inbound: Java → Rust ─────────────────────────────────
+// JNI inbound: Java -> Rust
 
-/// Receives a fix from `AzulGeolocation`'s `LocationCallback`. Drops fixes
-/// whose `handle` doesn't match the live subscription (a late delivery from
-/// one we already released), otherwise builds a `LocationFix` and parks it
-/// in the async-fix channel for the next layout pass to apply.
+/// Receives a fix from `AzulGeolocation`, ignoring stale subscription handles, and queues it in
+/// `GeolocationChannel` for the next layout pass.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_geolocation_AzulGeolocation_nativeOnLocationFix(
@@ -164,9 +146,8 @@ pub unsafe extern "system" fn Java_com_azul_geolocation_AzulGeolocation_nativeOn
     });
 }
 
-/// Receives an error of the live subscription from `AzulGeolocation`: `code` 1 = the location permission was
-/// refused. Dropped, like a late fix, when `handle` is not the live subscription. The app reads it from the
-/// manager (`LocationError`), and the loop is woken to deliver the event.
+/// Receives a subscription error from `AzulGeolocation` (`code == 1` for permission denied),
+/// ignoring stale handles, and wakes the event loop.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_geolocation_AzulGeolocation_nativeOnLocationError(

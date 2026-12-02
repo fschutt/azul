@@ -1,18 +1,9 @@
-//! Ending the process from a thread that is not the UI thread (HEADLESS6).
+//! Cross-thread process exit coordination.
 //!
-//! `AZ_E2E` prints its verdict on a worker thread (`e2e-result-printer` in
-//! `run.rs`), and that thread used to call `exit()` itself - while the UI loop,
-//! the window's worker threads and the debug server were still running. libc
-//! `exit()` runs the atexit handlers (an instrumented build's profile writer,
-//! the system frameworks' teardown) under those threads, which then touch
-//! torn-down state: the AZ_E2E host died with SIGSEGV (exit 139) on the
-//! instrumented build, and a normal build only got away with it by timing.
-//!
-//! Now the worker ASKS: it records the exit code here and wakes the loops; a
-//! loop that takes exit requests (the headless loop) stops, joins its windows'
-//! threads and the debug server, and exits with that code on the UI thread. A
-//! backend whose loop does not take requests keeps the old way - the worker
-//! exits itself - so nothing waits on a request nobody reads.
+//! Allows worker threads (such as `AZ_E2E`'s `e2e-result-printer`) to request process exit and
+//! wake the UI loop, rather than calling `libc::exit()` directly while UI/worker threads and the
+//! debug server are still running atexit-sensitive state. Loops that poll exit requests stop,
+//! join worker threads, and exit on the UI thread; backends without request polling exit directly.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -38,9 +29,7 @@ impl ExitRequest {
         }
     }
 
-    /// Ask the process to end with `code`. The FIRST request wins: a later
-    /// one (a second failure path racing the first) does not change the
-    /// verdict already handed over.
+    /// Records the process exit `code`; only the first request takes effect.
     pub fn request(&self, code: i32) {
         let mut slot = self
             .code

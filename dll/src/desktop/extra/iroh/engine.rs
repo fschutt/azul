@@ -1,12 +1,9 @@
-//! The iroh engine behind `IrohEndpoint`: one tokio runtime for the process, tasks per connection.
+//! Tokio-backed iroh transport engine behind `IrohEndpoint`.
 //!
-//! Wire format, one unidirectional QUIC stream per frame and one per direction for messages:
-//! frame stream `[1][track u32][sequence u64][payload until FIN]`,
-//! message stream `[2]` then repeated `[sequence u64][length u32][payload]`, all little endian.
-//!
-//! A request (`Engine::request`) is the peer's protocol, not this one: its bytes on a new
-//! bidirectional stream of a connection kept per peer (not a peer of the events), the answer
-//! everything the peer writes until it finishes its side.
+//! Wire format (little-endian):
+//! - Frame stream (one unidirectional QUIC stream per frame): `[1][track u32][sequence u64][payload..FIN]`
+//! - Message stream (one unidirectional QUIC stream per direction): `[2]` followed by `[sequence u64][len u32][payload]`
+//! - [`Engine::request`]: opens a bidirectional stream on a cached per-peer connection and reads until peer FIN.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -117,9 +114,7 @@ fn start_local_discovery(
     }
 }
 
-/// What the endpoint's TLS outside iroh's own connections trusts (its relays, address lookup,
-/// DNS over HTTPS): exactly `roots`' certificates (`TrustRoots::certificates`). An entry that
-/// does not parse fails the bind; it never falls back to the public roots.
+/// Builds custom TLS trust roots for relays, lookups, and DoH without falling back to public CAs.
 fn ca_tls_config(roots: &TrustRoots) -> Result<iroh::tls::CaTlsConfig, String> {
     Ok(iroh::tls::CaTlsConfig::custom_roots(roots.certificates()?))
 }
@@ -331,8 +326,7 @@ impl Engine {
         })
     }
 
-    /// Changes what this endpoint advertises about itself on the local network (see
-    /// `IrohConfig::advertised`); an empty text advertises nothing.
+    /// Updates local-network advertised text (`IrohConfig::advertised`); an empty string clears it.
     pub(super) fn set_advertised(&self, text: &str) {
         let advertised = advertised_text(text);
         self.advertised_cut
@@ -378,8 +372,7 @@ impl Engine {
         text
     }
 
-    /// Accepts incoming connections from `peers` only (`None`: from every peer), from the
-    /// next connection on. An id that does not parse is refused and nothing changes.
+    /// Restricts incoming connections to `peers` (`None` allows all); parse failures leave the set unchanged.
     pub(super) fn set_allowed_peers(&self, peers: Option<Vec<String>>) -> Result<(), String> {
         let allowed = match peers {
             Some(peers) => Some(endpoint_ids(peers.iter().map(String::as_str))?),
@@ -433,13 +426,11 @@ impl Engine {
         Ok(())
     }
 
-    /// Sends `data` to `peer` (an endpoint id or a ticket) at `addresses` (`ip:port`: dialed
-    /// without discovery) and through `relay_url` (empty: none) on a new bidirectional stream,
-    /// and returns what the peer writes until it finishes its side (at most `max_frame_bytes`).
-    /// `half_close`: this side is finished right after `data` (a peer that reads the request to
-    /// its end); otherwise it stays open until the answer ended (an HTTP/1.1 server, which reads
-    /// a finished stream as a broken request). One connection per peer serves every request.
-    /// Blocks up to `timeout`: call it from a worker thread, never from the runtime.
+    /// Sends `data` to `peer` (endpoint ID or ticket) via `addresses` and `relay_url` on a new
+    /// bidirectional stream and returns the response up to `max_frame_bytes`.
+    ///
+    /// Set `half_close` when the peer reads until EOF; leave `false` for protocols like HTTP/1.1
+    /// that treat early FIN as an aborted request. Blocks up to `timeout` (call off the runtime).
     pub(super) fn request(
         &self,
         peer: &str,
@@ -818,7 +809,7 @@ async fn accept_connections(endpoint: Endpoint, state: Arc<State>) {
         tokio::spawn(async move {
             match incoming.await {
                 Ok(conn) if !state.accepts(&conn.remote_id()) => {
-                    // Before any stream of the peer is read: it learns nothing but the refusal.
+                    // Close before reading any stream so unlisted peers learn only the refusal.
                     let peer = conn.remote_id();
                     conn.close(VarInt::from_u32(NOT_ALLOWED), b"not an allowed peer");
                     state.push(IrohEvent::new(
@@ -1049,9 +1040,8 @@ mod tests {
         );
     }
 
-    /// Frames leave at 0 and messages at 1 unless changed. A track given a higher priority than
-    /// the message stream goes first when the link cannot carry everything (audio frames over
-    /// H.264 messages); the other tracks keep theirs, and the message stream can be lowered.
+    /// Frames default to priority 0 and messages to 1; raising a track above messages prioritizes it
+    /// (e.g., audio over video) while other tracks and messages keep independent priorities.
     #[test]
     fn a_track_given_a_higher_priority_outranks_the_message_stream() {
         let priorities = Priorities::default();
@@ -1077,9 +1067,7 @@ mod tests {
         assert!(priorities.frame(1) > priorities.message());
     }
 
-    /// `peer_stats` reports the messages accepted for a peer that have not been handed to the
-    /// connection yet, and the backlog drains to zero once they left. A frame on a track given
-    /// a higher priority crosses while the backlog drains.
+    /// `peer_stats` tracks queued unsent messages/bytes until drained, while higher-priority frames preempt.
     #[test]
     fn the_message_backlog_is_reported_until_it_has_left() {
         const COUNT: u64 = 64;
@@ -1163,9 +1151,7 @@ mod tests {
     /// A relay that never answers (the discard port): binding does not wait for it.
     const SILENT_RELAY: &str = "http://127.0.0.1:9";
 
-    /// `relay_only` binds no UDP socket, so no direct path can form and nothing is hole-punched:
-    /// the relay carries every packet (AzMeet's `--relay-only`, the E2E's relay phase). The same
-    /// config without it binds one.
+    /// `relay_only` binds no UDP socket and advertises no direct IP paths, routing all traffic via relay.
     #[test]
     fn a_relay_only_endpoint_binds_no_udp_socket_and_offers_no_direct_address() {
         let config = IrohConfig::create(AzString::from_const_str("azul/iroh-test/1"))
@@ -1187,11 +1173,8 @@ mod tests {
         );
     }
 
-    /// A bare iroh endpoint on the tests' protocol that answers each bidirectional stream with
-    /// `answer:` and the request: a request starting with `*` once this side finished its stream
-    /// (it reads the request to its end), any other once its line arrived (this side's stream
-    /// still open, as an HTTP/1.1 server reads). It finishes its side after the answer. Its id
-    /// and its IPv4 socket on this computer.
+    /// Test peer echoing `answer:<request>` on bidirectional streams (reading until EOF if prefixed
+    /// with `*`, or until `\n` while keeping the stream open like HTTP/1.1). Returns `(id, addr)`.
     fn answering_peer() -> (String, String) {
         let runtime = runtime().expect("the runtime");
         let peer = runtime
@@ -1246,11 +1229,8 @@ mod tests {
         (id, format!("127.0.0.1:{port}"))
     }
 
-    /// `request` dials a peer by its id at the socket it is given (no discovery, no relay), sends
-    /// on a new bidirectional stream and returns what the peer wrote until it finished its side:
-    /// with this side kept open until then (an HTTP/1.1 server, which reads a finished stream as
-    /// a broken request), or finished at once for a peer that reads the request to its end. The
-    /// connection is kept for the next request.
+    /// `request` dials a peer by ID and socket across a reused connection for both open-stream and
+    /// half-closed request styles.
     #[test]
     fn a_request_gets_the_answer_of_a_peer_dialed_by_id_at_its_socket() {
         let (id, socket) = answering_peer();
@@ -1303,7 +1283,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(15));
     }
 
-    /// Relay-only with the relays disabled leaves nothing to carry a packet: refused at bind.
+    /// Binding with `relay_only` and `RelayMode::Disabled` fails because no transport remains.
     #[test]
     fn relay_only_without_a_relay_is_refused() {
         let config = IrohConfig::create(AzString::from_const_str("azul/iroh-test/1"))
@@ -1335,8 +1315,7 @@ mod tests {
         }
     }
 
-    /// An endpoint that lists the peers it accepts refuses every other before any stream of
-    /// theirs is read: the stranger knows the protocol name and the ticket, and gets nothing.
+    /// When `allowed_peers` is set, unlisted peers are rejected before any stream is read.
     #[test]
     fn with_a_list_of_allowed_peers_an_unlisted_peer_is_refused_and_a_listed_one_accepted() {
         let paired = local_endpoint();
@@ -1414,10 +1393,7 @@ mod tests {
         )]))
     }
 
-    /// Whether a relay at `relay` let an endpoint trusting `roots` through its TLS while the
-    /// endpoint sent a request through it (to a peer only the relay can reach): `Ok(line)` once
-    /// a connection got past the handshake, `Err(why)` when every connection within 10 s was
-    /// refused in it (and at least one was tried). The endpoint is closed after.
+    /// Verifies relay TLS handshakes respect pinned `TrustRoots` while dialing a peer through the relay.
     fn relay_lets_through(
         relay: &str,
         roots: TrustRoots,
@@ -1448,9 +1424,7 @@ mod tests {
         outcome
     }
 
-    /// The relay's TLS trusts what the app pins: a relay whose certificate comes from another
-    /// authority (a forged one) is refused in the handshake, as it is under the public roots;
-    /// its own root pinned, the endpoint talks to it.
+    /// Relays presenting certificates outside the pinned `TrustRoots` fail the TLS handshake.
     #[test]
     fn a_relay_with_a_certificate_outside_the_pinned_set_is_refused() {
         let ours = azul_layout::tls_testing::TestCa::new("azul test root A");

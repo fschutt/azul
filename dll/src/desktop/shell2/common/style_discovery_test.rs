@@ -5,14 +5,8 @@ use azul_css::dynamic_selector::BoolCondition;
 
 use super::*;
 
-/// The native query answered (a `False` is an answer as much as a `True`): the command line is not asked. It is asked
-/// only where the native query did not run (the library did not load, the class was not there) and left the flag at its
-/// default. This is what the two `defaults read` processes of `App::create` (12 ms of its first 61 on a Mac, on the
-/// window's thread) were: a fallback that ran for every user who has not turned Reduce motion or Increase contrast on,
-/// and got the answer the native query had given.
-///
-/// Mutation: a native `False` that is asked again; a native `True` that is asked again; a native query that did not run and
-/// is not asked.
+/// Verifies that CLI fallback only runs when the native query did not execute (not when it
+/// returned `False`).
 #[test]
 fn the_command_line_is_asked_only_where_the_native_query_did_not_answer() {
     assert!(!cli_fallback_wanted(true, BoolCondition::False), "the native query said no: no process");
@@ -21,10 +15,7 @@ fn the_command_line_is_asked_only_where_the_native_query_did_not_answer() {
     assert!(!cli_fallback_wanted(false, BoolCondition::True), "an answer already there is kept");
 }
 
-/// The line of a step of `App::create`: its name and its time in microseconds, so that a script can read the number of
-/// each step.
-///
-/// Mutation: the time in the wrong unit; the name missing.
+/// Verifies that `App::create` step timings log the step name in microseconds.
 #[test]
 fn a_step_of_app_create_is_logged_with_its_name_and_its_microseconds() {
     assert_eq!(step_line("settings", 1_234), "[app] App::create: settings 1234 us");
@@ -44,11 +35,8 @@ fn each_step_is_measured_from_the_one_before() {
     assert_eq!(steps.total_at(2_000), 1_000, "the whole is from the start");
 }
 
-/// The style discovery of Windows starts no process: it ran `reg.exe` seven times and PowerShell once, each a process
-/// started on the window's thread before the first frame (the startup timeline of 2026-11-26 measured the step).
-/// A source gate in the manner of the others of this tree: the file is read as text.
-///
-/// Mutation: the old `run_command_with_timeout("reg", ...)`; PowerShell for the language.
+/// Source guard verifying Windows style discovery reads the registry directly without spawning
+/// `reg.exe` or PowerShell.
 #[test]
 fn the_windows_style_discovery_starts_no_process() {
     let source = include_str!("../windows/system_style.rs");
@@ -62,12 +50,8 @@ fn the_windows_style_discovery_starts_no_process() {
     }
 }
 
-/// One listing answers every key: the keys of the schema come out with the values `gsettings get` printed for them
-/// (strings unquoted, numbers and booleans as they are, a list as its text), so the discovery that asked per key reads
-/// the same answers from one process.
-///
-/// Mutation: the quotes kept; the value cut at its first blank; the key and the value mixed up; a line of another
-/// shape that panics.
+/// Verifies that `parse_gsettings_listing` parses strings, numbers, booleans, and lists while
+/// ignoring warnings and blank lines.
 #[test]
 fn a_gsettings_listing_gives_the_keys_of_the_schema_with_their_values() {
     let listing = "org.gnome.desktop.interface font-name 'Cantarell 11'\n\
@@ -92,11 +76,8 @@ fn a_gsettings_listing_gives_the_keys_of_the_schema_with_their_values() {
     assert!(parse_gsettings_listing("").is_empty());
 }
 
-/// An Android app process finds its own cache directory from its name and its user: the package of the process
-/// name, under the user of its uid; a secondary process (`package:service`) shares the package's directory; a binary
-/// run from a shell, a name that is not a package and a path that climbs are no app process.
-///
-/// Mutation: the user not taken from the uid (user 0 always); the `:suffix` kept in the path; a path accepted.
+/// Verifies that `android_app_cache_dir` maps package names and UIDs to
+/// `/data/user/<uid>/<pkg>/cache` while rejecting invalid names and service suffixes.
 #[test]
 fn an_android_app_process_finds_its_cache_directory_from_its_name_and_its_uid() {
     use std::path::PathBuf;
@@ -157,11 +138,8 @@ fn a_registry_value_that_does_not_fit_is_no_line() {
     assert_eq!(reg_value_text("x", 1, &[b'a', 0, b'b']), None, "UTF-16 has an even length");
 }
 
-/// The text the native reader makes is read by the parsers that read `reg query`: the accent from the Explorer
-/// key (the DWORD of the menu accent, and the palette when only that is there), the dark mode, the build number.
-/// This is the contract of the Windows discovery's move from `reg.exe` to the registry API.
-///
-/// Mutation: the accent's bytes in the wrong order; the palette hex in lowercase with a separator.
+/// Verifies that `reg_value_text` output parses cleanly with `windows_accent::accent_from_reg_query`
+/// for menu/DWM DWORDs and `AccentPalette` binary entries.
 #[test]
 fn the_parsers_of_reg_query_read_what_the_native_reader_writes() {
     use azul_css::{props::basic::color::ColorU, system::windows_accent};

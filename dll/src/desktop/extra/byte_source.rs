@@ -1,22 +1,12 @@
-//! The bytes of a media file, read WHERE THEY ARE - a local file, an HTTP(S) URL, or bytes in
-//! memory - through one interface, [`ByteSource`], so a player never needs the whole file before
-//! its first frame: the `<video>` worker's demuxer and the audio player's decoder read through it
-//! block by block.
+//! Streaming byte abstraction ([`ByteSource`]) for media files (local files, HTTP(S) URLs, or memory).
 //!
-//! An HTTP source DOWNLOADS on a thread of its own ([`HttpSource`]), in blocks of [`BLOCK`] by
-//! range requests (`Range: bytes=a-b`), a window of [`AHEAD_BLOCKS`] ahead of each of its readers
-//! (and [`BEHIND_BLOCKS`] behind them; the rest of the file is not kept), so memory stays a few
-//! megabytes for a movie of gigabytes. The container's index at the END of a file (an MP4 whose
-//! `moov` follows its `mdat`) is one range request for the tail. A read of bytes that have not
-//! arrived asks for them first (they are fetched next, out of order) and then either WAITS for
-//! them ([`Wait::Yes`]: the audio decoder, a container header) or answers `WouldBlock` at once
-//! ([`Wait::No`]: the video worker, which reports buffering and keeps serving its controls
-//! meanwhile). Readers of the same URL in one process - a video's picture and its sound - share
-//! ONE download. A server that ignores ranges (`200` with the whole body) is read whole when the
-//! file is at most [`WHOLE_LIMIT`]; a failing download is tried again, then says why.
+//! [`HttpSource`] fetches [`BLOCK`]-sized chunks via HTTP range requests on a dedicated worker thread,
+//! maintaining [`AHEAD_BLOCKS`] ahead and [`BEHIND_BLOCKS`] behind each reader. Out-of-order reads
+//! prioritize missing ranges and either block up to [`WAIT_LIMIT`] ([`Wait::Yes`]) or return
+//! `ErrorKind::WouldBlock` ([`Wait::No`]). Readers of the same URL share one download; servers
+//! returning `200` without range support are buffered whole up to [`WHOLE_LIMIT`].
 //!
-//! The network is a seam ([`RangeFetch`]), so the download is tested without one; the real fetch
-//! is azul's HTTP client (`azul_layout::http`, the `http` feature - without it a URL says so).
+//! Uses [`RangeFetch`] as the transport seam (backed by `azul_layout::http` when `http` is enabled).
 
 use std::{
     collections::BTreeMap,
@@ -67,9 +57,8 @@ pub(crate) trait ByteSource: Send + Sync {
     /// The length in bytes; `None` while not known (a download before its first answer).
     fn byte_len(&self) -> Option<u64>;
 
-    /// Reads up to `buf.len()` bytes at `offset` (0 at the end of the file). Bytes that have not
-    /// arrived are asked for first, then waited for (`Wait::Yes`, at most [`WAIT_LIMIT`]) or
-    /// answered with `ErrorKind::WouldBlock` (`Wait::No`).
+    /// Reads up to `buf.len()` bytes at `offset` (returns 0 at EOF); requests missing bytes
+    /// and either waits up to [`WAIT_LIMIT`] (`Wait::Yes`) or returns `WouldBlock` (`Wait::No`).
     fn read_at(&self, offset: u64, buf: &mut [u8], wait: Wait) -> io::Result<usize>;
 
     /// Whether the bytes `offset..offset + len` are here (a read of them does not wait).
@@ -239,7 +228,7 @@ pub(crate) struct Fetched {
     pub body: Vec<u8>,
     /// The whole file's length, when the answer says it (`Content-Range: bytes a-b/total`).
     pub total: Option<u64>,
-    /// The server answered with the WHOLE file (it ignores ranges).
+    /// Server returned the whole file (range requests ignored).
     pub whole: bool,
 }
 
@@ -254,9 +243,8 @@ pub(crate) fn range_total(value: &str) -> Option<u64> {
     value.rsplit('/').next()?.trim().parse().ok()
 }
 
-/// What an answer to a range request says: `206` is the part asked for (`Content-Range` tells
-/// the file's length), `200` the whole file (the server ignores ranges), `416` nothing past the
-/// end; anything else failed.
+/// Interprets an HTTP range response: `206` returns a slice (`Content-Range` provides total length),
+/// `200` buffers the full body, `416` signals past-EOF, and other statuses fail.
 pub(crate) fn answer(
     status: u16,
     content_range: Option<&str>,

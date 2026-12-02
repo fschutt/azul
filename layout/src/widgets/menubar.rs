@@ -106,9 +106,7 @@ pub(crate) fn base_item() -> Vec<CssPropertyWithConditions> {
 pub struct Menubar {
     /// The menu whose top-level items the bar shows.
     pub menu: Menu,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

@@ -1,16 +1,9 @@
-//! The system UI font of an iPhone: San Francisco, the family the `system-ui` chain starts with ("System Font").
+//! Registers the iOS system UI font ("System Font" / San Francisco) into `FcFontRegistry`.
 //!
-//! The font scan of an iOS app is CoreText's `CTFontCollectionCreateFromAvailableFonts` (the sandbox denies `read_dir` on
-//! the system font directories, see rust-fontconfig's `mobile_ios.rs`), and that collection does not hold the system UI
-//! font: its faces are the hidden `.SFUI-*` names. No scan ever knew the family, every launch warned that the system UI
-//! font "was NOT found by the font scan" (the Simulator consoles of 2026-11-26), and every text set in `system-ui` fell
-//! back to the next family of the chain.
-//!
-//! What this does, once per window and only when the registry does not know the family already (a manifest that an
-//! earlier launch persisted holds it: then nothing is read): ask CoreText for the system UI font and for the file it
-//! was made from (`kCTFontURLAttribute`; the sandbox lets an app read that exact file), parse the file's faces like a
-//! scan does (`FcParseFontPatterns`: the coverage and the style come from the file) and insert them under the name
-//! "System Font" with the file's path. The bytes are read to parse them and dropped: the registry keeps the path.
+//! CoreText's `CTFontCollectionCreateFromAvailableFonts` omits the hidden `.SFUI-*` UI faces and
+//! the app sandbox denies `read_dir` on system font directories. When "System Font" is missing,
+//! this queries `CTFontCreateUIFontForLanguage` / `kCTFontURLAttribute` (falling back to
+//! [`SYSTEM_UI_FONT_FILES`]), parses faces with `FcParseFontPatterns`, and registers their paths.
 
 use core::ffi::c_void;
 

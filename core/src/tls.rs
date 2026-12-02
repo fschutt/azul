@@ -1,17 +1,9 @@
-//! Which certificate authorities a TLS connection trusts.
+//! TLS trust root configuration and SMTP encryption policy.
 //!
-//! The public web PKI by default, a set the app pins for a far end it knows (its token server,
-//! its relay, its database), and in either case minus the roots it distrusts (a public root
-//! that issued certificates it should not have).
-//!
-//! The same value configures every TLS client of the framework and its apps: layout's HTTP
-//! client (`HttpRequestConfig`, `HttpClientConfig`), a database's backup sync (`DbConfig`), the
-//! iroh endpoint's relays (`IrohConfig`) and the apps' own mail, storage and map clients. A
-//! config that names no set uses the app's (`AppConfig::trust_roots`, see
-//! [`set_app_trust_roots`]), so an app hardens every connection in one place and a single call
-//! can still pin its own. A pinned set replaces the public one: a certificate from any other
-//! authority fails the handshake. On web the browser decides: `fetch` cannot pin, so neither a
-//! pinned set nor a distrusted root applies there.
+//! [`TrustRoots`] configures trusted certificate authorities (public web PKI roots, pinned PEM
+//! certificates, or app-wide defaults via [`set_app_trust_roots`]) minus any distrusted roots.
+//! Applied across HTTP, database sync, relay, and mail clients (browsers enforce their own trust
+//! on web targets).
 
 use azul_css::{AzString, StringVec};
 
@@ -25,11 +17,9 @@ pub enum TrustRootSet {
     /// the app set none. The default, so one setting hardens the whole app.
     #[default]
     AppDefault,
-    /// The public web PKI: Mozilla's roots, compiled in.
+    /// Built-in Mozilla root certificates for the public web PKI.
     PublicRoots,
-    /// Only these roots, PEM text (each entry one or more `CERTIFICATE` blocks). An entry that
-    /// does not parse makes every connection fail and say so; it never falls back to the
-    /// public roots.
+    /// Explicit PEM-encoded root certificates (one or more `CERTIFICATE` blocks per entry); unparseable entries fail all connections without falling back to public roots.
     Pinned(StringVec),
 }
 
@@ -41,17 +31,20 @@ pub struct TrustRoots {
     /// The set the connection starts from: the app's (the default), the public roots, or a
     /// pinned set.
     pub roots: TrustRootSet,
-    /// Roots taken out of that set, PEM text: a root is dropped when its public key is the
-    /// key of one of these certificates, so a re-issued copy of a distrusted root is dropped
-    /// too. A root of the app's set stays distrusted when a config adds its own. An entry
-    /// that does not parse fails every connection, as a broken pinned set does; one that
-    /// is not in the set changes nothing.
+    /// PEM-encoded certificates whose public keys are excluded from the trusted root set.
+    ///
+    /// - Matches by public key (so re-issued certificates sharing the same key are also rejected) and stays excluded even when nested configs add roots.
+    /// - An unparseable entry fails all connections; an entry absent from the root set has no effect.
     pub distrusted: StringVec,
 }
 
 impl TrustRoots {
     /// The app's set (`AppConfig::trust_roots`), the public roots when it set none: the
     /// default of every config.
+    ///
+    /// # Returns
+    ///
+    /// A new `TrustRoots` instance initialized via `app_default` (for example `TrustRoots::app_default(...)`).
     #[must_use]
     pub const fn app_default() -> Self {
         Self {
@@ -60,7 +53,11 @@ impl TrustRoots {
         }
     }
 
-    /// The public web PKI, whatever the app set.
+    /// Returns the default public web certificate authorities.
+    ///
+    /// # Returns
+    ///
+    /// A new `TrustRoots` instance initialized via `public_roots` (for example `TrustRoots::public_roots(...)`).
     #[must_use]
     pub const fn public_roots() -> Self {
         Self {
@@ -70,6 +67,14 @@ impl TrustRoots {
     }
 
     /// Only the roots in `pems` (PEM text).
+    ///
+    /// # Arguments
+    ///
+    /// * `pems` - Pems parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TrustRoots` instance initialized via `pinned` (for example `TrustRoots::pinned(...)`).
     #[must_use]
     pub const fn pinned(pems: StringVec) -> Self {
         Self {
@@ -78,9 +83,15 @@ impl TrustRoots {
         }
     }
 
-    /// The public web PKI without the roots in `pems` (PEM text): the usual hardening when a
-    /// public authority has lost the trust of the browsers before the compiled-in roots
-    /// caught up.
+    /// Returns the public certificate authorities excluding any roots listed in `pems`.
+    ///
+    /// # Arguments
+    ///
+    /// * `pems` - Pems parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TrustRoots` instance initialized via `public_roots_except` (for example `TrustRoots::public_roots_except(...)`).
     #[must_use]
     pub const fn public_roots_except(pems: StringVec) -> Self {
         Self {
@@ -90,6 +101,14 @@ impl TrustRoots {
     }
 
     /// This set without the roots in `pems` (PEM text), in place of the ones it distrusted.
+    ///
+    /// # Arguments
+    ///
+    /// * `pems` - Pems parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TrustRoots` with `distrusted` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_distrusted(mut self, pems: StringVec) -> Self {
         self.distrusted = pems;
@@ -97,14 +116,20 @@ impl TrustRoots {
     }
 
     /// Whether a set is pinned (the public roots are not part of it).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_pinned(&self) -> bool {
         matches!(self.resolved().roots, TrustRootSet::Pinned(_))
     }
 
-    /// Whether a connection made now trusts the public roots as they are: no pinned set, no
-    /// distrusted root. A TLS client that brings its own fixed root store (a database driver)
-    /// can follow only this set, and refuses to connect over TLS under any other.
+    /// Returns whether connections currently trust only the unmodified public certificate authorities.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_public_roots(&self) -> bool {
         let resolved = self.resolved();
@@ -130,10 +155,11 @@ impl TrustRoots {
 }
 
 impl TrustRoots {
-    /// The root certificates a connection made now trusts, PEM (one certificate each): for a
-    /// TLS client of the app's own (an IMAP or SMTP client, another language's TLS library),
-    /// so it trusts exactly what azul's clients trust. Fails when an entry does not parse, or
-    /// in a build without TLS (web: the browser's roots apply).
+    /// Exports the active trusted root certificates as PEM strings.
+    ///
+    /// # Returns
+    ///
+    /// `ResultStringVecString::Ok(...)` on success, or `Err(...)` describing what failed.
     #[must_use]
     pub fn get_certificates_pem(&self) -> ResultStringVecString {
         #[cfg(all(feature = "tls-roots", not(target_arch = "wasm32")))]
@@ -164,20 +190,18 @@ azul_css::impl_result!(
     [Debug, Clone, PartialEq, Eq]
 );
 
-/// The app's set, as [`set_app_trust_roots`] left it. Never `AppDefault`.
+/// Process-wide trust roots set via [`set_app_trust_roots`] (never `AppDefault`).
 ///
-/// Process-wide because every TLS client of the process (pooled HTTP clients, IMAP, SMTP, iroh)
-/// that names no set of its own resolves `AppDefault` through it with no `App` in reach, and a
-/// process without an `App` (a headless service) sets it itself.
+/// Used by TLS clients (HTTP, IMAP, SMTP, iroh) when no per-client roots are configured,
+/// including in headless processes without an `App`.
 #[cfg(feature = "std")]
 static APP_TRUST_ROOTS: std::sync::RwLock<Option<TrustRoots>> = std::sync::RwLock::new(None);
 
-/// Makes `roots` the set of every connection whose config names none (`AppDefault`).
+/// Sets the process-wide fallback roots used by connections configured with `AppDefault`.
 ///
-/// What `App::create` does with `AppConfig::trust_roots`; a process without an `App` (a
-/// headless service, a command line tool) calls it once at start. A pooled client or an
-/// endpoint made earlier keeps the set it was made with. `AppDefault` here means the public
-/// roots.
+/// Called by `App::create` with `AppConfig::trust_roots` (or once at startup in headless tools).
+/// Existing pooled clients keep the roots they were created with; passing `AppDefault` resolves
+/// to public roots.
 #[cfg(feature = "std")]
 pub fn set_app_trust_roots(roots: TrustRoots) {
     let roots = match roots.roots {
@@ -211,27 +235,21 @@ pub fn app_trust_roots() -> TrustRoots {
     TrustRoots::public_roots()
 }
 
-/// How an SMTP client's connection is encrypted.
+/// Encryption policy for SMTP client connections.
 ///
-/// It is the one policy every SMTP client of the framework and its apps
-/// connects by (the crash reporter's mail, `AzMail`'s sending). TLS is
-/// required unless the account explicitly opts out: a server that offers no
-/// STARTTLS, or a handshake that fails, gets nothing, so nobody on the path
-/// can downgrade a connection to plaintext by hiding the server's offer.
+/// TLS is required unless explicitly disabled: connections fail if a server omits STARTTLS or
+/// the handshake fails, preventing plaintext downgrade attacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde-json", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde-json", serde(rename_all = "lowercase"))]
 pub enum MailTls {
-    /// STARTTLS that must succeed, or TLS from the first byte where the port is a TLS port
-    /// (465). The default. A setting written as `opportunistic` (the default of before, which
-    /// went on in plaintext when the server offered no STARTTLS) reads as this.
+    /// Requires STARTTLS or implicit TLS on port 465 (default; also accepts legacy `"opportunistic"`).
     #[default]
     #[cfg_attr(feature = "serde-json", serde(alias = "opportunistic"))]
     Required,
     /// TLS from the first byte on any port.
     Implicit,
-    /// No encryption: the explicit opt-out of an account whose server speaks no TLS (a legacy
-    /// server, a test server on this computer).
+    /// Disables encryption (explicit opt-out for local test servers or legacy servers without TLS).
     Off,
 }
 
@@ -260,26 +278,22 @@ mod roots {
     pub type RootCertificate = CertificateDer<'static>;
 
     impl TrustRoots {
-        /// The root certificates a connection made now trusts: the resolved set
-        /// ([`TrustRoots::resolved`]) without its distrusted roots. Every TLS client of azul
-        /// and its apps builds its root store from this list, so a set means the same
-        /// everywhere.
+        /// Resolves and parses the trusted root certificates, excluding distrusted entries.
         ///
         /// # Errors
         ///
-        /// A pinned or distrusted entry that does not parse or holds no certificate, named by
-        /// its place in the list. A connection then fails; it never falls back to the public
-        /// roots.
+        /// Returns an error naming the entry index if any pinned or distrusted PEM fails to parse
+        /// or contains no certificate (never falls back to public roots).
         pub fn certificates(&self) -> Result<Vec<RootCertificate>, String> {
             self.resolved().certificates_from(webpki_root_certs::TLS_SERVER_ROOT_CERTS)
         }
 
-        /// [`TrustRoots::certificates`] with `public` as the public roots: the tests stand in
-        /// their own authorities for Mozilla's, which no test server can be issued under.
+        /// Like [`TrustRoots::certificates`], substituting `public` for the built-in Mozilla root
+        /// set (used in tests).
         ///
         /// # Errors
         ///
-        /// As [`TrustRoots::certificates`].
+        /// Same as [`TrustRoots::certificates`].
         pub fn certificates_from(
             &self,
             public: &[RootCertificate],

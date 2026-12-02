@@ -1,27 +1,12 @@
-//! SystemConfiguration, the macOS-only half, answered "nothing is configured" on iOS (engine ledger E63).
+//! iOS stubs for macOS-only `SystemConfiguration` symbols referenced by dependencies (`n0-dns-resolver`, `netdev`).
 //!
-//! iOS's SDK marks the dynamic store (`SCDynamicStore*`) and the network preferences (`SCNetworkInterface*`, `SCNetworkService*`,
-//! `SCNetworkProtocol*`, `SCPreferences*`) `API_UNAVAILABLE(ios)`: an iOS app cannot read them, and `scripts/ci/ios_symbol_gate.py`
-//! refuses a binary that imports them. Two dependencies of the `iroh` feature reference them anyway, because they were written
-//! for a Mac and compile unchanged for iOS: `n0-dns-resolver` (the DNS servers of the system, through the `system-configuration`
-//! crate) and `netdev` up to 0.46 (the interface lister of `netwatch` 0.19, iroh 1.2). With the references, AzMeet and AzCompanion
-//! did not build for iOS. We cannot patch a published dependency, so the engine DEFINES the 23 symbols itself, in the table of
-//! `common/ios_system_configuration.rs`: the linker then finds them in the engine's archive and the binary imports none of them.
+//! iOS marks `SCDynamicStore*` and `SCNetwork*`/`SCPreferences*` `API_UNAVAILABLE(ios)`, so linking them
+//! directly fails `scripts/ci/ios_symbol_gate.py`. Defining these 23 symbols here keeps them local to the
+//! archive with safe no-op behavior: NULL for missing store/interface lookups, empty CFString/CFArray where
+//! Rust bindings require non-null objects, and `kCFNull` for `const CFStringRef` globals (since
+//! `system-configuration` releases `kSCDynamicStoreUseSessionKeys` under the CREATE rule).
 //!
-//! WHAT EACH ANSWERS (the same words as `ShimKind`): NULL for "no store / no value / no name / no service" (the dependency's own
-//! error path runs: `n0-dns-resolver` logs "failed to read system DNS configuration, using fallback" and uses public resolvers,
-//! `netdev` lists its interfaces from `getifaddrs` and Network.framework without the friendly names); an empty array and an empty
-//! string for the three functions whose Rust bindings `expect` an object; and the eight `const CFStringRef` the dependencies read hold
-//! `kCFNull` (set before `main` by the constructor below): `system-configuration` wraps `kSCDynamicStoreUseSessionKeys` under the
-//! CREATE rule and releases it each time it builds a store, so a string made at start-up would be freed by the second call, while
-//! the immortal singleton takes any number of retains and releases and nobody reads these constants as text.
-//!
-//! WHEN IT GOES. netdev 0.47 (netwatch 0.20, iroh 1.4 and later) drops the iOS use: after the lock file moves there only the three
-//! symbols of `n0-dns-resolver` (see `ios_system_configuration::SHIMMED`) are still referenced, and the rest of this file can go. A
-//! release of `n0-dns-resolver` that reads the DNS servers some other way on iOS removes the file.
-//!
-//! WHERE IT IS COMPILED. For iOS and its Simulator, not for Mac Catalyst (`target_abi = "macabi"`: there the real functions exist and
-//! must not be replaced); `ios/mod.rs` declares the module under that condition. macOS never sees this file.
+//! Compiled for iOS and iOS Simulator only, excluding Mac Catalyst (`target_abi = "macabi"`).
 
 #![allow(non_snake_case, non_upper_case_globals)]
 
@@ -48,13 +33,13 @@ extern "C" {
 /// `kCFStringEncodingUTF8`.
 const UTF8: u32 = 0x0800_0100;
 
-/// The key of a store that does not exist: an empty string (the Rust bindings of the key builders do not accept NULL).
+/// Empty key string for missing store lookups (Rust key-builder bindings disallow null).
 fn empty_string() -> *const c_void {
-    // SAFETY: a NULL allocator is the default one; the string literal is NUL terminated and valid UTF-8.
+    // SAFETY: a null allocator selects the default allocator; the string literal is NUL-terminated UTF-8.
     unsafe { CFStringCreateWithCString(null(), c"".as_ptr(), UTF8) }
 }
 
-// ---- the functions that answer "nothing" ----------------------------------------------------------------------------------
+// Stubbed C entry points
 
 /// `SCDynamicStoreCreate`: no store can be opened here.
 #[no_mangle]
@@ -79,13 +64,13 @@ pub extern "C" fn SCDynamicStoreCreateWithOptions(
     null()
 }
 
-/// `SCDynamicStoreCopyValue`: nothing is stored.
+/// `SCDynamicStoreCopyValue`: returns null (no stored value).
 #[no_mangle]
 pub extern "C" fn SCDynamicStoreCopyValue(_store: *const c_void, _key: *const c_void) -> *const c_void {
     null()
 }
 
-/// `SCDynamicStoreKeyCreateNetworkGlobalEntity`: a key that no store holds (the binding does not accept NULL).
+/// `SCDynamicStoreKeyCreateNetworkGlobalEntity`: returns an empty string (bindings disallow null).
 #[no_mangle]
 pub extern "C" fn SCDynamicStoreKeyCreateNetworkGlobalEntity(
     _allocator: *const c_void,
@@ -95,7 +80,7 @@ pub extern "C" fn SCDynamicStoreKeyCreateNetworkGlobalEntity(
     empty_string()
 }
 
-/// `SCDynamicStoreKeyCreateNetworkServiceEntity`: a key that no store holds (the binding does not accept NULL).
+/// `SCDynamicStoreKeyCreateNetworkServiceEntity`: returns an empty string (bindings disallow null).
 #[no_mangle]
 pub extern "C" fn SCDynamicStoreKeyCreateNetworkServiceEntity(
     _allocator: *const c_void,
@@ -106,7 +91,7 @@ pub extern "C" fn SCDynamicStoreKeyCreateNetworkServiceEntity(
     empty_string()
 }
 
-/// `SCNetworkInterfaceCopyAll`: no interface is configured (an empty array: the binding does not accept NULL).
+/// `SCNetworkInterfaceCopyAll`: returns an empty array (bindings disallow null).
 #[no_mangle]
 pub extern "C" fn SCNetworkInterfaceCopyAll() -> *const c_void {
     // SAFETY: zero values, the callbacks of a CF array; the result is owned by the caller (the create rule).
@@ -167,7 +152,7 @@ pub extern "C" fn SCPreferencesCreate(_allocator: *const c_void, _name: *const c
     null()
 }
 
-// ---- the constants the dependencies read ---------------------------------------------------------------------------------
+// Constant CFStringRef globals
 
 /// Defines the constants (`const CFStringRef` of the framework) and the function that fills them.
 macro_rules! constants {
@@ -179,8 +164,8 @@ macro_rules! constants {
 
         /// Runs before `main`: every constant holds `kCFNull` (see the module documentation).
         extern "C" fn fill_constants() {
-            // SAFETY: the dynamic loader runs this when the image is loaded, after CoreFoundation's own initialisation and before any
-            // thread of the app exists; `kCFNull` is a pointer-sized constant of CoreFoundation, the statics are written only here.
+            // SAFETY: the dynamic loader runs this at image load after CoreFoundation initialization and before any
+            // app thread exists; `kCFNull` is a pointer-sized CoreFoundation constant, and these statics are only written here.
             unsafe {
                 let null_object = kCFNull;
                 $( addr_of_mut!($name).write(null_object); )+

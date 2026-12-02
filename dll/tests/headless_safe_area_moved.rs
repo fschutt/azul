@@ -1,17 +1,8 @@
-//! The bars of a phone arrive after its first frame, and a static UI must still end up inside them.
+//! Verifies that updating safe-area insets invalidates layout even when DOM and window size
+//! are unchanged.
 //!
-//! Android hands the window its insets (`View.onApplyWindowInsets`) once the window has focus,
-//! which is AFTER the first frame; a rotation moves them again. The shell writes them into the
-//! `LayoutWindow` and asks for a regeneration - and `regenerate_layout` kept the retained layout
-//! whenever the app's DOM fingerprint was the one it had: the fingerprint says nothing of the
-//! insets, and the exits asked about the window's SIZE only. A UI that does not change by itself
-//! (a map, a canvas, a ribbon: AzMaps, AzPaint and AzWriter on the 2026-11-26 emulator run) stayed
-//! at y = 0, under the status bar and the clock, for good; the apps whose DOM happened to change
-//! between the two passes (AzMeet's device list) were placed correctly, which is why it looked
-//! like an app problem.
-//!
-//! The mirror of `headless_decoration_flip.rs` (a flip of the window's flags that the app's DOM
-//! cannot show): one more input of the layout that no fingerprint of the app's DOM covers.
+//! Mobile OSes deliver `SafeAreaInsets` asynchronously after the first frame and on rotation,
+//! so `regenerate_layout` must account for inset changes alongside DOM fingerprints and size.
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -95,7 +86,7 @@ fn the_system_reports(window: &mut HeadlessWindow, insets: SafeAreaInsets) {
         .safe_area_insets = insets;
 }
 
-/// The laid-out rect of the ROOT node, in window coordinates.
+/// Laid-out rect of the root node in window coordinates.
 fn root_rect(window: &HeadlessWindow) -> LogicalRect {
     let lw = window.common.layout_window.as_ref().expect("a layout window");
     let lr = lw.layout_results.get(&DomId::ROOT_ID).expect("the root was laid out");
@@ -165,10 +156,7 @@ fn insets_that_moved_with_a_rotation_take_the_root_with_them() {
     warm_up(&mut window);
     assert_eq!(root_rect(&window).origin.y, top);
 
-    // Landscape: the window turns first (the layout at the new size, still under the bars of the old
-    // orientation), and the system tells the new bars afterwards: the island is at the side now, the
-    // bars on top and bottom go. A pass that sees the new size and the new insets together would
-    // place the root right whatever the guard says - the order is what a phone does.
+    // Simulate mobile rotation order: window dimensions change before updated safe-area insets arrive.
     window.simulate_resize(height, width);
     window.regenerate_layout().expect("the rotation's first pass, at the new size");
     assert_eq!(root_rect(&window).origin.y, top, "the new bars have not been told yet");
@@ -183,8 +171,7 @@ fn insets_that_moved_with_a_rotation_take_the_root_with_them() {
 
 #[test]
 fn insets_that_did_not_move_still_take_the_skip() {
-    // The guard costs nothing in the steady state: the same DOM under the same insets is still
-    // the unchanged exit, the rest of a phone's frames.
+    // Steady-state frames with unchanged DOM and unchanged insets still skip layout.
     let (width, height, top, bottom) = ANDROID;
     let mut window = phone(width, height, false);
     the_system_reports(&mut window, insets(top, bottom, 0.0, 0.0));
@@ -200,8 +187,7 @@ fn insets_that_did_not_move_still_take_the_skip() {
 
 #[test]
 fn a_window_that_draws_under_the_bars_ignores_their_arrival() {
-    // `extend_into_safe_area` (a full-bleed map, a video): the root is the whole surface whatever
-    // the system reports, so the insets arriving move nothing and cost no layout.
+    // With `extend_into_safe_area`, root fills the surface and inset updates skip relayout.
     let (width, height, top, bottom) = ANDROID;
     let mut window = phone(width, height, true);
     warm_up(&mut window);

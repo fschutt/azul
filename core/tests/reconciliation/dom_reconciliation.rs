@@ -58,9 +58,7 @@ fn reconcile_dom_with_changes_flat(
     )
 }
 
-// =========================================================================
-// SCENARIO: Identical DOM (no changes)
-// =========================================================================
+// Scenario: Identical DOM (no changes)
 
 #[test]
 fn identical_dom_no_changes() {
@@ -119,9 +117,7 @@ fn identical_dom_accumulator_empty() {
     );
 }
 
-// =========================================================================
-// SCENARIO: Text edit (common for contenteditable)
-// =========================================================================
+// Scenario: Text edit (common for contenteditable)
 
 #[test]
 fn text_edit_detected() {
@@ -181,9 +177,7 @@ fn text_edit_accumulator_shows_ifc_scope() {
     );
 }
 
-// =========================================================================
-// SCENARIO: Class change (triggers restyle)
-// =========================================================================
+// Scenario: Class change (triggers restyle)
 
 #[test]
 fn class_change_detected() {
@@ -248,9 +242,7 @@ fn class_change_accumulator_full_scope() {
     assert!(acc.needs_layout());
 }
 
-// =========================================================================
-// SCENARIO: Inline style change
-// =========================================================================
+// Scenario: Inline style change
 
 #[test]
 fn inline_style_change_detected() {
@@ -309,9 +301,7 @@ fn paint_only_style_change() {
     }
 }
 
-// =========================================================================
-// SCENARIO: Node added (mount)
-// =========================================================================
+// Scenario: Node added (mount)
 
 #[test]
 fn node_added_detected_as_mount() {
@@ -345,9 +335,7 @@ fn node_added_detected_as_mount() {
     assert!(acc.needs_layout(), "mounted nodes always need layout");
 }
 
-// =========================================================================
-// SCENARIO: Node removed (unmount)
-// =========================================================================
+// Scenario: Node removed (unmount)
 
 #[test]
 fn node_removed_detected_as_unmount() {
@@ -380,9 +368,7 @@ fn node_removed_detected_as_unmount() {
     );
 }
 
-// =========================================================================
-// SCENARIO: Node type change (div → span)
-// =========================================================================
+// Scenario: Node type change (div -> span)
 
 #[test]
 fn node_type_change_full_scope() {
@@ -410,9 +396,7 @@ fn node_type_change_full_scope() {
     assert!(acc.needs_layout());
 }
 
-// =========================================================================
-// SCENARIO: Multiple nodes, one changes
-// =========================================================================
+// Scenario: Multiple nodes, one changes
 
 #[test]
 fn only_changed_node_flagged() {
@@ -459,9 +443,7 @@ fn only_changed_node_flagged() {
     );
 }
 
-// =========================================================================
-// SCENARIO: Keyed list reorder
-// =========================================================================
+// Scenario: Keyed list reorder
 
 #[test]
 fn keyed_reorder_no_content_change() {
@@ -502,9 +484,7 @@ fn keyed_reorder_no_content_change() {
     }
 }
 
-// =========================================================================
-// SCENARIO: Insert at beginning (list prepend)
-// =========================================================================
+// Scenario: Insert at beginning (list prepend)
 
 #[test]
 fn insert_at_beginning() {
@@ -542,9 +522,7 @@ fn insert_at_beginning() {
     );
 }
 
-// =========================================================================
-// SCENARIO: Delete from middle
-// =========================================================================
+// Scenario: Delete from middle
 
 #[test]
 fn delete_from_middle() {
@@ -582,9 +560,7 @@ fn delete_from_middle() {
     );
 }
 
-// =========================================================================
-// SCENARIO: Contenteditable + text change
-// =========================================================================
+// Scenario: Contenteditable + text change
 
 #[test]
 fn contenteditable_change_detected() {
@@ -620,9 +596,7 @@ fn contenteditable_change_detected() {
     }
 }
 
-// =========================================================================
-// SCENARIO: Mixed changes (realistic)
-// =========================================================================
+// Scenario: Mixed changes (realistic)
 
 #[test]
 fn realistic_todo_list_update() {
@@ -672,9 +646,7 @@ fn realistic_todo_list_update() {
     assert!(acc.needs_layout(), "text/class changes should need layout");
 }
 
-// =========================================================================
-// SCENARIO: Empty DOM rebuild
-// =========================================================================
+// Scenario: Empty DOM rebuild
 
 #[test]
 fn empty_to_empty_no_changes() {

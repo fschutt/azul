@@ -1,40 +1,16 @@
-//! The device's BATTERY for background work: whether it has one, whether it is on its charger,
-//! how full it is, whether the user asked the system to save power (Low Power Mode, Battery
-//! Saver, power save), and how hot the device runs (its THERMAL state). An app asks before it
-//! starts work that can wait, and slows down as the battery empties or the device heats up
-//! (AzDrive's client health).
+//! Cached battery, power-saver, and thermal state for background-work throttling.
 //!
-//! A synchronous READING of a cached value, cheap enough to ask at every poll, from any thread.
-//! A monitor thread (started by the first query, once for the process's life) reads the
-//! platform every [`POLL`] and keeps what it saw; a query only reads that, so it never waits
-//! for the platform. Until the monitor's first reading (a few milliseconds after the first
-//! query), and where the platform does not say, the answer is [`BatteryState::UNKNOWN`]: no
-//! battery known, its level unknown, the temperature unknown. An app that decides at its start
-//! asks once early, so the monitor has answered by then.
+//! A background monitor thread (spawned on first query) polls the platform every [`POLL`], so
+//! [`BatteryState::query`] reads cached state without blocking. Returns [`BatteryState::UNKNOWN`]
+//! before the first reading completes or on unsupported targets.
 //!
-//! * macOS: IOKit's power sources (`IOPSCopyPowerSourcesInfo`: the internal battery's current
-//!   and maximum capacity, `Is Charging` and its power source state), and `NSProcessInfo`'s
-//!   `thermalState` and `isLowPowerModeEnabled` (macOS 12 and later; false before).
-//! * iOS: `UIDevice`'s battery monitoring (`batteryLevel`, `batteryState`; UIKit's, so read on
-//!   the main queue), and `NSProcessInfo` as on macOS.
-//! * Windows: `GetSystemPowerStatus` (the battery's percent and flags; `SystemStatusFlag` is
-//!   Battery Saver). Windows has no cheap thermal reading: the thermal state is unknown.
-//! * Linux: `/sys/class/power_supply` (the system batteries' `capacity` and `status`; a mouse's
-//!   battery does not count), `/sys/firmware/acpi/platform_profile` (`low-power`: what
-//!   power-profiles-daemon's power saver sets) and `/sys/class/thermal` (each zone's
-//!   temperature against its own trip points; the hottest zone decides).
-//! * Android: `BatteryManager` (`BATTERY_PROPERTY_CAPACITY`, `isCharging`) and `PowerManager`
-//!   (`isPowerSaveMode`; `getCurrentThermalStatus` on Android 10 and later) through JNI.
-//! * Other targets: UNKNOWN.
-//! * A headless or E2E TEST run (`AZ_BACKEND=headless`, `AZ_E2E_TEST`; a build with the cargo
-//!   feature `test-hooks` only, a shipped build reads the machine): [`BatteryState::HEADLESS`]
-//!   (no battery, a cool device), or what the file named by `AZ_BATTERY_STATE_FILE`
-//!   ([`BATTERY_STATE_FILE_VAR`]) says, read at every query - so a test drains the battery
-//!   while the app runs, in words ([`BatteryState::from_words`]: `battery 23 discharging
-//!   low-power`). No test depends on the battery of the machine it runs on.
-//!
-//! What is read, and what is not, and that nothing of it leaves the device: the privacy section
-//! of `crate::desktop::extra::sensors`.
+//! - macOS / iOS: IOKit (`IOPSCopyPowerSourcesInfo`) / `UIDevice` plus `NSProcessInfo` thermal
+//!   and Low Power Mode state.
+//! - Windows: `GetSystemPowerStatus` (thermal state is `Unknown`).
+//! - Linux: `/sys/class/power_supply`, `platform_profile` (`low-power`), and `/sys/class/thermal`.
+//! - Android: `BatteryManager` and `PowerManager` via JNI.
+//! - Headless / E2E (`test-hooks`): returns [`BatteryState::HEADLESS`] or parses the file in
+//!   [`BATTERY_STATE_FILE_VAR`] via [`BatteryState::from_words`].
 
 use std::{
     path::Path,
@@ -44,9 +20,7 @@ use std::{
 
 pub(super) mod readings;
 
-/// The variable naming the file whose words a headless / E2E run's battery is
-/// ([`BatteryState::from_words`]; ignored by every other run). The installed
-/// `azul_core::run_mode::TestHooks` hold its value; the name is `extra_settings`'.
+/// Environment variable naming the battery state file used in headless/E2E runs (see [`BatteryState::from_words`]).
 pub use crate::desktop::extra::extra_settings::BATTERY_STATE_FILE_VAR;
 
 /// How often the monitor reads the platform.
@@ -56,7 +30,7 @@ pub const POLL: Duration = Duration::from_secs(20);
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThermalState {
-    /// Normal: nothing to hold back.
+    /// Normal thermal state with no throttling required.
     Nominal,
     /// Slightly warm: the system may start its fans or slow down a little.
     Fair,
@@ -77,7 +51,7 @@ pub struct BatteryState {
     pub present: bool,
     /// Whether the battery is on its charger: charging, or full and kept full there.
     pub charging: bool,
-    /// How full the battery is, 0 to 100; [`BatteryState::LEVEL_UNKNOWN`] (255) without a
+    /// How full the battery is, 0 to 100; `BatteryState::LEVEL_UNKNOWN` (255) without a
     /// battery or where the platform does not say.
     pub level_percent: u8,
     /// Whether the user asked the system to save power: Low Power Mode (macOS, iOS), Battery
@@ -110,6 +84,10 @@ impl BatteryState {
     };
 
     /// The battery now (see the module documentation).
+    ///
+    /// # Returns
+    ///
+    /// A new `BatteryState` instance initialized via `query` (for example `BatteryState::query(...)`).
     #[must_use]
     pub fn query() -> BatteryState {
         if super::headless_run() {
@@ -119,15 +97,25 @@ impl BatteryState {
         last_seen().unwrap_or(BatteryState::UNKNOWN)
     }
 
-    /// [`BatteryState::HEADLESS`].
+    /// `BatteryState::HEADLESS`.
+    ///
+    /// # Returns
+    ///
+    /// A new `BatteryState` instance initialized via `headless` (for example `BatteryState::headless(...)`).
     #[must_use]
     pub fn headless() -> BatteryState {
         BatteryState::HEADLESS
     }
 
-    /// Whether the device runs from a battery that is under `below_percent` full: a battery,
-    /// not on its charger, its level known and lower. `false` on mains power, without a
-    /// battery and while its level is unknown.
+    /// Returns `true` if the device is running on battery (not charging) with a known charge below `below_percent`.
+    ///
+    /// # Arguments
+    ///
+    /// * `below_percent` - Below percent value as `u8` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `runs_low` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn runs_low(&self, below_percent: u8) -> bool {
         self.present
@@ -136,13 +124,11 @@ impl BatteryState {
             && self.level_percent < below_percent
     }
 
-    /// A headless run's battery in words, any case, separated by spaces, commas or new lines: a
-    /// number from 0 to 100 (its level, `23` or `23%`), `charging` or `discharging`, `battery`
-    /// (a battery of an unknown level) or `no-battery`, `low-power` (Low Power Mode), and the
-    /// thermal state - `nominal`, `fair`, `serious`, `critical`. A level or a charging word
-    /// means a battery. What the words leave out is [`BatteryState::HEADLESS`]'s; words it does
-    /// not know are left out. `battery 23 discharging low-power` is a laptop nearly empty in
-    /// Low Power Mode, `charging 80 serious` a hot phone on its charger.
+    /// Parses a headless battery state from whitespace- or comma-separated tokens.
+    ///
+    /// Recognized tokens (case-insensitive): `0`..`100` (with optional `%`), `charging`,
+    /// `discharging`, `battery`, `no-battery`, `low-power`, and thermal states (`nominal`,
+    /// `fair`, `serious`, `critical`). Unspecified fields default to [`BatteryState::HEADLESS`].
     #[must_use]
     pub fn from_words(text: &str) -> BatteryState {
         let mut state = BatteryState::HEADLESS;
@@ -223,8 +209,7 @@ fn last_seen() -> Option<BatteryState> {
     *LAST_SEEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether this target has a platform reading (the other targets answer UNKNOWN, and start no
-/// monitor thread).
+/// Whether this target supports platform battery readings (unsupported targets return `Unknown` without a monitor thread).
 const HAS_PLATFORM_READING: bool = cfg!(any(
     target_os = "android",
     target_os = "macos",

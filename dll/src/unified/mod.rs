@@ -1,16 +1,9 @@
-//! Unified module: a target-stable home for the `extra::*` feature handles.
+//! Target-stable handle definitions for `extra::*` features.
 //!
-//! Where the `desktop` module exists (`az_desktop`) this simply re-exports the
-//! real desktop types, so there is zero behaviour change. On `wasm32`, and in
-//! the `engine` profile of servers and command-line tools (`az_engine_stubs`:
-//! the engine and the API without the desktop crates), the real `desktop`
-//! module does not exist, so we provide stub handle types with an IDENTICAL
-//! `#[repr(C)]` layout (the C-ABI `transmute`s between these and the `Az*`
-//! repr-C structs, so the layout MUST match the desktop type). The stubs
-//! compile there and fail gracefully at runtime (no window, no devices).
-//!
-//! The api.json `external` paths point here (`azul_dll::unified::<mod>::<Type>`)
-//! so the generated C-ABI bindings resolve on every target.
+//! Re-exports real desktop types when `az_desktop` is enabled; on `wasm32` and in
+//! `az_engine_stubs` builds, provides layout-identical `#[repr(C)]` stubs so C-ABI
+//! transmutes compile and fail gracefully at runtime.
+//! `api.json` `external` paths target `azul_dll::unified::<mod>::<Type>`.
 
 pub mod app;
 pub mod audio;

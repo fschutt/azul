@@ -1,17 +1,10 @@
-//! A window that closes while others stay open hands the app's background work to one of them.
+//! Transfers background threads and in-flight keyring operations when a window closes while
+//! others remain open.
 //!
-//! An app's thread (a Send / Receive, a download, a save) lives in the window whose callback
-//! started it, because a write-back needs a window to run in. A window that stopped its
-//! threads when it closed made the UI thread wait for them, up to two seconds, and a mail app
-//! whose main window closed while a compose window stayed open lost its running Send / Receive.
-//! So every shell's close path hands ALL the closing window's threads to a window that stays
-//! open, which polls them from then on: the app's go on, the ones the app stopped still deliver
-//! their last write-backs, and the workers of the closing window's own nodes (a camera, a video
-//! decoder) are told to stop and retire there. Closing a window never waits for a worker.
-//!
-//! A keyring op the closing window sent out goes along too. Its answer comes back untagged, and
-//! a window takes only as many answers as it has ops in flight, so without the hand-over the
-//! answer would wait in the channel for a window that no longer exists.
+//! Closing a window hands its threads and keyring ops to a remaining window so app threads
+//! keep running, callbacks continue receiving write-backs, and node workers retire cleanly
+//! without blocking the closing UI thread. Keyring replies are untagged, so the heir must
+//! inherit the in-flight count to match pending replies.
 
 use azul_core::window::WindowType;
 
@@ -24,9 +17,8 @@ pub const fn can_inherit_work(window_type: WindowType) -> bool {
     !matches!(window_type, WindowType::Menu | WindowType::Tooltip)
 }
 
-/// Moves the threads and the keyring ops in flight of `closing` (a window that is going away)
-/// to `heir`, and starts the heir's polls for them. Returns false when `heir` may not take them,
-/// so the caller tries the next window; the work then stays with `closing` and stops with it.
+/// Transfers `closing`'s background threads and in-flight keyring count to `heir`, syncing its
+/// poll timers. Returns `false` if `heir` cannot inherit work (for example, a menu or tooltip).
 pub fn hand_over_background_work<C: PlatformWindow, H: PlatformWindow>(
     closing: &mut C,
     heir: &mut H,
@@ -39,7 +31,7 @@ pub fn hand_over_background_work<C: PlatformWindow, H: PlatformWindow>(
         return true;
     };
     let Some(to) = heir.get_layout_window_mut() else {
-        // No layout yet: nothing could run the write-backs there.
+        // No layout yet: cannot run write-backs here.
         return false;
     };
     let threads = from.take_threads_for_heir();

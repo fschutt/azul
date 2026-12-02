@@ -1,12 +1,10 @@
-//! macOS implementation using AppKit/Cocoa.
+//! macOS windowing and rendering backend built on AppKit/Cocoa.
 //!
-//! This module implements the PlatformWindow trait for macOS using:
-//! - NSWindow for window management
-//! - NSOpenGLContext for GPU rendering (optional)
-//! - NSMenu for menu bar and context menus
-//! - NSEvent for event handling
+//! Implements `PlatformWindow` using `NSWindow`, dual `GLView`/`CPUView` render views,
+//! `NSMenu`, `NSTextInputClient` IME support, and `CVDisplayLink` vsync pacing.
 //!
-//! Note: macOS uses static linking for system frameworks (standard approach).
+//! AppKit calls must run on the main thread, and global screen/window coordinates use
+//! a bottom-left origin anchored to the primary screen.
 
 use std::{
     cell::{Cell, RefCell},
@@ -65,8 +63,7 @@ use rust_fontconfig::FcFontCache;
 
 use super::common::debug_server::LogCategory;
 
-/// `windowDidResize:` notifications seen. The macOS half of the cross-backend
-/// resize census — see the Wayland `CONFIGURES_SEEN` for why the count matters.
+/// Number of `windowDidResize:` notifications observed across macOS windows.
 pub(super) static WINDOW_DID_RESIZE_SEEN: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 use crate::desktop::{
@@ -152,28 +149,10 @@ pub enum RenderBackend {
     CPU,
 }
 
-/// Shared bodies for the AppKit event handlers that are byte-for-byte identical
-/// between [`GLView`] and [`CPUView`].
-///
-/// Both views carry the same `window_ptr` back-pointer ivar; their
-/// `define_class!` methods read it and delegate here, so the (previously
-/// duplicated) handler logic lives in exactly one place. Only handlers that
-/// depend solely on the `MacOSWindow` back-pointer (plus the `NSEvent`) are
-/// shared — GL/CPU-specific methods (drawRect, prepareOpenGL/reshape/isOpaque,
-/// init, and the IME / tracking-area methods that touch view-local state or call
-/// `self` as an `NSView`) stay in each view.
-/// MWA-B9: height of the PRIMARY screen (Cocoa's global-coordinate anchor:
-/// its bottom-left is the origin for ALL window frame coordinates). Every
-/// top-down↔bottom-up flip must use this, never the current screen's height.
 define_class!(
-    // A borderless `NSWindow` answers NO to `canBecomeKeyWindow`, so a popup
-    // (colour picker, menu) made from a plain NSWindow never takes keyboard
-    // focus: Escape went to the parent, text fields inside could not be
-    // typed into, and the engine's focus-loss dismiss never saw an edge.
-    // This subclass is what every parent-owned popup is made of: it can be
-    // key, never main (the parent stays the main window), and it is attached
-    // to its parent with `addChildWindow`, so it orders with the parent
-    // instead of floating above every other app.
+    // Borderless `NSWindow` defaults to `canBecomeKeyWindow = NO`. Allow popups
+    // (color picker, menus) to become key while keeping the parent as main,
+    // and attach them via `addChildWindow` so they order with the parent.
     #[unsafe(super(NSWindow, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AzulPopupWindow"]
@@ -193,14 +172,9 @@ define_class!(
 );
 
 define_class!(
-    // A popup that LEAVES focus on its invoker - a combobox's list (WAI-ARIA
-    // combobox: DOM focus stays on the field). It must never become the key
-    // window: as an `AzulPopupWindow` it did, and every key typed while the
-    // list was open went to the list and was lost. Answering NO here makes
-    // `makeKeyAndOrderFront` merely order it front, and a click in it does
-    // not take the keyboard either; the parent keeps every key and forwards
-    // the list's navigation keys through the mailbox
-    // (`common::transient::parent_key_route`).
+    // List popup (e.g., WAI-ARIA combobox dropdown) that leaves keyboard focus on
+    // its parent field: `canBecomeKeyWindow = NO` prevents `makeKeyAndOrderFront`
+    // or clicks from stealing focus; navigation keys forward via `parent_key_route`.
     #[unsafe(super(NSWindow, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AzulListPopupWindow"]
@@ -219,27 +193,8 @@ define_class!(
     }
 );
 
-/// What a `CVDisplayLink` callback is handed for a window: the `NSWindow`
-/// behind a liveness flag, with a lock around the retain.
-///
-/// The callback runs on CoreVideo's thread and must RETAIN the window before
-/// hopping to the main queue. If the window was closed in between, that
-/// retain lands on freed memory — `objc_msgSend` at 0x10, the crash that hit
-/// every closed popup: `close_window()` closes the NSWindow right away while
-/// the link was only stopped in `Drop`, which runs later from
-/// `drain_closed_windows()`. `retire_display_link` now flips `alive` under
-/// the lock and stops the link BEFORE the window is closed; a tick that
-/// already holds the lock retains a window that is still alive, a later
-/// tick finds `alive == false` and does nothing.
-///
-/// Leaked on purpose: a tick may still be inside the callback when the
-/// window goes away, and a freed context would be the same bug one level
-/// up. A few dozen bytes per window is the price.
-/// `AZ_PACE_TRACE=1` (`ShellSettings::pace_trace`, `on`): stderr timeline of the frame-pacing
-/// pipeline — display-link fire (its own thread), the main-queue dirty-marking, drawRect
-/// entry/exit, and explicit redraw requests. Timestamps are monotonic µs from
-/// process start so the four stations can be correlated into one timeline.
-/// Costs one branch on a flag when off.
+/// Logs frame-pacing timestamps (monotonic us from process start) when `AZ_PACE_TRACE=1`
+/// across display-link fire, main-queue dirty-marking, `drawRect`, and redraw requests.
 #[inline]
 fn pace_trace(on: bool, station: &str) {
     if on {
@@ -286,10 +241,7 @@ pub fn wake_all_windows() {
     }
 }
 
-/// A worker sent its window something, or ended (`azul_layout::thread::set_thread_wake`).
-/// It runs on the worker's thread, so it only queues [`poll_threads_on_main`] on the
-/// main queue. This replaces a 16 ms poll timer per window with live workers: an app
-/// with a permanent worker (AzMonitor's sampler) woke sixty times a second for it.
+/// Queues [`poll_threads_on_main`] on the main dispatch queue when a worker notifies its window.
 extern "C" fn wake_main_for_threads() {
     extern "C" {
         static _dispatch_main_q: std::ffi::c_void;
@@ -339,13 +291,8 @@ extern "C" fn poll_threads_on_main(_context: *mut std::ffi::c_void) {
     }
 }
 
-/// A window sent a scene without waiting for it (audit A4-31,
-/// `common::frame_schedule`): the frame is drawn by the pass the renderer's
-/// wake brings. Should that wake not come, [`open_scene_valves_on_main`] runs on
-/// the main queue once the valve's time has gone by and has the window make a
-/// pass by itself, which then waits for the scene as every pass used to. One
-/// timer per scene sent that way (a settle, not a frame), and nothing while no
-/// scene is in flight.
+/// Arms a fallback timer for an async WebRender scene in flight so [`open_scene_valves_on_main`]
+/// triggers a synchronous pass if the renderer wake does not arrive in time.
 fn arm_scene_valve() {
     extern "C" {
         static _dispatch_main_q: std::ffi::c_void;
@@ -376,10 +323,8 @@ fn arm_scene_valve() {
     }
 }
 
-/// The main queue's half of [`arm_scene_valve`]: every window whose scene has
-/// been in flight for the valve's time is asked for a pass (as the renderer's
-/// wake would have asked: `drain_loop_work`). A window whose scene landed
-/// meanwhile is not touched.
+/// Main-queue callback for [`arm_scene_valve`]: requests a pass on windows whose in-flight
+/// scene exceeded the valve timeout, skipping windows whose scene already landed.
 extern "C" fn open_scene_valves_on_main(_context: *mut std::ffi::c_void) {
     let now = std::time::Instant::now();
     for wptr in registry::get_all_window_ptrs() {
@@ -421,12 +366,8 @@ mod view_handlers {
             loc.y
         );
         if let Some(window_ptr) = window_ptr {
-            // Control+click is the macOS secondary click: AppKit hands it to a
-            // view without a `menuForEvent:` menu as a LEFT mouseDown with the
-            // Control flag. Route it to the right-button handlers (a context
-            // menu, not a paint stroke) and latch so the release follows,
-            // whether or not Control is still held by then. The rule itself
-            // is the engine's (`azul_layout::context_menu::is_secondary_press`).
+            // Map Control+click to right-button press and latch so the matching
+            // release follows even if Control is released before mouse-up.
             let control_held = unsafe { event.modifierFlags() }
                 .contains(objc2_app_kit::NSEventModifierFlags::Control);
             let ctrl_click = azul_layout::context_menu::is_secondary_press(
@@ -584,10 +525,8 @@ mod view_handlers {
         }
     }
 
-    /// A native menu returned. Its tracking loop took every mouse event while it was up, so a
-    /// button the window saw go down but not up (a dropdown opens its menu on the press that
-    /// focuses it) is released now, through the window's own release pass - or the window
-    /// keeps it down and the next move drags a text selection.
+    /// Synthesizes a release pass for any mouse buttons still marked down after a native menu
+    /// tracking loop exits (which consumes the OS mouse-up event).
     pub(super) fn release_buttons_after_menu(window_ptr: Option<*mut std::ffi::c_void>) {
         let Some(window_ptr) = window_ptr else {
             return;
@@ -611,11 +550,8 @@ mod view_handlers {
 
     pub(super) fn right_mouse_up(window_ptr: Option<*mut std::ffi::c_void>, event: &NSEvent) {
         if let Some(window_ptr) = window_ptr {
-            // The `&mut MacOSWindow` lives in this block ONLY. A native context
-            // menu resolved by the mouse-up pass is handed out here and popped
-            // up below, after the borrow has ended: popUpMenuPositioningItem:
-            // spins a nested tracking runloop in which the common-mode tick
-            // timers fire and take their own `&mut` to this same window.
+            // Drop the `&mut MacOSWindow` borrow before calling `popUpMenuPositioningItem:`,
+            // because its nested tracking run loop fires common-mode timers that re-borrow the window.
             let pending_menu = unsafe {
                 let macos_window = &mut *(window_ptr as *mut MacOSWindow);
                 let result =
@@ -626,10 +562,8 @@ mod view_handlers {
             };
             if let Some(pending_menu) = pending_menu {
                 present_pending_context_menu(&pending_menu);
-                // The pop-up returned; a picked item's action tag is already in
-                // the pending queue. Drain on a fresh borrow so the callback +
-                // redraw run now — in the manual loop no further NSEvent is
-                // guaranteed (the tracking session consumed the click).
+                // Drain the picked menu item on a fresh borrow because the nested tracking
+                // loop consumed the click and no further `NSEvent` is guaranteed.
                 unsafe {
                     (*(window_ptr as *mut MacOSWindow)).drain_loop_work();
                 }
@@ -638,9 +572,7 @@ mod view_handlers {
         }
     }
 
-    /// `buttonNumber` → azul `MouseButton`. AppKit numbers buttons 0 = left,
-    /// 1 = right, 2 = middle, 3+ = extra (thumb/back/forward); only 2 and up
-    /// ever reach the `otherMouse*` selectors.
+    /// Maps `NSEvent::buttonNumber` (0 = left, 1 = right, 2 = middle, 3+ = extra) to `MouseButton`.
     fn other_mouse_button(event: &NSEvent) -> azul_core::events::MouseButton {
         use azul_core::events::MouseButton;
         match unsafe { event.buttonNumber() } {
@@ -673,9 +605,7 @@ mod view_handlers {
         }
     }
 
-    /// A drag with a non-left button held. Same handler as `mouseDragged:` —
-    /// the engine derives the drag from the cursor delta plus the button flags
-    /// already in `mouse_state`, so there is nothing button-specific to do.
+    /// Handles non-left mouse drags using the cursor delta and button flags in `mouse_state`.
     pub(super) fn non_left_mouse_dragged(
         window_ptr: Option<*mut std::ffi::c_void>,
         event: &NSEvent,
@@ -690,7 +620,7 @@ mod view_handlers {
         }
     }
 
-    /// MWA-B14: which Edit-menu command a responder-chain selector carries.
+    /// Edit-menu command carried by a responder-chain selector.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum EditCommand {
         Copy,
@@ -702,10 +632,7 @@ mod view_handlers {
     }
 
     impl EditCommand {
-        /// The keystroke the command stands for - its key equivalent in the
-        /// Edit menu - with the platform's primary modifier (Cmd, or Ctrl
-        /// when the app asked for the other platforms' shortcuts on a Mac):
-        /// modifiers first, the key last.
+        /// Returns the shortcut key sequence (primary modifier first, key last) for this command.
         pub(super) fn keys(self) -> Vec<azul_core::window::VirtualKeyCode> {
             use azul_core::window::VirtualKeyCode as K;
             let primary = if azul_core::window::mac_shortcut_conventions() {
@@ -724,23 +651,11 @@ mod view_handlers {
         }
     }
 
-    /// MWA-B14 / EVENTS7: an Edit-menu command runs as the KEYSTROKE it
-    /// stands for, through the same key passes as the key itself: the app's
-    /// key handlers first, then the key's default action - the engine's text
-    /// undo, copy, paste ... - unless a handler called `prevent_default`
-    /// (WRITER6's rule for the keys).
+    /// Dispatches an Edit-menu command as its corresponding keystroke (press + release) so user key
+    /// handlers can intercept or `prevent_default` before default text-edit actions run.
     ///
-    /// It used to apply the SystemChange directly. AppKit hands a key
-    /// equivalent to the menu BEFORE the view's `keyDown:`, so with the Undo
-    /// item enabled Cmd+Z never reached a key handler: the rich-text editor,
-    /// which owns its undo history, lost Undo to the engine's text undo on
-    /// native macOS, and an app's own Cmd+C on a non-editable focus never ran.
-    ///
-    /// One path whether the item was picked with the pointer or by its key
-    /// equivalent: the engine never saw the letter key go down (the menu took
-    /// the key event), so the keystroke is pressed and released here; a Cmd
-    /// the user holds stays held. Pressing it here also releases it: AppKit
-    /// sends no `keyUp:` for a key released while Cmd is held.
+    /// AppKit routes menu key equivalents before `keyDown:` and omits `keyUp:` while Cmd is held,
+    /// so this releases the letter key immediately while preserving any held Cmd modifier.
     pub(super) fn edit_command(window_ptr: Option<*mut std::ffi::c_void>, cmd: EditCommand) {
         let Some(window_ptr) = window_ptr else { return };
         unsafe {
@@ -751,17 +666,11 @@ mod view_handlers {
         }
     }
 
-    /// MWA-B4: macOS native pinch (trackpad magnification). Injects into the
-    /// gesture manager's native-override slot — which was designed for
-    /// exactly this and never called from macOS — then runs an event pass so
-    /// detect_pinch consumers fire in the same frame.
+    /// Forwards trackpad pinch (`magnifyWithEvent:`) into the gesture manager's native override
+    /// and runs an event pass.
     ///
-    /// An NSEvent's `magnification` is that EVENT's own change, not the
-    /// gesture's: the manager adds the deltas up over the event's phase
-    /// (`trackpad_magnify`), so the injected `DetectedPinch` is cumulative
-    /// since the fingers came down, as on every other source. Injecting the
-    /// raw `1 + magnification` read +2 % then +1 % as a zoom OUT to every
-    /// consumer comparing successive updates - the AzMaps jitter.
+    /// `NSEvent::magnification` is a per-event delta; the manager accumulates it across the
+    /// gesture phase into a cumulative scale factor.
     pub(super) fn magnify(window_ptr: Option<*mut std::ffi::c_void>, event: &NSEvent) {
         let Some(window_ptr) = window_ptr else { return };
         unsafe {
@@ -802,11 +711,8 @@ mod view_handlers {
         }
     }
 
-    /// `swipeWithEvent:` - a page swipe when the user set "swipe between
-    /// pages" to three fingers (the two-finger default arrives as scroll
-    /// events, see `handle_scroll_wheel`). One event per swipe, `deltaX` /
-    /// `deltaY` +-1 in the same direction convention as the scroll deltas,
-    /// so the natural-scrolling inversion is taken out the same way.
+    /// Handles three-finger `swipeWithEvent:` (`deltaX`/`deltaY` of +-1), applying the same
+    /// natural-scrolling sign inversion as scroll-wheel events.
     pub(super) fn swipe(window_ptr: Option<*mut std::ffi::c_void>, event: &NSEvent) {
         let Some(window_ptr) = window_ptr else { return };
         unsafe {
@@ -842,9 +748,8 @@ mod view_handlers {
         }
     }
 
-    /// MWA-B4: macOS native rotation. NSEvent's rotation is in DEGREES with
-    /// counterclockwise positive; azul's DetectedRotation wants radians with
-    /// clockwise positive — hence the negated to_radians.
+    /// Forwards trackpad rotation (`rotateWithEvent:`), converting counterclockwise degrees
+    /// from `NSEvent` to clockwise radians for `DetectedRotation`.
     pub(super) fn rotate(window_ptr: Option<*mut std::ffi::c_void>, event: &NSEvent) {
         let Some(window_ptr) = window_ptr else { return };
         unsafe {
@@ -872,21 +777,8 @@ mod view_handlers {
         }
     }
 
-    /// `pressureChangeWithEvent:` — Force Touch on a pressure-sensitive
-    /// trackpad.
-    ///
-    /// This is the macOS deep-press idiom and the only path to it: the
-    /// pressure lives on `NSEventTypePressure`, which no other responder
-    /// receives. `stage` is the discrete step the trackpad has reached — 0
-    /// none, 1 a normal click, 2 the "force click" past the second detent —
-    /// while `pressure` is the continuous 0..1 within the current stage.
-    ///
-    /// It is recorded on the pen state rather than given its own event
-    /// because it is the same quantity `PenState.pressure` already models,
-    /// arriving from a trackpad instead of a stylus; an app reads it through
-    /// `CallbackInfo::get_pen_pressure()` either way. `stage` is what
-    /// distinguishes a force click from hard-but-ordinary pressure, so it is
-    /// kept separately rather than folded into the 0..1.
+    /// Handles Force Touch `pressureChangeWithEvent:`, recording `pressure` (0..1 within stage)
+    /// and discrete `stage` (0 = none, 1 = click, 2 = force click) on `PenState` (read via `get_pen_pressure`).
     pub(super) fn pressure_change(window_ptr: Option<*mut std::ffi::c_void>, event: &NSEvent) {
         let Some(window_ptr) = window_ptr else { return };
         unsafe {
@@ -963,10 +855,7 @@ mod view_handlers {
                     }
                     _ => {}
                 }
-                // Same trailing sync every mouse handler performs: a callback
-                // fired from this event can change the title / size / position,
-                // and without this the NSWindow only learned about it whenever
-                // the next MOUSE event happened to arrive.
+                // Sync window title/size/position changed by event callbacks immediately.
                 macos_window.sync_window_state();
             }
         }
@@ -1119,17 +1008,10 @@ mod view_handlers {
         }
     }
 
-    // NOTE: undo/redo view_handlers were removed with the duplicate
-    // `undo:`/`redo:` selector registrations — the Edit-menu handlers
-    // (`edit_command(EditCommand::Undo/Redo)`) are the single dispatch path.
+    // `undo:`/`redo:` are handled by the Edit-menu selectors (`edit_command`).
 
-    // File drag-and-drop (NSDraggingDestination)
-    //
-    // The view's `define_class!` registers `NSFilenamesPboardType` via
-    // `registerForDraggedTypes:` at creation; these shared handlers extract the
-    // dragged file paths from the pasteboard and forward to the
-    // `handle_file_*` methods on `MacOSWindow`, which own all `FileDropManager`
-    // mutation + one-shot clearing (mirrors the Windows `WM_DROPFILES` path).
+    // File drag-and-drop (`NSDraggingDestination`): extracts `NSFilenamesPboardType`
+    // paths and forwards to `MacOSWindow::handle_file_*` for `FileDropManager` updates.
 
     /// Read the dragged file paths from the drag operation's pasteboard.
     fn extract_dragged_paths(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<String> {
@@ -1197,9 +1079,8 @@ mod view_handlers {
         if let Some(window_ptr) = window_ptr {
             unsafe {
                 let macos_window = &mut *(window_ptr as *mut MacOSWindow);
-                // MWA-B7: draggingLocation is the only fresh position during
-                // an OS drag (window coords, bottom-left origin — same flip
-                // as the mouse handlers).
+                // `draggingLocation` is the live pointer coordinate during an OS drag
+                // (bottom-left window origin; flip Y to match mouse handlers).
                 let location = info.draggingLocation();
                 let window_height = macos_window
                     .common
@@ -1283,21 +1164,8 @@ mod view_handlers {
         }
     }
 
-    /// AppKit announced that this view's effective appearance changed.
-    ///
-    /// `NSView::viewDidChangeEffectiveAppearance` is THE macOS notification for
-    /// a runtime light/dark switch, and it is what makes the switch instant
-    /// rather than polled: AppKit sends it to every view in the hierarchy the
-    /// moment the system (or the window's own `appearance` override) flips, on
-    /// the main thread, inside the same run-loop turn the user saw the menu bar
-    /// change in.
-    ///
-    /// The body is the same three steps every backend owes — re-read the system
-    /// style, pump the events the state change implies, then let
-    /// `PlatformWindow::adopt_system_style` choose between a full rebuild and a
-    /// restyle. `adopt_announced_theme` (not `adopt_observed_theme`) because
-    /// this is not a poll: the throttle that keeps the backstop cheap must not
-    /// swallow a switch AppKit has already told us about.
+    /// Responds to `NSView::viewDidChangeEffectiveAppearance` on the main thread, re-reading
+    /// system style via `adopt_announced_theme` (bypassing poll throttling) and pumping events.
     pub(super) fn effective_appearance_changed(window_ptr: Option<*mut std::ffi::c_void>) {
         use crate::desktop::shell2::common::event::PlatformWindow;
 
@@ -1329,10 +1197,7 @@ pub struct GLViewIvars {
     /// Set to true by setMarkedText / insertText to prevent handle_key_down
     /// from double-processing the same key event during IME composition.
     ime_key_handled: Cell<bool>,
-    /// The window's background material is not `Opaque`: the view reports
-    /// itself non-opaque, so AppKit composites the alpha the GL surface
-    /// leaves (see-through pixels show what lies behind, not black). Set
-    /// with the surface's opacity in `set_gl_surface_see_through`.
+    /// True when the window background material is non-opaque so AppKit composites GL alpha.
     transparent: Cell<bool>,
 }
 
@@ -1364,12 +1229,7 @@ define_class!(
             unsafe {
                 let macos_window = &mut *(window_ptr as *mut MacOSWindow);
 
-                // Call the rendering method on MacOSWindow
-                // This will:
-                // 1. Make GL context current
-                // 2. Call renderer.update()
-                // 3. Call renderer.render() to composite WebRender's scene
-                // 4. Call flushBuffer() to swap
+                // Make GL context current, update/render WebRender scene, and flushBuffer.
                 log_debug!(LogCategory::Rendering, "[GLView] drawRect: render_and_present_in_draw_rect will be called");
                 if let Err(e) = macos_window.render_and_present_in_draw_rect() {
                     log_error!(LogCategory::Rendering, "[GLView] drawRect: Error during rendering: {:?}", e);
@@ -1401,16 +1261,14 @@ define_class!(
             log_trace!(LogCategory::Rendering, "[GLView] reshape called!");
             let mtm = self.ivars().mtm;
 
-            // Update context - THIS IS STILL IMPORTANT
+            // Update GL context drawable metrics on resize.
             unsafe {
                 if let Some(context) = self.openGLContext() {
                     context.update(mtm);
                 }
             }
 
-            // NOTE: glViewport is now set in MacOSWindow::present() instead of here
-            // This ensures the viewport is synchronized with every frame render,
-            // not just when the OS decides to send a reshape event.
+            // `glViewport` is set per frame during rendering rather than in `reshape`.
 
             self.ivars().needs_reshape.set(false);
         }
@@ -1452,11 +1310,7 @@ define_class!(
             view_handlers::right_mouse_up(self.ivars().window_ptr.get(), event);
         }
 
-        // Middle / extra buttons and non-left drags. `process_event` routes
-        // OtherMouseDown/Up and RightMouseDragged "to the NSView responder
-        // methods", but neither view declared them — so the whole middle button
-        // and every right/middle drag were silently dropped even though the
-        // engine side (handle_mouse_down/up with MouseButton::Middle) exists.
+        // Middle/extra mouse buttons and non-left drags dispatched via NSView responder chain.
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, event: &NSEvent) {
             view_handlers::other_mouse_down(self.ivars().window_ptr.get(), event);
@@ -1477,13 +1331,7 @@ define_class!(
             view_handlers::non_left_mouse_dragged(self.ivars().window_ptr.get(), event);
         }
 
-        /// A runtime light/dark switch, as AppKit reports it.
-        ///
-        /// This is the observation the macOS backend was missing: the system
-        /// style was read once at window creation, so toggling dark mode did
-        /// nothing until restart. The shared body lives in
-        /// `view_handlers::effective_appearance_changed` because both views
-        /// (GL and CPU) owe it identically.
+        /// Handles `viewDidChangeEffectiveAppearance` by delegating to `view_handlers::effective_appearance_changed`.
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn view_did_change_effective_appearance(&self) {
             view_handlers::effective_appearance_changed(self.ivars().window_ptr.get());
@@ -1494,9 +1342,7 @@ define_class!(
             view_handlers::scroll_wheel(self.ivars().window_ptr.get(), event);
         }
 
-        // MWA-B4: trackpad pinch / rotate — injected into the gesture
-        // manager's native-override slot so detect_pinch/detect_rotation
-        // report OS-quality results (previously never wired on macOS).
+        // Trackpad pinch and rotate gestures injected into the native gesture override.
         #[unsafe(method(magnifyWithEvent:))]
         fn magnify_with_event(&self, event: &NSEvent) {
             view_handlers::magnify(self.ivars().window_ptr.get(), event);
@@ -1517,10 +1363,7 @@ define_class!(
             view_handlers::pressure_change(self.ivars().window_ptr.get(), event);
         }
 
-        // A pen's samples that come as no mouse event (pressure, tilt or
-        // rotation changing while it holds still) and its proximity (in and
-        // out of the tablet's range): see `handle_tablet_point` /
-        // `handle_tablet_proximity`.
+        // Tablet point (pressure/tilt/rotation while stationary) and proximity events.
         #[unsafe(method(tabletPoint:))]
         fn tablet_point(&self, event: &NSEvent) {
             view_handlers::tablet_point(self.ivars().window_ptr.get(), event);
@@ -1531,10 +1374,7 @@ define_class!(
             view_handlers::tablet_proximity(self.ivars().window_ptr.get(), event);
         }
 
-        // MWA-B14: standard Edit-menu selectors. The native Edit menu's
-        // items are nil-target actions that travel the responder chain and
-        // land here; each forwards into the SAME SystemChange path the
-        // Cmd/Ctrl keyboard shortcuts use.
+        // Standard Edit-menu nil-target actions routed through `edit_command`.
         #[unsafe(method(copy:))]
         fn edit_copy(&self, _sender: Option<&objc2::runtime::AnyObject>) {
             view_handlers::edit_command(
@@ -1622,10 +1462,8 @@ define_class!(
 
             if has_editing {
                 self.ivars().ime_key_handled.set(false);
-                // Use inputContext.handleEvent instead of interpretKeyEvents.
-                // inputContext is the IME "boss" — it routes through the modern
-                // marked text path. interpretKeyEvents often falls through to
-                // doCommandBySelector which bypasses IME entirely.
+                // Route through `inputContext.handleEvent` rather than `interpretKeyEvents` so
+                // modern marked-text IME composition runs instead of falling through to `doCommandBySelector`.
                 let ime_handled_by_context = unsafe {
                     if let Some(ctx) = self.inputContext() {
                         log_trace!(LogCategory::Input, "[IME keyDown] calling inputContext.handleEvent...");
@@ -1635,11 +1473,8 @@ define_class!(
                         false
                     }
                 };
-                // Only skip handle_key_down if IME actually consumed the key
-                // (called setMarkedText or insertText). inputContext.handleEvent
-                // returns true for arrow keys too (candidate navigation), but we
-                // still need handle_key_down for cursor movement when no composition
-                // is active.
+                // Only skip `handle_key_down` when IME actually invoked `setMarkedText` or `insertText`;
+                // `handleEvent` also returns true for arrow keys during non-composing navigation.
                 let ime_consumed = self.ivars().ime_key_handled.get();
                 log_trace!(LogCategory::Input, "[IME keyDown] inputContext returned, ime_handled_by_context={}, ime_key_handled={}", ime_handled_by_context, ime_consumed);
                 if ime_consumed {
@@ -1649,14 +1484,9 @@ define_class!(
                             let macos_window = &mut *(window_ptr as *mut MacOSWindow);
                             macos_window.common.display_list_dirty = true;
                             macos_window.request_redraw();
-                            // Still run the pass. Returning here made every
-                            // keystroke of an active composition invisible to
-                            // the event system: no end-of-pass focus finalize,
-                            // no window-state sync, and any state a text-input
-                            // callback changed sat unprocessed until the next
-                            // unrelated event. insertText:/setMarkedText: have
-                            // already taken their own `previous` snapshot, so
-                            // this dispatches exactly what they produced.
+                            // Run the event pass so focus finalize, window-state sync, and
+                            // text-input callbacks execute immediately (`insertText:`/`setMarkedText:`
+                            // already captured their baseline snapshot).
                             let result = macos_window.process_window_events(0);
                             macos_window.apply_activation_pass_result(result);
                             macos_window.sync_window_state();
@@ -1707,12 +1537,8 @@ define_class!(
             view_handlers::flags_changed(self.ivars().window_ptr.get(), event);
         }
 
-        // NSResponder Cmd+Z / Cmd+Shift+Z arrive via the `undo:`/`redo:`
-        // selectors registered ABOVE (`edit_undo`/`edit_redo`, MWA-B14 Edit
-        // menu) — registering them a second time here made objc2's
-        // class_addMethod abort at first view creation ("failed to add
-        // method undo:"). One registration: `edit_command` runs the
-        // command as its keystroke (the key handlers first, EVENTS7).
+        // `undo:`/`redo:` are already registered on `edit_undo`/`edit_redo` above;
+        // duplicate registrations in `define_class!` abort class registration in `objc2`.
 
         #[unsafe(method(validateUserInterfaceItem:))]
         fn validate_user_interface_item(&self, item: &ProtocolObject<dyn NSObjectProtocol>) -> Bool {
@@ -1756,17 +1582,9 @@ define_class!(
             if let Some(window_ptr) = self.ivars().window_ptr.get() {
                 unsafe {
                     let macos_window = &mut *(window_ptr as *mut MacOSWindow);
-                    // The BACKSTOP for a system-appearance change. The switch
-                    // itself arrives instantly through the view's
-                    // `viewDidChangeEffectiveAppearance` override; this poll
-                    // stays for the facets that fire no view callback at all —
-                    // the accent/highlight colour, the UI font, "reduce
-                    // transparency" — which `discover()` reads too. AppKit's
-                    // `effectiveAppearance` is MAIN-THREAD-ONLY, so unlike the
-                    // Linux backends (whose probe is a blocking D-Bus round trip
-                    // on a watcher thread) it is read right here. It
-                    // self-throttles and returns None when nothing moved, so it
-                    // costs nothing on an ordinary frame.
+                    // Backstop poll for appearance facets without a view callback (accent color,
+                    // UI font, reduce transparency). Main-thread-only because `NSApp.effectiveAppearance`
+                    // is read here; self-throttled so unchanged frames skip work.
                     let new_style =
                         system_style::adopt_observed_theme(
                             &mut macos_window.common,
@@ -1781,10 +1599,8 @@ define_class!(
                     }
                     let needs_redraw = macos_window.process_timers_and_threads();
                     if needs_redraw || theme_changed {
-                        // request_redraw() (not a bare setNeedsDisplay) so the
-                        // redraw_requested flag survives to drawRect — timer-driven
-                        // scroll offsets are invisible to the "No visual changes"
-                        // early-return there otherwise.
+                        // Use `request_redraw()` so `redraw_requested` survives to `drawRect`
+                        // (otherwise timer-driven scroll updates hit the early-return gate).
                         macos_window.request_redraw();
                     }
                     // Whatever else the pass left owed (the display link no
@@ -1795,15 +1611,8 @@ define_class!(
             // Note: NSTimer with repeats:true automatically reschedules itself
         }
 
-        /// Pop up a menu a callback's `info.open_menu()` parked.
-        ///
-        /// Scheduled by `schedule_pending_menu_presentation` with
-        /// `performSelector:withObject:afterDelay:`, so it runs on a LATER
-        /// run-loop turn: the `&mut MacOSWindow` the pass held is long gone by
-        /// then. The borrow below lives only for the `take`, and
-        /// `present_pending_context_menu` — which blocks in a nested tracking
-        /// run loop where the common-mode `tickTimers:` above fires and takes
-        /// its own `&mut` to this same window — runs with nothing borrowed.
+        /// Presents a queued context menu on a later run-loop turn after all `&mut MacOSWindow`
+        /// borrows have ended (the tracking loop fires common-mode timers that re-borrow the window).
         #[unsafe(method(presentPendingMenu:))]
         fn present_pending_menu(&self, _sender: Option<&NSObject>) {
             let pending = {
@@ -1814,15 +1623,8 @@ define_class!(
             };
             if let Some(pending) = pending {
                 present_pending_context_menu(&pending);
-                // The pop-up returned: if the user picked an item, its action
-                // tag is sitting in the pending-menu-action queue RIGHT NOW —
-                // and in the manual event loop nothing is guaranteed to run
-                // `drain_loop_work` again before the loop blocks in
-                // `runMode:beforeDate:` (the tracking loop consumed the click,
-                // so no NSEvent follows). Drain here, on a fresh short-lived
-                // borrow (the presenting borrow ended above), so the item's
-                // callback runs and its redraw is scheduled immediately
-                // instead of on the next unrelated event.
+                // Drain menu action immediately on a fresh short-lived borrow because the
+                // modal tracking loop consumed the click and no follow-up `NSEvent` is guaranteed.
                 let window_ptr = self.ivars().window_ptr.get();
                 if let Some(window_ptr) = window_ptr {
                     unsafe {
@@ -1867,10 +1669,7 @@ define_class!(
 
             // Create new tracking area for mouse enter/exit/move events
             let bounds = unsafe { self.bounds() };
-            // A combobox's list popup (`ListPopupWindow`) is never the key
-            // window, so under `ActiveInKeyWindow` it would never see a mouse
-            // move and its rows could not hover: it tracks while the app is
-            // active instead.
+            // `ListPopupWindow` is never key, so track while app-active instead of key-only.
             let list_popup = self
                 .window()
                 .is_some_and(|w| w.isKindOfClass(ListPopupWindow::class()));
@@ -1918,18 +1717,9 @@ define_class!(
 
     }
 
-    // NSTextInputClient Protocol
-    // IME support for Unicode composition (Japanese, Chinese, accented characters).
-    // The methods MUST live inside this protocol impl block: objc2 validates
-    // the required protocol methods against the block that declares the
-    // conformance and aborts class registration if any are missing — methods
-    // with matching selectors in the plain `impl` block above don't count.
-    //
-    // THIN ON PURPOSE (10b-i-b-i): every body is a shared `ime_*` function
-    // below, because this block exists twice - once per view class - and the
-    // two copies had drifted only in comments so far. The view contributes
-    // exactly what only it knows: its window pointer, its frame height (the
-    // y-flip) and its `ime_key_handled` latch.
+    // `NSTextInputClient` protocol impl for IME Unicode composition.
+    // Methods must live inside this protocol impl block for `objc2` validation; bodies
+    // delegate to shared `ime_*` helpers with this view's window pointer, height, and latch.
     unsafe impl NSTextInputClient for GLView {
         #[unsafe(method(hasMarkedText))]
         fn has_marked_text(&self) -> bool {
@@ -2055,10 +1845,8 @@ define_class!(
         }
     }
 
-    // NSDraggingSource: a node drag that left the window runs as the system's
-    // drag session with this view as its source (`start_os_drag_if_it_left`).
-    // Thin, as above: the bodies are shared `view_handlers::os_drag_*`.
-    // The drag source protocol extends NSObjectProtocol, which NSObject already implements.
+    // `NSDraggingSource` for OS drag sessions (`start_os_drag_if_it_left`), delegating to
+    // shared `view_handlers::os_drag_*` helpers.
     unsafe impl NSObjectProtocol for GLView {}
 
     unsafe impl NSDraggingSource for GLView {
@@ -2090,15 +1878,9 @@ pub struct CPUViewIvars {
     framebuffer: RefCell<Vec<u8>>,
     width: Cell<usize>,
     height: Cell<usize>,
-    /// Whether `framebuffer` still holds the last PRESENTED frame. drawRect's
-    /// resize branch reallocates + white-fills the buffer, which silently
-    /// broke the retained-frame contract every partial present relies on: a
-    /// GROW resize reports only the exposed strips + item diff, paints those
-    /// into the white buffer, and everything else on screen turns white and
-    /// STAYS white (the engine believes those pixels are valid). While this
-    /// is `false`, `native_target_ptr` refuses direct rendering and
-    /// `update_framebuffer` ignores partial damage — one full copy
-    /// revalidates.
+    /// Whether `framebuffer` holds the last presented frame. Resizing clears/reallocates
+    /// the buffer; while false, `native_target_ptr` refuses direct rendering and
+    /// `update_framebuffer` requires a full copy to revalidate.
     fb_content_valid: Cell<bool>,
     needs_redraw: Cell<bool>,
     tracking_area: RefCell<Option<Retained<NSTrackingArea>>>,
@@ -2115,46 +1897,29 @@ pub struct CPUViewIvars {
     /// after that only the dirty rows are copied per `drawRect` (see
     /// `dirty_rows_to_copy`).
     cached_bitmap_stale: Cell<bool>,
-    /// The window's background material is not `Opaque`: the view reports
-    /// itself non-opaque (AppKit then composites the alpha the frame left)
-    /// and the frame is drawn with the Copy operation so stale pixels never
-    /// accumulate under transparent regions.
+    /// Non-opaque flag for transparent background materials; draws with Copy compositing
+    /// so stale pixels do not accumulate under transparent regions.
     transparent: Cell<bool>,
-    /// The window's background (its clear colour, RGB) that a resized
-    /// framebuffer is filled with before the frame at the new size is in it
-    /// (`blank_frame_pixel`); kept by every render.
+    /// Clear color (RGB) used to fill a newly resized framebuffer before rendering.
     blank_rgb: Cell<[u8; 3]>,
-    /// The framebuffer holds the blank fill, not a frame: `drawRect:` made it
-    /// anew without a frame to keep (the first one, a resize over content
-    /// that was not a frame, another backing scale). Whatever the next
-    /// present's damage says, the whole frame has to be copied in, or the
-    /// fill is what the window shows (`CPUView::shows_blank`). Cleared by
-    /// every full copy.
+    /// True when the framebuffer holds only the resize blank fill rather than a rendered frame;
+    /// forces the next present to copy in full (`CPUView::shows_blank`).
     fb_blank: Cell<bool>,
     /// Backing pixels per point the framebuffer was last sized with (`0.0`
     /// before the first `drawRect:`): pixels kept across a resize are only
     /// the frame before while this stays the same.
     backing_scale: Cell<f64>,
-    /// The spans (top-down `(x0, x1, y0, y1)`) the `drawRect:` that is
-    /// running right now draws; empty outside one. A frame rendered inside
-    /// that `drawRect:` does not mark what lies in them as needing display
-    /// again (A10-13, `rects_left_to_invalidate`).
+    /// Top-down `(x0, x1, y0, y1)` spans currently being drawn inside `drawRect:`;
+    /// frames rendered during `drawRect:` skip re-invalidating covered rects.
     drawing_spans: RefCell<Vec<(usize, usize, usize, usize)>>,
-    /// The `cgimage` present (A10-06) found Core Graphics holding on to the
-    /// image of the framebuffer after the draw: it is off for this view from
-    /// then on (the bitmap path copies, and nothing can read the framebuffer
-    /// late).
+    /// Latched true if Core Graphics retains the `CGImage` data provider after drawing,
+    /// permanently switching this view to the safe bitmap-copy path.
     cg_tripped: Cell<bool>,
-    /// The two layers of the layer-backed present and what they show
-    /// (A10-06, `layer_present`); nothing is in it unless
-    /// `AZ_CPU_PRESENT=layer` asked for it and a frame reported a layer.
+    /// Core Animation layer state for `AZ_CPU_PRESENT=layer` (`layer_present::LayerHost`).
     layer_host: RefCell<layer_present::LayerHost>,
 }
 
-/// The RGBA a CPU view's framebuffer is filled with when its size changes,
-/// before a frame is rendered into it. It reaches the screen when a
-/// `drawRect` blits before that render, so a see-through window gets clear
-/// pixels: what lies behind it shows, as it will once the frame is in.
+/// Returns the RGBA resize-fill pixel for `CPUView` (`[0, 0, 0, 0]` when transparent).
 fn blank_frame_pixel(transparent: bool, clear: [u8; 3]) -> [u8; 4] {
     if transparent {
         [0, 0, 0, 0]
@@ -2175,11 +1940,7 @@ mod blank_frame_tests {
         assert_eq!(blank_frame_pixel(true, [32, 33, 36]), [0, 0, 0, 0]);
     }
 
-    /// The area a resize uncovers shows the window's background, not
-    /// white: when the window grows back from smaller, AppKit can blit the
-    /// grown framebuffer before the frame at the new size is in it, and a
-    /// white fill flashed there in a dark window (and in a light one whose
-    /// background is not white).
+    /// Verifies an opaque window's blank resize fill uses its background clear color instead of white.
     #[test]
     fn an_opaque_windows_blank_frame_is_its_background() {
         assert_eq!(blank_frame_pixel(false, [32, 33, 36]), [32, 33, 36, 255]);
@@ -2187,18 +1948,9 @@ mod blank_frame_tests {
     }
 }
 
-/// The framebuffer rows + columns a `drawRect` must copy into the cached
-/// bitmap, in TOP-DOWN pixel coordinates: `(x0, x1, y0, y1)`, half-open.
+/// Converts a bottom-left backing-pixel dirty rect into top-down `(x0, x1, y0, y1)` copy spans.
 ///
-/// `dirty` is the dirty rect in BACKING pixels with the view's bottom-left
-/// origin (the CPU view is not `isFlipped`); `width` x `height` is the
-/// framebuffer. The whole framebuffer when `full` (a fresh bitmap has no
-/// previous rows to keep) or when the rect is degenerate.
-///
-/// Before this, every `drawRect` memcpy'd the WHOLE framebuffer into the
-/// bitmap and drew the whole bounds regardless of the dirty rect:
-/// 2200x1440x4 = 12.7 MB per presented frame for a 1100x720 Retina window,
-/// at 30 Hz while a capture tile was live — for a 300x200 tile.
+/// Returns the full framebuffer bounds when `full` is true or the dirty rect is degenerate.
 fn dirty_rows_to_copy(
     full: bool,
     dirty: (f64, f64, f64, f64),
@@ -2210,17 +1962,8 @@ fn dirty_rows_to_copy(
     azul_layout::window::present_geometry::rows_of_bottom_left_rect(full, dirty, width, height)
 }
 
-/// The size in backing pixels of the framebuffer of a CPU view whose bounds
-/// are `bounds_pt` (points) at `scale` backing pixels per point.
-///
-/// THE renderer's formula ([`frame_size_px`]: `ceil(points * scale)` in
-/// `f32`), on the same numbers the window state holds (`bounds as f32`,
-/// `handle_resize`): the frame the renderer hands over and the buffer
-/// `drawRect:` keeps for it are the same size by construction. The view used
-/// to truncate the `f64` product, which is one pixel short of the frame for
-/// bounds that are not whole pixels (1280.3 pt at 2x: 2560 against 2561), and
-/// a frame of another size than the buffer takes the rescaling copy path on
-/// every present.
+/// Computes the `CPUView` framebuffer size in backing pixels using [`frame_size_px`]
+/// (`ceil(points * scale)` in `f32`) so it matches the renderer output without rescaling.
 ///
 /// [`frame_size_px`]: azul_layout::window::present_geometry::frame_size_px
 pub(crate) fn cpu_view_framebuffer_size(bounds_pt: (f64, f64), scale: f64) -> (usize, usize) {
@@ -2232,15 +1975,8 @@ pub(crate) fn cpu_view_framebuffer_size(bounds_pt: (f64, f64), scale: f64) -> (u
     (w as usize, h as usize)
 }
 
-/// Where the present rect `rect` (buffer px: top-left origin, y down) of a
-/// framebuffer `fb_h` pixels high lies in the CPU view, in the view's own
-/// coordinates (points, BOTTOM-left origin: the view is not `isFlipped`), at
-/// `scale` backing pixels per point: what `setNeedsDisplayInRect:` takes.
-///
-/// `x' = x / s`, `y' = (fb_h - (y + h)) / s`, `w' = w / s`, `h' = h / s`. The
-/// exact inverse of what `drawRect:` does with the dirty rect it is handed
-/// (`convertRectToBacking:` = times `s`, then [`dirty_rows_to_copy`]), so the
-/// rows that are invalidated are the rows that are copied and drawn.
+/// Converts a top-down buffer-pixel present rect into bottom-left view points for
+/// `setNeedsDisplayInRect:` (`x' = x / s`, `y' = (fb_h - (y + h)) / s`), matching [`dirty_rows_to_copy`].
 pub(crate) fn present_rect_in_view_points(
     rect: (u32, u32, u32, u32),
     fb_h: usize,
@@ -2257,10 +1993,8 @@ pub(crate) fn present_rect_in_view_points(
     )
 }
 
-/// The rect of the bitmap that holds the rows `y0..y1` and the columns
-/// `x0..x1` (top-down, half-open, what [`dirty_rows_to_copy`] returns) of a
-/// frame `height` pixels high, in the bitmap's own space: pixels with the
-/// origin at the BOTTOM-left, although its bytes are stored top row first.
+/// Converts a top-down half-open span `(x0, x1, y0, y1)` into bottom-left bitmap coordinates
+/// for `NSBitmapImageRep` (`height` is the bitmap/frame height).
 pub(crate) fn bitmap_source_rect(
     span: (usize, usize, usize, usize),
     height: usize,
@@ -2274,31 +2008,15 @@ pub(crate) fn bitmap_source_rect(
     )
 }
 
-/// How the CPU view presents, from `AZ_CPU_PRESENT` (words separated by
-/// commas; unknown words are ignored). Everything here changes what AppKit is
-/// asked to do, which no headless test sees: so each has a word, and the
-/// defaults are stated with their reasons in `audit/A10.md`.
+/// CPU presentation flags parsed from the comma-separated `AZ_CPU_PRESENT` setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CpuPresentOptions {
-    /// Draw the dirty part straight from the framebuffer through a `CGImage`
-    /// over its memory (A10-06, A10-25): the view keeps ONE copy of the frame
-    /// and copies no row to present. Default ON; the word `bitmap` turns it
-    /// off: the rows are then copied into an `NSBitmapImageRep` (a second
-    /// buffer of the frame's size) and that is drawn, as before.
+    /// Draw directly from the framebuffer via `CGImage` without copying rows (default true;
+    /// `AZ_CPU_PRESENT=bitmap` falls back to copying into `NSBitmapImageRep`).
     pub cgimage: bool,
-    /// `twice`: mark the frame's rects as needing display even when the
-    /// `drawRect:` that rendered the frame draws them itself, as before
-    /// A10-13 (every frame rendered inside `drawRect:` presented twice).
-    /// Default OFF (present once).
+    /// Re-invalidate rects even when already covered by the active `drawRect:` (`twice`; default false).
     pub twice: bool,
-    /// `layer`: the layer-backed present (A10-06, `layer_present`): the
-    /// picture of one reference frame of the window (a map view's) is shown
-    /// by a Core Animation layer of its own over the window's frame, and a
-    /// pan or a zoom step of it moves or scales that layer instead of
-    /// painting and presenting the view. Default OFF: nothing of it can be
-    /// seen before it runs on a real window, and a mistake in it is a
-    /// misplaced or missing map. The window's frame is presented as the
-    /// other words say, with it on and off.
+    /// Enable Core Animation layer-backed presentation for pan/zoom reference frames (`layer`; default false).
     pub layer: bool,
 }
 
@@ -2327,10 +2045,7 @@ pub(crate) fn parse_cpu_present_options(value: &str) -> CpuPresentOptions {
     options
 }
 
-/// How many buffers of the frame's size the CPU view itself holds: the
-/// framebuffer, and with `bitmap` the `NSBitmapImageRep` its rows are copied
-/// into. (AppKit's backing store of the view's layer is one more, in every
-/// mode.) On the user's display, 2940 x 1912 px = 22.5 MB each.
+/// Returns the number of frame-sized buffers retained by `CPUView` (1 for `cgimage`, 2 for `bitmap`).
 pub(crate) fn view_frame_buffers(options: CpuPresentOptions) -> usize {
     if options.cgimage {
         1
@@ -2349,10 +2064,8 @@ fn cpu_present_options_of(shell: &crate::desktop::shell_settings::ShellSettings)
         .unwrap_or_default()
 }
 
-/// The rows and columns that lie WHOLLY inside a rect in backing pixels
-/// (bottom-left origin), as a top-down span `(x0, x1, y0, y1)` of a `width` x
-/// `height` frame: the inward twin of [`dirty_rows_to_copy`]. What AppKit
-/// certainly lets a `drawRect:` draw of one of its rects being drawn.
+/// Returns the top-down span `(x0, x1, y0, y1)` wholly inside a bottom-left backing-pixel rect,
+/// forming the inward counterpart of [`dirty_rows_to_copy`].
 pub(crate) fn rows_inside_backing_rect(
     rect: (f64, f64, f64, f64),
     width: usize,
@@ -2371,15 +2084,8 @@ pub(crate) fn rows_inside_backing_rect(
     (x0, x1.max(x0), y0, y1.max(y0))
 }
 
-/// The present rects (buffer px) that still have to be marked as needing
-/// display while a `drawRect:` runs that draws the spans `being_drawn`
-/// (top-down `(x0, x1, y0, y1)`): those that no single span contains whole.
-///
-/// A frame rendered INSIDE `drawRect:` (no display link, a live resize) used
-/// to mark all its rects: the running `drawRect:` drew them, and the next
-/// pass drew them again (A10-13). A rect inside one of the rects AppKit is
-/// having drawn right now is presented by this pass; one that is only
-/// covered by several of them together is kept, to stay on the proven side.
+/// Filters `rects` down to those not wholly covered by any single span in `being_drawn`,
+/// preventing double-presentation when rendering inside `drawRect:` (e.g. live resize).
 pub(crate) fn rects_left_to_invalidate(
     rects: &[(u32, u32, u32, u32)],
     being_drawn: &[(usize, usize, usize, usize)],
@@ -2397,20 +2103,10 @@ pub(crate) fn rects_left_to_invalidate(
         .collect()
 }
 
-/// Give the view's framebuffer (RGBA8, tight rows, top row first) the size
-/// `new` (pixels), in place.
+/// Resizes the top-down RGBA8 framebuffer in place from `old` to `new` pixels.
 ///
-/// With `keep`, the top-left part both sizes share stays where it is on
-/// screen (the window's content is top-left anchored); everything else is
-/// `blank`. Without, all of it is `blank`.
-///
-/// In place: the rows are moved inside the one allocation (towards the start
-/// when the rows get shorter, from the last row backwards when they get
-/// longer), so a drag that stays inside the buffer's capacity allocates
-/// nothing, and a kept pixel is written once. It used to be a new zeroed
-/// buffer, a `blank` fill of ALL of it, and the copy of the kept part on top:
-/// one allocation of the frame's size and up to three writes per pixel, per
-/// step of a live resize (A10-14).
+/// When `keep` is true, preserves the shared top-left region (moving rows forward when
+/// shrinking width, or backward when growing) and fills newly exposed areas with `blank`.
 pub(crate) fn resize_framebuffer(
     fb: &mut Vec<u8>,
     old: (usize, usize),
@@ -2464,15 +2160,8 @@ pub(crate) fn resize_framebuffer(
     fill(&mut fb[kept_h * new_stride..], blank);
 }
 
-/// The pixel size of the bitmap to make for a `width` x `height` frame, or
-/// `None` when the bitmap the view has (`have`, its pixel size) still serves.
-///
-/// The bitmap is a staging buffer: only the span drawn in a `drawRect:` is
-/// read from it, so it may be larger than the frame. It is made in steps of
-/// 256 px and kept while the frame fits and it is not more than twice the
-/// size a new one would be. A live resize made a new one per step (two
-/// allocations of the frame's size: the bitmap and its sRGB twin); dragging
-/// an edge by 300 px now makes two or three (A10-14).
+/// Returns a 256 px-aligned staging bitmap size for `width` x `height`, or `None` if `have`
+/// already fits without exceeding twice the target area (reducing live-resize allocations).
 pub(crate) fn bitmap_size_to_allocate(
     width: usize,
     height: usize,
@@ -2517,10 +2206,7 @@ pub(crate) enum MemoryRelease {
 /// that follow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReleasePlan {
-    /// What the CPU backend keeps only to make frames cheaper
-    /// (`CpuBackend::release_caches`): the kept group surfaces, the kept text
-    /// halos and turned text pictures, the compositor's layers. The frames
-    /// that follow make again what they show.
+    /// Release `CpuBackend` caches (kept group surfaces, halos, turned text pictures, compositor layers).
     pub compositor: bool,
     /// The glyph cache's older generation.
     pub glyph_generation: bool,
@@ -2533,14 +2219,10 @@ pub(crate) struct ReleasePlan {
     pub free_pages: bool,
 }
 
-/// What a window gives back for `reason`. `keep` is the user's switch
-/// (`AZ_KEEP_CACHES_MINIMIZED=1`): nothing.
+/// Computes the [`ReleasePlan`] for `reason`; returns an empty plan when `keep` is true.
 ///
-/// A window nobody sees, and any window when memory is critical, gives back
-/// everything. On a WARNING a window that may be on screen keeps WebRender's
-/// caches: flushing them makes the next frame upload every texture again (a
-/// visible hitch, and more memory for its duration), which is the right price
-/// only when the system is about to kill something.
+/// Hidden windows and critical pressure flush all caches; memory warnings keep WebRender
+/// caches on potentially visible windows to avoid texture re-upload hitches.
 pub(crate) fn release_plan(reason: MemoryRelease, keep: bool) -> ReleasePlan {
     if keep {
         return ReleasePlan {
@@ -2560,9 +2242,8 @@ pub(crate) fn release_plan(reason: MemoryRelease, keep: bool) -> ReleasePlan {
     }
 }
 
-/// The release a memory-pressure event asks for, from the flags the dispatch
-/// source reports (`DISPATCH_MEMORYPRESSURE_WARN` 0x02, `_CRITICAL` 0x04;
-/// `_NORMAL` 0x01 is not asked for and asks for nothing).
+/// Maps macOS memory-pressure flags (`DISPATCH_MEMORYPRESSURE_WARN` 0x02, `_CRITICAL` 0x04;
+/// ignores `_NORMAL` 0x01) to `MemoryRelease`.
 pub(crate) fn memory_release_for_pressure(flags: usize) -> Option<MemoryRelease> {
     if flags & memory_pressure::CRITICAL != 0 {
         Some(MemoryRelease::PressureCritical)
@@ -2591,18 +2272,14 @@ impl MacOSWindow {
         self.shell_settings().keep_caches_minimized
     }
 
-    /// `AZ_HALO_RELEASE=lists`: a window nobody sees keeps the text halo pictures
-    /// its display lists paint (A5-18's release: only what no list paints goes).
-    /// Anything else, or unset: such a window gives those back too - the renderer's
-    /// keys are deleted - and gets them again when it is shown (A5-20).
+    /// Returns whether hidden windows release all text halo pictures (`true` by default;
+    /// `AZ_HALO_RELEASE=lists` retains halos still referenced by display lists).
     fn halo_release_is_full(&self) -> bool {
         self.shell_settings().halo_release_full
     }
 
-    /// `AZ_CURSOR_SET_ALWAYS=1`: `MacOSWindow::set_cursor` sends `-[NSCursor set]`
-    /// on every call (every pointer move), as it did before audit A6-12, instead
-    /// of only when AppKit's current cursor is another one. For a machine where
-    /// the cursor is found stale after it left and re-entered the content.
+    /// Returns whether `set_cursor` calls `-[NSCursor set]` unconditionally (`AZ_CURSOR_SET_ALWAYS=1`)
+    /// instead of skipping when `NSCursor::currentCursor` already matches.
     fn cursor_is_set_on_every_call(&self) -> bool {
         self.shell_settings().cursor_set_always
     }
@@ -2682,10 +2359,8 @@ mod memory_pressure {
     }
 }
 
-/// Whether the accessibility tree is built eagerly, after every layout, as
-/// before A10-19: asked for with `AZ_A11Y_EAGER=1`, and always with the debug
-/// server or an E2E script attached (they read the layout side's tree,
-/// `a11y_manager.full_tree()`, without an adapter).
+/// Returns whether the accessibility tree is built eagerly after every layout
+/// (`AZ_A11Y_EAGER=1`, debug server, or E2E runner attached).
 #[cfg(feature = "a11y")]
 impl MacOSWindow {
     fn a11y_eager(&self) -> bool {
@@ -2703,17 +2378,10 @@ pub(crate) fn a11y_eager_for(env: Option<&str>, debug_reader: bool) -> bool {
     debug_reader || env.is_some_and(|value| value != "0" && !value.is_empty())
 }
 
-/// What the frame report says of a GPU frame that was rendered and flushed:
-/// `(paint, present)`.
+/// Computes `(paint, present)` frame damage for a flushed GPU frame.
 ///
-/// `dirty` are WebRender's dirty rects of the frame (logical px). The fork
-/// only computes them when it is given a partial-present budget, and the
-/// macOS shell gives it none (`max_partial_present_rects` is 0): the list is
-/// always empty here, and "empty" was recorded as `FrameDamage::None`, so the
-/// report said "nothing was drawn" for every GPU frame that drew (audit
-/// A10-18, from A4). Without rects the truth is that WebRender composited the
-/// whole framebuffer; and whatever was painted, `flushBuffer` presents the
-/// whole surface: the present damage of a GPU frame is `Full`.
+/// When WebRender receives a zero partial-present budget and returns no `dirty` rects,
+/// paint damage is `Full`; `flushBuffer` always presents the full surface (`Full`).
 fn gpu_frame_damage(
     dirty: &[azul_core::geom::LogicalRect],
 ) -> (
@@ -2729,15 +2397,8 @@ fn gpu_frame_damage(
     (paint, FrameDamage::Full)
 }
 
-/// A frame that is not the size of the view's framebuffer cannot be rendered
-/// into it, nor copied into it 1:1: it is rendered into a pixmap of its own
-/// and rescaled into the view (`CPUView::update_framebuffer`), the whole
-/// frame, on every present. One such frame is normal (a tick that renders at
-/// the new size before `drawRect:` resized the buffer, a move to a display of
-/// another scale); the same mismatch frame after frame means the two sizes are
-/// computed from numbers that disagree, and every frame is slow and soft. That
-/// is said once it has lasted three frames, at the error level so that a plain
-/// run shows it, and again every 600 frames.
+/// Logs persistent size mismatches between rendered CPU frames and the `CPUView` framebuffer
+/// (after 3 consecutive mismatched frames, then every 600 frames), which force slow rescaling.
 fn note_cpu_frame_size(frame: (usize, usize), view: (usize, usize)) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static MISMATCHED_IN_A_ROW: AtomicU32 = AtomicU32::new(0);
@@ -2760,22 +2421,11 @@ fn note_cpu_frame_size(frame: (usize, usize), view: (usize, usize)) {
     }
 }
 
-/// Copy the rows `y0..y1` and the columns `x0..x1` of `framebuffer` (`width` x
-/// `height` pixels of RGBA8, top row first, tight rows) into `bitmap` and draw
-/// exactly that part of the bitmap, 1:1, into `to` of the current graphics
-/// context: the whole present of a `drawRect:`.
-///
-/// `from` is the span in the bitmap's space ([`bitmap_source_rect`]) and `to`
-/// its twin in the destination's coordinates (the view's points). Returns
-/// whether AppKit drew.
-///
-/// Nothing is read or written outside either buffer: a span that leaves the
-/// frame, a bitmap of another size than the frame and a framebuffer shorter
-/// than the frame draw nothing (and say so) instead of copying garbage.
+/// Copies top-down RGBA8 span `(x0..x1, y0..y1)` into `bitmap` and draws it 1:1 into `to`
+/// in the current graphics context. Returns false without reading out of bounds if sizes mismatch.
 ///
 /// # Safety
-/// Runs on the main thread with a current `NSGraphicsContext` (inside
-/// `drawRect:`, or with a bitmap context made current by a test).
+/// Must run on the main thread with a current `NSGraphicsContext` (`drawRect:` or test bitmap context).
 pub(crate) unsafe fn draw_framebuffer_span(
     bitmap: &NSBitmapImageRep,
     framebuffer: &[u8],
@@ -2789,10 +2439,7 @@ pub(crate) unsafe fn draw_framebuffer_span(
     if x1 <= x0 || y1 <= y0 {
         return false;
     }
-    // The rep's stride is read back rather than assumed: AppKit allocated
-    // the buffer, and the sRGB copy of the bitmap may pad its rows. A padded
-    // `bytesPerRow` copied with the framebuffer's stride would shear every
-    // row, which on screen looks exactly like squashed, doubled text.
+    // Read AppKit's `bytesPerRow` rather than assuming `width * 4` since the sRGB bitmap may pad rows.
     let stride = width * 4;
     let dst_stride = usize::try_from(bitmap.bytesPerRow()).unwrap_or(0);
     let dst_rows = usize::try_from(bitmap.pixelsHigh()).unwrap_or(0);
@@ -2909,38 +2556,23 @@ mod cg_present {
 /// What [`draw_framebuffer_span_cg`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CgDraw {
-    /// The span is drawn, and nothing holds the framebuffer's image any more.
+    /// Span was drawn and no external reference retained the framebuffer's `CGImage` provider.
     Drawn,
     /// The span is drawn, but something kept the image's data provider after
     /// our own references were released: it may read the framebuffer later.
     DrawnButHeld,
-    /// Nothing was drawn (no graphics context, a span outside the frame, an
-    /// image that could not be made): the caller presents another way.
+    /// Span was not drawn (missing context, out-of-bounds span, or image creation failure).
     NotDrawn,
 }
 
-/// Draw the rows `y0..y1` and the columns `x0..x1` of `framebuffer` (`width` x
-/// `height` pixels of RGBA8 premultiplied, top row first, tight rows) into
-/// `to` of the current graphics context, 1:1, WITHOUT copying them first: a
-/// `CGImage` is laid over the framebuffer's memory, the span is cut out of it
-/// (`CGImageCreateWithImageInRect`: a view into the same memory) and drawn
-/// with `CGContextDrawImage` in copy mode (A10-06; the default,
-/// `AZ_CPU_PRESENT=bitmap` turns it off).
+/// Draws top-down RGBA8 span `(x0..x1, y0..y1)` directly from `framebuffer` via `CGImage`
+/// (`CGImageCreateWithImageInRect` + `CGContextDrawImage` in copy mode) without copying rows.
 ///
-/// The rect an image is cut by is in the image's own pixels, origin at its
-/// TOP-left (the first row of its bytes), so the span needs no flip there;
-/// `to` is the destination in the context's coordinates (the view's points,
-/// y up), where `CGContextDrawImage` lays the image's first row at the top.
-///
-/// The image only references the framebuffer. Drawing into a bitmap context
-/// reads it during the call; to notice a context that does not, the provider's
-/// retain count is read after every reference of ours but one is released: 1
-/// means nothing else holds it ([`CgDraw::Drawn`]).
+/// Checks the data provider's retain count after releasing local references so callers detect
+/// if Core Graphics held onto the buffer ([`CgDraw::DrawnButHeld`]).
 ///
 /// # Safety
-/// Main thread, with a current `NSGraphicsContext` (inside `drawRect:`, or a
-/// bitmap context made current by a test). `framebuffer` must not be written
-/// during the call.
+/// Must run on the main thread with a current `NSGraphicsContext`; `framebuffer` must not be mutated during the call.
 pub(crate) unsafe fn draw_framebuffer_span_cg(
     framebuffer: &[u8],
     width: usize,
@@ -3027,15 +2659,8 @@ pub(crate) unsafe fn draw_framebuffer_span_cg(
     }
 }
 
-/// The safe-area insets (`top, left, bottom, right`, points) the ROOT is laid
-/// out inside, from the ones the content view reports.
-///
-/// `titlebar_band` is how much of the content view the titlebar covers.
-/// `NSView::safeAreaInsets` counts it as unsafe, but a window whose content
-/// runs under its titlebar (`FullSizeContentView`: `NoTitle`,
-/// `NoTitleAutoInject`) asked for exactly that band to draw its own title row
-/// in, so it is not an inset for layout. Whatever is left is real: the camera
-/// housing in fullscreen, where the titlebar is hidden and the band is zero.
+/// Computes layout safe-area insets (`top, left, bottom, right` in points) by subtracting
+/// `titlebar_band` from the top inset so `FullSizeContentView` titlebars remain usable.
 fn layout_safe_area_insets(
     view: (f64, f64, f64, f64),
     titlebar_band: f64,
@@ -3044,25 +2669,8 @@ fn layout_safe_area_insets(
     ((top - titlebar_band).max(0.0), left, bottom, right)
 }
 
-/// Where AppKit's close / minimize / zoom buttons go for a window's
-/// `MacWindowOptions::traffic_light_position` (Electron's
-/// `trafficLightPosition`): `position` is the close button's top-left corner,
-/// in points from the window's top-left; minimize and zoom follow at AppKit's
-/// own `pitch` (the minimize button's x minus the close button's).
-///
-/// AppKit lays the buttons out inside the titlebar container
-/// (`NSTitlebarContainerView`, the close button's grandparent), a view with
-/// the bottom-left origin of every non-flipped `NSView`, pinned to the top of
-/// the window's frame view. The container becomes `button.1 + 2 * y` tall -
-/// the buttons sit `y` below its top and `y` above its bottom, so the strip
-/// around them stays titlebar - and every origin is `(x + i * pitch, y)` in
-/// it. A position above or left of the window is its corner.
-///
-/// Returns the container's frame `(x, y, width, height)` in window
-/// coordinates (`window_height` is the window frame's height,
-/// `container_width` the container's own, kept) and the three button
-/// origins in container coordinates. Left-to-right windows only, as azul's
-/// title rows are.
+/// Computes `NSTitlebarContainerView` frame and close/minimize/zoom button origins (bottom-left
+/// coordinates) from a top-left `traffic_light_position` and AppKit's `pitch` (LTR only).
 fn traffic_light_frames(
     window_height: f64,
     container_width: f64,
@@ -3078,15 +2686,8 @@ fn traffic_light_frames(
     (container, origins)
 }
 
-/// What a window's title bar is to its content, from what AppKit reports.
-///
-/// `band` is how much of the content view the title bar covers (the view's
-/// height less `contentLayoutRect`'s), `content` the content view's size and
-/// `buttons` the frames of the window's visible standard buttons in the
-/// content view's own coordinates (bottom-left origin, as it is not
-/// `isFlipped`). No band - a standard title bar above the content, or full
-/// screen, where it is hidden - is no area; otherwise the buttons' box is
-/// the room their row takes ([`TitlebarGeometry::around_controls`]).
+/// Computes [`TitlebarGeometry::around_controls`] from the content-view titlebar band,
+/// content dimensions, and visible standard button frames (bottom-left coordinates).
 ///
 /// [`TitlebarGeometry::around_controls`]: azul_css::system::TitlebarGeometry::around_controls
 fn titlebar_report(
@@ -3127,22 +2728,14 @@ fn titlebar_report(
     ))
 }
 
-/// Whether a window of this background material shows what is behind it
-/// through its GL surface: every material but Opaque clears the frame to
-/// transparent, and the surface has to composite that alpha (a blur
-/// material's effect view, or the desktop and the parent window under a
-/// transparent one).
+/// Returns true when the window background material is non-opaque so the GL surface composites alpha.
 fn gl_surface_see_through(material: WindowBackgroundMaterial) -> bool {
     material != WindowBackgroundMaterial::Opaque
 }
 
 #[cfg(test)]
 mod gl_surface_tests {
-    //! Which windows let the desktop show through their GL surface. Every
-    //! window whose material is not Opaque clears to transparent
-    //! (`clear_color`) and its CPU view composites that alpha; a GL surface
-    //! that stays opaque lays a popup's see-through pixels over black
-    //! instead of over the app beneath.
+    //! Verifies which background materials enable transparent GL/CPU surface compositing.
 
     use azul_core::window::WindowBackgroundMaterial as Material;
 
@@ -3181,11 +2774,7 @@ mod gl_surface_tests {
 mod traffic_light_tests {
     use super::traffic_light_frames;
 
-    /// A 600pt-tall window, AppKit's 14x16 buttons 20pt apart, the lights
-    /// asked at (20, 18) - the close button's top-left, from the window's
-    /// top-left. The titlebar container is pinned to the window's top and
-    /// made `16 + 2 * 18` tall, so the buttons sit 18pt below its top and
-    /// above its bottom; their origins are in its bottom-left coordinates.
+    /// Verifies traffic-light container sizing and bottom-left button origins in a 600pt window.
     #[test]
     fn the_traffic_lights_sit_where_the_window_option_puts_them() {
         let (container, origins) =
@@ -3221,11 +2810,7 @@ mod titlebar_report_tests {
 
     use super::titlebar_report;
 
-    /// The lights moved to (20, 18) in an 800 x 600 content view under a
-    /// 28pt band: their frames as AppKit reports them (bottom-left origin)
-    /// make the same room the engine models for that position - 20pt
-    /// before, 54pt of buttons, 20pt after - and the 52pt row they are
-    /// centred in.
+    /// Verifies measured titlebar geometry matches the centered 52pt row model for `(20, 18)`.
     #[test]
     fn measured_traffic_lights_take_the_room_the_engine_models_for_them() {
         let buttons = [
@@ -3283,8 +2868,7 @@ mod safe_area_tests {
         );
     }
 
-    /// Fullscreen on a MacBook with a camera housing: the titlebar is hidden,
-    /// so nothing of the reported inset is titlebar - it is the notch.
+    /// Verifies fullscreen notch safe-area insets are preserved when the titlebar band is zero.
     #[test]
     fn the_camera_housing_still_insets_a_fullscreen_window() {
         assert_eq!(
@@ -3309,8 +2893,7 @@ mod dirty_rows_tests {
 
     #[test]
     fn only_the_dirty_rows_are_copied_flipped_from_the_views_bottom_left_origin() {
-        // A 100x80 framebuffer; the dirty rect covers x 10..30, and y 20..50
-        // measured from the BOTTOM (view space) = rows 30..60 from the top.
+        // 100x80 buffer: bottom-left y 20..50 maps to top-down rows 30..60.
         assert_eq!(
             dirty_rows_to_copy(false, (10.0, 20.0, 20.0, 30.0), 100, 80),
             (10, 30, 30, 60)
@@ -3372,9 +2955,7 @@ define_class!(
 
             let ivars = self.ivars();
 
-            // Another backing scale (the window is on another display now):
-            // what the framebuffer holds is a frame at the old scale, and
-            // its top-left part is not the top-left part of the next frame.
+            // Scale changed (moved to another display): previous framebuffer content cannot be kept.
             let previous_scale = ivars.backing_scale.get();
             let scale_changed = previous_scale > 0.0 && (previous_scale - scale).abs() > 1e-6;
             ivars.backing_scale.set(scale);
@@ -3383,25 +2964,15 @@ define_class!(
             let current_width = ivars.width.get();
             let current_height = ivars.height.get();
 
-            // A size change WHITENS the framebuffer below. Remember it: the
-            // render that refills it is gated on dirty flags, and a drawRect
-            // that arrives after a resize with none of them set would blit
-            // the bare white fill to the screen - the flicker seen while
-            // dragging a window edge slowly (device report, 2026-08-31),
-            // where AppKit issues such a drawRect between our resize events.
+            // Resizing refills newly exposed pixels with `blank`; record `size_changed` so
+            // the frame repaints rather than blitting an empty resize fill.
             let size_changed = current_width != width || current_height != height;
             if size_changed {
                 ivars.width.set(width);
                 ivars.height.set(height);
                 let blank = blank_frame_pixel(ivars.transparent.get(), ivars.blank_rgb.get());
                 let mut fb = ivars.framebuffer.borrow_mut();
-                // The frame on screen stays where it is, top-left anchored as
-                // the window's content is: what the new size still shows is
-                // the frame before, and only a strip a side gained is blank.
-                // So the next frame repaints what its relayout changed plus
-                // that strip (`CpuBackend::render_frame`); a framebuffer
-                // blanked whole made every step of an edge drag a full
-                // repaint.
+                // Keep the top-left region across resizes so only newly exposed strips repaint.
                 let kept = current_width > 0
                     && current_height > 0
                     && fb.len() >= current_width * current_height * 4
@@ -3420,9 +2991,7 @@ define_class!(
                 // blank: the next present goes through a full copy.
                 ivars.fb_content_valid.set(kept);
                 if !kept {
-                    // And a present that says "nothing changed" would leave
-                    // ALL of it blank: the next present copies the frame in
-                    // whatever its damage is (`shows_blank`).
+                    // Buffer holds only the blank fill; force the next present to copy in full.
                     ivars.fb_blank.set(true);
                 }
             }
@@ -3441,23 +3010,13 @@ define_class!(
                 *ivars.drawing_spans.borrow_mut() = self.spans_being_drawn(dirty_rect, width, height);
             }
 
-            // CPU render on every drawRect that needs it (first frame, after
-            // keyboard/mouse input, after timer callbacks).  In GPU mode drawRect
-            // is only called from GLView which calls render_and_present itself.
-            // `redraw_requested` covers frames whose only change is invisible to
-            // the dirty flags — above all scroll offsets moved by the physics
-            // timer (request_redraw() raised it; render_and_present consumes it).
+            // Render CPU frames when dirty or `redraw_requested` is set (covers physics-timer
+            // scroll offsets that do not toggle layout dirty flags).
             if let Some(window_ptr) = ivars.window_ptr.get() {
                 unsafe {
                     let macos_window = &mut *(window_ptr as *mut std::ffi::c_void as *mut MacOSWindow);
-                    // A resize WHITENED the framebuffer above, so this frame
-                    // MUST repaint. Raising `redraw_requested` is what makes
-                    // that stick: `render_and_present_in_draw_rect` early-returns
-                    // ("No visual changes - skipping GPU render") whenever no
-                    // dirty flag is set, so merely calling it after a resize
-                    // left the white fill on screen - the flicker while
-                    // dragging a window edge slowly (device report 2026-08-31,
-                    // still white after the first attempt at this fix).
+                    // Force repaint on resize so `render_and_present_in_draw_rect` does not
+                    // skip rendering and leave the blank fill visible.
                     if size_changed {
                         macos_window.redraw_requested = true;
                     }
@@ -3472,15 +3031,7 @@ define_class!(
                 }
             }
 
-            // Blit the DIRTY part of the framebuffer to the window, reusing
-            // the cached NSBitmapImageRep: copy only the dirty rows into it
-            // and draw only the dirty rect from it. `update_framebuffer`
-            // already invalidates just the damaged rects (in points), so the
-            // dirty rect AppKit hands us is the damage; the bitmap's other
-            // rows still hold the previous frame, which is exactly what the
-            // framebuffer holds there too.
-            // The frame's rects are drawn below: from here on a rect marked
-            // as needing display is a new one.
+            // Blit only the dirty region; rects marked from here onward belong to the next frame.
             ivars.drawing_spans.borrow_mut().clear();
 
             // A10-06 (the default; `AZ_CPU_PRESENT=bitmap` is the other): AppKit draws the dirty part
@@ -3515,10 +3066,8 @@ define_class!(
                 }
             }
             if ivars.cg_tripped.get() && drawn_from_framebuffer {
-                // Core Graphics kept the image of the framebuffer: whoever
-                // holds it may read that memory later. It stays alive for
-                // good (one buffer, once), the view goes on with a copy, and
-                // the bitmap path presents from now on.
+                // Core Graphics retained the framebuffer provider; leak it and switch to a
+                // fresh copy on the bitmap path so future mutations remain safe.
                 let mut fb = ivars.framebuffer.borrow_mut();
                 let copy = fb.clone();
                 core::mem::forget(core::mem::replace(&mut *fb, copy));
@@ -3565,16 +3114,7 @@ define_class!(
                     );
                     ivars.cached_bitmap_stale.set(false);
 
-                    // Copy the dirty rows (or everything, once, after a
-                    // (re)allocation) into the bitmap's pixel buffer and draw
-                    // just that region, 1:1. The rep's coordinate space is
-                    // bottom-left-origin pixels, like the view's backing
-                    // space, so the source rect is the copied span flipped
-                    // back (`bitmap_source_rect`), and the destination is its
-                    // point-space twin.
-                    // Where the span lies in the VIEW (the frame's rows are
-                    // the view's rows) and where in the BITMAP (which may be
-                    // taller than the frame).
+                    // Map the copied top-down span to bottom-left view/bitmap coordinates.
                     let (vx, vy, vw, vh) = bitmap_source_rect(span, height);
                     let to_pt = self.convertRectFromBacking(NSRect::new(
                         NSPoint::new(vx, vy),
@@ -3640,11 +3180,7 @@ define_class!(
             view_handlers::right_mouse_up(self.ivars().window_ptr.get(), event);
         }
 
-        // Middle / extra buttons and non-left drags. `process_event` routes
-        // OtherMouseDown/Up and RightMouseDragged "to the NSView responder
-        // methods", but neither view declared them — so the whole middle button
-        // and every right/middle drag were silently dropped even though the
-        // engine side (handle_mouse_down/up with MouseButton::Middle) exists.
+        // Middle/extra mouse buttons and non-left drags dispatched via NSView responder chain.
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, event: &NSEvent) {
             view_handlers::other_mouse_down(self.ivars().window_ptr.get(), event);
@@ -3665,13 +3201,7 @@ define_class!(
             view_handlers::non_left_mouse_dragged(self.ivars().window_ptr.get(), event);
         }
 
-        /// A runtime light/dark switch, as AppKit reports it.
-        ///
-        /// This is the observation the macOS backend was missing: the system
-        /// style was read once at window creation, so toggling dark mode did
-        /// nothing until restart. The shared body lives in
-        /// `view_handlers::effective_appearance_changed` because both views
-        /// (GL and CPU) owe it identically.
+        /// Handles `viewDidChangeEffectiveAppearance` by delegating to `view_handlers::effective_appearance_changed`.
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn view_did_change_effective_appearance(&self) {
             view_handlers::effective_appearance_changed(self.ivars().window_ptr.get());
@@ -3682,9 +3212,7 @@ define_class!(
             view_handlers::scroll_wheel(self.ivars().window_ptr.get(), event);
         }
 
-        // MWA-B4: trackpad pinch / rotate — injected into the gesture
-        // manager's native-override slot so detect_pinch/detect_rotation
-        // report OS-quality results (previously never wired on macOS).
+        // Trackpad pinch and rotate gestures injected into the native gesture override.
         #[unsafe(method(magnifyWithEvent:))]
         fn magnify_with_event(&self, event: &NSEvent) {
             view_handlers::magnify(self.ivars().window_ptr.get(), event);
@@ -3705,10 +3233,7 @@ define_class!(
             view_handlers::pressure_change(self.ivars().window_ptr.get(), event);
         }
 
-        // A pen's samples that come as no mouse event (pressure, tilt or
-        // rotation changing while it holds still) and its proximity (in and
-        // out of the tablet's range): see `handle_tablet_point` /
-        // `handle_tablet_proximity`.
+        // Tablet point (pressure/tilt/rotation while stationary) and proximity events.
         #[unsafe(method(tabletPoint:))]
         fn tablet_point(&self, event: &NSEvent) {
             view_handlers::tablet_point(self.ivars().window_ptr.get(), event);
@@ -3719,10 +3244,7 @@ define_class!(
             view_handlers::tablet_proximity(self.ivars().window_ptr.get(), event);
         }
 
-        // MWA-B14: standard Edit-menu selectors. The native Edit menu's
-        // items are nil-target actions that travel the responder chain and
-        // land here; each forwards into the SAME SystemChange path the
-        // Cmd/Ctrl keyboard shortcuts use.
+        // Standard Edit-menu nil-target actions routed through `edit_command`.
         #[unsafe(method(copy:))]
         fn edit_copy(&self, _sender: Option<&objc2::runtime::AnyObject>) {
             view_handlers::edit_command(
@@ -3810,10 +3332,8 @@ define_class!(
 
             if has_editing {
                 self.ivars().ime_key_handled.set(false);
-                // Use inputContext.handleEvent instead of interpretKeyEvents.
-                // inputContext is the IME "boss" — it routes through the modern
-                // marked text path. interpretKeyEvents often falls through to
-                // doCommandBySelector which bypasses IME entirely.
+                // Route through `inputContext.handleEvent` rather than `interpretKeyEvents` so
+                // modern marked-text IME composition runs instead of falling through to `doCommandBySelector`.
                 let ime_handled_by_context = unsafe {
                     if let Some(ctx) = self.inputContext() {
                         log_trace!(LogCategory::Input, "[IME keyDown] calling inputContext.handleEvent...");
@@ -3823,11 +3343,8 @@ define_class!(
                         false
                     }
                 };
-                // Only skip handle_key_down if IME actually consumed the key
-                // (called setMarkedText or insertText). inputContext.handleEvent
-                // returns true for arrow keys too (candidate navigation), but we
-                // still need handle_key_down for cursor movement when no composition
-                // is active.
+                // Only skip `handle_key_down` when IME actually invoked `setMarkedText` or `insertText`;
+                // `handleEvent` also returns true for arrow keys during non-composing navigation.
                 let ime_consumed = self.ivars().ime_key_handled.get();
                 log_trace!(LogCategory::Input, "[IME keyDown] inputContext returned, ime_handled_by_context={}, ime_key_handled={}", ime_handled_by_context, ime_consumed);
                 if ime_consumed {
@@ -3837,14 +3354,9 @@ define_class!(
                             let macos_window = &mut *(window_ptr as *mut MacOSWindow);
                             macos_window.common.display_list_dirty = true;
                             macos_window.request_redraw();
-                            // Still run the pass. Returning here made every
-                            // keystroke of an active composition invisible to
-                            // the event system: no end-of-pass focus finalize,
-                            // no window-state sync, and any state a text-input
-                            // callback changed sat unprocessed until the next
-                            // unrelated event. insertText:/setMarkedText: have
-                            // already taken their own `previous` snapshot, so
-                            // this dispatches exactly what they produced.
+                            // Run the event pass so focus finalize, window-state sync, and
+                            // text-input callbacks execute immediately (`insertText:`/`setMarkedText:`
+                            // already captured their baseline snapshot).
                             let result = macos_window.process_window_events(0);
                             macos_window.apply_activation_pass_result(result);
                             macos_window.sync_window_state();
@@ -3895,10 +3407,8 @@ define_class!(
             view_handlers::flags_changed(self.ivars().window_ptr.get(), event);
         }
 
-        // NSResponder Cmd+Z / Cmd+Shift+Z arrive via the `undo:`/`redo:`
-        // selectors registered ABOVE (`edit_undo`/`edit_redo`, MWA-B14 Edit
-        // menu) — a second registration here made objc2's class_addMethod
-        // abort at first view creation ("failed to add method undo:").
+        // `undo:`/`redo:` are already registered on `edit_undo`/`edit_redo` above;
+        // duplicate registrations in `define_class!` abort class registration in `objc2`.
 
         /// Timer tick method - called by NSTimer with repeats:true
         /// This method invokes expired timers and thread callbacks via the stored MacOSWindow pointer.
@@ -3909,17 +3419,9 @@ define_class!(
             if let Some(window_ptr) = self.ivars().window_ptr.get() {
                 unsafe {
                     let macos_window = &mut *(window_ptr as *mut MacOSWindow);
-                    // The BACKSTOP for a system-appearance change. The switch
-                    // itself arrives instantly through the view's
-                    // `viewDidChangeEffectiveAppearance` override; this poll
-                    // stays for the facets that fire no view callback at all —
-                    // the accent/highlight colour, the UI font, "reduce
-                    // transparency" — which `discover()` reads too. AppKit's
-                    // `effectiveAppearance` is MAIN-THREAD-ONLY, so unlike the
-                    // Linux backends (whose probe is a blocking D-Bus round trip
-                    // on a watcher thread) it is read right here. It
-                    // self-throttles and returns None when nothing moved, so it
-                    // costs nothing on an ordinary frame.
+                    // Backstop poll for appearance facets without a view callback (accent color,
+                    // UI font, reduce transparency). Main-thread-only because `NSApp.effectiveAppearance`
+                    // is read here; self-throttled so unchanged frames skip work.
                     let new_style =
                         system_style::adopt_observed_theme(
                             &mut macos_window.common,
@@ -3933,15 +3435,8 @@ define_class!(
                         macos_window.adopt_system_style(new_style);
                     }
                     let needs_redraw = macos_window.process_timers_and_threads();
-                    // CPU mode: FLAG the frame and let the CVDisplayLink tick
-                    // render it vsync-aligned (mirrors GLView). This used to
-                    // render DIRECTLY here - a free-running 16ms NSTimer
-                    // racing a 16.67ms display: it consumed the redraw flag
-                    // before ~90% of ticks arrived, beat against the refresh
-                    // (one dropped frame every ~25), and made the vsync
-                    // driver a bystander. request_redraw() falls back to an
-                    // immediate delivery when no link is running (occluded /
-                    // minimized), so nothing starves.
+                    // Flag the frame for `CVDisplayLink` vsync pacing rather than rendering inside
+                    // the timer tick; `request_redraw()` delivers immediately when the link is stopped.
                     if needs_redraw || macos_window.common.regeneration_pending() {
                         macos_window.request_redraw();
                     }
@@ -3953,11 +3448,8 @@ define_class!(
             // Note: NSTimer with repeats:true automatically reschedules itself
         }
 
-        /// Pop up a menu a callback's `info.open_menu()` parked.
-        ///
-        /// See the GLView twin: the pop-up spins a nested tracking run loop, so
-        /// it may only run once every `&mut MacOSWindow` has been dropped. The
-        /// borrow below lives for the `take` and nothing else.
+        /// Presents a queued context menu on a later run-loop turn after all `&mut MacOSWindow`
+        /// borrows have ended (the tracking loop fires common-mode timers that re-borrow the window).
         #[unsafe(method(presentPendingMenu:))]
         fn present_pending_menu(&self, _sender: Option<&NSObject>) {
             let pending = {
@@ -4060,10 +3552,7 @@ define_class!(
 
             // Create new tracking area for mouse enter/exit/move events
             let bounds = unsafe { self.bounds() };
-            // A combobox's list popup (`ListPopupWindow`) is never the key
-            // window, so under `ActiveInKeyWindow` it would never see a mouse
-            // move and its rows could not hover: it tracks while the app is
-            // active instead.
+            // `ListPopupWindow` is never key, so track while app-active instead of key-only.
             let list_popup = self
                 .window()
                 .is_some_and(|w| w.isKindOfClass(ListPopupWindow::class()));
@@ -4111,20 +3600,9 @@ define_class!(
 
     }
 
-    // NSTextInputClient Protocol — same IME implementation as GLView.
-    // Must be a protocol impl block, not plain methods (see GLView above).
-    // NSTextInputClient Protocol
-    // IME support for Unicode composition (Japanese, Chinese, accented characters).
-    // The methods MUST live inside this protocol impl block: objc2 validates
-    // the required protocol methods against the block that declares the
-    // conformance and aborts class registration if any are missing — methods
-    // with matching selectors in the plain `impl` block above don't count.
-    //
-    // THIN ON PURPOSE (10b-i-b-i): every body is a shared `ime_*` function
-    // below, because this block exists twice - once per view class - and the
-    // two copies had drifted only in comments so far. The view contributes
-    // exactly what only it knows: its window pointer, its frame height (the
-    // y-flip) and its `ime_key_handled` latch.
+    // `NSTextInputClient` protocol impl for IME Unicode composition (mirrors `GLView`).
+    // Methods must live inside this protocol impl block for `objc2` validation; bodies
+    // delegate to shared `ime_*` helpers with this view's window pointer, height, and latch.
     unsafe impl NSTextInputClient for CPUView {
         #[unsafe(method(hasMarkedText))]
         fn has_marked_text(&self) -> bool {
@@ -4250,10 +3728,8 @@ define_class!(
         }
     }
 
-    // NSDraggingSource: a node drag that left the window runs as the system's
-    // drag session with this view as its source (`start_os_drag_if_it_left`).
-    // Thin, as above: the bodies are shared `view_handlers::os_drag_*`.
-    // The drag source protocol extends NSObjectProtocol, which NSObject already implements.
+    // `NSDraggingSource` for OS drag sessions (`start_os_drag_if_it_left`), delegating to
+    // shared `view_handlers::os_drag_*` helpers.
     unsafe impl NSObjectProtocol for CPUView {}
 
     unsafe impl NSDraggingSource for CPUView {
@@ -4278,13 +3754,8 @@ define_class!(
     }
 );
 
-/// A render view lets go of the window it draws for. AppKit keeps a closed window and its views
-/// alive past the `MacOSWindow` that owns them - the autorelease pool of the turn that closed it,
-/// a display-link tick that retained it, a layer display it had queued - and every later call
-/// into the view (a `drawRect:`, a tracking area's exit, a `tickTimers:` on its way) goes
-/// through this back-pointer. Cleared, such a call finds no window and does nothing instead of
-/// reading the freed one; the `performSelector:` requests still queued for the view (the first
-/// `tickTimers:`, a context menu waiting to pop up) are dropped with it.
+/// Clears the view's `window_ptr` and cancels queued `performSelector:` requests so AppKit calls
+/// arriving while the closed `NSView` remains retained in an autorelease pool become safe no-ops.
 fn forget_window(view: &NSView, window_ptr: &Cell<Option<*mut std::ffi::c_void>>) {
     window_ptr.set(None);
     unsafe {
@@ -4303,10 +3774,7 @@ impl GLView {
     pub unsafe fn set_window_ptr(&self, window_ptr: *mut std::ffi::c_void) {
         self.ivars().window_ptr.set(Some(window_ptr));
 
-        // One-shot initial tickTimers: kick (performSelector:afterDelay: fires
-        // ONCE — it does not reschedule). It drains timers/threads registered
-        // during window creation; ongoing ticking is driven by the repeating
-        // NSTimers that start_timer / start_thread_poll_timer create.
+        // One-shot initial `tickTimers:` kick to drain timers/threads registered during window creation.
         use objc2::sel;
         // The next run-loop turn: window creation has finished by then. (Not
         // a frame length - this is no pacing, and the window behind
@@ -4344,10 +3812,7 @@ impl CPUView {
     pub unsafe fn set_window_ptr(&self, window_ptr: *mut std::ffi::c_void) {
         self.ivars().window_ptr.set(Some(window_ptr));
 
-        // One-shot initial tickTimers: kick (performSelector:afterDelay: fires
-        // ONCE — it does not reschedule). It drains timers/threads registered
-        // during window creation; ongoing ticking is driven by the repeating
-        // NSTimers that start_timer / start_thread_poll_timer create.
+        // One-shot initial `tickTimers:` kick to drain timers/threads registered during window creation.
         use objc2::sel;
         // The next run-loop turn: window creation has finished by then. (Not
         // a frame length - this is no pacing, and the window behind
@@ -4361,20 +3826,10 @@ impl CPUView {
         self.ivars().window_ptr.get()
     }
 
-    /// Copy an RGBA pixmap into the CPUView's framebuffer and request redraw.
+    /// Copies an RGBA pixmap into `CPUView`'s retained framebuffer and invalidates the view.
     ///
-    /// Called by `MacOSWindow` after each layout pass in CPU mode.
-    /// The next `drawRect` will blit this data to the screen.
-    /// Copy the rendered pixmap into the view's retained framebuffer and mark
-    /// the view dirty.
-    ///
-    /// `damage`: present-damage rects `(x, y, w, h)` in PHYSICAL px. When
-    /// `Some` and the pixmap matches the view size, only those rows are copied
-    /// and only those rects are invalidated (`setNeedsDisplayInRect:` — AppKit
-    /// clips the drawRect blit to the accumulated dirty region, so the full
-    /// `drawInRect:` there only actually touches the dirty part). `None` =
-    /// full copy + full invalidate (first frame, full repaint, DPI-mismatch
-    /// rescale path).
+    /// With `Some(damage)` in physical pixels and matching size, copies and invalidates only
+    /// changed rows; `None` performs a full copy and full invalidation (first frame or rescale).
     pub fn update_framebuffer(
         &self,
         pixmap_data: &[u8],
@@ -4407,11 +3862,7 @@ impl CPUView {
 
         fb.resize(view_w * view_h * 4, 255);
 
-        // While the retained content is invalid (drawRect reallocated and
-        // white-filled on a resize, or first frame), a partial copy would
-        // leave every un-damaged pixel white - take the full path below and
-        // revalidate. This also closes the resize-shear window: a stale-sized
-        // buffer never receives a partial copy.
+        // Force a full copy when the retained framebuffer is unvalidated (first frame or resize fill).
         let content_valid = self.ivars().fb_content_valid.get();
 
         // Partial path: copy only the damaged rows, invalidate only the
@@ -4446,11 +3897,7 @@ impl CPUView {
             self.ivars().fb_content_valid.set(true);
             self.ivars().fb_blank.set(false);
         } else if pixmap_w > 0 && pixmap_h > 0 {
-            // It shows this frame, but STRETCHED: no pixel of it is a pixel
-            // of the frame. It is no base for an incremental frame (a frame
-            // rendered into it, or rects copied into it, would stand next to
-            // stretched pixels for good): the next present of a frame of the
-            // view's size is a full copy, which revalidates.
+            // Rescaled buffer is not a valid base for partial updates; next matching frame copies in full.
             self.ivars().fb_content_valid.set(false);
             self.ivars().fb_blank.set(false);
             // Nearest-neighbor scale for DPI mismatch
@@ -4483,15 +3930,7 @@ impl CPUView {
         }
     }
 
-    /// #27 native backbuffer: hand out the view's retained framebuffer as
-    /// the RENDER TARGET for this frame. Ensures the buffer matches `w`×`h`
-    /// and returns a pointer the caller wraps via
-    /// `AzulPixmap::from_external`. A single persistent buffer always holds
-    /// frame N−1 (updates only ever wrote damage into it), so the engine's
-    /// catch-up contract is met by construction. Render and `drawRect` both
-    /// run on the main thread — no concurrent access — and the pointer stays
-    /// valid because only these paths resize the Vec.
-    /// Whether the view composites the frame's alpha (see the ivar).
+    /// Sets whether the view composites frame alpha (when the window background material is non-opaque).
     pub fn set_transparent(&self, transparent: bool) {
         self.ivars().transparent.set(transparent);
     }
@@ -4506,19 +3945,13 @@ impl CPUView {
             return None;
         }
         let ivars = self.ivars();
-        // A drawRect-established view size that disagrees with the render
-        // size means a rescale is in flight — that frame takes the legacy
-        // copy path (which also handles DPI-mismatch rescaling).
+        // Fall back to the copy path when a rescale is in flight (view size differs from render size).
         let (vw, vh) = (ivars.width.get(), ivars.height.get());
         if (vw != 0 || vh != 0) && (vw != w || vh != h) {
             // Counted in `update_framebuffer`, where this frame ends up.
             return None;
         }
-        // A resize just white-filled the buffer: the engine would render only
-        // its damage rects into it and present white everywhere else. Refuse
-        // direct rendering for this frame - render_frame falls back to the
-        // owned pixmap, and the full copy in `update_framebuffer`
-        // revalidates.
+        // Refuse direct rendering after a resize invalidated the buffer so a full copy revalidates it.
         if !ivars.fb_content_valid.get() {
             return None;
         }
@@ -4530,11 +3963,8 @@ impl CPUView {
         Some(fb.as_mut_ptr())
     }
 
-    /// The spans of the `width` x `height` frame that the `drawRect:` running
-    /// right now draws: the rects AppKit reports as being drawn
-    /// (`getRectsBeingDrawn:count:`: the area the view is asked to draw, and
-    /// what its drawing is clipped to), each cut INWARD to whole pixels; the
-    /// dirty rect itself when AppKit reports none.
+    /// Returns the top-down pixel spans currently drawn inside `drawRect:`, snapping AppKit's
+    /// `getRectsBeingDrawn:count:` rects inward (or falling back to `dirty_rect`).
     fn spans_being_drawn(
         &self,
         dirty_rect: NSRect,
@@ -4579,18 +4009,12 @@ impl CPUView {
         }
     }
 
-    /// Whether the framebuffer holds the blank fill instead of a frame (see
-    /// the ivar): the next present has to copy the whole frame in, even one
-    /// whose damage says that nothing changed.
+    /// Returns true when the framebuffer holds only the resize blank fill, requiring a full copy.
     pub fn shows_blank(&self) -> bool {
         self.ivars().fb_blank.get()
     }
 
-    /// (A10-06) Whether a frame of `w` x `h` px may be presented with a
-    /// layer over it (`layer_present_fits`): the view's framebuffer is that
-    /// size, and the layers did not fail to be made. Asked BEFORE the frame
-    /// is rendered: the renderer leaves the layer's picture out of the frame
-    /// only when the answer is yes.
+    /// Returns whether a `w` x `h` frame can be presented via `layer_present` before rendering.
     #[cfg_attr(not(feature = "cpurender"), allow(dead_code))]
     pub(crate) fn layer_present_usable(&self, w: usize, h: usize) -> bool {
         let ivars = self.ivars();
@@ -4598,16 +4022,8 @@ impl CPUView {
         !failed && layer_present::layer_present_fits((w, h), (ivars.width.get(), ivars.height.get()))
     }
 
-    /// (A10-06) Show `layer` (a frame's `PresentLayer`; `None`: no layer)
-    /// over the frame of `frame_h` px height that was just rendered:
-    /// `layer_present::layer_transaction` says what changes,
-    /// `LayerHost::apply` changes it in one transaction. `surface` yields a
-    /// copy of the layer's surface and its size, and is called only when the
-    /// picture layer needs new contents. `false`: the layers could not be
-    /// made or filled; they are gone, and the caller presents without them.
-    ///
-    /// Cannot be tested without a window (it calls AppKit); what it decides
-    /// is `layer_transaction`'s, which is.
+    /// Updates the Core Animation picture layer (`PresentLayer`) for a `frame_h`-tall frame,
+    /// returning false and hiding layers on allocation failure so the caller falls back.
     #[cfg_attr(not(feature = "cpurender"), allow(dead_code))]
     pub(crate) fn present_layer(
         &self,
@@ -4639,10 +4055,7 @@ impl CPUView {
         let _ = self.present_layer(None, 0, || None);
     }
 
-    /// Mark the present rects `rects` (buffer px of the `fb_w` x `fb_h`
-    /// framebuffer: top-left origin, y down) as needing display: each one
-    /// flipped to the view's bottom-left origin and divided by the backing
-    /// scale ([`present_rect_in_view_points`]).
+    /// Invalidates top-down buffer-pixel `rects` by flipping to bottom-left view points.
     fn invalidate_px_rects(&self, rects: &[(u32, u32, u32, u32)], fb_w: usize, fb_h: usize) {
         // The scale `drawRect:` sized the framebuffer with; before the first
         // one, the framebuffer's own pixels per point.
@@ -4650,8 +4063,7 @@ impl CPUView {
         if !(scale > 0.0) {
             scale = fb_w as f64 / self.bounds().size.width.max(1.0);
         }
-        // Inside a `drawRect:` that draws them itself, nothing is marked
-        // (A10-13); outside one, `drawing_spans` is empty and all are.
+        // Skip invalidating rects already covered by the active `drawRect:`.
         let rects = rects_left_to_invalidate(rects, &self.ivars().drawing_spans.borrow());
         for rect in &rects {
             let (x, y, w, h) = present_rect_in_view_points(*rect, fb_h, scale);
@@ -4662,10 +4074,7 @@ impl CPUView {
         }
     }
 
-    /// #27: invalidate-only present — the frame was rendered DIRECTLY into
-    /// the view framebuffer, so AppKit only needs the dirty rects
-    /// (physical px, top-left origin; converted + Y-flipped like the copy
-    /// path above).
+    /// Invalidates physical-pixel dirty rects after direct backbuffer rendering without copying.
     pub fn invalidate_present_rects(&self, rects: &[(u32, u32, u32, u32)]) {
         let ivars = self.ivars();
         let (view_w, view_h) = (ivars.width.get(), ivars.height.get());
@@ -4688,21 +4097,15 @@ pub struct WindowDelegateIvars {
 /// Set up the main menu bar with a Quit item bound to Cmd+Q.
 /// The Quit item sends `terminate:` to NSApp, which stops the run loop.
 pub fn setup_main_menu(app: &NSApplication, mtm: MainThreadMarker) {
-    // Launch-time stub: install a menu bar containing only the standard
-    // application submenu (app name + Quit). Per-window menu bars built from the
-    // DOM's `menu_bar` replace this via `apply_menu_bar_from_dom` /
-    // `set_application_menu` (both route through `menu::build_app_submenu`, so the
-    // app submenu is identical here and there).
+    // Install launch-time menu bar with app and Edit submenus; DOM `menu_bar` replaces it later.
     let menubar = NSMenu::new(mtm);
     menu::build_app_submenu(&menubar, mtm);
-    // MWA-B14: standard Edit menu with Cmd key equivalents from launch.
+    // Standard Edit submenu with Cmd key equivalents available from launch.
     menu::build_edit_submenu(&menubar, mtm);
     app.setMainMenu(Some(&menubar));
 }
 
-// ============================================================================
-// AppDelegate — application-level activation / dock-reopen handling
-// ============================================================================
+// AppDelegate: application-level activation and dock-reopen handling
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -4711,10 +4114,7 @@ define_class!(
     pub struct AppDelegate;
 
     impl AppDelegate {
-        /// The app became active (Cmd-Tab, dock click, programmatic
-        /// `activate`): bring our key window to the front. Without this the
-        /// process activated but every window stayed BEHIND other apps'
-        /// windows - "the window doesn't pop to front".
+        /// Brings registered windows to the front when the application becomes active.
         #[unsafe(method(applicationDidBecomeActive:))]
         fn application_did_become_active(&self, _notification: Option<&objc2::runtime::AnyObject>) {
             Self::order_front_registered_windows();
@@ -4723,10 +4123,7 @@ define_class!(
             crate::desktop::notifications::app_became_active();
         }
 
-        /// Launching finished. If a notification click launched the app, the
-        /// userInfo names it (`NSApplicationLaunchUserNotificationKey`); its
-        /// response - delivered to the UN delegate installed before this - is
-        /// then reported with `launched_app`.
+        /// Records any launch notification (`NSApplicationLaunchUserNotificationKey`) and installs memory-pressure handling.
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn application_did_finish_launching(
             &self,
@@ -4751,13 +4148,8 @@ define_class!(
             release_memory_of_every_window(MemoryRelease::NotShown);
         }
 
-        /// The app is asked to quit: the app menu's Quit (Cmd+Q), the Dock's
-        /// Quit, a logout. Unanswered, AppKit ends the process at once and
-        /// asks no window, so a "Save changes?" guard never sees the quit. A
-        /// quit is the title bar's close request sent to every window: the
-        /// app ends only when every window agreed. Otherwise the quit is
-        /// cancelled; the windows that agreed close in the loop's next turn,
-        /// the others stay with their question.
+        /// Queries all top-level windows via `ask_every_window_to_close` before terminating,
+        /// returning `TerminateCancel` if any window vetoes close (preventing AppKit from exiting directly).
         #[unsafe(method(applicationShouldTerminate:))]
         fn application_should_terminate(
             &self,
@@ -4795,11 +4187,8 @@ impl AppDelegate {
         result.expect("Failed to initialize AppDelegate")
     }
 
-    /// Asks every top-level window to close exactly as its title bar's close
-    /// button does (`windowShouldClose:`), and returns whether all of them
-    /// agreed. A popup (a menu, a modal's own window) is left to its owner:
-    /// it goes when the owner goes. Every window is asked, also after one
-    /// held, so each shows its question at once.
+    /// Runs `windowShouldClose:` on all top-level windows (skipping child popups) and returns
+    /// whether every window agreed to close.
     fn ask_every_window_to_close() -> bool {
         let mut all_agreed = true;
         for wptr in registry::get_all_window_ptrs() {
@@ -4826,8 +4215,7 @@ impl AppDelegate {
         all_agreed
     }
 
-    /// Order every registered window front; the LAST one becomes key
-    /// (creation order, so the most recent window ends up on top).
+    /// Orders all registered windows front in creation order so the most recent becomes key.
     fn order_front_registered_windows() {
         let ns_windows = registry::all_ns_windows();
         log_debug!(
@@ -4846,9 +4234,7 @@ impl AppDelegate {
     }
 }
 
-// ============================================================================
-// WindowDelegate — handles per-window close, resize, etc.
-// ============================================================================
+// WindowDelegate: per-window close, resize, focus, and move handling
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -4895,13 +4281,8 @@ define_class!(
             }
         }
 
-        /// AppKit closes the window (its title bar's close button, once
-        /// `windowShouldClose:` agreed): the window lets go of everything native
-        /// and leaves the registry. The box is PARKED, not freed: this runs
-        /// inside the window's own delegate, which the `MacOSWindow` owns, and
-        /// the event loop frees it at its safe point (`drain_closed_windows`).
-        /// A close of our own (`close_window`) let the delegate go first, so it
-        /// finds no window here.
+        /// Detaches native resources and unregisters the window on AppKit close, parking the
+        /// `Box` for deferred drop in `drain_closed_windows` (safe outside the delegate self-borrow).
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
             if let Some(window_ptr) = self.ivars().window_ptr.get() {
@@ -4921,10 +4302,7 @@ define_class!(
                     let macos_window = &mut *(window_ptr as *mut MacOSWindow);
                     set_window_frame_and_dispatch(macos_window, WindowFrame::Minimized);
                     macos_window.set_display_link_paused(true);
-                    // A9-09: a window in the Dock shows nothing until it comes back, and what
-                    // it gives back is drawn again then. The one release every reason goes
-                    // through (`release_regenerable_memory`: what, and the switch
-                    // `AZ_KEEP_CACHES_MINIMIZED=1`).
+                    // Release regenerable caches while minimized unless `AZ_KEEP_CACHES_MINIMIZED=1`.
                     macos_window.release_regenerable_memory(MemoryRelease::NotShown);
                 }
                 log_debug!(LogCategory::Window, "[WindowDelegate] Window minimized");
@@ -4947,10 +4325,7 @@ define_class!(
             }
         }
 
-        /// Occlusion changed (window fully covered / on another Space /
-        /// uncovered). The CVDisplayLink used to run at full refresh rate
-        /// forever — 60 wakeups/s (+ full CPU re-blits before the damage
-        /// work) for a window nobody could see.
+        /// Pauses or resumes the `CVDisplayLink` and animation culling when occlusion state changes.
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn window_did_change_occlusion_state(&self, notification: &NSNotification) {
             if let Some(window_ptr) = self.ivars().window_ptr.get() {
@@ -4962,9 +4337,7 @@ define_class!(
                     let visible = occlusion & (1 << 1) != 0;
                     let macos_window = &mut *(window_ptr as *mut MacOSWindow);
                     macos_window.set_display_link_paused(!visible);
-                    // A covered window shows nothing: every animation in it
-                    // is culled (asks for no frames) until it is uncovered,
-                    // and the uncovering re-arms the ones that can be seen.
+                    // Cull animations while occluded; re-armed when uncovered.
                     if let Some(lw) = macos_window.common.layout_window.as_mut() {
                         lw.window_occluded = !visible;
                     }
@@ -5060,23 +4433,9 @@ define_class!(
                             _ => {}
                         }
 
-                        // SYNCHRONOUS redraw, inside the resize event.
-                        //
-                        // Every arm above only marks the view dirty
-                        // (`request_redraw` -> `setNeedsDisplay:`), which is
-                        // ASYNCHRONOUS. During a LIVE resize AppKit composites
-                        // the window as the drag proceeds - before that
-                        // deferred `drawRect` runs - so the grown area shows
-                        // the window's white background: the flicker while
-                        // dragging an edge (device report, 2026-08-31).
-                        // `display()` runs `drawRect` NOW, which resizes the
-                        // framebuffer, repaints it at the new size and blits,
-                        // all before this event returns.
-                        //
-                        // Only during a live resize: outside one the async
-                        // path already coalesces several dirty marks into one
-                        // frame, and forcing a synchronous draw there would
-                        // undo that coalescing.
+                        // Force synchronous `display()` during live resize so AppKit paints
+                        // the grown framebuffer immediately rather than flashing the backdrop;
+                        // outside live resize, async `setNeedsDisplay:` coalesces frames.
                         if content_view.inLiveResize() {
                             content_view.display();
                         }
@@ -5102,11 +4461,7 @@ define_class!(
             if let Some(window_ptr) = self.ivars().window_ptr.get() {
                 unsafe {
                     let macos_window = &mut *(window_ptr as *mut MacOSWindow);
-                    // MWA-A3d: snapshot BEFORE mutating (same fix as the X11
-                    // FocusIn handler) — mutating without a snapshot made the
-                    // false→true diff invisible, so WindowFocusReceived
-                    // callbacks never fired on macOS and focus-conditional
-                    // styling never repainted.
+                    // Snapshot baseline before mutating so `WindowFocusReceived` diffs fire.
                     macos_window.snapshot_window_state_baseline("macos.window_did_become_key");
                     macos_window.common.update_unsynced_state(|ws| ws.window_focused = true);
                     macos_window.common.note_focus_gained();
@@ -5139,9 +4494,7 @@ define_class!(
                         macos_window.common.a11y_dirty = true;
                     }
 
-                    // MWA-A3d: run the state-diff pass NOW so the transition
-                    // dispatches instead of being overwritten by the next
-                    // event's snapshot.
+                    // Dispatch focus transition immediately so the next event's snapshot does not overwrite it.
                     let result = macos_window.process_window_events(0);
                     macos_window.apply_activation_pass_result(result);
                 }
@@ -5154,39 +4507,17 @@ define_class!(
             if let Some(window_ptr) = self.ivars().window_ptr.get() {
                 unsafe {
                     let macos_window = &mut *(window_ptr as *mut MacOSWindow);
-                    // MWA-A3d: snapshot BEFORE mutating — see
-                    // window_did_become_key for the full rationale. Blur was
-                    // fully dead: WindowFocusLost never dispatched, the caret
-                    // kept blinking and selections stayed highlighted while
-                    // the window was in the background.
+                    // Snapshot baseline before mutating so `WindowFocusLost` diffs fire.
                     macos_window.snapshot_window_state_baseline("macos.window_did_resign_key");
                     macos_window.common.update_unsynced_state(|ws| {
                         ws.window_focused = false;
-                        // RELEASE the mouse buttons. When focus leaves while a
-                        // button is down, the OS delivers the mouse-UP to
-                        // whoever took focus — we never see it, so `left_down`
-                        // stays true forever. Every later mouse-move then reads
-                        // as a DRAG: text selects instead of buttons clicking,
-                        // and nothing recovers because the release that would
-                        // clear it already went somewhere else.
-                        //
-                        // AzMeet hits this constantly because the camera and
-                        // screen-recording permission sheets take focus in the
-                        // middle of the click that requested them.
-                        //
-                        // Clearing the flags here (rather than forcing a
-                        // synthetic event) lets the normal state DIFF do the
-                        // work: previous=down, current=up produces the MouseUp
-                        // that unwinds the selection drag through the usual
-                        // path.
+                        // Clear held mouse buttons on focus loss (e.g. permission sheets take focus
+                        // mid-click and consume the OS mouse-up) so state diff emits `MouseUp`.
                         ws.mouse_state.left_down = false;
                         ws.mouse_state.right_down = false;
                         ws.mouse_state.middle_down = false;
-                        // Drop every held KEY for the same reason as the buttons above: the
-                        // key-UP of whatever caused the focus change goes to the app that
-                        // took focus. On macOS that is Cmd of Cmd-Tab, which then stays
-                        // latched and turns every later keystroke into a shortcut. Windows
-                        // has done this since it was written; the other three never did.
+                        // Clear held keys on focus loss (e.g. Cmd-Tab leaves Cmd's key-up with
+                        // the newly focused app) so modifiers do not stay latched.
                         ws.keyboard_state.current_virtual_keycode =
                         azul_core::window::OptionVirtualKeyCode::None;
                         ws.keyboard_state.pressed_virtual_keycodes =
@@ -5195,12 +4526,8 @@ define_class!(
                         azul_core::window::ScanCodeVec::from_vec(Vec::new());
                     });
 
-                    // And the pointer lock. macOS keeps
-                    // `CGAssociateMouseAndMouseCursorPosition(false)` in force
-                    // across focus changes, so leaving it would strand the
-                    // user with a FROZEN, INVISIBLE cursor inside whatever
-                    // application just took focus — the one failure here that
-                    // is unrecoverable without killing the app.
+                    // Release CG pointer lock on focus loss so the cursor does not remain
+                    // frozen/hidden inside another application.
                     macos_window.release_pointer_lock_on_focus_loss();
 
                     macos_window.dynamic_selector_context.window_focused = false;
@@ -5211,7 +4538,7 @@ define_class!(
                         adapter.update_view_focus_state(false);
                     }
 
-                    // MWA-A3d: dispatch the transition now.
+                    // Dispatch focus-loss transition immediately.
                     let result = macos_window.process_window_events(0);
                     macos_window.apply_activation_pass_result(result);
                 }
@@ -5225,16 +4552,10 @@ define_class!(
                 unsafe {
                     let macos_window = &mut *(window_ptr as *mut MacOSWindow);
                     let frame = macos_window.window.frame();
-                    // Snapshot the EVENT baseline before mutating. `update_window_state`
-                    // with source = Os no longer advances it (it advances the OS-sync
-                    // baseline instead), so without this the move delta would be left
-                    // live for the next handler's snapshot to erase.
+                    // Snapshot event baseline before mutating (`WindowStateSource::Os` only
+                    // advances the OS-sync baseline).
                     macos_window.snapshot_window_state_baseline("macos.window_did_move");
-                    // MWA-B9: same primary-screen flip as sync_window_state —
-                    // the per-screen height read-back produced coordinates in
-                    // a DIFFERENT convention on secondary monitors, so the
-                    // incremental titlebar-drag feedback loop turned the
-                    // mismatch into a visible teleport when crossing screens.
+                    // Flip against the primary screen height so coordinates stay consistent across monitors.
                     if let Some(primary_height) = primary_screen_height() {
                         let top_left_x = frame.origin.x as i32;
                         let top_left_y =
@@ -5242,9 +4563,7 @@ define_class!(
                         let pos = WindowPosition::Initialized(
                             azul_core::geom::PhysicalPositionI32::new(top_left_x, top_left_y),
                         );
-                        // F4: position REPORTED by the OS (source = Os) — acknowledge
-                        // into both current and the sync baseline so sync_window_state()
-                        // doesn't echo it back via setFrameTopLeftPoint.
+                        // Update with `WindowStateSource::Os` so `sync_window_state()` does not echo `setFrameTopLeftPoint`.
                         macos_window.common.update_window_state(
                             event::WindowStateSource::Os,
                             |ws| ws.position = pos,
@@ -5265,7 +4584,7 @@ define_class!(
                     if relight {
                         macos_window.request_redraw();
                     }
-                    // Dispatch the move and consume the delta in THIS handler.
+                    // Dispatch the move delta immediately.
                     let result = macos_window.process_window_events(0);
                     macos_window.apply_activation_pass_result(result);
                 }
@@ -5287,13 +4606,8 @@ define_class!(
 
         #[unsafe(method(windowDidChangeScreen:))]
         fn window_did_change_screen(&self, _notification: &NSNotification) {
-            // Window moved to a different screen — refresh cached monitor list.
-            //
-            // This is NOT a hotplug: the window moved, the displays did not
-            // change. Emitting a monitor event here would fire one every time
-            // somebody dragged a window across a bezel. The count diff lives
-            // in `windowDidChangeScreenProfile:`, which is what AppKit sends
-            // when the screen CONFIGURATION changes.
+            // Window moved to another screen (not a monitor hotplug; config changes arrive in
+            // `windowDidChangeScreenProfile:`).
             if let Some(window_ptr) = self.ivars().window_ptr.get() {
                 unsafe {
                     let window = &mut *(window_ptr as *mut MacOSWindow);
@@ -5303,17 +4617,8 @@ define_class!(
                             *guard = crate::desktop::display::refresh_monitors();
                         }
                     }
-                    // The window is on ANOTHER monitor now: say which (its
-                    // refresh rate is the window's frame interval), move the
-                    // display link to that display, and dispatch the monitor
-                    // change - whose pass ends by re-pacing the running
-                    // frame drivers (`repace_frame_drivers`). Only the
-                    // backing-properties notification did this, and AppKit
-                    // sends that one only when the SCALE changes: a move
-                    // between two 2x displays (a 60 Hz panel, a 120 Hz one)
-                    // kept the old monitor, its vsync and its frame interval.
-                    // A second call for a move that also changed the scale
-                    // finds nothing left to do.
+                    // Update current monitor, display link, and frame pacing even when backing
+                    // scale is unchanged (e.g. moving between 2x 60 Hz and 2x 120 Hz displays).
                     if let Err(e) = window.handle_dpi_change() {
                         log_error!(LogCategory::Platform, "[macOS] monitor change error: {}", e);
                     }
@@ -5323,11 +4628,7 @@ define_class!(
 
         #[unsafe(method(windowDidChangeScreenProfile:))]
         fn window_did_change_screen_profile(&self, _notification: &NSNotification) {
-            // Screen CONFIGURATION changed (resolution, colour profile, monitor
-            // added/removed). Like WM_DISPLAYCHANGE on Win32 this does not say
-            // which of those happened, so the before/after monitor count is
-            // the only thing that separates a hotplug from a mode change —
-            // equal counts emit nothing.
+            // Screen configuration changed; compare monitor counts to distinguish hotplug from mode changes.
             if let Some(window_ptr) = self.ivars().window_ptr.get() {
                 unsafe {
                     let window = &mut *(window_ptr as *mut MacOSWindow);
@@ -5408,63 +4709,27 @@ fn create_opengl_pixel_format(
 
 // MacOSWindow - Main window implementation
 
-/// macOS window implementation with dual rendering backend support
-/// A native context menu that a right-click resolved but that has NOT been
-/// presented yet.
+/// Deferred native context menu queued until all `&mut MacOSWindow` borrows are dropped.
 ///
-/// `popUpMenuPositioningItem:atLocation:inView:` runs a SYNCHRONOUS nested
-/// tracking runloop, so it must never be sent while a `&mut MacOSWindow`
-/// reconstructed from the registry pointer is live: the tick timers are
-/// registered in `kCFRunLoopCommonModes` (deliberately — blink and tweens have
-/// to survive menu tracking and live resize) and `tickTimers:` takes a SECOND
-/// `&mut` to the same window, which is aliasing UB on top of plain re-entrancy.
-/// Both routes into a native menu park here and neither presents:
-///
-///   * a right-click — `handle_mouse_up` builds it, `right_mouse_up` drains it with
-///     `take_pending_context_menu()` once its own borrow has ended;
-///   * `info.open_menu()` from a callback — `show_menu_from_callback` builds it mid-pass and asks
-///     the view for a `presentPendingMenu:` on a LATER run-loop turn, because there is no point in
-///     this call stack where the borrow is not live.
+/// `popUpMenuPositioningItem:atLocation:inView:` spins a synchronous nested tracking run loop
+/// where common-mode timers (`tickTimers:`) re-borrow the window, so callers park the menu
+/// here and present it outside any window borrow (`right_mouse_up` or `presentPendingMenu:`).
 pub(crate) struct PendingContextMenu {
     menu: Retained<NSMenu>,
     view: Retained<NSView>,
-    /// Pop-up point in the VIEW's (bottom-left origin) coordinate system.
+    /// Pop-up point in the view's bottom-left coordinate system.
     location: NSPoint,
 }
 
-/// Apply an OS-reported window-frame transition (minimize / restore / enter or
-/// exit fullscreen) under the event contract: snapshot `previous`, mutate
-/// `current`, run the pass.
-///
-/// NO USER CALLBACK RUNS FOR THE TRANSITION ITSELF. There is no frame event:
-/// `azul_core::events::EventType` has no Maximize / Minimize / Restore /
-/// Fullscreen variant, and `first_differing_state_field` deliberately excludes
-/// `flags.frame` (a maximize would otherwise trip the unconsumed-delta guard on
-/// every window). What this function IS for:
-///
-///   * it advances `current_window_state.flags.frame` — what the app reads back from the window
-///     state, and what the CSD titlebar widget reads to draw its maximize/restore button and to
-///     decide what a double-click does;
-///   * it advances `os_synced_state` in lockstep (source = `Os` below), which is what kills the
-///     fullscreen flap described further down;
-///   * the pass consumes whatever ELSE the delta held (the size and position an OS-driven frame
-///     change arrives with), and THOSE do reach callbacks.
-///
-/// The four delegate methods used to assign `flags.frame` in place with no
-/// snapshot and no pass, so both baselines drifted from the OS and the next
-/// handler's snapshot silently swallowed whatever else was pending.
+/// Applies an OS-reported frame transition (minimize, restore, fullscreen) in lockstep with
+/// `os_synced_state` and dispatches any accompanying size/position changes.
 fn set_window_frame_and_dispatch(window: &mut MacOSWindow, frame: WindowFrame) {
     if window.common.current_window_state().flags.frame == frame {
         return;
     }
     window.snapshot_window_state_baseline("macos.set_window_frame_and_dispatch");
-    // OS-REPORTED transition (the delegate fires AFTER the OS performed it), so
-    // the OS-sync baseline must advance in lockstep (source = Os). A direct
-    // `flags.frame = frame` write left `os_synced_state` stale, and the next
-    // `sync_window_state()` re-issued the frame op from the stale diff — for
-    // Fullscreen that op is `toggleFullScreen`, a TOGGLE, so an OS-initiated
-    // fullscreen enter was immediately toggled back out and the exit toggled
-    // back in: the window flapped indefinitely.
+    // Advance `os_synced_state` via `WindowStateSource::Os` so `sync_window_state()` does not
+    // echo `toggleFullScreen` back and cause a fullscreen toggle loop.
     window
         .common
         .update_window_state(event::WindowStateSource::Os, |ws| ws.flags.frame = frame);
@@ -5472,19 +4737,9 @@ fn set_window_frame_and_dispatch(window: &mut MacOSWindow, frame: WindowFrame) {
     window.apply_activation_pass_result(result);
 }
 
-// ─── NSTextInputClient, shared by both views (10b-i-b-i) ──────────────
-//
-// Every range an `NSTextInputClient` sees is measured in UTF-16 units of the
-// IME DOCUMENT - the focused editable's text with the preedit spliced in at
-// the caret (`LayoutWindow::ime_document`, the same string iOS answers from).
-// The engine measures in bytes; `azul_layout::window::{utf16_range_to_bytes,
-// byte_range_to_utf16}` are the bridge. Before it existed `markedRange` was
-// `(0, preedit_len)` in BYTES, `selectedRange` a fixed `(0, 0)`,
-// `characterIndexForPoint:` NSNotFound and `attributedSubstringForProposedRange:`
-// nil - the client could not say where anything was, so a Japanese IME placed
-// its candidate window off the composition by the length of everything before
-// it, and `setMarkedText:`'s selected range (UTF-16, relative to the marked
-// string) was handed to `set_preedit` as if it were bytes.
+// NSTextInputClient helpers shared by GLView and CPUView.
+// AppKit measures ranges in UTF-16 units over `LayoutWindow::ime_document` (committed text
+// with preedit spliced at the caret), bridged to engine bytes via `utf16_range_to_bytes` / `byte_range_to_utf16`.
 
 fn ns_range_not_found() -> NSRange {
     NSRange {
@@ -5494,8 +4749,7 @@ fn ns_range_not_found() -> NSRange {
 }
 
 fn ns_range_is_not_found(range: NSRange) -> bool {
-    // AppKit passes NSNotFound (== NSIntegerMax) through NSRange's unsigned
-    // location field; accept usize::MAX too, which this client used to return.
+    // AppKit passes `NSNotFound` (`NSIntegerMax`); also accept `usize::MAX`.
     range.location == objc2_foundation::NSNotFound as usize || range.location == usize::MAX
 }
 
@@ -5510,8 +4764,7 @@ fn ns_object_to_string(string: &NSObject) -> String {
     }
 }
 
-/// An EXPLICIT `replacementRange` as a byte range of the IME document, or
-/// `None` for the implicit "the current selection / marked text".
+/// Converts an explicit `replacementRange` into a byte range of `document`, or `None` if `NSNotFound`.
 fn ime_explicit_replacement(document: &str, range: NSRange) -> Option<(usize, usize)> {
     if ns_range_is_not_found(range) {
         return None;
@@ -5600,16 +4853,8 @@ unsafe fn ime_set_marked_text(
         );
         let (doc, marked) = ime_document_of(window);
         let macos_window = &mut *window;
-        // COMPOSING OVER COMMITTED TEXT (10b-i-b-i-a). The header: the receiver
-        // inserts the marked string "replacing the content specified by
-        // replacementRange", and "if there is no marked text, the current
-        // selection is replaced". The engine shapes a preedit AT THE CARET and
-        // leaves committed text alone, so "replacing" is spelled out as: select
-        // the range, delete it (the caret lands at its start), then compose
-        // there - the same three steps a reconversion is made of in every
-        // reference client. On a cancel the IME re-inserts the original through
-        // `insertText:`, and on `unmarkText` the composition is accepted (below),
-        // so the deleted text is never simply lost.
+        // Replace the explicit `replacementRange` (or live selection) by selecting and deleting it
+        // before shaping the new preedit at the caret.
         if !preedit.is_empty() {
             if let Some(ref mut lw) = macos_window.common.layout_window {
                 let selection = lw.focused_selection_byte_range();
@@ -5628,20 +4873,8 @@ unsafe fn ime_set_marked_text(
                         selection.filter(|(a, b)| a != b && marked.is_none())
                     }
                     azul_layout::window::ImeReplacement::NotHonoured { start, end } => {
-                        // HONOURED NOW (10b-i-b-i-b). The offsets index the IME
-                        // document WITH the preedit spliced in, so: (a) un-shape
-                        // the current preedit - the composition stays OPEN in the
-                        // manager, since the IME is replacing its marked text
-                        // rather than ending it, and `set_preedit` below records
-                        // an Update; (b) rebase the range onto the committed text;
-                        // (c) delete it (below) so the caret lands at its start;
-                        // (d) compose there (below). ORDER: replacement first,
-                        // then the new composition - the reading WebKit's
-                        // `WebPage::setCompositionAsync` implies, where the
-                        // replacement selection is set on the document before
-                        // `Editor::setComposition` runs; a range overlapping the
-                        // preedit rebases to the composition's own place and is
-                        // treated as the caret (see the rebase function).
+                        // Un-shape the current preedit, rebase `start..end` onto committed text
+                        // (overlapping ranges collapse to the caret), delete it, then compose.
                         lw.end_preedit_shaping();
                         let rebased =
                             azul_layout::managers::text_edit::rebase_ime_range_onto_committed(
@@ -5678,9 +4911,7 @@ unsafe fn ime_set_marked_text(
             }
         }
         if preedit.is_empty() {
-            // AppKit clears marked text by marking the empty string. That is a
-            // cancel, not a composition of nothing: the composed glyphs have to
-            // leave the inline layout, exactly as on `unmarkText`.
+            // AppKit clears marked text by passing an empty string; cancel composition and un-shape glyphs.
             if let Some(ref mut lw) = macos_window.common.layout_window {
                 lw.text_edit_manager.clear_preedit();
                 lw.end_preedit_shaping();
@@ -5688,10 +4919,7 @@ unsafe fn ime_set_marked_text(
             macos_window.request_redraw();
             return;
         }
-        // `selectedRange` is in UTF-16 units RELATIVE TO THE MARKED STRING;
-        // `set_preedit` wants bytes within the preedit. On ASCII the two agree,
-        // which is how passing units as bytes survived; on the first kana it put
-        // the composition caret a third of the way into the wrong syllable.
+        // Convert `selected_range` (UTF-16 units relative to `preedit`) to bytes for `set_preedit`.
         let (begin, end) = azul_layout::window::utf16_range_to_bytes(
             &preedit,
             selected_range.location,
@@ -5722,16 +4950,8 @@ unsafe fn ime_set_marked_text(
 unsafe fn ime_unmark_text(window: *mut MacOSWindow) {
     unsafe {
         let macos_window = &mut *window;
-        // ACCEPT, NOT DISCARD (10b-i-b-i-a). AppKit's contract: "the text view
-        // should accept the marked text as if it had been inserted normally" -
-        // and Flutter's embedder, WebKit and Chromium all commit here. This used
-        // to treat `unmarkText` as a cancel and drop the composition, which is
-        // what AppKit sends when FOCUS LEAVES mid-composition (a click into
-        // another field, Cmd-Tab): the half-typed word vanished. A real cancel
-        // arrives as `setMarkedText:` with the empty string, handled there.
-        //
-        // With a composition that replaced committed text (reconversion, above),
-        // accepting is also what keeps the document from losing that text.
+        // Per AppKit's contract, `unmarkText` commits the marked text rather than canceling it
+        // (e.g. on focus loss); explicit cancellation arrives as empty `setMarkedText:`.
         let preedit = macos_window
             .common
             .layout_window
@@ -5757,9 +4977,7 @@ unsafe fn ime_unmark_text(window: *mut MacOSWindow) {
     }
 }
 
-/// The document's text for a proposed range - what a Japanese IME reads for
-/// reconversion and what the spell checker reads for context. Was `nil`
-/// ("I have no text"), which every consumer treats as "nothing to work with".
+/// Returns the attributed substring of the IME document for `range` (used for reconversion and spell checking).
 unsafe fn ime_attributed_substring(
     window: *const MacOSWindow,
     range: NSRange,
@@ -5799,15 +5017,7 @@ unsafe fn ime_insert_text(window: *mut MacOSWindow, string: &NSObject, replaceme
         let (doc, marked) = ime_document_of(window);
         let macos_window = &mut *window;
         if let Some(ref mut lw) = macos_window.common.layout_window {
-            // AN EXPLICIT REPLACEMENT that is neither the composition nor the
-            // current selection: autocorrect swapping a committed word, or a
-            // dictation edit. It used to be reported and dropped, so the
-            // correction was inserted at the caret NEXT TO the word it replaced.
-            // Now it is the iOS rule: select the range, delete, insert - in that
-            // order, since inserting first would put the new text beside the old
-            // and then delete the wrong span.
-            // ONE rule with `setMarkedText:` (10b-i-b-i-a):
-            // `azul_layout::window::ime_replacement_action`.
+            // Apply explicit `replacementRange` (autocorrect/dictation): select and delete before inserting.
             let to_delete = match azul_layout::window::ime_replacement_action(
                 ime_explicit_replacement(&doc, replacement_range),
                 marked,
@@ -5818,20 +5028,8 @@ unsafe fn ime_insert_text(window: *mut MacOSWindow, string: &NSObject, replaceme
                     Some((start, end))
                 }
                 azul_layout::window::ImeReplacement::NotHonoured { start, end } => {
-                    // HONOURED NOW (10b-i-b-i-b). The offsets index the IME
-                    // document WITH the preedit spliced in, so the composition is
-                    // ENDED FIRST - committed with this text, exactly the tail
-                    // below, which is idempotent and runs again harmlessly - and
-                    // the range is rebased onto the committed text before it is
-                    // selected and deleted below. ORDER: composition ended, then
-                    // the replacement applied to the committed text, then the
-                    // insert at the caret it leaves - the reading WebKit's
-                    // `WebPage::insertTextAsync` implies, where the replacement
-                    // selection is set on the document and
-                    // `Editor::confirmComposition` resolves the composition
-                    // before the text lands. A range overlapping the preedit
-                    // rebases to the composition's own place, an empty span, and
-                    // so inserts at the caret (see the rebase function).
+                    // Commit any active composition first, rebase `start..end` onto committed text,
+                    // delete the replaced span, and insert the new text at the resulting caret.
                     lw.text_edit_manager
                         .commit_composition(committed_text.clone());
                     lw.end_preedit_shaping();
@@ -5866,14 +5064,8 @@ unsafe fn ime_insert_text(window: *mut MacOSWindow, string: &NSObject, replaceme
                 );
                 }
             }
-            // END the composition before inserting: the composed string is glyphs
-            // in the node's inline layout, never document text, so it has to be
-            // un-shaped or the commit lands next to a composition that is still
-            // on screen (typing "か" and committing rendered "かか").
-            //
-            // Commit rather than a bare clear, so `CompositionEnd` carries the
-            // committed string. macOS is the one backend that hands it to us
-            // directly, on `insertText:`.
+            // Commit composition and un-shape preedit glyphs before inserting so committed text
+            // does not duplicate the preedit on screen.
             lw.text_edit_manager
                 .commit_composition(committed_text.clone());
             lw.end_preedit_shaping();
@@ -5882,10 +5074,7 @@ unsafe fn ime_insert_text(window: *mut MacOSWindow, string: &NSObject, replaceme
     }
 }
 
-/// Screen point -> UTF-16 index into the IME document. Was NSNotFound, so a
-/// click into a composition, and every "what is under the pointer" question
-/// the input method asks (the Japanese reconversion popup, dictionary
-/// lookup), got "nothing".
+/// Maps a screen point to a UTF-16 index in the IME document (`NSNotFound` if out of bounds).
 unsafe fn ime_character_index_for_point(
     window: *const MacOSWindow,
     view_height: f64,
@@ -5916,12 +5105,8 @@ unsafe fn ime_character_index_for_point(
     }
 }
 
-/// The on-screen rect of a UTF-16 range of the IME document - where the
-/// candidate window goes. Was the caret rect whatever range was asked for,
-/// which is right only when the range IS the caret; the marked text's first
-/// line, which is what AppKit actually asks for, starts a preedit-length
-/// earlier. Falls back to the live caret rect, then to the cached IME
-/// position, so a range the engine cannot resolve still gets a window.
+/// Returns the screen rect for a UTF-16 character range of the IME document (candidate window placement),
+/// falling back to the live caret rect or cached IME position.
 unsafe fn ime_first_rect_for_character_range(
     window: *const MacOSWindow,
     view_height: f64,
@@ -6004,18 +5189,11 @@ unsafe fn ime_first_rect_for_character_range(
     }
 }
 
-/// Present a menu parked by [`PendingContextMenu`]. Blocks in a nested tracking
-/// runloop until the user picks an item or dismisses the menu, so it may ONLY be
-/// called once every `&mut MacOSWindow` has been dropped — the retained menu and
-/// view keep themselves alive without borrowing the window.
+/// Presents a [`PendingContextMenu`] synchronously; callers must drop all `&mut MacOSWindow` borrows first.
 pub(crate) fn present_pending_context_menu(pending: &PendingContextMenu) {
     MENUS_TRACKING.with(|n| n.set(n.get() + 1));
-    // Typed binding, not msg_send!: the method returns BOOL (YES if an item was
-    // selected), and the moved-verbatim `let _: () = msg_send![…]` declared a
-    // void return — objc2's debug-assertions signature verification panics on
-    // that mismatch (release builds only got away with it by ignoring the
-    // register). The BOOL itself is deliberately unused: item activation is
-    // delivered through the menu-item target/action, not this return.
+    // Typed binding matches the `BOOL` return signature (`msg_send!` void mismatch panics in debug);
+    // activation is delivered via item target/action.
     let _selected: bool = pending.menu.popUpMenuPositioningItem_atLocation_inView(
         None,
         pending.location,
@@ -6025,10 +5203,7 @@ pub(crate) fn present_pending_context_menu(pending: &PendingContextMenu) {
 }
 
 thread_local! {
-    /// Native context menus tracking right now. Each spins a nested run loop
-    /// inside the view handler that popped it up, which goes on with its
-    /// window afterwards: no window is freed meanwhile
-    /// ([`inside_nested_run_loop`]).
+    /// Active native context-menu tracking loop count; prevents deferred window frees while non-zero.
     static MENUS_TRACKING: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -6047,10 +5222,7 @@ pub struct MacOSWindow {
     gl_functions: Option<Rc<GlFunctions>>,
     /// CPU rendering components (if backend == CPU)
     cpu_view: Option<Retained<CPUView>>,
-    /// Shared CPU rendering backend (same as headless + X11 + Wayland): owns the
-    /// retained pixmap, compositor, glyph cache, display-list damage diff AND the
-    /// scroll-shift / eligibility / present-split machinery. Replaces the former
-    /// per-backend glyph_cache / previous_display_list / retained_pixmap fields.
+    /// Shared CPU rendering backend owning the retained pixmap, compositor, glyph cache, and damage diff.
     #[cfg(feature = "cpurender")]
     cpu_backend: crate::desktop::shell2::headless::CpuBackend,
     /// Window is open flag
@@ -6090,13 +5262,8 @@ pub struct MacOSWindow {
     /// presentation outside the `&mut MacOSWindow` borrow (see
     /// [`PendingContextMenu`]).
     pending_context_menu: Option<PendingContextMenu>,
-    /// A Control+click is the macOS secondary click. AppKit delivers it to a
-    /// view without a `menuForEvent:` menu as `mouseDown:` with the Control
-    /// flag — NOT as `rightMouseDown:` — so `view_handlers::mouse_down` routes
-    /// it to the right-button handlers and latches this; the matching
-    /// `mouseUp:` consumes the latch and runs the right-button release
-    /// (which presents the context menu). Latched, not re-derived, because
-    /// the Control key may be released before the button.
+    /// Latches Control+click as a secondary click on `mouseDown:` so the matching `mouseUp:` dispatches
+    /// right-button release even if Control is released first.
     ctrl_click_as_right: bool,
 
     // Tooltip
@@ -6118,16 +5285,13 @@ pub struct MacOSWindow {
     /// Thread timer (for polling thread messages every 16ms)
     thread_timer_running: Option<Retained<NSTimer>>,
 
-    // VSYNC and Display Management
-    /// CVDisplayLink for proper VSYNC synchronization (optional, loaded via dlopen)
+    // VSync and display management
+    /// `CVDisplayLink` handle for vsync synchronization (loaded via dlopen).
     display_link: Option<corevideo::DisplayLink>,
     /// The display link's callback context: the NSWindow behind a liveness
     /// flag. Intentionally leaked (see `retire_display_link`).
     display_link_target: Option<*const DisplayLinkTarget>,
-    /// When the display link runs: started by a frame request
-    /// ([`MacOSWindow::request_frame`]), stopped after a couple of idle
-    /// vsync ticks, off while the window shows nothing. An idle window used
-    /// to keep the link - and the main thread - waking 60 times a second.
+    /// Controls starting and stopping the `CVDisplayLink` around active frame requests.
     frame_pacer: crate::desktop::shell2::common::frame_pacer::FramePacer,
     /// CoreVideo functions (loaded via dlopen for backward compatibility)
     cv_functions: Option<Arc<CoreVideoFunctions>>,
@@ -6138,45 +5302,24 @@ pub struct MacOSWindow {
     /// Whether the GL surface geometry changed (resize, move between screens)
     /// and `NSOpenGLContext::update()` needs to be called before the next frame.
     surface_needs_update: bool,
-    /// Set by `request_redraw()` (and the timer tick when timers/threads produced
-    /// changes), consumed by `render_and_present_in_draw_rect()`. Wheel/trackpad
-    /// scrolling moves offsets via the physics timer's `ScrollTo` →
-    /// `set_scroll_position`, which raises no flag visible to the frame path:
-    /// `scroll_manager.tick()` only reports EASING animations, so the
-    /// "No visual changes" early-return skipped every scroll frame (CPU render
-    /// and WebRender alike) and the window never visibly scrolled. This flag
-    /// carries "someone explicitly asked for a frame" across the asynchronous
-    /// setNeedsDisplay → drawRect gap; pure CVDisplayLink wakeups don't set it,
-    /// so the idle early-return optimization stays intact.
+    /// Explicit redraw flag set by `request_redraw()` and consumed by `render_and_present_in_draw_rect()`,
+    /// ensuring scroll-position updates bypass the no-visual-changes early return without waking idle vsync ticks.
     redraw_requested: bool,
-    /// The colour `NSWindow.backgroundColor` was last set to for an opaque
-    /// window ([`MacOSWindow::sync_window_backdrop`]); `None` before it was.
+    /// Last `NSWindow.backgroundColor` RGB applied for opaque windows, or `None` if unset.
     backdrop_rgb: Option<[u8; 3]>,
-    /// The appearance this window's `NSWindow.appearance` was last set to by
-    /// [`MacOSWindow::sync_native_appearance`]: `Some(mode)` = forced into
-    /// Aqua / DarkAqua, `None` = nil (inherits the app's, i.e. the desktop's).
-    /// A fresh `NSWindow` inherits, so it starts `None`.
+    /// Last `NSWindow.appearance` forced by `sync_native_appearance`, or `None` when inheriting system appearance.
     applied_chrome_mode: Option<azul_core::window::DarkLightMode>,
     /// The window's `<webview>`s (`webview::MacWebViews`), made at the first
     /// one: an app without a web view never loads WebKit.
     webviews: Option<webview::MacWebViews>,
-    /// The constructor ordered the window in fully transparent and no view
-    /// has drawn it since. The constructor runs before the views have the
-    /// back-pointer they render through, so a `drawRect` it causes draws no
-    /// frame; shown at once, a new window would flash white (or an empty GL
-    /// surface) before its content. `reveal_after_first_frame` makes it
-    /// opaque again from the first `drawRect` that showed its document.
+    /// True while the window is kept transparent until `reveal_after_first_frame` reveals its first drawn document.
     awaiting_first_frame: bool,
     /// The draws since the window was ordered in that did not show its
     /// document yet (WebRender builds a frame after the pass that sent it).
     blank_first_draws: u32,
-    /// WebRender published a frame after the renderer last took one in: the
-    /// next pass shows it even when it has nothing new to send.
+    /// True when WebRender published a frame after the last draw so the next pass presents it.
     frame_waiting: bool,
-    /// Whether a pass of the GPU path waits for the renderer's threads after
-    /// its send, and what is still on its way to them (audit A4-31,
-    /// `common::frame_schedule`): a transaction with a display list is sent
-    /// without the wait and drawn by the pass the renderer's wake brings.
+    /// Tracks in-flight async WebRender scenes and wait/render decisions (`common::frame_schedule`).
     frame_schedule: crate::desktop::shell2::common::frame_schedule::FrameSchedule,
     /// How the CPU view presents (`AZ_CPU_PRESENT`, parsed once from the app's settings).
     cpu_present: CpuPresentOptions,
@@ -6184,14 +5327,9 @@ pub struct MacOSWindow {
     /// another size (a resize, another screen's factor) is drawn in step with
     /// its transaction, whatever it sends.
     last_gpu_frame_size: Option<(u32, u32)>,
-    /// A node drag of this window left it and runs as the system's drag
-    /// session (`start_os_drag_if_it_left`) until `os_drag_ended`: AppKit
-    /// tracks the pointer meanwhile, so no `mouseUp:` ends the node drag, and
-    /// the window declines the session as a drop target of its own.
+    /// True while an OS drag session initiated by `start_os_drag_if_it_left` is active.
     os_drag_running: bool,
-    /// [`MacOSWindow::release_native`] ran: nothing native points back at this
-    /// struct any more and its GPU side is gone. The window is closed (or being
-    /// dropped); only its free at the event loop's safe point is left.
+    /// True after `release_native` has cleared native back-pointers and GPU resources prior to deferred drop.
     released: bool,
 }
 
@@ -6260,18 +5398,8 @@ impl PlatformWindow for MacOSWindow {
 
     // Timer Management (macOS/NSTimer Implementation)
 
-    /// Pointer lock via CoreGraphics.
-    ///
-    /// macOS splits this into two calls and neither is AppKit:
-    /// `CGAssociateMouseAndMouseCursorPosition(false)` DISCONNECTS the
-    /// physical mouse from the on-screen cursor — the cursor stops moving
-    /// entirely while deltas keep arriving, which is the behaviour a
-    /// first-person camera wants and is stronger than the confinement X11 and
-    /// Win32 give. `CGDisplayHideCursor` then hides the (now frozen) cursor.
-    ///
-    /// There is nothing to fail here — unlike an X11 grab, no other client can
-    /// be holding this — so the association result is the only thing that can
-    /// report trouble.
+    /// Enables or disables CoreGraphics pointer lock via `CGAssociateMouseAndMouseCursorPosition`
+    /// and `CGDisplayHideCursor`/`CGDisplayShowCursor`.
     fn handle_set_pointer_lock(&mut self, locked: bool) -> bool {
         // kCGNullDirectDisplay: the hide/show calls are process-global, so the
         // display argument is not meaningful for them.
@@ -6292,12 +5420,7 @@ impl PlatformWindow for MacOSWindow {
     }
 
     fn handle_begin_interactive_move(&mut self) {
-        // MWA-B9 (D2): hand the titlebar drag to AppKit. performWindowDrag
-        // runs the OS move loop — buttery-smooth, snap-aware, and correct
-        // across monitors with different scales — replacing the manual
-        // per-event setFrameTopLeftPoint feedback loop for interactive
-        // drags (which stays as the programmatic/fallback path).
-        // currentEvent is the mouse-down/drag NSEvent being dispatched now.
+        // Delegate interactive window drag to AppKit's `performWindowDragWithEvent:` using `currentEvent`.
         unsafe {
             if let Some(mtm) = MainThreadMarker::new() {
                 let app = NSApplication::sharedApplication(mtm);
@@ -6309,10 +5432,7 @@ impl PlatformWindow for MacOSWindow {
     }
 
     fn flush_a11y_tree_update(&mut self) {
-        // The parked update (text edits, caret moves, a layout pass's patch)
-        // reaches the adapter after this run-loop turn, once
-        // (`schedule_a11y_delivery`): this is called from the draw path and
-        // after every event of a burst.
+        // Coalesce parked accessibility updates for end-of-turn delivery (`schedule_a11y_delivery`).
         #[cfg(feature = "a11y")]
         self.schedule_a11y_delivery();
     }
@@ -6336,11 +5456,8 @@ impl PlatformWindow for MacOSWindow {
             }
         }
 
-        // Create NSTimer that calls tickTimers: on the GLView
-        // This is safe because:
-        // 1. The timer is invalidated in stop_timer() before the view is released
-        // 2. NSTimer retains the target, so the view won't be deallocated while timer is active
-        // 3. tickTimers: checks if window_ptr is valid before dereferencing
+        // Schedule `tickTimers:` on the render view; `stop_timer()` invalidates before view release
+        // and `tickTimers:` checks `window_ptr` validity before dereferencing.
         let timer_obj: Retained<NSTimer> = if let Some(ref gl_view) = self.gl_view {
             unsafe {
                 msg_send_id![
@@ -6368,13 +5485,7 @@ impl PlatformWindow for MacOSWindow {
             return; // No view at all
         };
 
-        // scheduledTimerWithTimeInterval: registers in the DEFAULT run-loop
-        // mode only — during live window resize and menu tracking the loop
-        // runs in NSEventTrackingRunLoopMode and the timer freezes (the
-        // scroll-physics timer and every animation timer stalled mid-resize).
-        // Re-register for the common modes, the same pattern as run.rs's
-        // RunForever drain timer; re-adding a timer to a mode it is already
-        // in (default is part of the common set) is a documented no-op.
+        // Register in `kCFRunLoopCommonModes` so timers keep firing during live resize and menu tracking.
         unsafe {
             let run_loop: *mut NSObject = msg_send![objc2::class!(NSRunLoop), currentRunLoop];
             let mode = objc2_foundation::ns_string!("kCFRunLoopCommonModes");
@@ -6416,16 +5527,8 @@ impl PlatformWindow for MacOSWindow {
             "[start_thread_poll_timer] Starting thread poll timer (16ms interval)"
         );
 
-        // Create a timer that fires every 16ms (~60 FPS) to poll threads.
-        //
-        // Target tickTimers: on the render view — the same dispatch start_timer
-        // uses. The previous block-based timer only called setViewsNeedDisplay:,
-        // which polls threads in GL mode as a drawRect side effect but is GATED
-        // OUT by CPUView's drawRect dirty-check: in CPU mode thread writebacks
-        // were never polled from this timer at all (a spawned thread's result
-        // only ever landed if some unrelated azul timer happened to be running).
-        // tickTimers: runs process_timers_and_threads() on both backends.
-        // One poll per frame of this window (its monitor's refresh rate).
+        // Poll background thread writebacks via `tickTimers:` on the render view at the display refresh rate
+        // so both GL and CPU backends run `process_timers_and_threads()`.
         let interval: f64 = self.frame_interval_secs();
         let timer: Retained<NSTimer> = if let Some(ref gl_view) = self.gl_view {
             unsafe {
@@ -6552,11 +5655,7 @@ impl PlatformWindow for MacOSWindow {
         self.pending_window_creates.push(options);
     }
 
-    /// `drain_loop_work` carries the close out, and the loop may be parked in
-    /// `runMode:beforeDate:` (or `NSApplication.run()`) while the request is
-    /// raised: a timer tick or a `drawRect:` runs inside that park, which
-    /// would go on until the next unrelated event. The loop's wake brings it
-    /// around.
+    /// Wakes the main run loop so `drain_loop_work` executes pending window closes promptly.
     fn close_owed(&mut self) {
         crate::desktop::loop_waker::wake();
     }
@@ -6569,18 +5668,13 @@ impl PlatformWindow for MacOSWindow {
     }
 
     fn popups_route_keys_natively(&self) -> bool {
-        // `AzulPopupWindow` answers `canBecomeKeyWindow = YES` and is shown
-        // with `makeKeyAndOrderFront`: AppKit sends the popup its own keys,
-        // and a key that reaches the parent was typed INTO the parent. (A
-        // list popup is an `AzulListPopupWindow`, never key: its keys reach
-        // the parent, which forwards the navigation ones.)
+        // `AzulPopupWindow` becomes key and receives its own keys; `AzulListPopupWindow` stays non-key
+        // and receives forwarded navigation keys from its parent.
         true
     }
 
     fn deliver_forwarded_keys(&mut self) {
-        // The popups are this app's own windows: run the pass of every one
-        // the parent just forwarded a key to, right now, as X11 does - a
-        // list popup is never the key window, so nothing else would wake it.
+        // Immediately run an event pass on child windows that received forwarded keys from this parent.
         let me: *mut Self = self;
         for wptr in registry::get_all_window_ptrs() {
             if wptr.is_null() || core::ptr::eq(wptr, me) {
@@ -6596,7 +5690,7 @@ impl PlatformWindow for MacOSWindow {
         }
     }
 
-    // REQUIRED: Menu Display
+    // Menu display
 
     fn show_menu_from_callback(
         &mut self,
@@ -6611,15 +5705,8 @@ impl PlatformWindow for MacOSWindow {
             .flags
             .use_native_context_menus
         {
-            // QUEUE the native NSMenu — never pop it up from here. This runs
-            // inside `apply_user_change`, i.e. in the middle of a pass, with
-            // the handler's `&mut MacOSWindow` (reconstructed from the
-            // registry's raw pointer) live. The pop-up spins a SYNCHRONOUS
-            // nested tracking run loop in which the common-mode tick timers
-            // fire and `tickTimers:` takes a SECOND `&mut` to this same
-            // window — aliased `&mut` on top of plain re-entrancy. Same
-            // conversion the right-click path already got; `presentPendingMenu:`
-            // does the pop-up on a later run-loop turn, with no borrow live.
+            // Queue the native menu for presentation on a later turn (`presentPendingMenu:`) because
+            // synchronous popup tracking spins a nested run loop while `&mut self` is live.
             self.queue_native_context_menu_at_position(menu, position, anchor);
             self.schedule_pending_menu_presentation();
         } else {
@@ -6653,9 +5740,8 @@ impl PlatformWindow for MacOSWindow {
         Some(self.screen_mapping())
     }
 
-    /// AppKit runs a menu item from its key equivalent before the key reaches
-    /// the view — the shared dispatch must not run the MENU BAR's items a
-    /// second time. Context menus are still dispatched by the shared path.
+    /// Returns true so shared key dispatch skips menu-bar accelerators already handled by AppKit;
+    /// context menus still use the shared path.
     fn native_menu_bar_accelerators(&self) -> bool {
         true
     }
@@ -6666,24 +5752,8 @@ impl PlatformWindow for MacOSWindow {
 }
 
 impl MacOSWindow {
-    /// Put the NATIVE chrome - the titlebar, the frame, AppKit's own controls
-    /// in this window - into the mode the window shows:
-    /// `NSWindow.appearance` = Aqua / DarkAqua while
-    /// `CommonWindowState::native_chrome_mode` forces one (an app or
-    /// `AZ_THEME` pin, or a window seeded into the other mode than the
-    /// desktop's), nil - inherit the desktop's - otherwise. Nothing set it, so
-    /// under a pin the titlebar stayed in the desktop's appearance (the
-    /// Windows backend's DWM caption already followed, `apply_titlebar_theme`).
-    ///
-    /// Only this window's appearance is set, never `NSApp.appearance`: the
-    /// desktop probe (`system_style::probe_effective_appearance`) reads
-    /// `NSApp.effectiveAppearance`, which must keep telling the DESKTOP's.
-    /// The `viewDidChangeEffectiveAppearance` this may trigger re-probes that
-    /// and finds the desktop unchanged - a no-op.
-    ///
-    /// The names are passed as literals: AppKit's `NSAppearanceNameAqua` /
-    /// `NSAppearanceNameDarkAqua` constants are the strings of their own
-    /// names, and a literal needs no dlsym of a data symbol.
+    /// Updates `NSWindow.appearance` to match `CommonWindowState::native_chrome_mode` (`Aqua`,
+    /// `DarkAqua`, or `nil` to inherit desktop appearance), without altering `NSApp.appearance`.
     fn sync_native_appearance(&mut self) {
         use azul_core::window::DarkLightMode;
 
@@ -6714,11 +5784,7 @@ impl MacOSWindow {
         self.applied_chrome_mode = wanted;
     }
 
-    /// Determine which rendering backend to use.
-    ///
-    /// Delegates to `AzBackend::resolve()` for env-var / config priority (`shell`: what the
-    /// app's environment asked, `AZ_BACKEND` among it), then maps `Auto` → try OpenGL, fall back
-    /// on blacklist/failure.
+    /// Resolves the rendering backend via `AzBackend::resolve()`, mapping `Auto` to OpenGL with CPU fallback.
     fn determine_backend(
         options: &WindowCreateOptions,
         shell: &crate::desktop::shell_settings::ShellSettings,
@@ -6763,11 +5829,8 @@ impl MacOSWindow {
             let _: () = msg_send![&*gl_view, setWantsBestResolutionOpenGLSurface: YES];
         }
 
-        // On macOS 10.13+, views automatically become layer-backed shortly after being added to
-        // a window. Changing the layer-backedness of a view breaks the association between
-        // the view and its associated OpenGL context. To work around this, we explicitly make
-        // the view layer-backed up front so that AppKit doesn't do it itself and break the
-        // association with its context.
+        // On macOS 10.13+, enable `wantsLayer` up front so AppKit does not later convert the view
+        // and break its OpenGL context association.
         if unsafe { NSAppKitVersionNumber }.floor() > NSAppKitVersionNumber10_12 {
             let _: () = unsafe { msg_send![&*gl_view, setWantsLayer: YES] };
         }
@@ -6802,22 +5865,12 @@ impl MacOSWindow {
         view
     }
 
-    /// Configure VSync on an OpenGL context
-    ///
-    /// NOTE: NSOpenGLContext setValues:forParameter: is deprecated on macOS 10.14+
-    /// CVDisplayLink is the preferred approach for frame synchronization.
-    /// This function is kept as a fallback but currently disabled due to
-    /// type encoding issues with objc2's msg_send! macro.
+    /// Configures VSync on an OpenGL context (stubbed; frame pacing uses `CVDisplayLink`).
     fn configure_vsync(_gl_context: &NSOpenGLContext, vsync: azul_core::window::Vsync) {
         use azul_core::window::Vsync;
 
-        // TODO: Re-enable once objc2-open-gl feature is properly configured
-        // The issue is that msg_send! expects specific type encodings:
-        // - vals: *const GLint (i32)
-        // - param: NSOpenGLContextParameter (wraps NSInteger = isize)
-        // Using raw msg_send! with incorrect types causes runtime panics.
-        //
-        // For now, we rely on CVDisplayLink for vsync (see initialize_display_link)
+        // Disabled due to `msg_send!` type-encoding mismatch with `NSOpenGLContextParameter`;
+        // `CVDisplayLink` drives frame pacing instead.
 
         let swap_interval = match vsync {
             Vsync::Enabled => 1,
@@ -6838,10 +5891,7 @@ impl MacOSWindow {
         );
     }
 
-    /// Detect the current monitor the window is on and update monitor_id
-    ///
-    /// This uses NSScreen's deviceDescription to extract CGDirectDisplayID,
-    /// then computes a stable hash for the MonitorId.
+    /// Updates `ws.monitor_id` and `current_display_id` from the window's current `NSScreen`.
     fn detect_current_monitor(&mut self) {
         use azul_core::window::MonitorId;
 
@@ -6859,21 +5909,8 @@ impl MacOSWindow {
                 // Compute stable hash
                 let hash = coregraphics::compute_monitor_hash(display_id, bounds);
 
-                // `ws.monitor_id` is an INDEX into the monitor list that
-                // `display::get_monitors()` builds — every consumer looks it up
-                // that way (`CallbackInfo::get_current_monitor` matches on
-                // `m.monitor_id.index`, `position_window_on_monitor` likewise).
-                //
-                // This used to store `display_id as usize`, i.e. a raw
-                // `CGDirectDisplayID` like 69733382, which never matched an
-                // index in 0..n — so `get_current_monitor()` returned `None` on
-                // macOS in practice and `position_window_on_monitor` always
-                // fell through to `monitors[0]`.
-                //
-                // `display::macos::get_displays()` enumerates `NSScreen::screens`
-                // in order, so this screen's position in that same array IS the
-                // index. Match by CGDirectDisplayID rather than by frame, since
-                // mirrored displays can share a frame.
+                // Match `CGDirectDisplayID` against `NSScreen::screens` order so `ws.monitor_id`
+                // stores the 0-based index expected by `display::get_monitors()` (works for mirrored displays too).
                 let index = MainThreadMarker::new().and_then(|mtm| {
                     NSScreen::screens(mtm).iter().position(|s| {
                         coregraphics::get_display_id_from_screen(&s) == Some(display_id)
@@ -6921,14 +5958,11 @@ impl MacOSWindow {
         }
     }
 
-    /// Initialize CVDisplayLink for VSYNC synchronization
-    ///
-    /// This is called during window creation if VSYNC is enabled.
-    /// CVDisplayLink provides smooth frame pacing synchronized to the display refresh rate.
+    /// Initializes `CVDisplayLink` for display-synchronized VSync pacing.
     fn initialize_display_link(&mut self) -> Result<(), String> {
         use azul_core::window::Vsync;
 
-        // Check if VSYNC is enabled
+        // Skip setup if VSync is disabled.
         let vsync = self.common.current_window_state().renderer_options.vsync;
         if vsync == Vsync::Disabled {
             log_debug!(
@@ -6974,28 +6008,12 @@ impl MacOSWindow {
         let display_link = corevideo::DisplayLink::new(display_id, cv_functions.clone())
             .map_err(|code| format!("CVDisplayLinkCreateWithCGDisplays failed: {}", code))?;
 
-        // Set output callback
-        // The tick hops from the CVDisplayLink thread to the main thread
-        // (`vsync_ticks`). AppKit is not thread-safe - the old callback called
-        // setViewsNeedDisplay: directly on the display-link thread (UB inside
-        // AppKit's view-dirty bookkeeping, and it could not wake a run loop
-        // blocked in runMode:beforeDate: either).
+        // Route display-link ticks onto the main thread via `vsync_ticks` because AppKit is not thread-safe.
         vsync_ticks::install();
 
         extern "C" fn mark_views_dirty_on_main(context: *mut std::ffi::c_void) {
-            // Runs on the main thread (`vsync_ticks`). `context` is an
-            // NSWindow retained at delivery (the window may have been dropped
-            // in between).
-            //
-            // THE VSYNC FRAME DRIVER: for years this called
-            // `setViewsNeedDisplay:` on the WINDOW, which marks no view -
-            // the pump was proven inert (611 ticks -> 2 draws) and every
-            // frame was scheduled ad-hoc by request_redraw instead. Now the
-            // tick CONSUMES the pending-redraw flag: if this window asked
-            // for a frame since the last vsync, deliver the invalidation
-            // here, so drawRect lands aligned to the refresh and multiple
-            // requests within one period coalesce. An idle window's tick
-            // stays a no-op.
+            // Main-thread vsync tick (`context` is a retained `NSWindow` pointer). Coalesces
+            // pending frame requests per refresh interval while leaving idle windows as no-ops.
             unsafe {
                 if !context.is_null() {
                     let ns_window = context as *const NSWindow;
@@ -7005,25 +6023,12 @@ impl MacOSWindow {
                         let win = &mut *win;
                         pace_trace(win.pace_trace_on(), "mark-dirty-on-main");
                         let pending = win.frame_pending();
-                        // THE PACER decides: render what is owed, idle, or
-                        // stop the link after a couple of empty ticks - the
-                        // next frame request starts it again. A running
-                        // link used to wake this thread 60 times a second
-                        // for windows with nothing to draw.
+                        // Let `frame_pacer` render pending frames, idle, or stop the display link.
                         use crate::desktop::shell2::common::frame_pacer::TickAction;
                         match win.frame_pacer.on_tick(pending) {
                             TickAction::Render if win.backend == RenderBackend::CPU => {
-                                // RENDER AT THE TICK, not in drawRect. The old
-                                // flow rendered frame N inside drawRect while
-                                // DISPLAYING frame N-1's marks - a one-frame-lag
-                                // self-chain that paced at ~20ms regardless of a
-                                // ~11ms frame cost. Rendering here (main queue,
-                                // outside drawing; the CPU path needs no GL
-                                // context) issues the damage marks NOW, AppKit
-                                // displays them at the end of THIS runloop
-                                // cycle, and drawRect degenerates to the pure
-                                // blit its own pending-work check already makes
-                                // it. One frame per vsync, no self-chain.
+                                // Render CPU frames directly on the main-queue tick rather than inside
+                                // `drawRect:` so damage marks display in the same run-loop cycle without 1-frame lag.
                                 pace_trace(win.pace_trace_on(), "vsync-render");
                                 let _ = win.render_and_present_in_draw_rect();
                             }
@@ -7059,8 +6064,8 @@ impl MacOSWindow {
             display_link_context: *mut std::ffi::c_void,
         ) -> corevideo::CVReturn {
             // SAFETY: display_link_context is a leaked `DisplayLinkTarget`.
-            // Retain the window UNDER ITS LOCK while it is alive, so the trip
-            // across threads can never start from a freed NSWindow.
+            // Retain the window under its lock while `alive` is true so cross-thread dispatch
+            // never touches a freed `NSWindow`.
             unsafe {
                 if display_link_context.is_null() {
                     return corevideo::K_CV_RETURN_SUCCESS;
@@ -7095,11 +6100,7 @@ impl MacOSWindow {
             return Err(format!("CVDisplayLinkSetOutputCallback failed: {}", result));
         }
 
-        // NOT started: the link runs only while frames are wanted. The
-        // first frame request (`request_frame`) starts it, the pacer stops it
-        // after a couple of idle ticks. A link replaced by this call (a
-        // display change) was dropped - stopped - with its predecessor, so
-        // the pacer forgets it ran, and a frame still owed asks again.
+        // Leave the display link stopped until `request_frame()` starts it; `frame_pacer` stops it when idle.
         log_info!(
             LogCategory::Rendering,
             "[CVDisplayLink] Display link ready (started on demand)"
@@ -7111,13 +6112,7 @@ impl MacOSWindow {
         Ok(())
     }
 
-    /// Create a new macOS window with given options and shared font cache.
-    ///
-    /// `parent_lw` is the parent window's `LayoutWindow` when this is a CHILD
-    /// window (a `<transient-window>` popup / torn panel): the child then
-    /// shares the parent's warmed font pool instead of a fresh empty one, so
-    /// its text and icons resolve instead of rendering as tofu. `None` for a
-    /// top-level application window.
+    /// Creates a `MacOSWindow`, optionally sharing `parent_lw`'s warmed font pool for child popups.
     pub fn new_with_fc_cache(
         options: WindowCreateOptions,
         app_data: RefAny,
@@ -7276,11 +6271,7 @@ impl MacOSWindow {
                         "[MacOSWindow::new] OpenGL view created successfully"
                     );
 
-                    // Make the GL context current and probe driver strings before
-                    // committing to GPU rendering. `check_gpu_blacklist` may flag the
-                    // driver as known-broken (Mesa llvmpipe, azul#220 NVIDIA shader
-                    // compiler missing, ancient Intel HD) — in which case we tear
-                    // the GL context down and fall back to CPU rendering.
+                    // Probe GL driver strings against `check_gpu_blacklist` and fall back to CPU if broken.
                     let gpu_check = unsafe {
                         ctx.makeCurrentContext();
                         crate::desktop::shell2::common::compositor::query_gpu_info(
@@ -7369,8 +6360,7 @@ impl MacOSWindow {
             LogCategory::Window,
             "[MacOSWindow::new] Creating window with style mask..."
         );
-        // A dialog window (`anchor="dialog"`) owned by a parent: a title bar to move it by and a
-        // close box, nothing to minimize or resize - a sheet-like panel, as AppKit's own alerts.
+        // Parent-owned dialogs keep a titlebar and close box without minimize or resize controls.
         let is_dialog_child = options.window_state.flags.window_type
             == azul_core::window::WindowType::Dialog
             && options.parent_window_id != 0;
@@ -7440,13 +6430,7 @@ impl MacOSWindow {
             };
         log_trace!(LogCategory::Window, "[MacOSWindow::new] NSWindow created");
         startup.mark("window:nswindow_allocated");
-        // We hold the window in a `Retained` (+1) and release it in `Drop`.
-        // NSWindow's default `releasedWhenClosed = YES` makes `close()` release
-        // it TOO — for a window that is closed and then dropped (every popup
-        // and menu; the main window exits the app first, which hid this) that
-        // is a double release: `objc_release` on a dead isa from
-        // `drain_closed_windows`. Apple's rule for an owner that keeps its own
-        // strong reference is exactly this flag.
+        // Disable `releasedWhenClosed` because `Retained<NSWindow>` owns the reference and drops it in `Drop`.
         unsafe {
             window.setReleasedWhenClosed(false);
         }
@@ -7460,8 +6444,7 @@ impl MacOSWindow {
         window.setTitle(&title);
         log_trace!(LogCategory::Window, "[MacOSWindow::new] Window title set");
 
-        // Set content view (either GL or CPU)
-        // SAFE: Both GLView and CPUView inherit from NSView, so we can upcast safely
+        // Upcast GLView/CPUView to NSView for contentView assignment.
         log_trace!(
             LogCategory::Window,
             "[MacOSWindow::new] Setting content view..."
@@ -7497,9 +6480,7 @@ impl MacOSWindow {
             "[MacOSWindow::new] Content view configured"
         );
 
-        // Both renderers write sRGB bytes. Without the tag AppKit takes the
-        // GL frame to be in the display's colour space, and on a wide-gamut
-        // display every colour looks too saturated.
+        // Tag the window/view as sRGB so wide-gamut displays do not oversaturate rendered colors.
         {
             let render_view: *const NSView = match (&gl_view, &cpu_view) {
                 (Some(gl), _) => Retained::as_ptr(gl) as *const NSView,
@@ -7512,14 +6493,7 @@ impl MacOSWindow {
             }
         }
 
-        // Make the render view the window's first responder. Keyboard events
-        // (keyDown:/keyUp:/flagsChanged:) are delivered to the FIRST RESPONDER
-        // — unlike mouse/scroll events, which are hit-tested to the view under
-        // the pointer — and acceptsFirstResponder only makes the view
-        // ELIGIBLE; nothing in AppKit guarantees a custom NSView outside the
-        // key-view loop is ever assigned. setInitialFirstResponder covers the
-        // first orderFront (including the is_visible=false → shown-later
-        // path), makeFirstResponder covers the window immediately.
+        // Assign the render view as both initial and current first responder so keyboard events arrive immediately.
         unsafe {
             let responder: *const NSResponder = if let Some(ref gl) = gl_view {
                 Retained::as_ptr(gl) as *const NSResponder
@@ -7557,11 +6531,8 @@ impl MacOSWindow {
         }
         log_trace!(LogCategory::Window, "[MacOSWindow::new] Window positioned");
 
-        // A parent-owned popup orders WITH its parent: above it, moving with
-        // it, behind any other app that comes to the front — not at the
-        // floating level, which kept the colour picker on top of every other
-        // application after its parent was sent to the background. A dialog
-        // window orders with its parent the same way.
+        // Attach child popups and dialogs via `addChildWindow` so they order with their parent
+        // instead of floating above other applications.
         if is_popup_child || is_dialog_child || is_owned_window {
             if let Some(parent) = unsafe {
                 registry::get_window(
@@ -7611,7 +6582,7 @@ impl MacOSWindow {
             let mut style_mask = window.styleMask();
             match options.window_state.flags.decorations {
                 WindowDecorations::Normal => {
-                    // Already has default decorations, nothing to do
+                    // Keep default decorations.
                 }
                 WindowDecorations::NoTitle | WindowDecorations::NoTitleAutoInject => {
                     // Extended frame: controls visible but no title
@@ -7629,10 +6600,7 @@ impl MacOSWindow {
                     window.setStyleMask(style_mask);
                 }
                 WindowDecorations::None => {
-                    // Borderless window. MWA-B11: KEEP Resizable — a
-                    // borderless+resizable NSWindow gets native edge-drag
-                    // resize from AppKit (10.12+); removing it was why CSD
-                    // windows could not be resized at all on macOS.
+                    // Keep `Resizable` on borderless windows so AppKit preserves native edge-drag resizing.
                     style_mask.remove(NSWindowStyleMask::Titled);
                     style_mask.remove(NSWindowStyleMask::Closable);
                     style_mask.remove(NSWindowStyleMask::Miniaturizable);
@@ -7641,10 +6609,7 @@ impl MacOSWindow {
             }
         }
 
-        // Apply initial background material from options
-        // Note: We can't call self.apply_background_material() yet because the window struct
-        // isn't created yet. We'll apply it after the struct is built and stored in its final
-        // location. Store the initial material to apply later.
+        // Save initial background material to apply after `MacOSWindow` is constructed.
         let initial_background_material = options.window_state.flags.background_material;
 
         // Create and set window delegate for handling window events
@@ -7673,10 +6638,7 @@ impl MacOSWindow {
             }
         }
 
-        // Initialize rendering backend.
-        //
-        // GPU path: create WebRender renderer, render API, hit tester, GL context.
-        // CPU path: skip all WebRender/GL, use HeadlessWindow's CpuBackend internally.
+        // Initialize GPU (WebRender + GL) or CPU rendering backend.
         let new_frame_ready = Arc::new((Mutex::new(false), Condvar::new()));
         let (
             wr_renderer,
@@ -7731,11 +6693,7 @@ impl MacOSWindow {
 
             let notifier = Notifier {
                 new_frame_ready: new_frame_ready.clone(),
-                // `drain_loop_work` consumes the flag and asks for the frame.
-                // It used to be enough that the CVDisplayLink woke the main
-                // thread every vsync; the link now stops when idle, so a
-                // frame WebRender finishes after it stopped must wake the loop
-                // itself (an app-defined NSEvent, safe from this thread).
+                // Wake the event loop when WebRender finishes a frame while the display link is stopped.
                 wake: Some(Arc::new(crate::desktop::loop_waker::wake)),
             };
 
@@ -7771,12 +6729,7 @@ impl MacOSWindow {
             renderer.set_external_image_handler(Box::new(WrCompositor::default()));
 
             let render_api = sender.create_api();
-            // The document is born at the size every later frame gives it
-            // (`WindowSize::get_physical_size` -> `LogicalSize::to_physical`:
-            // ROUNDED): truncated here, it was one pixel smaller than the
-            // viewport and the framebuffer for a fractional product (333.7
-            // units at 1.5: 500.55 -> 500 here, 501 everywhere else) until the
-            // first transaction set the document view (audit A10-15).
+            // Round initial document physical size to match `WindowSize::get_physical_size()`.
             let physical_size = options
                 .window_state
                 .size
@@ -7789,12 +6742,7 @@ impl MacOSWindow {
 
             let document_id = translate_document_id_wr(render_api.add_document(framebuffer_size));
             let id_namespace = translate_id_namespace_wr(render_api.get_namespace_id());
-            // WebRender's hit tester is asked by nobody: every hit test is
-            // answered by the layout-based tester
-            // (`CommonWindowState::perform_hit_test`). It is not requested
-            // any more - `resolve()` was a blocking round trip to the render
-            // backend at every window creation. `AZ_WR_HIT_TESTER=1` requests
-            // it as before (audit A6-17).
+            // Skip WebRender's hit tester unless `AZ_WR_HIT_TESTER=1`; hit testing uses the layout tester.
             let hit_tester = app_shared.settings().webrender.hit_tester.then(|| {
                 AsyncHitTester::Resolved(
                     render_api
@@ -7805,10 +6753,7 @@ impl MacOSWindow {
             let gl_ctx_inner = gl_context
                 .as_ref()
                 .map(|_| GlContextPtr::new(RendererType::Hardware, gl_funcs.clone()));
-            // PROVE the context: if our SVG/brush shaders won't compile at any
-            // GLSL version the driver is too broken for GPU rendering -- fall back
-            // to CPU (mirror the X11/Windows backends). The GPU renderer/render_api
-            // we just built are dropped here.
+            // Verify shader compilation; drop GPU resources and fall back to CPU if GLSL fails.
             let gl_usable = gl_ctx_inner
                 .as_ref()
                 .map(|p| p.is_gl_usable())
@@ -7881,11 +6826,7 @@ impl MacOSWindow {
         // Initialize resource caches
         let renderer_resources = RendererResources::default();
 
-        // Initialize LayoutWindow. A CHILD window (a transient popup / torn
-        // panel) SHARES the parent's warmed font pool — its parsed system
-        // faces and its embedded (icon) fonts — so text and icons resolve
-        // instead of falling through to the macOS last-resort tofu face. A
-        // top-level window builds its own manager over the shared fc_cache.
+        // Child windows share the parent's warmed font pool so text and icons resolve immediately.
         let fc_cache = fc_cache_opt.unwrap_or_else(|| Arc::new(FcFontCache::build()));
         let mut layout_window = match parent_lw {
             Some(parent) => {
@@ -7933,15 +6874,12 @@ impl MacOSWindow {
             wr_document_id
         );
 
-        // NOTE: Keep OpenGL context current - WebRender needs it for rendering
-        // Do NOT call clearCurrentContext() here
+        // Keep OpenGL context current for WebRender rendering.
 
         // Initialize shared application data from the provided app_data
         let app_data_arc = Arc::new(RefCell::new(app_data));
 
-        // NOTE: We will set the window state pointer AFTER creating the MacOSWindow struct
-        // because current_window_state will be moved into the struct, invalidating any pointer
-        // we create now.
+        // Defer setting window state pointer until `MacOSWindow` is moved into its final address.
 
         log_info!(
             LogCategory::Window,
@@ -7958,7 +6896,7 @@ impl MacOSWindow {
             if gl_context.is_some() { "Some" } else { "None" }
         );
 
-        // Load CoreVideo and Core Graphics functions for VSYNC and monitor detection
+        // Load CoreVideo and CoreGraphics functions for VSync and monitor detection.
         let cv_functions = match CoreVideoFunctions::load() {
             Ok(funcs) => {
                 log_debug!(
@@ -8031,10 +6969,7 @@ impl MacOSWindow {
         common.render_api = wr_render_api;
         common.renderer = wr_renderer;
         common.hit_tester = wr_hit_tester;
-        // Always allocated, GPU mode included. The CPU tester is now the ONLY
-        // hit tester (`perform_hit_test` no longer consults WebRender's), so
-        // gating it on the render backend left GPU windows with `None` and no
-        // way to resolve a pointer event at all.
+        // Always initialize `cpu_hit_tester` since `perform_hit_test` uses it in both CPU and GPU modes.
         common.cpu_hit_tester = Some(azul_layout::headless::CpuHitTester::new());
         common.document_id = wr_document_id;
         common.id_namespace = wr_id_namespace;
@@ -8097,10 +7032,7 @@ impl MacOSWindow {
         };
 
         startup.mark("window:struct_built");
-        // The accessibility tree is built ON DEMAND (A10-19: inside the adapter's `update_if_active`, while an
-        // assistive technology is active). The mode is set HERE, before the initial layout: it was set in
-        // `init_accessibility`, after it, so the first layout pass built a tree that nobody asked for (8.6 ms of
-        // the first frame in the startup timeline of 2026-11-26).
+        // Set on-demand accessibility mode before initial layout to avoid eagerly building unused trees.
         #[cfg(feature = "a11y")]
         {
             if !window.a11y_eager() {
@@ -8114,20 +7046,14 @@ impl MacOSWindow {
         // flash a light titlebar.
         window.sync_native_appearance();
 
-        // NOTE: Do NOT set the delegate pointer here!
-        // The window will be moved out of this function (returned by value),
-        // so any pointer we set here will become invalid.
-        // Instead, call finalize_delegate_pointer() AFTER the window is in its final location.
+        // Defer delegate back-pointer setup to `finalize_delegate_pointer()` after returning `MacOSWindow`.
 
         // Set up WebRender document with root pipeline and viewport
         // This only needs to be done once at initialization
 
-        // NOTE: Don't send any transaction during initialization!
-        // The first transaction will be sent in drawRect
-        // when drawRect is called by macOS.
+        // Defer the first WebRender transaction to `drawRect:`.
 
-        // Invoke create_callback if provided (for GL resource upload, config loading, etc.)
-        // This runs AFTER GL context is ready but BEFORE any layout is done
+        // Invoke `create_callback` after GL context setup and before initial layout.
         if let Some(mut callback) = options.create_callback.into_option() {
             log_debug!(
                 LogCategory::Callbacks,
@@ -8196,11 +7122,7 @@ impl MacOSWindow {
             LogCategory::Layout,
             "[Window Init] Performing initial layout"
         );
-        // It IS the layout the window was born owing, with the create callback's asks already applied: it
-        // retires the requests that stand when it begins, as the headless shell's first layout and every
-        // desktop backend's first frame do. Left raised, the first `drawRect:` rebuilt the DOM a second time
-        // for nothing (the user's layout callback, the styled DOM, the equivalence check: the startup
-        // timeline of 2026-11-26 counted it). A request the layout's own lifecycle callbacks raise stays.
+        // Run the initial layout pass with `create_callback` changes applied and retire initial requests.
         let initial_layout_epoch = window.common.regen_epoch();
         if let Err(e) = window.regenerate_layout() {
             log_warn!(
@@ -8235,23 +7157,20 @@ impl MacOSWindow {
             startup.mark("window:a11y_initialized");
         }
 
-        // No regeneration is requested here: the initial layout above is the one the first frame shows. What
-        // the first `drawRect:` still owes is the TRANSACTION (the display list sent to WebRender, the CPU
-        // frame): `display_list_initialized` stays false until it has built it, and the frame path rebuilds the
-        // display list from the layout that is there (`render_and_present_in_draw_rect`).
+        // `display_list_initialized` remains false so the first `drawRect:` builds and submits the transaction.
 
         // Detect current monitor and set monitor_id
         window.detect_current_monitor();
         startup.mark("window:monitor_detected");
 
-        // Initialize CVDisplayLink for VSYNC (if enabled and available)
+        // Initialize `CVDisplayLink` for VSync if enabled.
         if let Err(e) = window.initialize_display_link() {
             log_warn!(
                 LogCategory::Rendering,
                 "[Window Init] CVDisplayLink initialization failed: {}",
                 e
             );
-            // Not a fatal error - window will still work, just without VSYNC
+            // Non-fatal: continue without VSync.
         }
         startup.mark("window:display_link_ready");
 
@@ -8269,9 +7188,7 @@ impl MacOSWindow {
             window.apply_background_material(initial_background_material);
         }
 
-        // An opaque window shows AppKit's own background until its view has
-        // drawn the first frame: make that the colour the frame clears to, so
-        // a dialog over a dark window opens dark instead of flashing white.
+        // Set opaque window background to the clear color before the first frame to prevent white flash.
         if matches!(initial_background_material, WindowBackgroundMaterial::Opaque) {
             let c = window.common.clear_color();
             unsafe {
@@ -8298,13 +7215,8 @@ impl MacOSWindow {
                 LogCategory::Window,
                 "[Window Init] Making window visible (first frame will be rendered in drawRect)..."
             );
-            // A popup that leaves focus on its invoker (a combobox's list,
-            // an `AzulListPopupWindow`) is only ordered front: it can never
-            // be key, asking AppKit to make it so merely logs a complaint,
-            // and the parent must keep the keyboard anyway.
-            // Invisible until a view can draw its first frame (see
-            // `awaiting_first_frame`); ordering it in now still lays it out
-            // and makes it key at once.
+            // Order non-key list popups front without `makeKeyAndOrderFront`, keeping window
+            // transparent until `awaiting_first_frame` clears on the first drawn document.
             window.window.setAlphaValue(0.0);
             window.awaiting_first_frame = true;
             if crate::desktop::shell2::common::transient::popup_takes_focus(
@@ -8328,12 +7240,7 @@ impl MacOSWindow {
         // so that titlebar drag callbacks can compute correct new positions.
         {
             let frame = window.window.frame();
-            // macOS uses bottom-left origin; we store top-left for consistency.
-            // frame.origin is in GLOBAL coords anchored to the PRIMARY screen's
-            // bottom-left (MWA-B9) — the flip must use the primary screen's
-            // height, same as window_did_move / sync_window_state, or the
-            // stored position is in a different convention when the window
-            // opens on a secondary monitor.
+            // Convert bottom-left global coordinates anchored to the primary screen into top-left state coordinates.
             if let Some(primary_height) = primary_screen_height() {
                 let top_left_x = frame.origin.x as i32;
                 let top_left_y = (primary_height - frame.origin.y - frame.size.height) as i32;
@@ -8349,12 +7256,8 @@ impl MacOSWindow {
             }
         }
 
-        // Re-seed both baselines AFTER the last creation-time mutation. The
-        // position just read back from the OS has to be in both or the first
-        // sync_window_state() echoes it straight back as a setFrameTopLeftPoint
-        // and the first event pass reports a phantom window move. (No pass has
-        // run yet, so this is the creation-time equivalent of a handler's
-        // pre-mutation snapshot, not a mid-flight baseline rewrite.)
+        // Seed both event-diff and OS-sync baselines after creation-time setup so the first frame
+        // does not echo geometry or emit phantom move events.
         window.seed_window_state_baseline("macos.new_with_options.seed_baseline");
         window.common.mark_os_synced();
 
@@ -8366,13 +7269,7 @@ impl MacOSWindow {
         Ok(window)
     }
 
-    /// Synchronize window state with the OS based on diff between previous and current state
-    /// Regenerate layout and display list for the current window.
-    ///
-    /// This should be called when:
-    /// - The window is resized
-    /// - The DOM changes (via callbacks)
-    /// - Layout callback changes
+    /// Regenerates layout and display list for the current window on resize, DOM updates, or layout changes.
     pub fn regenerate_layout_inner(
         &mut self,
     ) -> Result<crate::desktop::shell2::common::layout::LayoutRegenerateResult, String> {
@@ -8381,19 +7278,14 @@ impl MacOSWindow {
         // reflect the display. NSView is main-thread-only, so the read is safe.
         let safe_area = self.window.contentView().map(|cv| {
             let i = cv.safeAreaInsets();
-            // How much of the content view the titlebar covers: the whole
-            // band in a window whose content runs under it
-            // (`FullSizeContentView`), nothing in a plain window, nothing in
-            // fullscreen (the titlebar is hidden there).
+            // Height of the content view covered by a full-size titlebar (0 for plain or fullscreen windows).
             let titlebar_band =
                 (cv.frame().size.height - self.window.contentLayoutRect().size.height).max(0.0);
             layout_safe_area_insets((i.top, i.left, i.bottom, i.right), titlebar_band)
         });
         // The title bar as it stands now, for `env(titlebar-area-*)`.
         let titlebar = self.measure_titlebar();
-        // Consume the reason tag BEFORE borrowing the layout window: this is
-        // the regeneration this window asked for, and the tag travels with
-        // the request (see CommonWindowState::request_regeneration).
+        // Take the relayout reason tag before borrowing `layout_window`.
         let relayout_reason = self.common.take_relayout_reason();
 
         let borrows = self.common.layout_borrows();
@@ -8459,9 +7351,7 @@ impl MacOSWindow {
             }
         }
 
-        // NOTE: Do NOT request a regeneration here!
-        // The caller (render_and_present_in_draw_rect) manages this flag.
-        // Setting it to true here would cause unnecessary re-layouts.
+        // Leave regeneration flag management to `render_and_present_in_draw_rect`.
 
         // Rebuild the hit tester from the new layout results (a GPU window
         // needs it exactly as much as a CPU one: it is the only one), unless
@@ -8474,14 +7364,9 @@ impl MacOSWindow {
             self.common.a11y_dirty = true;
         }
 
-        // Drain lifecycle events (Mount / AfterMount / Unmount) produced by this
-        // layout's reconciliation — the SAME step headless + X11 run. Without it,
-        // EventFilter::Component(AfterMount) callbacks never fire on macOS (e.g.
-        // the MapWidget's first tile fetch never starts). macOS already polls
-        // background threads via its NSTimer (start_thread_poll_timer), so once
-        // AfterMount spawns them their writebacks drain.
+        // Drain Mount/AfterMount/Unmount lifecycle events produced by reconciliation.
 
-        // Phase 2: Post-Layout callback - sync IME position after layout (MOST IMPORTANT)
+        // Sync IME position after layout.
         self.update_ime_position_from_cursor();
         self.sync_ime_position_to_os();
 
@@ -8507,10 +7392,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Get the current HiDPI scale factor from the NSWindow's screen
-    ///
-    /// This queries the actual backing scale factor from the screen,
-    /// which can change when the window moves between displays.
+    /// Returns the current HiDPI backing scale factor from the window's `NSScreen`.
     pub fn get_hidpi_factor(&self) -> DpiScaleFactor {
         use azul_css::props::basic::FloatValue;
         DpiScaleFactor {
@@ -8540,19 +7422,12 @@ impl MacOSWindow {
         })
     }
 
-    /// Handle DPI change notification
-    ///
-    /// This is called when NSWindowDidChangeBackingPropertiesNotification is received,
-    /// indicating the window moved to a display with different DPI or monitor.
+    /// Handles display scale or monitor changes (`NSWindowDidChangeBackingPropertiesNotification`).
     pub fn handle_dpi_change(&mut self) -> Result<(), String> {
         let new_hidpi = self.get_hidpi_factor();
         let old_hidpi = self.common.current_window_state().size.get_hidpi_factor();
 
-        // Check if monitor changed (detect current monitor).
-        // The snapshot goes BEFORE `detect_current_monitor`, which writes
-        // `monitor_id`: `WindowMonitorChanged` is derived from that delta, so a
-        // write on this side of the baseline was a lost event (and left a live
-        // delta for the next handler's snapshot to trip over).
+        // Snapshot baseline before `detect_current_monitor()` so `WindowMonitorChanged` diffs are preserved.
         let old_display_id = self.current_display_id;
         self.snapshot_window_state_baseline("macos.handle_dpi_change");
         self.detect_current_monitor();
@@ -8604,18 +7479,12 @@ impl MacOSWindow {
             new_hidpi.inner.get()
         );
 
-        // The baseline was taken at the top (before the monitor write); write
-        // the new DPI and dispatch. Without the snapshot + pass the scale change
-        // was invisible to the event system, so no DPI-conditional callback ever
-        // ran and the delta was left for the next handler's snapshot to erase.
+        // Update DPI in window state and dispatch events against the baseline captured above.
         self.common
             .update_window_state(event::WindowStateSource::Os, |ws| {
                 ws.size.dpi = (new_hidpi.inner.get() * BASE_DPI) as u32
             });
-        // A frame at another scale shares no pixel with the one before it,
-        // and the display list (logical px) is the same at both: without
-        // this the CPU frame kept the old scale's pixels wherever the list
-        // did not change (see `cpu_frame_scale_changed`).
+        // Invalidate retained CPU pixels since logical display lists are unchanged across scale changes.
         self.cpu_frame_scale_changed();
         let result = self.process_window_events(0);
         self.apply_activation_pass_result(result);
@@ -8623,28 +7492,15 @@ impl MacOSWindow {
         // Regenerate layout with new DPI
         self.regenerate_layout()?;
 
-        // Schedule the repaint. regenerate_layout() alone rebuilds the layout
-        // but neither dirty flag is set afterwards, so the GPU drawRect
-        // early-outs ("No visual changes") and the CPU drawRect gate skips —
-        // dragging an idle window between a Retina and a 1× display left the
-        // old-scale frame on screen until the next click/keystroke.
+        // Mark display list dirty and schedule redraw so the new backing scale renders.
         self.common.display_list_dirty = true;
         self.request_redraw();
 
         Ok(())
     }
 
-    /// Apply initial window state at startup for fields not set during window creation.
-    ///
-    /// During new(), the following are already applied directly:
-    /// - title (via NSWindow initWithContentRect)
-    /// - size (via NSWindow initWithContentRect)
-    /// - frame (via toggleFullScreen/performZoom/miniaturize)
-    /// - decorations (via styleMask modifications)
-    /// - background_material (via apply_background_material)
-    ///
-    /// This method applies the remaining fields and sets previous_window_state
-    /// so that sync_window_state() works correctly for future changes.
+    /// Applies remaining startup window state fields not handled during construction
+    /// (position, min/max size, cursor, IME, drag/always-on-top flags) and seeds sync baselines.
     fn apply_initial_window_state(&mut self) {
         use azul_core::{geom::OptionLogicalSize, window::WindowPosition};
 
@@ -8671,13 +7527,7 @@ impl MacOSWindow {
         // Position (if explicitly set — overrides center())
         if let WindowPosition::Initialized(pos) = self.common.current_window_state().position {
             unsafe {
-                // MWA-B9: flip against the PRIMARY screen height — Cocoa's
-                // global coordinate origin is the primary screen's
-                // bottom-left, so using the CURRENT screen's height was only
-                // correct on the primary monitor and teleported the window
-                // when a top-left position was applied on a secondary. Also
-                // no longer skips silently when window.screen() is None
-                // (mid-move between monitors).
+                // Flip Y against the primary screen height (Cocoa's global bottom-left origin).
                 if let Some(primary_height) = primary_screen_height() {
                     let macos_y = primary_height - pos.y as f64;
                     let origin = NSPoint::new(pos.x as f64, macos_y);
@@ -8722,39 +7572,25 @@ impl MacOSWindow {
             self.set_exclude_from_capture(excluded);
         }
 
-        // CRITICAL: seed BOTH baselines — the event-diff one (previous_window_state,
-        // so the first pass has something to diff against) and the OS-sync one
-        // (os_synced_state, which sync_window_state() diffs against). Until
-        // mark_os_synced() has run, take_os_sync_diff() answers None and nothing
-        // is pushed, which is what keeps the first frame from firing a burst of
-        // redundant setFrame/setContentSize calls.
+        // Seed both `previous_window_state` and `os_synced_state` so `take_os_sync_diff()` skips
+        // redundant startup frame updates.
         self.seed_window_state_baseline("macos.apply_initial_window_state");
         self.common.mark_os_synced();
     }
 
     fn sync_window_state(&mut self) {
-        // The native chrome follows the mode the window shows. Before the
-        // diff, not inside it: a pin that agrees with the window's mode
-        // changes no window state at all and still has to force the chrome
-        // (the desktop may flip under it later). Cached - free when unchanged.
+        // The native chrome follows the window's mode; sync even when window state fields are unchanged.
         self.sync_native_appearance();
 
-        // Diff against the OS-SYNC baseline, never against `previous_window_state`
-        // (which is the event-diff baseline and is free to hold a live delta —
-        // diffing against it here would push half-processed geometry at AppKit).
-        // `take_os_sync_diff` advances the baseline as part of the call.
+        // Diff against the OS-sync baseline (`take_os_sync_diff` advances it) rather than
+        // `previous_window_state` so unconsumed event geometry is not echoed to AppKit.
         let (previous, current) = match self.common.take_os_sync_diff() {
             Some(pair) => pair,
-            None => return, // First frame, nothing to sync
+            None => return, // First frame: no prior state to diff
         };
 
-        // A close the protocol confirmed: nothing else is synced to a window
-        // that goes. It is carried out by `drain_loop_work`, at the event
-        // loop's safe point, not here: this runs inside the pass that raised it
-        // (an event handler, a `drawRect:`). One the app raised (`close_window`,
-        // the CSD titlebar's close button) is still a request - its protocol
-        // runs there too and may be vetoed - so the rest (a title it set) is
-        // synced as for any other state change.
+        // Skip syncing remaining changes when a close is already confirmed (`drain_loop_work` closes it);
+        // unconfirmed app closes still run their close protocol and sync other state changes.
         if !previous.flags.close_requested
             && current.flags.close_requested
             && !self.common.close_unconfirmed()
@@ -8807,14 +7643,7 @@ impl MacOSWindow {
         if previous.position != current.position {
             match current.position {
                 WindowPosition::Initialized(pos) => {
-                    // Our position stores top-left with y=0 at top of screen.
-                    // setFrameTopLeftPoint expects y in macOS GLOBAL coords
-                    // (y=0 at the bottom of the PRIMARY screen — MWA-B9: every
-                    // top-down↔bottom-up flip must use the primary screen's
-                    // height, never the current screen's; window_did_move
-                    // reads the position back with exactly this flip, and
-                    // using the current screen here mis-placed programmatic
-                    // moves on any secondary monitor).
+                    // Convert top-left screen coordinates to bottom-left global coordinates using the primary screen height.
                     unsafe {
                         if let Some(primary_height) = primary_screen_height() {
                             let macos_y = primary_height - pos.y as f64;
@@ -8823,11 +7652,7 @@ impl MacOSWindow {
                         }
                     }
                 }
-                // A child popup's offset from its parent's content origin
-                // changed (a `<transient-window>` following its anchor, or
-                // its tear-off drag): re-place it against the parent's LIVE
-                // origin, the same conversion creation uses. The frame is
-                // borderless by now, so frame top-left == content top-left.
+                // Re-position borderless child popup relative to the parent's live content origin.
                 WindowPosition::RelativeToParentWindow(offset) => {
                     if let (Some((cx, cy)), Some(primary_height)) = (
                         resolve_macos_parent_content_origin(self.child_of),
@@ -8882,10 +7707,7 @@ impl MacOSWindow {
                             self.window.miniaturize(None);
                         }
                         WindowFrame::Maximized => {
-                            // On macOS, "zoom" toggles between normal and maximized.
-                            // Only zoom if we are NOT already zoomed (i.e. coming from
-                            // Normal or Minimized).  `isZoomed` tells us the current
-                            // OS-level state.
+                            // Only call `performZoom` when not already zoomed since it toggles state.
                             if !self.window.isZoomed() {
                                 self.window.performZoom(None);
                             }
@@ -9017,11 +7839,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Update window state at the end of each frame (before rendering)
-    ///
-    /// This should be called after all callbacks have been processed but before
-    /// `present()` is called. It prepares for the next frame by moving current
-    /// state to previous state.
+    /// Snapshots current window state as `previous` and applies `new_state`.
     pub fn update_window_state(&mut self, new_state: FullWindowState) {
         // Save current state as previous for next frame's diff
         self.snapshot_window_state_baseline("macos.update_window_state");
@@ -9077,27 +7895,13 @@ impl MacOSWindow {
         outcome.confirmed
     }
 
-    /// Take the context menu the last right-click resolved, if any.
-    ///
-    /// The caller MUST let its `&mut MacOSWindow` end before calling
-    /// [`present_pending_context_menu`] — see [`PendingContextMenu`].
+    /// Takes any pending context menu; callers must end `&mut MacOSWindow` borrows before presenting.
     pub(crate) fn take_pending_context_menu(&mut self) -> Option<PendingContextMenu> {
         self.pending_context_menu.take()
     }
 
-    /// Run an incremental relayout (restyle / runtime edit — hover/focus CSS,
-    /// `set_css_property`, `set_node_text`) on the EXISTING StyledDom and arm the
-    /// relayout-only fast path. The main-window mouse/key handlers call this from
-    /// their `EventProcessResult::RegenerateLayoutIncremental` arm so a restyle that
-    /// only needs re-layout does NOT force the full `regenerate_layout()` (which
-    /// would re-invoke the user's `layout_callback` and rebuild the StyledDom).
-    ///
-    /// Mirrors `process_close_event`'s `ShouldIncrementalRelayout` arm (identical
-    /// `incremental_relayout()` call + `log_warn`), but ALSO calls
-    /// `request_relayout_only()` so the drawRect path (`build_atomic_txn`) SKIPS
-    /// `regenerate_layout()` and only rebuilds + sends the WebRender transaction
-    /// from the layout `incremental_relayout()` already updated.
-    /// `request_redraw()` schedules the drawRect.
+    /// Runs incremental relayout on the existing `StyledDom` (`EventProcessResult::RegenerateLayoutIncremental`),
+    /// arms `request_relayout_only()` so `build_atomic_txn` skips full regeneration, and requests a redraw.
     pub(crate) fn apply_incremental_relayout_result(&mut self) {
         let mut debug_messages = None;
         if let Err(e) = self.incremental_relayout_dispatching(
@@ -9110,10 +7914,7 @@ impl MacOSWindow {
         self.request_redraw();
     }
 
-    /// Handle windowShouldClose delegate callback
-    ///
-    /// Called synchronously when the user clicks the close button.
-    /// Returns: Ok(true) if window should close, Ok(false) if close was prevented
+    /// Handles `windowShouldClose:` synchronously, returning `Ok(true)` if close is allowed.
     fn handle_window_should_close(&mut self) -> Result<bool, String> {
         log_debug!(LogCategory::Window, "[handle_window_should_close] START");
 
@@ -9135,15 +7936,7 @@ impl MacOSWindow {
         Ok(should_close)
     }
 
-    /// Start the thread-polling tick timer (delegates to the trait
-    /// `start_thread_poll_timer` so external callers have a stable inherent API,
-    /// same as the Win32 method of this name).
-    ///
-    /// It used to install its OWN NSTimer carrying an EMPTY block into
-    /// `thread_timer_running` — no thread was ever polled by it, and because
-    /// `start_thread_poll_timer` early-returns when that slot is occupied, any
-    /// caller would have permanently disabled the real poll timer, so thread
-    /// writebacks would never have landed.
+    /// Starts the thread-polling tick timer by delegating to `PlatformWindow::start_thread_poll_timer`.
     pub fn start_thread_tick_timer(&mut self) {
         use crate::desktop::shell2::common::event::PlatformWindow;
         PlatformWindow::start_thread_poll_timer(self);
@@ -9172,9 +7965,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Stop the display link and mark its target dead, BEFORE the NSWindow
-    /// is closed or released. Idempotent; called from `release_native`. See
-    /// `DisplayLinkTarget` for the crash this prevents.
+    /// Stops the display link and marks `DisplayLinkTarget` dead before closing or releasing the window.
     fn retire_display_link(&mut self) {
         if let Some(target) = self.display_link_target.take() {
             // SAFETY: the target is leaked and therefore always valid.
@@ -9193,11 +7984,8 @@ impl MacOSWindow {
         }
     }
 
-    /// Close the window: everything native lets go of it and its GPU side goes
-    /// ([`Self::release_native`]), then the NSWindow closes and the box is
-    /// parked for the event loop to free (`drain_closed_windows`): it cannot
-    /// be dropped from behind `&mut self`. Only `drain_loop_work` calls this,
-    /// at the loop's safe point; a second call finds the window closed.
+    /// Releases native resources, closes the `NSWindow`, and parks the window for deferred drop
+    /// in `drain_closed_windows` (safe to call from `drain_loop_work`).
     fn close_window(&mut self) {
         if self.released {
             return;
@@ -9213,10 +8001,7 @@ impl MacOSWindow {
         self.is_open = false;
     }
 
-    /// AppKit closes the window itself (its title bar's close button once
-    /// `windowShouldClose:` agreed, `performClose:`): the same teardown as
-    /// [`Self::close_window`], inside this window's own `windowWillClose:`,
-    /// without closing the NSWindow again.
+    /// Performs teardown when AppKit closes the window (`windowWillClose:`) without calling `close()` again.
     fn closed_by_appkit(&mut self) {
         self.release_native();
         self.detach_from_parent();
@@ -9231,14 +8016,8 @@ impl MacOSWindow {
         }
     }
 
-    /// Everything native that could still call into this window lets go of it,
-    /// and its GPU side is released while the NSWindow and the GL context are
-    /// alive. AppKit keeps a closed window and its views alive past this struct
-    /// (the autorelease pool of the turn that closed it, a display-link tick
-    /// that retained it, a layer display it had queued), so a later
-    /// `drawRect:` or notification must find no window instead of the freed
-    /// one. Runs once, on every way out (our close, AppKit's close, a drop
-    /// without a close).
+    /// Clears native back-pointers and releases GPU resources while the `NSWindow` and GL context
+    /// remain valid so late AppKit callbacks become safe no-ops. Idempotent across all close/drop paths.
     fn release_native(&mut self) {
         use crate::desktop::shell2::common::event::PlatformWindow;
         if self.released {
@@ -9274,12 +8053,8 @@ impl MacOSWindow {
         self.release_gpu_resources();
     }
 
-    /// WebRender's renderer is deinit()'d, not dropped (its textures are
-    /// deleted inside a frame), and the app's GL textures of this document go
-    /// with it - in THIS window's GL context. Each window has its own, and the
-    /// current one is whichever window drew last: deleted in that one, the
-    /// names would free another window's textures and programs that happen to
-    /// have the same numbers.
+    /// Deinitializes WebRender and frees this document's GL textures inside this window's own GL context
+    /// so texture IDs from another window's context are not deleted.
     fn release_gpu_resources(&mut self) {
         let document = self.common.document_id;
         self.with_own_gl_context(|window| {
@@ -9322,26 +8097,13 @@ impl MacOSWindow {
         self.is_open
     }
 
-    /// Get the NSWindow pointer for registry identification
-    ///
-    /// Returns a raw pointer to the NSWindow object, which is used as a unique
-    /// identifier in the window registry for multi-window support.
+    /// Returns the raw `NSWindow` pointer used to key this window in the registry.
     pub fn get_ns_window_ptr(&self) -> *mut objc2::runtime::AnyObject {
         Retained::as_ptr(&self.window) as *mut objc2::runtime::AnyObject
     }
 
-    /// Put AppKit's close / minimize / zoom buttons where the window's
-    /// `MacWindowOptions::traffic_light_position` asks ([`traffic_light_frames`]):
-    /// a window whose own title row - a tab strip in the titlebar - is taller
-    /// than AppKit's 28pt bar centres them on that row instead of leaving
-    /// them at AppKit's y.
-    ///
-    /// AppKit lays the titlebar out again whenever it sees fit - every
-    /// resize, leaving full screen, a key change - and puts the buttons back
-    /// in its own place, so this runs again then (`windowDidResize:`,
-    /// `windowDidExitFullScreen:`, `windowDidBecomeKey:`), as Electron does.
-    /// Nothing without the option, in full screen (AppKit shows the buttons
-    /// in its menu-bar overlay there), or when the window has no buttons.
+    /// Repositions close/minimize/zoom buttons per `traffic_light_position` ([`traffic_light_frames`]);
+    /// re-applied after resize, fullscreen exit, and key changes (no-op in fullscreen or without buttons).
     fn apply_traffic_light_position(&self) {
         use azul_core::geom::OptionLogicalPosition;
 
@@ -9388,11 +8150,7 @@ impl MacOSWindow {
         }
     }
 
-    /// What this window's title bar is to its content, measured from AppKit
-    /// ([`titlebar_report`]): the band the title bar covers, and the frames of
-    /// its visible close / minimize / zoom buttons wherever they stand - in
-    /// AppKit's own place or where `traffic_light_position` put them.
-    /// `NSView` is main-thread-only, and so is every caller.
+    /// Measures the titlebar band and visible standard button frames from AppKit ([`titlebar_report`]; main-thread-only).
     fn measure_titlebar(&self) -> azul_css::system::TitlebarReport {
         let Some(cv) = self.window.contentView() else {
             return azul_css::system::TitlebarReport::Unmeasured;
@@ -9421,10 +8179,7 @@ impl MacOSWindow {
         titlebar_report(band, (size.width, size.height), &buttons)
     }
 
-    /// Measure the title bar again ([`Self::measure_titlebar`]) after AppKit
-    /// may have laid it out anew - a resize, full screen, a key change, a
-    /// new decoration, moved traffic lights - and lay the window out again
-    /// when it changed, so `env(titlebar-area-*)` follows it.
+    /// Re-measures the titlebar report after AppKit layout changes and triggers relayout if `env(titlebar-area-*)` changed.
     fn sync_titlebar_report(&mut self) {
         let report = self.measure_titlebar();
         let Some(layout_window) = self.common.layout_window.as_mut() else {
@@ -9664,10 +8419,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Let the desktop show through the GL surface where the frame's alpha
-    /// is below one (`NSOpenGLCPSurfaceOpacity` 0, a non-opaque layer and a
-    /// view that says it is not opaque), or make it opaque again. A no-op
-    /// without a GL context.
+    /// Sets `NSOpenGLCPSurfaceOpacity` and view/layer opacity so transparent materials composite over desktop content.
     fn set_gl_surface_see_through(&self, see_through: bool) {
         const NS_OPENGL_CP_SURFACE_OPACITY: i64 = 236;
         let opacity: i32 = i32::from(!see_through);
@@ -9693,11 +8445,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Pause/resume the CVDisplayLink (window occluded / miniaturized —
-    /// no reason to tick vsync for an invisible window). Paused, the pacer
-    /// runs no link and frame requests are delivered directly; resumed, the
-    /// link stays off until a frame is wanted, and one still owed from the
-    /// hidden time asks now.
+    /// Suspends or resumes `CVDisplayLink` pacing when the window is occluded or minimized.
     pub(super) fn set_display_link_paused(&mut self, paused: bool) {
         if paused {
             let _ = self.frame_pacer.suspend();
@@ -9734,15 +8482,8 @@ impl MacOSWindow {
             || self.common.regeneration_pending()
     }
 
-    /// THE safety net under [`Self::request_frame`]: a frame is owed and no
-    /// link pumps one - ask for it.
-    ///
-    /// Most writers of the frame flags request a frame themselves, but the
-    /// always-on link used to poll the flags every vsync, and a path that
-    /// only raised a flag relied on that poll. The main loop calls this
-    /// before it parks, and so do the timer ticks (they also run inside
-    /// menu tracking and live resize, where the main loop does not), so no
-    /// owed frame waits for unrelated input.
+    /// Calls `request_frame()` if a frame is pending and the pacer is stopped, ensuring queued
+    /// updates render before the run loop parks or inside nested tracking loops.
     pub fn request_frame_if_pending(&mut self) {
         if self.frame_pending() && !self.frame_pacer.is_running() {
             self.request_frame();
@@ -9780,10 +8521,7 @@ impl MacOSWindow {
             tag
         );
 
-        // ONE invocation path for a native click and a shared accelerator:
-        // `PlatformWindow::invoke_menu_callback` runs the callback with a
-        // full CallbackInfo, applies its changes, syncs the window state and
-        // requests a rebuild when asked. Only the redraw is ours.
+        // Invoke native menu click through `PlatformWindow::invoke_menu_callback` and request redraw.
         match self.invoke_menu_callback(
             callback,
             event::MenuInvocation::Native {
@@ -9795,10 +8533,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Whether nobody sees this window: it is in the Dock, or the app is hidden
-    /// (Cmd-H). What a window is released for with `MemoryRelease::NotShown`,
-    /// asked again by every render pass (A5-20: the pass of a window that is
-    /// shown brings its text halos back).
+    /// Returns true when the window is minimized or the application is hidden.
     fn is_not_shown(&self) -> bool {
         if self.common.current_window_state().flags.frame == WindowFrame::Minimized {
             return true;
@@ -9808,14 +8543,8 @@ impl MacOSWindow {
         hidden
     }
 
-    /// A5-20: this window's display lists stop painting text halos from kept
-    /// pictures, and the renderer deletes the pictures' keys - its image
-    /// templates hold the same bytes as the thread's kept pictures, so this is
-    /// what gives the memory back (`wr_translate2::release_text_halo_images`:
-    /// the lists go with the deletes, translated without the pictures). Sent
-    /// outside a render pass, and waited for: when this returns the scene and
-    /// the deletes have landed, and nothing a later pass sends can pass them.
-    /// The window is `HaloRelease::Hidden` until a pass finds it shown again.
+    /// Deletes kept text-halo image templates from WebRender and marks the window `HaloRelease::Hidden`
+    /// while hidden, waiting synchronously for completion.
     fn release_halo_images_of_a_hidden_window(&mut self) {
         if !matches!(self.backend, RenderBackend::OpenGL) {
             return;
@@ -9834,28 +8563,15 @@ impl MacOSWindow {
         render_api.flush_scene_builder();
     }
 
-    /// Give back what `reason` asks for of this window's regenerable memory
-    /// (`release_plan`): the release A9-09 does when the window goes to the
-    /// Dock, for the app being hidden and for memory pressure too (A10-26).
-    /// What is given back is made again by the frames that follow; the frame
-    /// on screen (the view's framebuffer, AppKit's backing store) stays.
+    /// Releases regenerable caches according to [`release_plan`] while preserving the displayed frame.
     pub(crate) fn release_regenerable_memory(&mut self, reason: MemoryRelease) {
         let plan = release_plan(reason, self.keep_caches());
         #[cfg(feature = "cpurender")]
         {
             if plan.compositor {
-                // A1-29: the kept group surfaces (one view of the window with its overscan:
-                // 47 MB at 2940 x 1912), the kept halos and turned text pictures of this
-                // thread (up to 96 MB) and the compositor's layers (its root layer is one
-                // frame of pixels). This is the thread that paints the window's frames
-                // (`drawRect:`), which the halo store belongs to; the halos are the
-                // thread's, so every CPU window on it draws again the ones it shows.
+                // Release CPU compositor layers, kept group surfaces, and thread-local text halos.
                 self.cpu_backend.release_caches();
-                // (A10-06) The layer's copy of the kept surface goes with it.
-                // The picture is in no buffer then (`release_caches` forces
-                // the next frame to be a full one): a window that may be on
-                // screen gets that frame now, one that is not shown when it is
-                // shown again (`frame_pending` at `set_display_link_paused`).
+                // Hide any `layer_present` layer whose backing surface was released.
                 if self.cpu_present.layer {
                     if let Some(ref cpu_view) = self.cpu_view {
                         cpu_view.hide_present_layer();
@@ -9872,21 +8588,8 @@ impl MacOSWindow {
             }
         }
         if !self.keep_caches() {
-            // A5-18: the GPU backend's kept text halos (up to 96 MB of pictures) are
-            // this window's own (`LayoutWindow::text_halo_store`), and its lists paint
-            // from them. What no list paints goes: the pictures of labels that left
-            // the view and of the sizes before the last zoom. What a list paints
-            // stays while the window can be seen: the renderer holds the same
-            // bytes for as long as a list names their keys, and a list translated
-            // without a scan finds its pictures there
-            // (`TextHaloStore::release_text_halos`). So first the window's lists
-            // mark what they paint.
-            //
-            // A5-20: a window NOBODY sees (the Dock, a hidden app) gives back the
-            // pictures its own lists paint as well. First the renderer's keys
-            // (which is what frees them), then the store forgets this window's
-            // use, so that nothing is marked and everything it keeps goes. No
-            // other window is involved: the pictures of every window are its own.
+            // Flush unreferenced GPU text halos; when `NotShown` and `halo_release_is_full()`,
+            // also clear renderer keys and drop this window's retained halos.
             let full = reason == MemoryRelease::NotShown && self.halo_release_is_full();
             if full {
                 self.release_halo_images_of_a_hidden_window();
@@ -9928,17 +8631,8 @@ impl MacOSWindow {
         }
     }
 
-    /// The window's DPI factor is changing: the next CPU frame is repainted
-    /// in full.
-    ///
-    /// `CpuBackend::render_frame` repaints what the display list's diff
-    /// reports and keeps every other pixel of the frame before. The list is
-    /// in logical pixels, so at another DPI factor it is the SAME list while
-    /// every device pixel is another one: the frame kept the old scale's
-    /// pixels (its top-left quarter when the factor doubles: the previous
-    /// frame, half size; cropped and doubled when it halves) until something
-    /// else damaged them. Called at every write of `size.dpi` that changes
-    /// it.
+    /// Forces a full CPU repaint on the next frame whenever `size.dpi` changes (since logical
+    /// display lists stay identical while backing pixels rescale).
     pub(super) fn cpu_frame_scale_changed(&mut self) {
         #[cfg(feature = "cpurender")]
         {
@@ -9946,11 +8640,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Synchronize window size from content view bounds
-    ///
-    /// This ensures the window state always reflects the actual view size,
-    /// which is important for proper HiDPI rendering and layout.
-    /// Should be called before rendering to catch any size changes.
+    /// Syncs window logical size from AppKit's content-view bounds before rendering.
     fn sync_window_size_from_content_view(&mut self) {
         let content_view = match unsafe { self.window.contentView() } {
             Some(view) => view,
@@ -9963,13 +8653,8 @@ impl MacOSWindow {
 
         let old_dims = self.common.current_window_state().size.dimensions;
 
-        // A10-02: the CPU frame is sized from the STATE (`ceil(dims * dpi)`)
-        // and the view's framebuffer from the VIEW's bounds, by the same
-        // formula. Inside the tolerance below the two can still be one pixel
-        // apart (a window asked for at 800.2 pt that AppKit made 800 pt at
-        // 2x: frame 1601 px, view 1600 px), and a frame of another size than
-        // the view is rescaled into it on every present. So the state also
-        // follows the view whenever the two make frames of different sizes.
+        // Keep window state aligned whenever `frame_size_px(state)` differs from `frame_size_px(view)`
+        // (e.g. fractional points clamped by AppKit) to avoid per-frame CPU rescaling.
         let dpi = self.common.current_window_state().size.dpi as f32 / BASE_DPI;
         let frame_differs = azul_layout::window::present_geometry::frame_size_px(
             old_dims.width,
@@ -9986,17 +8671,11 @@ impl MacOSWindow {
             || (old_dims.height - new_logical_height).abs() > 0.5
             || frame_differs
         {
-            // Snapshot the event-diff baseline BEFORE mutating: this fallback
-            // (for a windowDidResize the loop never saw) has to dispatch the
-            // resize like the notification path does, and a mutation with no
-            // snapshot leaves a delta for the next handler's snapshot to erase.
-            // Echo suppression is NOT this baseline's job — `update_window_state`
-            // with source = Os advances the OS-sync baseline instead.
+            // Snapshot event baseline before mutating so resize events dispatch (`WindowStateSource::Os`
+            // advances the OS-sync baseline separately).
             self.snapshot_window_state_baseline("macos.sync_window_size_from_content_view");
 
-            // F4: size REPORTED by the OS (source = Os) — acknowledged into the
-            // sync baseline so sync_window_state() doesn't echo it back via
-            // setFrame.
+            // Update with `WindowStateSource::Os` so `sync_window_state()` does not echo `setFrame`.
             let new_dims = azul_core::geom::LogicalSize {
                 width: new_logical_width,
                 height: new_logical_height,
@@ -10022,11 +8701,7 @@ impl MacOSWindow {
             self.common
                 .update_window_state(event::WindowStateSource::Os, |ws| ws.size.dpi = new_dpi);
 
-            // The dimensions AND the backing scale just changed — that is a
-            // `Resize` by the enum's own definition, and it is what the X11 and
-            // Win32 DPI paths report. This site used to leave the tag untouched,
-            // so the same physical event reached the user's `layout()` under a
-            // different reason depending on the OS.
+            // Report `RelayoutReason::Resize` when dimensions or backing scale change.
             self.common
                 .request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
 
@@ -10047,10 +8722,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Check if window is maximized by comparing frame to screen size
-    ///
-    /// Updates the window frame state based on the actual window and screen dimensions.
-    /// Should be called after resize events.
+    /// Updates window frame state by comparing window bounds against the screen's visible frame.
     fn check_maximized_state(&mut self) {
         // Skip check if in fullscreen mode
         if self.common.current_window_state().flags.frame == WindowFrame::Fullscreen {
@@ -10089,29 +8761,20 @@ impl MacOSWindow {
                 "[MacOSWindow] Window frame changed to: {:?}",
                 new_frame
             );
-            // Same contract as the miniaturize / fullscreen delegates: this used
-            // to assign in place with no snapshot and no pass, so a zoom that the
-            // OS performed never reached a callback.
+            // Dispatch OS-initiated zoom state transitions through `set_window_frame_and_dispatch`.
             set_window_frame_and_dispatch(self, new_frame);
         }
     }
 
-    /// Set the application menu
-    ///
-    /// Updates the macOS menu bar with the provided menu structure.
-    /// Uses hash-based diffing to avoid unnecessary menu recreation.
+    /// Updates the macOS menu bar from `menu`, skipping rebuilds when the menu hash matches.
     pub fn set_application_menu(&mut self, menu: &azul_core::menu::Menu) {
         let rebuilt = self.menu_state.update_menubar_if_changed(menu, self.mtm);
         let Some(ns_menu) = self.menu_state.get_nsmenu() else {
             return;
         };
         let app = NSApplication::sharedApplication(self.mtm);
-        // IDENTITY, not only the hash. The hash answers "does OUR NSMenu need
-        // rebuilding"; whether it is the bar AppKit is showing is a separate
-        // question — the launch-time stub or another window's bar may have
-        // replaced it since. AzPaint's File / View bar was built, installed,
-        // and then overwritten by the stub; every later call here saw an
-        // unchanged hash and left the stub in place for the whole session.
+        // Verify both menu hash and `NSApp.mainMenu` pointer identity in case another window
+        // or the launch stub replaced the active menu bar.
         let installed = app
             .mainMenu()
             .is_some_and(|current| core::ptr::eq(&*current, &**ns_menu));
@@ -10124,12 +8787,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Read the root DOM node's `menu_bar` and install it as the macOS menu bar.
-    ///
-    /// Called after initial layout and after every relayout/DOM regeneration so
-    /// that menu changes take effect. Cheap on the no-change path: the menu hash
-    /// guard in `set_application_menu` short-circuits identical menus. If the root
-    /// node defines no `menu_bar`, the launch-time app-only stub stays in place.
+    /// Reads the root DOM node's `menu_bar` after layout and installs it via `set_application_menu`.
     pub fn apply_menu_bar_from_dom(&mut self) {
         let menu = {
             let layout_window = match self.common.layout_window.as_ref() {
@@ -10154,10 +8812,7 @@ impl MacOSWindow {
         self.set_application_menu(&menu);
     }
 
-    /// How this window's content lies on the screen: the top-left of its
-    /// content area in global top-down points (y = 0 at the top of the PRIMARY
-    /// screen), the space AppKit's screens are listed in, at one point per
-    /// logical px.
+    /// Returns the content area's top-left origin in global top-down points (primary screen origin).
     #[allow(clippy::cast_possible_truncation)] // screen points
     pub(crate) fn screen_mapping(&self) -> azul_layout::placement::WindowToScreen {
         let content = unsafe { self.window.contentRectForFrameRect(self.window.frame()) };
@@ -10191,11 +8846,8 @@ impl MacOSWindow {
         Ok(())
     }
 
-    /// Size a `size_to_content` window (a window-drawn menu) to its content as its
-    /// first layout measured it. A menu is placed again for that size by the rule it
-    /// was opened with - `show_menu` could only place it from an estimate - so one
-    /// taller than the room below its control flips above it, and one taller than the
-    /// screen is cut to it. Its data and the frame are global top-down points.
+    /// Resizes and repositions a `size_to_content` popup window to its measured layout size,
+    /// flipping above its anchor or clamping to screen bounds as needed.
     fn fit_to_content(&mut self) {
         let Some(measured) = self
             .common
@@ -10242,9 +8894,7 @@ impl MacOSWindow {
             });
     }
 
-    /// Hide the currently displayed tooltip
-    ///
-    /// Does nothing if no tooltip is shown.
+    /// Hides the active tooltip if one is shown.
     pub fn hide_tooltip(&mut self) -> Result<(), String> {
         if let Some(ref mut tooltip) = self.tooltip {
             tooltip.hide()?;
@@ -10266,9 +8916,7 @@ impl MacOSWindow {
         Ok(())
     }
 
-    /// Keep the window out of screen captures (or show it to them again): the window's sharing type is
-    /// `NSWindowSharingNone` (another process cannot read its content: a screen recorder or a screen share
-    /// does not get it) or `NSWindowSharingReadOnly`, the system's default.
+    /// Sets `NSWindow.sharingType` to `NSWindowSharingNone` when `excluded` is true or `NSWindowSharingReadOnly` otherwise.
     pub fn set_exclude_from_capture(&mut self, excluded: bool) {
         self.window.setSharingType(objc2_app_kit::NSWindowSharingType(
             crate::desktop::shell2::common::capture_exclusion::macos_sharing_type(excluded),
@@ -10330,17 +8978,8 @@ impl MacOSWindow {
         }
     }
 
-    /// Ask this window's view to drain `pending_context_menu` on a later
-    /// run-loop turn.
-    ///
-    /// `performSelector:withObject:afterDelay:` only ENQUEUES — nothing runs
-    /// before the caller's `&mut MacOSWindow` is gone, which is the entire
-    /// point. `presentPendingMenu:` then reconstructs its own short-lived
-    /// borrow, TAKES the parked menu, drops the borrow and only then spins the
-    /// nested tracking run loop, so the common-mode `tickTimers:` that fires
-    /// inside it is the only `&mut` to this window in existence.
-    ///
-    /// Same mechanism as the one-shot `tickTimers:` kick in `set_window_ptr`.
+    /// Enqueues `presentPendingMenu:` via `performSelector:withObject:afterDelay:` so presentation
+    /// runs on a later turn after all `&mut MacOSWindow` borrows are released.
     fn schedule_pending_menu_presentation(&self) {
         use objc2::sel;
 
@@ -10382,7 +9021,7 @@ impl MacOSWindow {
             anchor,         // The node the menu was opened for (drives min-width)
             Some(position), // Position for menu
             None,           // No parent menu
-            // The item picked in it runs in THIS window (`drain_loop_work`).
+            // Route picked menu items back to this window in `drain_loop_work`.
             self.common.menu_picks.clone(),
         );
 
@@ -10398,12 +9037,9 @@ impl MacOSWindow {
         self.pending_window_creates.push(menu_options);
     }
 
-    /// Process an NSEvent and dispatch to appropriate handler
+    /// Handles non-responder `NSEvent` updates and requests a redraw if regeneration is pending.
     ///
-    /// NOTE: Mouse events (mouseDown, mouseUp, mouseMoved, etc.) are NOT processed here.
-    /// They are handled by the NSView subclass (GLView/CPUView) via Cocoa's responder chain.
-    /// Calling sendEvent() forwards the event to the view, which then calls our handlers.
-    /// Processing mouse events here would result in DOUBLE processing.
+    /// Mouse and key events are handled exclusively by the `NSView` responder chain via `sendEvent()`.
     pub fn process_event(&mut self, event: &NSEvent, macos_event: &MacOSEvent) {
         use azul_core::events::MouseButton;
 
@@ -10437,14 +9073,8 @@ impl MacOSWindow {
                 // These events are processed by the NSView responder chain
                 // via app.sendEvent() -> NSView.mouseDown:/mouseUp:/etc.
             }
-            // Key events are handled by the responder chain exactly like mouse
-            // events: sendEvent() → key window → GLView/CPUView keyDown:/keyUp:/
-            // flagsChanged: (which also run the NSTextInputClient IME path).
-            // Processing them HERE as well double-dispatched every keystroke —
-            // handle_key_down synthesizes text input, so typing 'a' inserted
-            // "aa" — and because the run loop broadcasts to ALL registered
-            // windows, a second window with a focused text node received the
-            // same text too. The responder chain is the single dispatch path.
+            // Key events dispatch exclusively through the `NSView` responder chain (`keyDown:`/`keyUp:`/`flagsChanged:`)
+            // so IME runs and multi-window runs do not duplicate input.
             NSEventType::KeyDown | NSEventType::KeyUp | NSEventType::FlagsChanged => {}
             _ => {
                 // Other events not handled yet
@@ -10458,24 +9088,8 @@ impl MacOSWindow {
                 LogCategory::EventLoop,
                 "[handle_event] Frame needs regeneration, requesting redraw"
             );
-            // Do NOT retire the regeneration request here.
-            //
-            // request_redraw() is setNeedsDisplay — ASYNCHRONOUS. No layout has
-            // run at this point; drawRect: will run later, on a subsequent turn
-            // of the loop, and IT is what regenerates. Retiring the request here
-            // told drawRect: there was nothing to do, so it took its early
-            // return and blitted the stale framebuffer.
-            //
-            // This is live in the DEFAULT configuration: AppTerminationBehavior
-            // defaults to EndProcess, which selects the manual loop in run.rs,
-            // and that loop calls process_event BEFORE sendEvent. Within one
-            // drain over events [A, B]: A's handler sets the flag, B's tail
-            // cleared it having done nothing, drawRect: found nothing dirty, and
-            // A's DOM change was never rendered. The symptom is a UI that runs
-            // one interaction behind during any burst — mouse-move streams, key
-            // repeat, trackpad scroll.
-            //
-            // drawRect: clears it after the layout it actually performed.
+            // Do not clear `regeneration_pending` here: `request_redraw()` schedules an async
+            // `drawRect:` which performs the actual regeneration (clearing here drops burst edits).
             self.request_redraw();
         }
 
@@ -10489,18 +9103,8 @@ impl MacOSWindow {
         self.schedule_a11y_delivery();
     }
 
-    /// Set the mouse cursor to a specific system cursor
-    ///
-    /// # Cursor Types (macOS)
-    /// - "arrow" - Standard arrow
-    /// - "ibeam" - I-beam text cursor
-    /// - "crosshair" - Crosshair
-    /// - "pointing_hand" - Pointing hand (link cursor)
-    /// - "resize_left_right" - Horizontal resize
-    /// - "resize_up_down" - Vertical resize
-    /// - "open_hand" - Open hand (grab)
-    /// - "closed_hand" - Closed hand (grabbing)
-    /// - "disappearing_item" - Disappearing item (poof)
+    /// Sets the system mouse cursor by name (`"arrow"`, `"ibeam"`, `"crosshair"`, `"pointing_hand"`,
+    /// `"resize_left_right"`, `"resize_up_down"`, `"open_hand"`, `"closed_hand"`, `"disappearing_item"`).
     pub fn set_cursor(&self, cursor_type: &str) {
         use objc2_app_kit::NSCursor;
 
@@ -10520,14 +9124,7 @@ impl MacOSWindow {
                 "operation_not_allowed" | "not-allowed" => NSCursor::operationNotAllowedCursor(),
                 _ => NSCursor::arrowCursor(), // Default fallback
             };
-            // A pointer move asks for the cursor of the node under it, which
-            // is nearly always the one that is set: AppKit is asked what its
-            // current cursor is, and `set` (a message to the window server)
-            // is sent only for another one. `currentCursor` is what the
-            // application last set, by this call or by AppKit itself (a
-            // resize cursor at the window's edge), so nothing is remembered
-            // here that could go stale. `AZ_CURSOR_SET_ALWAYS=1`: `set` on
-            // every call, as before.
+            // Skip `-[NSCursor set]` if `NSCursor::currentCursor` already matches unless `AZ_CURSOR_SET_ALWAYS=1`.
             if !self.cursor_is_set_on_every_call()
                 && core::ptr::eq::<NSCursor>(&*NSCursor::currentCursor(), &*cursor)
             {
@@ -10558,16 +9155,12 @@ impl MacOSWindow {
         self.set_cursor("arrow");
     }
 
-    // RENDERING METHODS - macOS Drawing Model Integration
+    // Rendering integration (macOS drawing model)
 
-    /// Set up the GLView's back-pointer to this MacOSWindow.
+    /// Sets `GLView`'s back-pointer to this `MacOSWindow` after construction so `drawRect:` can render.
     ///
-    /// This MUST be called after window construction to enable drawRect: to find
-    /// the window and call render_and_present_in_draw_rect().
-    ///
-    /// SAFETY: This creates a self-referential pointer. The caller must ensure:
-    /// - The window is not moved in memory (use Box/Arc or keep it on the stack)
-    /// - The view is owned by the window and doesn't outlive it
+    /// # Safety
+    /// Creates a self-referential pointer; the window must stay pinned in memory and outlive the view.
     pub unsafe fn setup_gl_view_back_pointer(&mut self) {
         unsafe {
             // Get the window pointer first, before borrowing gl_view
@@ -10583,13 +9176,8 @@ impl MacOSWindow {
         }
     }
 
-    /// Make a window the constructor ordered in transparent visible, once a
-    /// view's `drawRect` showed its document (see `awaiting_first_frame`):
-    /// a window shown before that shows its bare background for a frame,
-    /// the white flash of a popover. Called after every `drawRect` that
-    /// reached the window; a renderer that never shows the document still
-    /// gets the window shown after [`BLANK_DRAWS_BEFORE_SHOWN`] draws, so a
-    /// failed first frame never leaves it invisible.
+    /// Reveals an initially transparent window (`awaiting_first_frame`) once a frame renders its
+    /// document or after [`BLANK_DRAWS_BEFORE_SHOWN`] draws.
     pub(super) fn reveal_after_first_frame(&mut self, shows_document: bool) {
         if !self.awaiting_first_frame {
             return;
@@ -10608,9 +9196,7 @@ impl MacOSWindow {
         }
     }
 
-    /// CI testing: `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER` ends the process with 0 once the first frame is on its
-    /// way to the screen. The CPU view's frame path leaves `render_and_present_in_draw_rect` before its end, where
-    /// this check used to stand alone, so a CPU window never exited: the check is at the first present.
+    /// Exits with code 0 after the first presented frame when `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER` is set.
     fn exit_after_first_frame_if_asked(&self) {
         if self.common.app.settings().shell.exit_after_first_frame {
             log_info!(
@@ -10640,14 +9226,10 @@ impl MacOSWindow {
         }
     }
 
-    /// Finalize the delegate's back-pointer to this window.
+    /// Sets the delegate's and `CPUView`'s back-pointers once `MacOSWindow` is at its final address.
     ///
-    /// MUST be called AFTER the window is in its final memory location.
-    /// Do NOT call this from the constructor, as the window will be moved after creation.
-    ///
-    /// SAFETY:
-    /// - The window must not be moved in memory after this call
-    /// - The delegate is owned by the window and doesn't outlive it
+    /// # Safety
+    /// The window must not move in memory after this call and must outlive the delegate.
     pub unsafe fn finalize_delegate_pointer(&mut self) {
         // A10-26: also for an app whose delegate is not azul's (once per process).
         memory_pressure::install();
@@ -10655,19 +9237,11 @@ impl MacOSWindow {
             let window_ptr = self as *mut MacOSWindow as *mut std::ffi::c_void;
             let delegate_ptr = &*self.window_delegate as *const WindowDelegate;
             (*delegate_ptr).set_window_ptr(window_ptr);
-            // Also set the CPUView's back pointer (if using CPU backend).
-            // Must go through set_window_ptr: the raw ivar write it replaces
-            // skipped the initial tickTimers: kick that set_window_ptr schedules
-            // (GLView got it via setup_gl_view_back_pointer, CPU windows did not),
-            // so the first timer/thread pass never ran on CPU windows until an
-            // NSTimer was created for some other reason.
+            // Set `CPUView`'s back-pointer via `set_window_ptr` so it schedules the initial `tickTimers:` kick.
             if let Some(ref cpu_view) = self.cpu_view {
                 cpu_view.set_window_ptr(window_ptr);
             }
-            // The views can draw now. A drawRect the constructor's order-in
-            // caused already ran without them, so ask for the one that
-            // reveals the window (a request only: nothing draws inside this
-            // borrow).
+            // Request an initial redraw so `awaiting_first_frame` reveals the window now that views have pointers.
             if self.awaiting_first_frame {
                 let view: Option<&NSView> = match (&self.gl_view, &self.cpu_view) {
                     (Some(gl), _) => Some(&*(Retained::as_ptr(gl) as *const NSView)),
@@ -10685,17 +9259,7 @@ impl MacOSWindow {
         }
     }
 
-    /// This is the MAIN rendering entry point, called ONLY from GLView::drawRect:
-    ///
-    /// This method follows the idiomatic macOS drawing pattern where all rendering
-    /// happens inside drawRect:. It:
-    /// 1. Makes the GL context current and updates it
-    /// 2. Sets the viewport
-    /// 3. Calls renderer.update() and renderer.render() to composite WebRender's scene
-    /// 4. Swaps buffers via flushBuffer()
-    ///
-    /// IMPORTANT: This should NEVER be called directly from Rust code. It's only
-    /// called by the Objective-C drawRect: method when macOS schedules a redraw.
+    /// Renders and presents the current frame; called from `drawRect:` (or CPU vsync tick).
     pub fn render_and_present_in_draw_rect(&mut self) -> Result<(), WindowError> {
         use super::common::event::PlatformWindow;
 
@@ -10708,15 +9272,9 @@ impl MacOSWindow {
         self.common.app.startup().mark_once("frame:first_render_begin");
         self.sync_window_backdrop();
 
-        // NOTE: Timer callbacks are NOT invoked here — they run in the
-        // NSTimer tick_timers callback. Invoking them here as well would
-        // cause double invocation (once in tick_timers, once in drawRect),
-        // leading to duplicate state mutations (e.g. rotation += 1 twice
-        // per frame) and redundant image callback re-invocations.
+        // Timers run exclusively in `tickTimers:` to avoid double invocation per frame.
 
-        // CRITICAL: Poll threads for completed work and invoke writeback callbacks
-        // This processes ThreadWriteBackMsg from background threads
-        // Note: invoke_thread_callbacks already calls apply_user_change internally
+        // Poll background threads and apply writeback callbacks (`invoke_thread_callbacks` applies changes).
         if let Some((thread_changes_result, thread_update)) = self.invoke_thread_callbacks() {
             use azul_core::callbacks::Update;
             // Only regenerate layout when DOM actually changed, not for mere re-renders
@@ -10727,13 +9285,7 @@ impl MacOSWindow {
                 }
                 _ => {}
             }
-            // Honor the CallbackChanges' ProcessEventResult too — a thread
-            // writeback that calls e.g. `change_node_image` (camera/screencap
-            // frames) returns ShouldUpdateDisplayListCurrentWindow, which was
-            // previously DROPPED here: the styled_dom was mutated but no
-            // redraw/display-list rebuild ever ran, so capture tiles never
-            // updated. Mirror of the ProcessEventResult handler in the main
-            // event path (see handle_event ~4790).
+            // Dispatch `ProcessEventResult` from thread writebacks (e.g. display-list or relayout updates).
             {
                 use azul_core::events::ProcessEventResult;
                 match thread_changes_result {
@@ -10777,20 +9329,14 @@ impl MacOSWindow {
                 // Make context current before any GL operations
                 gl_context.makeCurrentContext();
 
-                // Synchronize context with the view's drawable surface.
-                // Only call update() when the surface geometry changed (resize,
-                // move between screens, fullscreen toggle). Calling it every
-                // frame causes a GPU pipeline stall via SkyLight compositor
-                // reconciliation, which introduces per-frame jank.
-                // The reshape() callback already calls update() on resize;
-                // this flag catches any remaining cases.
+                // Call `gl_context.update()` only when `surface_needs_update` is set to avoid per-frame stalls.
                 if self.surface_needs_update {
                     log_trace!(LogCategory::Rendering, "[GL] context.update()");
                     gl_context.update(self.mtm);
                     self.surface_needs_update = false;
                 }
 
-                // CRITICAL: Set the viewport to the physical size of the window
+                // Set GL viewport to current physical dimensions.
                 let physical_size = self.common.current_window_state().size.get_physical_size();
                 log_trace!(
                     LogCategory::Rendering,
@@ -10807,9 +9353,7 @@ impl MacOSWindow {
             }
         }
 
-        // Step 1.5: CRITICAL - Create, build, and send WebRender transaction ATOMICALLY
-        // This is the ONLY place where Transaction::new() should be called!
-        // This matches the working WebRender example pattern: ONE transaction per frame
+        // Build and submit a single atomic WebRender transaction for this frame.
         log_trace!(
             LogCategory::Rendering,
             "[WebRender] Creating atomic transaction"
@@ -10821,13 +9365,9 @@ impl MacOSWindow {
 
         log_trace!(LogCategory::Rendering, "[build_atomic_txn] START");
 
-        // NOTE: Timer callbacks are invoked in the NSTimer tick_timers callback,
-        // NOT here. See tick_timers in GLView/CPUView.
+        // Timer callbacks run in `tickTimers:`, not here.
 
-        // A layout on the first frame ONLY when none has run: `layout_results` is empty until the first
-        // regenerate_layout() call (the window constructor runs it, so a window that was made has results
-        // and its first frame builds the display list from them; the layout is not run a second time).
-        // Both GPU and CPU paths need results.
+        // Run initial layout only if `layout_results` is still empty.
         if crate::desktop::shell2::common::first_frame::first_frame_owes_layout(
             self.common.display_list_initialized,
             self.common
@@ -10839,16 +9379,7 @@ impl MacOSWindow {
                 .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
         }
 
-        // CRITICAL: Regenerate layout FIRST if needed
-        // Layout must be current before building display lists
-        //
-        // Captured BEFORE either branch renders: a lifecycle callback inside the
-        // render can raise a new regeneration request, and only what we saw here
-        // may be retired.
-        // RESIZE FAST PATH (coalesced): any number of windowDidResize events
-        // since the last frame become ONE incremental relayout of the EXISTING
-        // StyledDom at the latest size. A concurrent full regeneration request
-        // supersedes it (it lays out at the new size anyway).
+        // Coalesce pending resize events into an incremental relayout unless superseded by a full regeneration.
         if self.common.take_resize_relayout() && !self.common.regeneration_pending() {
             let mut resize_relayout_failed = false;
             let mut debug_messages = None;
@@ -10873,14 +9404,8 @@ impl MacOSWindow {
 
         let regen_epoch_seen = self.common.regen_epoch();
         let display_list_needs_rebuild = if self.common.take_relayout_only() {
-            // Restyle / runtime edit: the RegenerateLayoutIncremental input arm already
-            // re-ran layout on the EXISTING StyledDom (incremental_relayout) AND
-            // regenerated the per-DOM display list into layout_results. SKIP the full
-            // regenerate_layout() — re-running it would discard that work and re-invoke
-            // the user's layout_callback. Just force a WebRender display-list rebuild
-            // from the already-updated layout so the restyle reaches the screen.
-            // Checked BEFORE the plain regeneration request (the input arm raises
-            // BOTH). Mirrors wayland generate_frame_if_needed's relayout-only path.
+            // Relayout-only fast path: skip `regenerate_layout()` and rebuild the display list from
+            // the already-updated layout, retiring only the regeneration epoch observed here.
             log_trace!(
                 LogCategory::Layout,
                 "[build_atomic_txn] Relayout-only: skipping regenerate_layout()"
@@ -10951,32 +9476,18 @@ impl MacOSWindow {
             false
         };
 
-        // BUGFIX: On the very first frame, WebRender has never received a display list.
-        // create_window() already ran regenerate_layout() (for accessibility/font init),
-        // so is_layout_equivalent() returns true (DOM unchanged), causing
-        // display_list_needs_rebuild=false. But WebRender needs at least one display list
-        // to render anything. Force a full display list build on the first frame.
+        // Force a full display-list build on the first frame since WebRender has not received one yet.
         let display_list_needs_rebuild = if !self.common.display_list_initialized {
             true
         } else {
             display_list_needs_rebuild
         };
 
-        // The a11y tree of THIS frame's relayout reaches the OS from here, in
-        // every run mode: under NSApplication.run() process_event() never
-        // runs, and VoiceOver's actions arrive without an NSEvent, so the
-        // frame path is the one place every mode passes through after a
-        // relayout. Not in the draw call itself: after this run-loop turn
-        // (`schedule_a11y_delivery`).
+        // Schedule deferred end-of-turn accessibility delivery after layout updates.
         #[cfg(feature = "a11y")]
         self.schedule_a11y_delivery();
 
-        // Read these BEFORE taking the mutable borrow below. `regeneration_pending()`
-        // is an `&self` method on CommonWindowState, so calling it while
-        // `self.common.layout_window` is mutably borrowed is E0502 — which is
-        // exactly what the log statement further down did. Reading a flag for a
-        // log message must not dictate borrow structure, so the values are
-        // captured here and the log uses the locals.
+        // Capture state flags before mutably borrowing `self.common.layout_window` below.
         let regen_pending_at_entry = self.common.regeneration_pending();
         // (A5-20, read here for the same reason.)
         let window_is_not_shown = self.is_not_shown();
@@ -10990,8 +9501,7 @@ impl MacOSWindow {
             .as_mut()
             .ok_or_else(|| WindowError::PlatformError("No layout window".into()))?;
 
-        // CRITICAL: Synchronize window state to layout_window before building transaction
-        // This ensures WebRender gets the current window size after resize
+        // Sync `current_window_state` to `layout_window` so WebRender receives updated sizes.
         layout_window.current_window_state = window_state;
 
         // Advance easing-based scroll animations
@@ -11016,28 +9526,10 @@ impl MacOSWindow {
             }
         }
 
-        // Early-return optimization: if the display list is already initialized,
-        // no rebuild is needed, no scroll animation is active, no scrollbar
-        // is fading, no VirtualView updates are pending AND nobody explicitly
-        // requested a frame, skip the entire WebRender render cycle. This avoids
-        // GPU work when the CVDisplayLink fires but the UI is completely static.
-        //
-        // `redraw_requested` is the piece that used to be missing: wheel /
-        // trackpad scrolling changes offsets via the physics timer
-        // (`set_scroll_position` — NOT an easing animation, so
-        // `scroll_manager.tick()` reports needs_repaint=false for it), and the
-        // request_redraw() that followed was already consumed into an
-        // asynchronous setNeedsDisplay. Every scroll frame therefore hit this
-        // early return and the window never visibly scrolled on macOS.
+        // Skip WebRender work when idle; `redraw_was_requested` ensures physics-timer scroll
+        // updates still render even when `scroll_manager.tick()` returns false.
         let redraw_was_requested = std::mem::take(&mut self.redraw_requested);
-        // A5-20: a window that gave its text halo pictures back while nobody saw
-        // it (`release_regenerable_memory`) and is shown now owes the frame that
-        // brings them back: this pass scans, draws a small picture for every
-        // label and sends the lists with them. Asked in every pass and not left
-        // to the notifications of the return, so a window that is seen never
-        // stays without them. `halos_return_in_this_pass`: that pass waits for
-        // its frame (below), so the first frame presented after the return is
-        // the one with the halos.
+        // Re-materialize text halos if the window was previously `HaloRelease::Hidden` and is now visible.
         if !window_is_not_shown {
             let _ = layout_window.gpu_state_manager.halos_return();
         }
@@ -11066,23 +9558,14 @@ impl MacOSWindow {
             "[build_atomic_txn] Building transaction"
         );
 
-        // Process pending VirtualView updates (queued by ScrollTo →
-        // check_and_queue_virtual_view_reinvoke). This re-invokes VirtualView callbacks
-        // whose scroll position crossed an edge threshold, producing new child DOMs in
-        // layout_results. Must happen BEFORE building the display list so the new child
-        // content is included. NOTE: has_virtual_view_updates was already computed above
-        // for the early-return check.
+        // Drain pending VirtualView callbacks before building the display list.
         if has_virtual_view_updates {
             log_trace!(
                 LogCategory::Rendering,
                 "[build_atomic_txn] Processing {} pending VirtualView update(s)",
                 layout_window.pending_virtual_view_updates.len()
             );
-            // One drain for every backend: it re-invokes in place AND rebuilds
-            // the CPU hit-tester (the rebuilt child DOMs carry fresh NodeIds) —
-            // X11/Wayland/Windows did that rebuild by hand, this path never did.
-            // `layout_window` borrows `self.common.layout_window`; the tester is
-            // a different field, so the two borrows are disjoint.
+            // Re-invoke VirtualView callbacks and rebuild `cpu_hit_tester` (disjoint field borrow).
             crate::desktop::shell2::common::layout::drain_virtual_view_updates(
                 layout_window,
                 self.common.cpu_hit_tester.as_mut(),
@@ -11117,19 +9600,8 @@ impl MacOSWindow {
                     layout_window.prepare_frame_cpu();
                     self.common.app.startup().mark_once("frame:first_render_content_prepared");
 
-                    // Shared CPU renderer (same path as headless + X11 + Wayland):
-                    // damage diff + scroll-offset feed + thin-strip scroll-shift with
-                    // eligibility + offset-aware render. Replaces the logic that used
-                    // to live here and lacked all the scroll machinery (#13/#14).
-                    // #27 native backbuffer (macOS): render DIRECTLY into the
-                    // CPUView's retained framebuffer — it already holds frame
-                    // N−1 (the update paths only ever copied damage into it),
-                    // and the view consumes the renderer's RGBA order as-is,
-                    // so the whole update_framebuffer copy disappears and the
-                    // owned pixmap is never allocated. A size mismatch
-                    // (rescale in flight) skips the arm; that frame takes the
-                    // legacy copy path below. BLIND-IMPLEMENTED per USER
-                    // directive 2026-08-12 — not yet run on real hardware.
+                    // Render via shared `CpuBackend`, targeting `CPUView`'s retained backbuffer directly
+                    // when dimensions match (falling back to owned pixmap copy during rescales).
                     let (native_pw, native_ph) =
                         azul_layout::window::present_geometry::frame_size_px(width, height, dpi);
                     // Transparent material: the frame clears to alpha 0
@@ -11147,11 +9619,7 @@ impl MacOSWindow {
                             if let Some(ptr) =
                                 cpu_view.native_target_ptr(native_pw as usize, native_ph as usize)
                             {
-                                // `native_target_ptr` refuses the view's
-                                // framebuffer while `fb_content_valid` is
-                                // false (a resize white-filled it), so a
-                                // pointer coming back means it holds frame
-                                // N-1.
+                                // `native_target_ptr` only returns a pointer when the backbuffer holds frame N-1.
                                 self.cpu_backend.native_target_holds_previous_frame = true;
                                 self.cpu_backend.native_target = unsafe {
                                     azul_layout::cpurender::AzulPixmap::from_external(
@@ -11162,11 +9630,7 @@ impl MacOSWindow {
                         }
                     }
 
-                    // (A10-06) `AZ_CPU_PRESENT=layer`: the renderer leaves the
-                    // picture of one frame (a map view's) out of the window's
-                    // frame and reports it as a layer, when the view can show
-                    // one over a frame of this size. Off (the default): false,
-                    // and the renderer does nothing of it.
+                    // Promote eligible map/reference layers when `AZ_CPU_PRESENT=layer` is enabled.
                     self.cpu_backend.promote_for_present = self.cpu_present.layer
                         && self.cpu_view.as_ref().is_some_and(|cpu_view| {
                             cpu_view.layer_present_usable(native_pw as usize, native_ph as usize)
@@ -11205,25 +9669,11 @@ impl MacOSWindow {
                             }
                         }
                     } else
-                    // Blit the rendered pixmap to the CPUView — damage-aware:
-                    // FrameDamage::None → the retained framebuffer is already
-                    // correct, copy NOTHING and invalidate NOTHING. This is
-                    // what stops the CVDisplayLink-driven 60 Hz full-frame
-                    // memcpy + full-window redraw of IDLE CPU windows.
-                    // Rects → copy + invalidate only the changed regions
-                    // (AppKit clips drawRect to the dirty region). Full → the
-                    // old full-copy + setNeedsDisplay path.
+                    // Blit rendered pixmap to `CPUView` by damage (`None` skips work unless buffer is blank).
                     if let Some(ref pixmap) = self.cpu_backend.last_frame {
                         if let Some(ref cpu_view) = self.cpu_view {
                             match &self.cpu_backend.last_present_damage {
-                                // "Nothing changed" is about the frame, not
-                                // about the view: a framebuffer `drawRect:`
-                                // just made anew holds the blank fill, and
-                                // the frame is copied in all the same. (A
-                                // resize whose render ran at the tick BEFORE
-                                // `drawRect:` resized the buffer ends here:
-                                // that render was the full repaint, this one
-                                // finds nothing left to do.)
+                                // Skip blit when damage is `None` unless the view still holds a resize blank fill.
                                 crate::desktop::shell2::headless::FrameDamage::None
                                     if !cpu_view.shows_blank() => {}
                                 crate::desktop::shell2::headless::FrameDamage::None => {
@@ -11269,11 +9719,7 @@ impl MacOSWindow {
                     }
                     // (previous-display-list tracking now lives inside render_frame.)
 
-                    // (A10-06) The layer of this frame, in the same run loop
-                    // turn as the frame's own rects above: Core Animation
-                    // commits the layer's move and the view's redraw together.
-                    // With no layer reported the layers are hidden (the
-                    // renderer repainted their clip into the frame above).
+                    // Commit `PresentLayer` Core Animation updates in the same run-loop turn.
                     if self.cpu_present.layer {
                         if let Some(ref cpu_view) = self.cpu_view {
                             let backend = &self.cpu_backend;
@@ -11360,19 +9806,13 @@ impl MacOSWindow {
                 WindowError::PlatformError(format!("Failed to build image-only transaction: {}", e))
             })?;
 
-            // Nothing in this transaction changes what is on screen: it asked
-            // for no frame, so sending it would only make WebRender do
-            // bookkeeping for values it already has. The display-link tick that
-            // brought us here has nothing to present.
+            // Drop empty lightweight transactions when no change or published frame awaits presentation.
             if !frame.changed && !self.frame_waiting {
                 log_trace!(
                     LogCategory::Rendering,
                     "[macOS] Lightweight pass: nothing changed, transaction dropped"
                 );
-                // The scrollbar fade is driven by re-requesting frames, and it
-                // has a DELAY phase in which the opacity does not move yet.
-                // Skipping the render must not also skip the re-arm, or the
-                // fade would never start.
+                // Keep requesting frames during scrollbar fade-delay phases even before opacity changes.
                 let needs_fade_frame = self
                     .common
                     .layout_window
@@ -11388,24 +9828,13 @@ impl MacOSWindow {
 
         log_trace!(LogCategory::Rendering, "[build_atomic_txn] COMPLETE");
 
-        // Send the complete atomic transaction (a pass that only shows a
-        // frame WebRender published has nothing to send).
+        // Send atomic transaction unless this pass only presents an already-published frame.
         let frame_waiting = std::mem::take(&mut self.frame_waiting);
         let only_shows_a_published_frame =
             frame_waiting && !display_list_needs_rebuild && txn.is_empty();
 
-        // Whether this pass waits for the scene builder and the render backend
-        // after its send, and whether it draws (audit A4-31, the rules are
-        // `common::frame_schedule`'s). A transaction with a display list has
-        // the scene built again (10-30 ms est. for a map view): it is sent
-        // WITHOUT the wait, the window keeps the frame it shows, and the pass
-        // the renderer's wake brings (`drain_loop_work`: `frame_waiting`)
-        // draws it. Everything sent while that scene is in flight queues
-        // behind it. In step with their transaction, as before: a pass that
-        // sends no display list while nothing is in flight (every frame of a
-        // gesture), the window's first frame, a pass at another size than the
-        // last frame drawn, a live resize, and every pass with
-        // `AZ_WR_SYNC_SCENE=1`.
+        // Determine whether to wait for scene build / render via `frame_schedule`; display-list
+        // rebuilds run async unless first frame, size mismatch, live resize, or `AZ_WR_SYNC_SCENE=1`.
         let frame_size = {
             let size = self.common.current_window_state().size.get_physical_size();
             (size.width, size.height)
@@ -11468,11 +9897,7 @@ impl MacOSWindow {
         }
 
         if !frame_send.render {
-            // Nothing to draw yet: what was sent is on its way, and the pass
-            // its frame's wake brings draws it. The window keeps the frame it
-            // shows (no `flushBuffer`), no frame is recorded, the GL textures
-            // of the frame on screen stay, and what this pass counted is
-            // published with the frame that shows it.
+            // Scene is still building asynchronously; defer `flushBuffer` and timing publication until its wake arrives.
             crate::desktop::wr_translate2::gpu_frame_is_drawn_later();
             log_trace!(
                 LogCategory::Rendering,
@@ -11500,7 +9925,7 @@ impl MacOSWindow {
         let render_started = std::time::Instant::now();
         let mut draw_calls = 0u64;
         let physical_size = self.common.current_window_state().size.get_physical_size();
-        // The canvas follows the mode the window shows (THE clear colour).
+        // Sync renderer clear color with current theme/window background.
         self.common.sync_renderer_clear_color();
         if let Some(ref mut renderer) = self.common.renderer {
             log_trace!(LogCategory::Rendering, "[WebRender] renderer.update()");
@@ -11511,11 +9936,8 @@ impl MacOSWindow {
             }
             renderer.update();
 
-            // A4-31: is the scene that was sent without the wait in the frame
-            // the renderer holds now? Then it is in flight no more, and what
-            // this window believes the renderer holds of values and scroll
-            // offsets is forgotten: the next pass sends the current ones,
-            // whatever travelled with the scene or behind it.
+            // If the in-flight scene landed in this frame, invalidate cached GPU value/scroll digests
+            // so the next pass sends fresh state.
             if self.frame_schedule.scene_in_flight().is_some() {
                 if let Some(layout_window) = self.common.layout_window.as_mut() {
                     let document_id = wr_translate_document_id(layout_window.document_id);
@@ -11568,10 +9990,7 @@ impl MacOSWindow {
                             },
                         })
                         .collect();
-                    // No WebRender hit tester is fetched here: hit testing reads
-                    // the layout's own tester on every backend
-                    // (`perform_hit_test`), and waiting for WebRender's after each
-                    // frame blocked the draw on its render backend thread.
+                    // Hit testing uses `cpu_hit_tester`; skip fetching WebRender's async hit tester.
                 }
                 Err(errors) => {
                     log_error!(
@@ -11595,10 +10014,7 @@ impl MacOSWindow {
 
         // Update frame report for E2E tests
         if let Some(layout_window) = self.common.layout_window.as_mut() {
-            // WebRender's own dirty rects, not a collapse to "full": a video
-            // frame on one tile must be visible as that tile's damage. (CGL
-            // still composites the whole window on present; see the report
-            // VIDEO_PATH_2026_09_30.)
+            // Preserve WebRender dirty rects for frame timing damage reports.
             let (paint, present) = gpu_frame_damage(&self.gpu_damage_rects);
             // What the GPU path did for this frame, for the frame report and
             // `get_frame_timings` (the swap below is not in `render_us`).
@@ -11614,10 +10030,7 @@ impl MacOSWindow {
         // Step 3: Swap buffers to show the rendered frame
         match self.backend {
             RenderBackend::OpenGL => {
-                // A5-20: a window nobody sees, whose text halo pictures were
-                // given back, has lists without them. A frame of those is not
-                // presented: the window keeps the last frame it showed until
-                // the pass that brings the halos back presents its own.
+                // Do not present frames whose text halos are stripped while hidden (`HaloRelease::Hidden`).
                 let halos_hidden = self.common.layout_window.as_ref().is_some_and(|lw| {
                     lw.gpu_state_manager.halo_release
                         == azul_layout::managers::gpu_state::HaloRelease::Hidden
@@ -11641,15 +10054,8 @@ impl MacOSWindow {
         // step with its transaction (A4-31, `forced_sync` above).
         self.last_gpu_frame_size = Some(frame_size);
 
-        // Clean up old textures from previous epochs to prevent memory leak
-        // This must happen AFTER render() and buffer swap when WebRender no longer needs the
-        // textures
-        //
-        // Not while a scene is in flight (A4-31): its lists were sent at the
-        // epoch before the current one, but the frame on screen is still the
-        // scene before it, whose GL textures are one epoch older than the
-        // clean-up keeps. They go with the first frame drawn after the scene
-        // landed; at most one scene is in flight, so that is one epoch late.
+        // Free old epoch textures after `render()` and `flushBuffer`, skipping cleanup while an
+        // async scene is in flight so the currently displayed frame's textures stay alive.
         if let Some(ref layout_window) = self
             .common
             .layout_window
@@ -11662,10 +10068,7 @@ impl MacOSWindow {
             );
         }
 
-        // If any scrollbar has non-zero opacity (visible or fading), schedule
-        // another frame so the fade-out animation runs to completion.
-        // This fires for opacity == 1.0 too (during the fade_delay period)
-        // because the scroll physics timer may have already terminated.
+        // Schedule next frame while scrollbars remain visible or fading (including initial delay).
         let needs_fade_frame = self
             .common
             .layout_window
@@ -11697,16 +10100,8 @@ impl MacOSWindow {
 }
 
 thread_local! {
-    /// Windows whose close handler has fired and been removed from the registry,
-    /// parked for deferred drop.
-    ///
-    /// They cannot be freed inline at their unregister sites: `windowWillClose:`
-    /// runs *inside* the window's own `WindowDelegate` (which the `MacOSWindow`
-    /// owns via a `Retained<WindowDelegate>` field, so dropping the box there is a
-    /// use-after-free), and `close_window` runs behind `&mut self`. The raw `Box`
-    /// pointers are parked here and reclaimed by [`drain_closed_windows`] once the
-    /// event loop is back at a safe point — the same deferred-drop strategy the
-    /// X11/Wayland backends use in their run-loop close check.
+    /// Closed windows parked for deferred drop by [`drain_closed_windows`] outside `windowWillClose:`
+    /// delegate calls and `&mut MacOSWindow` borrows.
     static PENDING_WINDOW_FREES: RefCell<Vec<*mut MacOSWindow>> =
         RefCell::new(Vec::new());
 }
@@ -11716,10 +10111,7 @@ fn queue_window_free(window_ptr: *mut MacOSWindow) {
     PENDING_WINDOW_FREES.with(|q| q.borrow_mut().push(window_ptr));
 }
 
-/// Whether a nested run loop runs inside a callback: a native context menu
-/// tracks ([`MENUS_TRACKING`]), or a modal session runs
-/// (`NSApplication.modalWindow` is set: an alert, a file dialog's
-/// `runModal`).
+/// Returns true while inside a nested tracking or modal run loop (`MENUS_TRACKING > 0` or `modalWindow`).
 fn inside_nested_run_loop() -> bool {
     if MENUS_TRACKING.with(Cell::get) > 0 {
         return true;
@@ -11732,15 +10124,8 @@ fn inside_nested_run_loop() -> bool {
     !modal.is_null()
 }
 
-/// Reclaim every window parked by [`queue_window_free`], running `MacOSWindow`'s
-/// destructor (CVDisplayLink stop, timer invalidation, GL/NSWindow teardown).
-///
-/// Must only be called from the event loop, i.e. outside any window delegate
-/// callback or `&mut MacOSWindow` borrow. `NSApplication.run()`'s loop work
-/// (`run_before_main_loop_waits`) also runs inside the nested run loops a
-/// callback starts (a modal session, a context menu's tracking), with that
-/// window still in use further down the stack: the windows stay parked until
-/// the nested loop is over.
+/// Drops windows parked via [`queue_window_free`] when the event loop is outside nested run loops
+/// and window borrows.
 pub(crate) fn drain_closed_windows() {
     use crate::desktop::shell2::common::event::PlatformWindow;
 
@@ -11809,13 +10194,8 @@ impl Drop for MacOSWindow {
             }
         }
 
-        // The rest that holds GL names of this window goes in its own context
-        // as well: the GL textures in the layout window's image caches, and
-        // the shader programs its GL context pointer deletes when the last
-        // clone goes. As fields they would drop after this body, in whatever
-        // context another window left current. The layout window lives until
-        // here because the loop hands its threads to an heir just before the
-        // drop (`drain_closed_windows`).
+        // Drop `layout_window` and `gl_context_ptr` inside this window's own GL context
+        // so cached textures and shader programs delete in the right context.
         self.with_own_gl_context(|window| {
             drop(window.common.layout_window.take());
             window.common.gl_context_ptr = OptionGlContextPtr::None;
@@ -11831,9 +10211,8 @@ impl Drop for MacOSWindow {
 /// The draws a new window waits for its document before it is shown anyway.
 const BLANK_DRAWS_BEFORE_SHOWN: u32 = 30;
 
-/// Whether a window ordered in invisible is shown after a draw: once the
-/// draw showed its document, or after [`BLANK_DRAWS_BEFORE_SHOWN`] draws
-/// without it before this one.
+/// Returns true when an initially hidden window should reveal (`shows_document` or
+/// `blank_draws_before >= BLANK_DRAWS_BEFORE_SHOWN`).
 const fn shown_after_draw(shows_document: bool, blank_draws_before: u32) -> bool {
     shows_document || blank_draws_before >= BLANK_DRAWS_BEFORE_SHOWN
 }
@@ -11858,13 +10237,8 @@ mod first_frame_tests {
 
 // Lifecycle methods (formerly on PlatformWindow V1 trait)
 impl MacOSWindow {
-    /// Drain the per-window loop work that does NOT involve pumping NSEvents:
-    /// WebRender frame-ready → schedule the present, delegate close requests,
-    /// and this window's pending menu actions. Called from `poll_event` in the
-    /// manual loop AND from the RunForever drain timer — `NSApplication.run()`
-    /// owns the loop there, so `poll_event` never executes and every one of
-    /// these used to be dead in that mode (menu clicks silently did nothing,
-    /// programmatic close was ignored, async frames never presented).
+    /// Drains non-NSEvent per-window loop work: async WebRender frames ready for display,
+    /// confirmed close requests, pending native/window-drawn menu actions, and `<webview>` pumps.
     pub(crate) fn drain_loop_work(&mut self) {
         // Check if a frame is ready without blocking
         let frame_ready = {
@@ -11883,23 +10257,13 @@ impl MacOSWindow {
                 LogCategory::Rendering,
                 "[drain_loop_work] Frame ready signal - requesting redraw"
             );
-            // WebRender built a frame the renderer has not taken in (the
-            // render pass clears the signal as it takes frames in). Tell
-            // macOS to schedule a drawRect: call, which will display it even
-            // if it has nothing new to send.
+            // Schedule a `drawRect:` to present the newly published WebRender frame.
             self.frame_waiting = true;
             self.request_redraw();
         }
 
-        // THE place a close is carried out: here, outside every callback of
-        // this window. A pass only raises `close_requested` (a popup its
-        // parent closed or that lost the focus, the title bar's confirmed
-        // close, `close_window` from the app): torn down inside that pass - a
-        // `drawRect:`, its own resign-key notification - the window would run
-        // the rest of it with its renderer gone. A close the app raised is
-        // still a request: its protocol runs first, once, and a CloseRequested
-        // callback may veto it. One the protocol already confirmed (the title
-        // bar's, a popup's) is not asked a second time.
+        // Execute `close_requested` safely outside window callbacks/borrows, running close-confirmation
+        // protocol for app-initiated closes.
         if self.common.current_window_state().flags.close_requested && !self.released {
             use crate::desktop::shell2::common::event::PlatformWindow;
             if let Some(outcome) = PlatformWindow::confirm_app_close(self, "macos.drain_loop_work") {
@@ -11913,9 +10277,7 @@ impl MacOSWindow {
             }
         }
 
-        // Process pending menu actions — only the ones THIS window's menu
-        // state owns (tags are globally unique; a global drain used to hand
-        // another window's action to whichever window polled first).
+        // Drain only pending menu actions belonging to this window's `menu_state`.
         let pending_actions = {
             let ms = &self.menu_state;
             menu::take_pending_menu_actions_matching(|t| ms.get_callback_for_tag(t).is_some())
@@ -11924,10 +10286,7 @@ impl MacOSWindow {
             self.handle_menu_action(tag);
         }
 
-        // The items picked in this window's WINDOW-DRAWN menus (the fallback,
-        // `use_native_context_menus = false`) run here too, as a native item
-        // does above: the menu window only posted the pick
-        // (`desktop::menu::MenuPicks`), so what it does lands on this window.
+        // Dispatch item picks from fallback window-drawn menus (`MenuPicks`).
         if !self.common.menu_picks.is_empty() {
             use crate::desktop::shell2::common::event::PlatformWindow;
             if PlatformWindow::run_menu_picks(self)
@@ -11937,10 +10296,7 @@ impl MacOSWindow {
             }
         }
 
-        // `<webview>`s: what WebKit reported (a navigation to decide, a
-        // load, a title) runs the views' callbacks, and the placements and
-        // ops of the last frames reach WebKit (`common::webview::pump`). Only
-        // while a web view exists or is owed something.
+        // Pump `<webview>` navigation/load callbacks and frame updates when web views are active.
         let has_webviews = self.common.layout_window.as_ref().is_some_and(|lw| {
             !lw.webviews.views().is_empty() || lw.webviews.has_pending_work()
         });
@@ -11952,9 +10308,7 @@ impl MacOSWindow {
         }
     }
 
-    /// The window's `<webview>` backend, made at the first call (it loads
-    /// nothing itself: WebKit is loaded by its first view). `None` without a
-    /// render view.
+    /// Lazily initializes `MacWebViews` (WebKit loads on the first view), or `None` without a render view.
     fn webviews_mut(&mut self) -> Option<&mut webview::MacWebViews> {
         if self.webviews.is_none() {
             let parent = self.render_view_object()?;
@@ -11977,10 +10331,7 @@ impl MacOSWindow {
         unsafe { Retained::retain(view) }
     }
 
-    /// A press on azul's own content takes the keyboard back from a web
-    /// view that had it: AppKit makes a clicked `WKWebView` the first
-    /// responder, and nothing else would ever hand it back to the render
-    /// view, whose `keyDown:` azul's keyboard input runs through.
+    /// Restores first-responder keyboard focus to the render view when clicking outside a `WKWebView`.
     pub(crate) fn reclaim_keyboard_from_webviews(&self) {
         if self
             .webviews
@@ -12039,11 +10390,7 @@ impl MacOSWindow {
             // Atomic transaction will be built in drawRect if needed
             // Just request redraw here if layout changed
             if self.common.regeneration_pending() {
-                // Same as the handle_event tail: request_redraw() is an
-                // asynchronous setNeedsDisplay and performs no layout, so
-                // retiring the request here makes the later drawRect: take its
-                // early return and blit a stale frame. drawRect: retires it
-                // after the work it actually did.
+                // Keep `regeneration_pending` set until `drawRect:` performs the layout.
                 self.request_redraw();
             }
 
@@ -12059,10 +10406,7 @@ impl MacOSWindow {
         // or directly after CPU rendering
         match &self.backend {
             RenderBackend::OpenGL => {
-                // For GPU rendering, flush the OpenGL context - unless the
-                // window gave its text halo pictures back while nobody sees it
-                // (A5-20, as in the render pass: a frame without them is not
-                // presented).
+                // Flush OpenGL context unless text halos are stripped while hidden (`HaloRelease::Hidden`).
                 let halos_hidden = self.common.layout_window.as_ref().is_some_and(|lw| {
                     lw.gpu_state_manager.halo_release
                         == azul_layout::managers::gpu_state::HaloRelease::Hidden
@@ -12076,39 +10420,20 @@ impl MacOSWindow {
                 }
             }
             RenderBackend::CPU => {
-                // For CPU rendering, present is handled by drawRect:
-                // Nothing to do here as the bitmap was already drawn
+                // CPU present is handled by `drawRect:`.
             }
         }
         Ok(())
     }
 
-    /// Close the window now (its popups, renderer and GL side with it, see
-    /// [`Self::close_window`]). Not from inside one of this window's own
-    /// callbacks: there a close is requested (`flags.close_requested`) and the
-    /// loop carries it out.
+    /// Closes the window immediately via [`Self::close_window`]; must not be called from inside
+    /// this window's own callbacks (set `flags.close_requested` instead).
     pub fn close(&mut self) {
         self.close_window();
     }
 
-    /// Request a redraw of the window.
-    ///
-    /// This is the idiomatic macOS way to trigger rendering: we call setNeedsDisplay(true)
-    /// on the content view, which tells macOS to schedule a drawRect: call on the next
-    /// display refresh cycle.
-    ///
-    /// When GPU damage rects are available, uses `setNeedsDisplayInRect:` to only
-    /// invalidate the changed regions, allowing macOS to skip recompositing unchanged
-    /// areas. Falls back to full `setNeedsDisplay:` when no damage info is available.
-    ///
-    /// This decouples our asynchronous rendering backend (WebRender) from the synchronous
-    /// OS drawing model.
-    /// MWA-A3d: apply a `process_window_events` result from a window-delegate
-    /// notification context (activation / deactivation), where no NSView
-    /// caller consumes an `EventProcessResult`. Mirrors the mouseDown result
-    /// match in the view event path. Also the tail of a popup's replay of
-    /// keys its parent forwarded (`deliver_forwarded_keys`), which no NSView
-    /// event of the popup's own triggers either.
+    /// Applies an `EventProcessResult` returned by `process_window_events` in delegate or
+    /// forwarded-key paths.
     fn apply_activation_pass_result(&mut self, result: azul_core::events::ProcessEventResult) {
         use azul_core::events::ProcessEventResult as PER;
         match result {
@@ -12129,13 +10454,8 @@ impl MacOSWindow {
         }
     }
 
-    /// The CPU view's resize fill and an opaque window's
-    /// `NSWindow.backgroundColor` are its clear colour,
-    /// whenever that changes (a mode switch, the app's background): it is
-    /// what AppKit shows where the window grew before the view drew the
-    /// frame at the new size, and the system default (white in a light
-    /// desktop, also under a dark app) flashed there while a resize went
-    /// from smaller back to larger.
+    /// Syncs `CPUView`'s resize blank fill and opaque `NSWindow.backgroundColor` to `clear_color()`
+    /// so newly exposed areas during resize match the window backdrop.
     fn sync_window_backdrop(&mut self) {
         let c = self.common.clear_color();
         if let Some(ref cpu_view) = self.cpu_view {
@@ -12178,20 +10498,8 @@ impl MacOSWindow {
         self.request_frame();
     }
 
-    /// THE one door every frame request goes through: the pacer says
-    /// whether the display link must start, is already pumping, or cannot
-    /// help (the window shows nothing).
-    ///
-    /// VSYNC INTEGRATION: with a running link the request stays a flag - the
-    /// next vsync tick (mark_views_dirty_on_main) delivers the invalidation.
-    /// This coalesces every request inside one refresh period into a single
-    /// vsync-aligned drawRect; measured before this, the CPU scroll path
-    /// rendered 10.2ms frames yet paced at ~46fps because ad-hoc
-    /// setNeedsDisplay landed mid-period and slipped. Damage rects queue up
-    /// in gpu_damage_rects until delivery. Without a link (VSYNC off,
-    /// CoreVideo missing, init failure, a window that shows nothing) the
-    /// frame is delivered immediately - correctness never depends on the
-    /// link.
+    /// Routes frame requests through `frame_pacer`: coalesces requests onto the next `CVDisplayLink`
+    /// vsync tick when running, starts the link on demand, or delivers immediately when unpaced.
     pub(super) fn request_frame(&mut self) {
         use crate::desktop::shell2::common::frame_pacer::FrameRequest;
         match self.frame_pacer.on_request() {
@@ -12213,10 +10521,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Push the pending invalidation into AppKit: damage rects via
-    /// `setNeedsDisplayInRect:` when present, full-view `setNeedsDisplay`
-    /// otherwise. Split out of [`Self::request_redraw`] so the display-link
-    /// tick can deliver vsync-aligned.
+    /// Pushes pending `gpu_damage_rects` via `setNeedsDisplayInRect:` or falls back to full `setNeedsDisplay`.
     pub(super) fn deliver_invalidation_now(&mut self) {
         // If we have damage rects, use setNeedsDisplayInRect: for each one
         // so macOS only redraws the changed regions.
@@ -12234,13 +10539,7 @@ impl MacOSWindow {
                 content_view_fallback.as_deref().map(|v| v as *const NSView)
             };
             if let Some(view_ptr) = view_ptr {
-                // The damage rects are azul-logical: points with a TOP-left
-                // origin (y-down). setNeedsDisplayInRect: takes the VIEW's own
-                // coordinate system, and neither GLView nor CPUView overrides
-                // isFlipped — view coordinates are BOTTOM-left origin, so y
-                // must be flipped exactly once (the same flip
-                // CPUView::update_framebuffer applies to CPU damage rects).
-                // Unflipped, the invalidated region was vertically mirrored.
+                // Flip top-down logical damage rects to bottom-left view coordinates for `setNeedsDisplayInRect:`.
                 let bounds_h = unsafe { (*view_ptr).bounds() }.size.height;
                 for dr in &rects {
                     let ns_rect = NSRect::new(
@@ -12355,12 +10654,7 @@ impl MacOSEvent {
 }
 
 impl MacOSWindow {
-    // NSResponder Undo/Redo Integration (macOS Native)
-    //
-    // The `undo:` / `redo:` actions run as their keystroke
-    // (`view_handlers::edit_command`); the old `perform_undo` /
-    // `perform_redo`, which applied the engine's text undo directly, had no
-    // caller left and went (EVENTS7).
+    // NSResponder Undo/Redo validation (`undo:`/`redo:` dispatch via `view_handlers::edit_command`).
 
     /// Whether the focus is a text-editing host: its editor may keep an undo
     /// history of its own that the engine cannot see (the rich-text editor
@@ -12372,10 +10666,8 @@ impl MacOSWindow {
             .is_some_and(|lw| lw.text_edit_manager.has_active_editing())
     }
 
-    /// Whether Edit > Undo is enabled (menu validation): the engine has a
-    /// text edit to undo on the focused node, or the focus is an editing
-    /// host ([`Self::focus_is_editing`]). A disabled item would hide the
-    /// editor's own history from the menu.
+    /// Returns true for Edit > Undo menu validation when the engine has undoable edits or the
+    /// focused node is an editing host ([`Self::focus_is_editing`]).
     pub fn can_undo(&self) -> bool {
         if self.focus_is_editing() {
             return true;
@@ -12407,10 +10699,7 @@ impl MacOSWindow {
 
     // Accessibility Support
 
-    /// Initialize accessibility support for the window
-    ///
-    /// This should be called once after the first layout pass to set up
-    /// the accesskit adapter with the initial accessibility tree.
+    /// Initializes the `accesskit_macos` adapter after the first layout pass.
     #[cfg(feature = "a11y")]
     fn init_accessibility(&mut self) {
         if self.accessibility_adapter.is_some() {
@@ -12441,10 +10730,7 @@ impl MacOSWindow {
             return;
         };
 
-        // Replace NSWindow's accessibilityFocusedUIElement to forward to contentView.
-        // This is required because NSWindow's default implementation returns its own
-        // native controls (titlebar buttons), not our accesskit content.
-        // Uses msg_send to call class_replaceMethod via the Objective-C runtime.
+        // Override `NSWindow.accessibilityFocusedUIElement` to forward focus queries to `contentView`.
         unsafe {
             extern "C" fn focus_forwarder(
                 this: &NSWindow,
@@ -12477,11 +10763,7 @@ impl MacOSWindow {
             );
         }
 
-        // A10-19 (A3-core-10): the tree is built ON DEMAND, inside accesskit's
-        // `update_if_active` closure, i.e. only while an assistive technology
-        // is active. `AZ_A11Y_EAGER=1`, and any run with the debug server or
-        // an E2E script attached (they read the layout side's tree without an
-        // adapter), keep the eager path below.
+        // Use on-demand accessibility tree construction unless `a11y_eager()` requests eager mode.
         let on_demand = !self.a11y_eager();
         let window_token = if on_demand {
             core::ptr::addr_of_mut!(*self) as usize
@@ -12494,10 +10776,7 @@ impl MacOSWindow {
         self.accessibility_adapter = Some(adapter);
 
         if on_demand {
-            // No forced activation and no first tree: the adapter becomes
-            // active when a client really asks (its activation handler then
-            // schedules a delivery), and the placeholder -> active transition
-            // that posts the focus notification happens at that delivery.
+            // Defer tree creation until an assistive client activates the adapter.
             if let Some(lw) = self.common.layout_window.as_mut() {
                 lw.a11y_manager.on_demand = true;
             }
@@ -12511,23 +10790,15 @@ impl MacOSWindow {
             return;
         }
 
-        // Force the adapter from Inactive → Placeholder by querying accessibilityChildren.
-        // request_initial_tree() returns None intentionally, so the adapter creates a
-        // Placeholder. Then update_accessibility() transitions Placeholder → Active,
-        // which generates proper focus events (AXFocusedUIElementChanged) that VoiceOver
-        // needs. Going directly Inactive → Active (by returning Some from
-        // request_initial_tree) does NOT generate focus events.
+        // Query `accessibilityChildren` to transition Inactive -> Placeholder before updating to Active
+        // so VoiceOver receives `AXFocusedUIElementChanged` focus events.
         unsafe {
             let view = view_ptr as *const NSView;
             let _: Option<Retained<objc2_foundation::NSArray>> =
                 objc2::msg_send_id![&*view, accessibilityChildren];
         }
 
-        // Now transition Placeholder → Active with the real tree.
-        // This generates focus events that VoiceOver needs. The adapter is
-        // created after the first layout and holds nothing yet, while every
-        // a11y pass publishes only what changed since the last one: ask for
-        // the WHOLE tree.
+        // Transition Placeholder -> Active and resend the full tree to emit initial VoiceOver focus events.
         if let Some(lw) = self.common.layout_window.as_mut() {
             lw.a11y_manager.resend_full_tree();
         }
@@ -12544,10 +10815,7 @@ impl MacOSWindow {
         );
     }
 
-    /// Update accessibility tree after layout changes.
-    ///
-    /// Delegates to `LayoutWindow::update_a11y_tree()` which reads dirty text,
-    /// focus, cursor state and builds the tree.  Then submits to the OS adapter.
+    /// Rebuilds the accessibility tree via `LayoutWindow::update_a11y_tree()` and submits updates.
     #[cfg(feature = "a11y")]
     fn update_accessibility(&mut self) {
         if self.a11y_on_demand() {
@@ -12576,14 +10844,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Hand this window's parked accessibility work to the adapter after
-    /// the current run-loop turn, once however often it is asked for in the
-    /// turn ([`after_turn::a11y_delivery`] runs [`Self::deliver_a11y_now`]).
-    ///
-    /// The adapter diffs an update and posts its notifications per changed
-    /// node on the main thread. Inside the draw call, and once per event of
-    /// a burst, that work landed in the frame (15 % of the main thread while
-    /// the ribbon of AzDrive animated with an assistive client attached).
+    /// Coalesces accessibility updates for once-per-turn delivery via [`after_turn::a11y_delivery`].
     #[cfg(feature = "a11y")]
     fn schedule_a11y_delivery(&mut self) {
         if self.accessibility_adapter.is_none() {
@@ -12627,11 +10888,8 @@ impl MacOSWindow {
             .is_some_and(|lw| lw.a11y_manager.on_demand)
     }
 
-    /// The on-demand delivery (A10-19): note that a pass is due (`note_pass`,
-    /// after a layout), and if one is due or the adapter waits for its first
-    /// tree, let the adapter build it: INSIDE `update_if_active`, so with no
-    /// assistive technology active nothing is built and the layout side's
-    /// retained tree does not advance.
+    /// Marks an accessibility pass due and builds the tree inside `update_if_active` only when
+    /// an assistive client is active.
     #[cfg(feature = "a11y")]
     fn deliver_a11y_on_demand(&mut self, note_pass: bool) {
         let (Some(adapter), Some(lw)) = (
@@ -12649,10 +10907,7 @@ impl MacOSWindow {
         }
     }
 
-    /// Process accessibility actions from VoiceOver / screen readers.
-    /// Polls the accesskit action channel and dispatches each action through
-    /// `LayoutWindow::process_accessibility_action()` — the comprehensive handler
-    /// that covers focus, click, scroll, text editing, and all other a11y actions.
+    /// Polls accessibility actions and dispatches them through `PlatformWindow::dispatch_accessibility_actions`.
     #[cfg(feature = "a11y")]
     pub fn process_accessibility_actions(&mut self) {
         let actions = self.poll_accessibility_actions();
@@ -12660,21 +10915,13 @@ impl MacOSWindow {
             return;
         }
 
-        // Body shared with every other backend
-        // (`PlatformWindow::dispatch_accessibility_actions`): apply each action,
-        // mark the display list dirty for a non-empty affected set, dispatch the
-        // callbacks it mapped to and honour the `Update` they return. This used
-        // to be a hand-copy per backend, and a hand-copy is how the callback
-        // dispatch went missing here in the first place.
+        // Dispatch actions via shared `PlatformWindow::dispatch_accessibility_actions`.
         use crate::desktop::shell2::common::event::PlatformWindow as _;
         self.dispatch_accessibility_actions(actions);
         self.request_redraw();
     }
 
-    /// Poll for accessibility action requests from assistive technologies
-    ///
-    /// This should be called in the event loop to check if screen readers
-    /// have requested any actions (focus, click, scroll, etc.)
+    /// Polls pending accessibility action requests from the `accesskit` queue.
     #[cfg(feature = "a11y")]
     pub fn poll_accessibility_actions(
         &mut self,
@@ -12720,22 +10967,12 @@ fn deliver_parked_a11y(token: usize) {
     }
 }
 
-/// Without the `a11y` feature nothing is parked.
+/// No-op when the `a11y` feature is disabled.
 #[cfg(not(feature = "a11y"))]
 fn deliver_parked_a11y(_token: usize) {}
 
-/// Position window on requested monitor, or center on primary monitor
-/// Resolve a parent window's CONTENT-area top-left in global top-down
-/// coordinates (y = 0 at the top of the primary screen), for
-/// `WindowPosition::RelativeToParentWindow`. Returns `None` if there is no
-/// parent (caller treats the offset as monitor-relative).
-///
-/// The offset a child carries is in the parent's LAYOUT space — a popup
-/// anchored below a swatch says "(swatch.x, swatch.bottom) from the content
-/// origin". The stored `position` is the FRAME top-left (title bar
-/// included), so it is read from the live `NSWindow` instead: frame →
-/// `contentRectForFrameRect`, flipped against the primary screen the way
-/// `window_did_move` / `sync_window_state` flip (MWA-B9).
+/// Resolves a parent window's content-area top-left in global top-down points (primary screen
+/// origin) from its live `NSWindow` frame via `contentRectForFrameRect`, or `None` if no parent.
 fn resolve_macos_parent_content_origin(parent_window_id: u64) -> Option<(f64, f64)> {
     if parent_window_id == 0 {
         return None;
@@ -12813,20 +11050,8 @@ fn position_window_on_monitor(
 
     let (x, y) = match position {
         WindowPosition::Initialized(pos) => {
-            // `Initialized` is an ABSOLUTE top-left in the global top-down
-            // space — the same convention `windowDidMove:` reads back and
-            // `sync_window_state` writes. So it is NOT monitor-relative: do
-            // not add `screen_frame.origin`.
-            //
-            // MWA-B9: AppKit wants the frame's BOTTOM-left in the bottom-up
-            // space anchored at the PRIMARY screen, so flip against the
-            // primary screen's height and shed the window's own height.
-            //
-            // This arm previously added a top-down y to a bottom-up screen
-            // origin with no flip at all (its own comment said "macOS y-axis
-            // is flipped" and then didn't flip), so a window asked to open at
-            // (0, 0) opened at the BOTTOM of the screen — and it was the one
-            // site in this backend that broke the MWA-B9 convention.
+            // `Initialized` is global top-down coordinates; convert to AppKit bottom-left anchored
+            // to the primary screen height.
             primary_screen_height().map_or((f64::from(pos.x), f64::from(pos.y)), |primary_height| {
                 (
                     f64::from(pos.x),
@@ -12843,22 +11068,14 @@ fn position_window_on_monitor(
             (center_x, center_y)
         }
         WindowPosition::RelativeToParentWindow(offset) => {
-            // Child window (menu/dropdown/popup): its TOP-LEFT is the parent's
-            // content top-left + offset, all in top-down coordinates. AppKit
-            // wants the frame's BOTTOM-left in bottom-up coordinates, so flip
-            // against the primary screen (MWA-B9) and subtract the child's own
-            // height. (The previous arm added a top-down offset to a bottom-up
-            // origin, which put the colour picker ABOVE its parent window.)
+            // Convert parent content top-left + offset to AppKit bottom-left coordinates using primary screen height.
             match (
                 resolve_macos_parent_content_origin(parent_window_id),
                 primary_screen_height(),
             ) {
                 (Some((cx, cy)), Some(primary_height)) => {
                     let top_left_y = cy + f64::from(offset.y);
-                    // The CONTENT height, not the frame's: this runs before
-                    // the borderless style mask is applied, so the frame still
-                    // carries a title bar here; it is shed from the top
-                    // afterwards, which would leave the popup that much too low.
+                    // Use content height because the borderless style mask is applied after positioning.
                     let content_height = unsafe { window.contentRectForFrameRect(window_frame) }
                         .size
                         .height;
@@ -12890,11 +11107,7 @@ fn position_window_on_monitor(
 // IME Position Management
 
 impl MacOSWindow {
-    /// Sync ime_position from window state to OS
-    /// On macOS, the IME position is provided via firstRectForCharacterRange,
-    /// which is called by the system when needed. We just need to ensure
-    /// ime_position is set in window state, and the NSTextInputClient
-    /// protocol implementation will return it.
+    /// Records `ime_position` in window state; AppKit queries it lazily via `firstRectForCharacterRange:`.
     pub fn sync_ime_position_to_os(&self) {
         use azul_core::window::ImePosition;
 
@@ -12946,12 +11159,8 @@ fn macos_event_name(t: usize) -> &'static str {
 
 #[cfg(test)]
 mod objc_class_registration_tests {
-    /// Duplicate selector registrations (e.g. `undo:` declared both as an
-    /// Edit-menu handler and an NSResponder handler) abort the process
-    /// inside `define_class!` at FIRST class access — and the headless E2E
-    /// suite never creates these views, so CI could not see the abort that
-    /// crashed every released macOS GUI binary (0.2.0, 2026-07-03). Force
-    /// registration of all three classes here.
+    /// Forces registration of `GLView`, `CPUView`, and `WindowDelegate` so duplicate selector
+    /// declarations in `define_class!` abort during unit tests instead of only at runtime.
     #[test]
     fn objc_view_classes_register_without_abort() {
         use objc2::ClassType;
@@ -12960,12 +11169,7 @@ mod objc_class_registration_tests {
         let _ = super::WindowDelegate::class();
     }
 
-    /// The opposite failure of a duplicate registration: a selector AppKit
-    /// dispatches that no view declares. `process_event` routes
-    /// OtherMouseDown/Up and RightMouseDragged "to the NSView responder
-    /// methods", and for a long time neither view had them — so the middle
-    /// mouse button and every right/middle drag were silently dead with nothing
-    /// to see in a log. Assert the responder surface both views must expose.
+    /// Verifies that both `GLView` and `CPUView` declare every routed mouse responder selector.
     #[test]
     fn objc_view_classes_declare_every_routed_mouse_selector() {
         use objc2::{sel, ClassType};
@@ -12981,11 +11185,7 @@ mod objc_class_registration_tests {
             sel!(otherMouseUp:),
             sel!(otherMouseDragged:),
             sel!(scrollWheel:),
-            // Not routed by AppKit but by US: `show_menu_from_callback` parks
-            // the menu and sends this with performSelector:afterDelay: so the
-            // pop-up's nested tracking run loop starts AFTER the pass's
-            // `&mut MacOSWindow` is gone. A view that does not declare it turns
-            // every `info.open_menu()` into an unrecognized-selector crash.
+            // Invoked via `performSelector:afterDelay:` to present parked context menus outside borrows.
             sel!(presentPendingMenu:),
             sel!(tickTimers:),
         ];
@@ -12994,10 +11194,8 @@ mod objc_class_registration_tests {
             ("GLView", super::GLView::class()),
             ("CPUView", super::CPUView::class()),
         ] {
-            // `class_copyMethodList` (NOT `class_getInstanceMethod`): every one
-            // of these selectors is declared by NSResponder, so an inherited
-            // lookup would pass even when the view overrides nothing — which is
-            // exactly the bug being guarded against.
+            // Inspect `instance_methods()` directly (`class_getInstanceMethod` would match inherited
+            // `NSResponder` stubs even when a class fails to override them).
             let declared: Vec<_> = class
                 .instance_methods()
                 .iter()
@@ -13012,11 +11210,7 @@ mod objc_class_registration_tests {
         }
     }
 
-    /// AppKit draws nothing beneath a view that says it is opaque. A window
-    /// whose frame has see-through pixels (a popup's rounded corners) needs
-    /// its render view to say it is not, or those pixels show black instead
-    /// of what lies behind. `NSOpenGLView` answers "opaque" unless told
-    /// otherwise, so each view declares `isOpaque` itself.
+    /// Verifies both render views declare `isOpaque` directly so non-opaque materials composite alpha.
     #[test]
     fn both_render_views_say_for_themselves_whether_they_are_opaque() {
         use objc2::{sel, ClassType};
@@ -13037,10 +11231,7 @@ mod objc_class_registration_tests {
         }
     }
 
-    /// Quit (Cmd+Q, the Dock's Quit, a logout) sends `terminate:`, and
-    /// AppKit ends the process at once unless the app delegate answers
-    /// `applicationShouldTerminate:` - no window is asked, and a "Save
-    /// changes?" guard never sees the quit. The delegate must declare it.
+    /// Verifies `AppDelegate` declares `applicationShouldTerminate:` so Cmd+Q checks window close guards.
     #[test]
     fn a_quit_asks_the_app_delegate_before_the_app_ends() {
         use objc2::{sel, ClassType};
@@ -13057,23 +11248,10 @@ mod objc_class_registration_tests {
     }
 }
 
-/// Play one haptic request on the trackpad.
+/// Triggers trackpad haptic feedback via `NSHapticFeedbackManager` (no-op for gamepad/pen targets).
 ///
-/// macOS has exactly ONE haptic actuator reachable from an app: the Force
-/// Touch trackpad, through `NSHapticFeedbackManager`. There is no API for the
-/// keyboard, no API for an external mouse, and no API for a controller's
-/// motors, so `HapticTarget::Gamepad` and `HapticTarget::Pen` have nothing to
-/// drive and are skipped rather than redirected to the trackpad — a rumble
-/// request answered by the palm rest is worse than silence.
-///
-/// The vocabulary is only three patterns wide (`Generic`, `Alignment`,
-/// `LevelChange`), so the engine's nineteen collapse onto them by weight.
-/// `HapticRequest::intensity` is dropped rather than emulated: the API has no
-/// strength axis, and faking one with repeated taps reads as a stutter.
-///
-/// Sent through raw `msg_send!` rather than an `objc2-app-kit` binding so this
-/// needs no new crate feature — `NSHapticFeedbackManager` is not in the
-/// feature set the shell already enables.
+/// Maps engine patterns onto `Generic`/`Alignment`/`LevelChange`, ignores unsupported `intensity`,
+/// and uses `msg_send!` to avoid an extra `objc2-app-kit` feature dependency.
 pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
     use azul_core::haptics::{HapticPattern, HapticTarget};
 
@@ -13087,11 +11265,7 @@ pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
     const GENERIC: isize = 0;
     const ALIGNMENT: isize = 1;
     const LEVEL_CHANGE: isize = 2;
-    // NSHapticFeedbackPerformanceTime::Now — the drain already runs at the end
-    // of the pass, so "now" IS "after the change that asked for it".
-    // `DrawCompleted` would be a better fit semantically but never fires if
-    // the pass turns out not to redraw, and a haptic that sometimes does not
-    // happen is worse than one a frame early.
+    // Use `Now` (`1`) because drain runs at pass end and `DrawCompleted` skips non-redraw passes.
     const PERFORM_NOW: usize = 1;
 
     let pattern = match request.pattern {
@@ -13134,28 +11308,13 @@ pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
 
 #[cfg(test)]
 mod audit_a10_tests {
-    //! A10 (`audit/A10.md`): the CPU present of the macOS shell. The
-    //! conversions between the renderer's rects (buffer px: top-left origin,
-    //! y down) and AppKit's (points, bottom-left origin, y up), and the one
-    //! AppKit call of a present, drawn into an offscreen bitmap so that the
-    //! rows can be read back without a window.
+    //! Offscreen unit tests for `CPUView` coordinate flips, partial presents, and buffer sizing.
 
     use objc2_app_kit::{NSColorSpace, NSGraphicsContext};
 
     use super::*;
 
-    /// A10-01. The damage of a pan step: the strip at (1267, 20), 13 x 1402
-    /// logical px, in a 1280 x 1440 pt view.
-    ///
-    /// Scale 1: buffer 1280 x 1440, the rect is (1267, 20, 13, 1402) px. Its
-    /// bottom edge is 20 + 1402 = 1422 px from the top, 1440 - 1422 = 18 px
-    /// from the bottom: AppKit rect (1267, 18, 13, 1402) pt.
-    /// Scale 2: buffer 2560 x 2880, the rect is (2534, 40, 26, 2804) px,
-    /// bottom edge 2844 from the top, 36 px = 18 pt from the bottom: the SAME
-    /// AppKit rect.
-    ///
-    /// Mutation: `flip_rect_y` returning `y` unflipped invalidates y = 20 pt
-    /// (scale 1) and fails here.
+    /// Verifies `present_rect_in_view_points` flips Y to bottom-left points at 1x and 2x scale.
     #[test]
     fn a_present_rect_is_invalidated_flipped_and_in_points() {
         assert_eq!(
@@ -13178,13 +11337,7 @@ mod audit_a10_tests {
         );
     }
 
-    /// A10-01. `drawRect:` gets the invalidated rect back (in points), turns
-    /// it into backing pixels (times the scale) and copies and draws the
-    /// rows `dirty_rows_to_copy` names: exactly the rows of the present rect.
-    ///
-    /// Scale 1: rows 20..1422, columns 1267..1280, drawn from the bitmap's
-    /// (1267, 18, 13, 1402). Scale 2: rows 40..2844, columns 2534..2560, from
-    /// (2534, 36, 26, 2804).
+    /// Verifies `dirty_rows_to_copy` and `bitmap_source_rect` round-trip invalidated rects at 1x and 2x scale.
     #[test]
     fn the_rows_drawn_are_the_rows_invalidated() {
         for (rect, (fb_w, fb_h), scale) in [
@@ -13227,9 +11380,7 @@ mod audit_a10_tests {
         );
     }
 
-    /// A10-01. AppKit may hand back MORE than was invalidated (a half-point
-    /// rect rounded to whole points, the bounding box of several rects): the
-    /// rows drawn are then a superset, never a subset.
+    /// Verifies outward-rounded AppKit dirty rects cover a superset of the original damage rows.
     #[test]
     fn a_dirty_rect_rounded_outward_by_appkit_still_covers_the_damage() {
         // (2535, 41, 25, 2803) px at 2x = (1267.5, 18, 12.5, 1401.5) pt,
@@ -13239,13 +11390,7 @@ mod audit_a10_tests {
         assert!(x0 <= 2535 && x1 >= 2560 && y0 <= 41 && y1 >= 2844, "{span:?}");
     }
 
-    /// A10-02. The framebuffer is as large as the frame the renderer makes
-    /// for the same bounds: `ceil(points * scale)` in `f32`.
-    ///
-    /// 1280.3 pt at 2x: 2560.6, a 2561 px frame. The view truncated to 2560
-    /// and every present of that window took the rescaling copy path.
-    /// Mutation: `as usize` of the `f64` product instead of the shared
-    /// formula gives 2560 and fails here.
+    /// Verifies `cpu_view_framebuffer_size` matches `frame_size_px` (`ceil(points * scale)` in `f32`).
     #[test]
     fn the_views_framebuffer_is_the_size_of_the_renderers_frame() {
         use azul_layout::window::present_geometry::frame_size_px;
@@ -13311,26 +11456,12 @@ mod audit_a10_tests {
         [px[0], px[1], px[2]]
     }
 
-    /// The colour of the frame's pixel in column `x` of the row `row` from
-    /// the top: every pixel another one.
+    /// Generates distinct test pixel colors by column `x` and top-down `row`.
     fn frame_pixel(x: usize, row: usize) -> [u8; 4] {
         [20 + 25 * x as u8, 20 + 35 * row as u8, 90, 255]
     }
 
-    /// A10-01, on AppKit itself (no window: the backing store is a bitmap).
-    ///
-    /// An 8 x 6 frame whose every pixel is another colour; AppKit asks for
-    /// the dirty rect (2, 1, 3, 2) in its bottom-left pixels: columns 2..5,
-    /// and the rows whose bottom edge is 1..3 px above the bottom, which are
-    /// rows 3..5 from the top (6 - 3 = 3, 6 - 1 = 5). After the present the
-    /// surface holds the frame's rows 3..5 x columns 2..5 in the same place,
-    /// and its fill everywhere else.
-    ///
-    /// Mutations this must fail: `bitmap_source_rect` without the flip
-    /// (`y0` for `height - y1`) draws the bitmap's rows 1..3, which were not
-    /// copied; `rows_of_bottom_left_rect` without the flip copies rows 1..3
-    /// and draws rows 3..5; a row copied to another row of the bitmap
-    /// (bottom-up storage assumed) shows the frame upside down.
+    /// Verifies `draw_framebuffer_span` blits only the requested dirty region into an offscreen bitmap context.
     #[test]
     fn appkit_shows_the_copied_rows_where_the_frame_has_them() {
         const W: usize = 8;
@@ -13378,14 +11509,7 @@ mod audit_a10_tests {
         }
     }
 
-    /// A10-26. What a window gives back, and when. Nobody sees it (the Dock,
-    /// Cmd-H) or memory is critical: everything regenerable. A warning while
-    /// it may be on screen: everything but WebRender's caches (flushing them
-    /// makes the next frame upload every texture again). The user's switch:
-    /// nothing.
-    ///
-    /// Mutation: WebRender's caches flushed on a warning fails the second
-    /// assertion; a release that ignores the switch fails the last.
+    /// Verifies `release_plan` across hidden, memory-warning, critical-pressure, and `keep = true` cases.
     #[test]
     fn a_window_gives_back_its_regenerable_memory_when_hidden_or_under_pressure() {
         let everything = ReleasePlan {
@@ -13428,9 +11552,7 @@ mod audit_a10_tests {
         assert_eq!(memory_release_for_pressure(0), None);
     }
 
-    /// A10-19. The accessibility tree is built on demand unless the user asks
-    /// for the old path (`AZ_A11Y_EAGER=1`) or a debug / E2E reader, which
-    /// reads the layout side's tree without an adapter, is attached.
+    /// Verifies accessibility defaults to on-demand and switches to eager when `AZ_A11Y_EAGER=1` or debug/E2E is active.
     #[cfg(feature = "a11y")]
     #[test]
     fn the_accessibility_tree_is_eager_only_when_asked_for_or_read_by_a_debug_reader() {
@@ -13466,13 +11588,7 @@ mod audit_a10_tests {
         );
     }
 
-    /// A10-25 (A9's count). The CPU view kept the frame twice (framebuffer and
-    /// bitmap), AppKit's backing store is a third copy: on the user's display
-    /// (2940 x 1912 px, 22.5 MB a copy) 67 MB, plus the compositor's root
-    /// layer 90 MB. Presenting straight from the framebuffer, the view keeps
-    /// it once: 45 MB with the backing store.
-    ///
-    /// Mutation: the bitmap path as the default keeps two.
+    /// Verifies `view_frame_buffers` retains 1 buffer in default `cgimage` mode vs. 2 in `bitmap` mode.
     #[test]
     fn the_cpu_view_keeps_the_frame_once() {
         assert_eq!(view_frame_buffers(CpuPresentOptions::default()), 1);
@@ -13484,18 +11600,7 @@ mod audit_a10_tests {
         assert_eq!((view_frame_buffers(parse_cpu_present_options("bitmap")) + 1) * frame_bytes, 67_455_360);
     }
 
-    /// A10-13. A frame rendered INSIDE `drawRect:` (no display link, every
-    /// step of a live resize) marked its rects as needing display although
-    /// that very `drawRect:` draws them: two presents per frame. Rects that
-    /// one of the rects being drawn contains are not marked any more.
-    ///
-    /// Count, a pan step rendered inside a `drawRect:` that draws the whole
-    /// 2940 x 1912 view: the strip and the clip, 2 rects marked (old), 0
-    /// (new): one present instead of two. Rendered at the display link's tick
-    /// (nothing is being drawn): 2 marked, as before.
-    ///
-    /// Mutation: `any` -> `all`, or a containment test that lets a rect stick
-    /// out, fails here.
+    /// Verifies `rects_left_to_invalidate` skips rects wholly covered by an active `drawRect:` span.
     #[test]
     fn a_frame_rendered_inside_draw_rect_is_presented_once() {
         let strip = (2914_u32, 76_u32, 26_u32, 1800_u32);
@@ -13553,13 +11658,7 @@ mod audit_a10_tests {
         out
     }
 
-    /// A10-14. The framebuffer resized in place holds exactly what the old
-    /// recipe made, for every pair of sizes up to 5 x 5, kept or not: the
-    /// shared top-left part where it was, blank everywhere else.
-    ///
-    /// Mutation: moving the rows of a WIDER buffer first row first (instead
-    /// of last row first) overwrites rows that have not moved; it fails here
-    /// at 2 x 2 -> 3 x 2.
+    /// Exhaustively verifies `resize_framebuffer` in-place row moves across all sizes up to 5 x 5.
     #[test]
     fn a_framebuffer_resized_in_place_is_the_one_the_old_recipe_made() {
         const BLANK: [u8; 4] = [9, 8, 7, 255];
@@ -13588,10 +11687,7 @@ mod audit_a10_tests {
         }
     }
 
-    /// A10-14, the count. A live resize that stays inside the size the
-    /// buffer once had allocates nothing: the buffer of a 300 x 200 frame is
-    /// the buffer of every smaller frame after it, and of 300 x 200 again.
-    /// (Before: one allocation of the frame's size per step, 5 here.)
+    /// Verifies `resize_framebuffer` performs zero reallocations while staying within prior capacity.
     #[test]
     fn a_resize_inside_the_buffers_capacity_allocates_nothing() {
         const BLANK: [u8; 4] = [0, 0, 0, 255];
@@ -13607,13 +11703,7 @@ mod audit_a10_tests {
         }
     }
 
-    /// A10-14, the bitmap. It is a staging buffer that may be larger than the
-    /// frame, made in steps of 256 px: dragging an edge from 1000 to 1300 px
-    /// (301 sizes) makes 3 bitmaps (1024, 1280, 1536 px wide), where every
-    /// size made one before; a window that shrinks to less than half gets a
-    /// smaller one.
-    ///
-    /// Mutation: `None` only for an exact fit allocates 301 times.
+    /// Verifies `bitmap_size_to_allocate` rounds up in 256 px steps and shrinks when area drops below half.
     #[test]
     fn a_live_resize_makes_a_bitmap_every_256_pixels() {
         let mut have = None;
@@ -13635,14 +11725,7 @@ mod audit_a10_tests {
         assert_eq!(bitmap_size_to_allocate(0, 0, None), Some((256, 256)));
     }
 
-    /// A10-14, on AppKit (offscreen). A frame of 8 x 6 presented through a
-    /// bitmap of 16 x 8: the frame's rows are the bitmap's TOP rows, and the
-    /// bitmap's space is measured from ITS bottom edge, so rows 3..5 of the
-    /// frame are at y = 8 - 5 = 3 in the bitmap and at y = 6 - 5 = 1 in the
-    /// view.
-    ///
-    /// Mutation: the frame's height for the bitmap's in the source rect draws
-    /// the bitmap's rows 5..7 (never written).
+    /// Verifies `draw_framebuffer_span` reads top rows correctly when the staging bitmap is larger than the frame.
     #[test]
     fn appkit_shows_the_rows_of_a_frame_smaller_than_its_bitmap() {
         const W: usize = 8;
@@ -13686,19 +11769,7 @@ mod audit_a10_tests {
         }
     }
 
-    /// A10-06, the default present, on Core Graphics itself (offscreen).
-    /// The same 8 x 6 frame and dirty rect as the bitmap test: the span is
-    /// drawn straight from the frame's memory, no row copied, and lands in
-    /// the same place; and after the draw nothing holds the frame's memory.
-    ///
-    /// If this fails with `DrawnButHeld`, Core Graphics keeps the image of a
-    /// draw into a bitmap context: the view then falls back to the bitmap
-    /// path at its first draw (by design), and the mode is of no use.
-    ///
-    /// Mutations: the span's rect flipped for `CGImageCreateWithImageInRect`
-    /// (the image's rect is top-down: no flip) draws rows 1..3; blend mode
-    /// normal instead of copy cannot be told apart with opaque pixels (the
-    /// transparent-window case is a line for the real window).
+    /// Verifies `draw_framebuffer_span_cg` draws directly from memory into an offscreen bitmap context without retaining the provider.
     #[test]
     fn core_graphics_draws_the_span_straight_from_the_frame() {
         const W: usize = 8;
@@ -13736,17 +11807,14 @@ mod audit_a10_tests {
                 );
             }
         }
-        // Outside the frame, or without a context: nothing, and no crash.
+        // Out-of-bounds spans or missing contexts return `NotDrawn` safely.
         unsafe {
             assert_eq!(draw_framebuffer_span_cg(&frame, W, H, (0, W + 1, 0, H), to), CgDraw::NotDrawn);
             assert_eq!(draw_framebuffer_span_cg(&frame[..8], W, H, span, to), CgDraw::NotDrawn);
         }
     }
 
-    /// A10-06, the count. A pan step on the user's display (2940 x 1912 px)
-    /// presents the view's clip, here 2840 x 1800 px: through the bitmap the
-    /// view copies 20,448,000 bytes out of the framebuffer per frame, with
-    /// `cgimage` none (AppKit reads the framebuffer itself).
+    /// Verifies `cgimage` avoids row copies compared to the bitmap path (`2840 x 1800` clip = 20,448,000 bytes).
     #[test]
     fn a_pan_frame_copies_the_clip_through_the_bitmap_and_nothing_with_cgimage() {
         let clip = (100, 2940, 76, 1876);
@@ -13754,13 +11822,7 @@ mod audit_a10_tests {
         assert_eq!(present_copy_bytes(CpuPresentOptions::default(), clip), 0);
     }
 
-    /// A10-18. A GPU frame that was rendered and flushed is never "no
-    /// damage": without dirty rects from WebRender (the macOS shell gets none)
-    /// the whole framebuffer was composited, and the flush presents the whole
-    /// surface either way.
-    ///
-    /// Mutation: `FrameDamage::None` for an empty list fails the first
-    /// assertion; the paint damage as the present damage fails the second.
+    /// Verifies `gpu_frame_damage` treats empty WebRender dirty rects as full paint and full present.
     #[test]
     fn a_rendered_gpu_frame_is_recorded_as_presented_in_full() {
         use crate::desktop::shell2::headless::FrameDamage;
@@ -13778,8 +11840,7 @@ mod audit_a10_tests {
         );
     }
 
-    /// A10-03. A span that leaves the frame, or a framebuffer shorter than
-    /// the frame, draws nothing instead of reading past the buffer.
+    /// Verifies `draw_framebuffer_span` returns false for out-of-bounds spans or truncated framebuffers.
     #[test]
     fn a_span_outside_the_frame_is_not_presented() {
         const W: usize = 4;

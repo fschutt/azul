@@ -1,27 +1,9 @@
-//! Windows generic-HID backend, over the raw-input stream 9d-i already built.
+//! Windows generic HID backend via Win32 Raw Input (`WM_INPUT` / `RIM_TYPEHID`).
 //!
-//! # What was already here
-//!
-//! 9d-i wired `RegisterRawInputDevices`, the `WM_INPUT` window-proc arm and
-//! `GetRawInputData` for relative MOUSE motion. This adds the HID usage
-//! registration and the `RIM_TYPEHID` decode beside it, so no new message
-//! plumbing was needed - only a second registration and a second arm.
-//!
-//! # hid.dll is NOT needed, contrary to the item
-//!
-//! The 9f-i note said `HidDevice { vendor_id, product_id }` would need
-//! `HidD_GetAttributes` from hid.dll, "a library this codebase does not load at
-//! all". It does not: `GetRawInputDeviceInfoW(RIDI_DEVICEINFO)` fills a
-//! `RID_DEVICE_INFO_HID` with the vendor id, product id, usage page AND usage -
-//! every field `HidDevice` carries except the name. Checked against the SDK
-//! documentation before writing this, so no extra library is loaded.
-//!
-//! # The variable-length report is the real difference from the mouse arm
-//!
-//! `RIM_TYPEMOUSE` fits a fixed struct. `RIM_TYPEHID` carries `dwSizeHid *
-//! dwCount` trailing bytes, so the buffer has to be sized from a zero-length
-//! `GetRawInputData` probe first. Reading it into a fixed struct would truncate
-//! every report from any device with more than a few bytes of state.
+//! Uses `GetRawInputDeviceInfoW(RIDI_DEVICEINFO)` for vendor/product IDs and usage page/usage
+//! without requiring `hid.dll` for enumeration. `RIM_TYPEHID` reports are variable-length
+//! (`dwSizeHid * dwCount` trailing bytes), so `handle_wm_input` probes size via `GetRawInputData`
+//! before allocating and splits coalesced reports.
 
 use azul_core::hid::{HidDevice, HidReport};
 
@@ -30,12 +12,8 @@ use crate::desktop::shell2::windows::dlopen::{
     RID_DEVICE_INFO, RID_INPUT, RIM_TYPEHID,
 };
 
-/// Cache of device identity, keyed by the `hDevice` handle that arrives in
-/// every `RAWINPUTHEADER`.
-///
-/// Resolved once per device: `GetRawInputDeviceInfoW` is a kernel round trip
-/// and a HID device can report at 1000 Hz, so doing it per report would spend
-/// more time asking who sent the bytes than handling them.
+/// Per-device identity cache keyed by `RAWINPUTHEADER::hDevice` to avoid calling
+/// `GetRawInputDeviceInfoW` on every HID report (up to 1000 Hz).
 static DEVICE_BY_HANDLE: std::sync::Mutex<Vec<(isize, HidDevice)>> =
     std::sync::Mutex::new(Vec::new());
 
@@ -43,9 +21,7 @@ static DEVICE_BY_HANDLE: std::sync::Mutex<Vec<(isize, HidDevice)>> =
 fn describe(user32: &dlopen::User32Functions, handle: isize) -> Option<HidDevice> {
     unsafe {
         let mut info = RID_DEVICE_INFO {
-            // The OS VALIDATES this; a wrong value fails the call with no
-            // diagnostic, which is what the compile-time size assertion in
-            // dlopen.rs guards.
+            // OS validates `cbSize` strictly and fails silently if mismatched (guarded in dlopen.rs).
             cbSize: core::mem::size_of::<RID_DEVICE_INFO>() as u32,
             ..Default::default()
         };
@@ -65,16 +41,12 @@ fn describe(user32: &dlopen::User32Functions, handle: isize) -> Option<HidDevice
             return None;
         }
 
-        // The interface path is the only name raw input offers. It is not a
-        // product string - that WOULD need hid.dll - but it is stable, unique
-        // and identifies the device to a user reading a log.
+        // Interface path is the stable unique identifier exposed by Raw Input without `hid.dll`.
         let mut chars: u32 = 0;
         (user32.GetRawInputDeviceInfoW)(handle, RIDI_DEVICENAME, core::ptr::null_mut(), &mut chars);
         let name = if chars > 0 && chars < 4096 {
             let mut buf = vec![0u16; chars as usize];
-            // NOTE: for RIDI_DEVICENAME the size is a CHARACTER count, not a
-            // byte count - the one command where that is true, and passing
-            // bytes here would overrun or truncate.
+            // `RIDI_DEVICENAME` expects a character count rather than a byte count.
             let mut n = chars;
             let rc = (user32.GetRawInputDeviceInfoW)(
                 handle,
@@ -92,17 +64,9 @@ fn describe(user32: &dlopen::User32Functions, handle: isize) -> Option<HidDevice
             String::new()
         };
 
-        // The raw-input device NAME is the device's interface path, unique
-        // per connected instance, and for a device that reports a USB serial
-        // Windows builds the path from that serial - so hashing it tells two
-        // identical pads apart and survives their reconnection (8f-i-a-i).
-        // The serial STRING itself (8f-i-a-i-a) comes from hid.dll's
-        // `HidD_GetSerialNumberString` on a handle opened on that path -
-        // hid.dll is loaded lazily and the handle is closed again at once;
-        // only the identity strings are read here, never reports. With a
-        // serial the identity is serial-keyed like the other platforms', so
-        // it matches gilrs' pairing (`instance_for`); without one it stays
-        // the path hash.
+        // Key device identity by USB serial (via lazily loaded `hid.dll` `HidD_GetSerialNumberString`,
+        // matching other platforms for `HidDevice::instance_for`) or fall back to hashing the
+        // Raw Input device interface path.
         let serial = hid_dll::serial_number(&name);
         let vendor_id = info.hid.dwVendorId as u16;
         let product_id = info.hid.dwProductId as u16;
@@ -175,10 +139,8 @@ pub fn handle_wm_input(
     lparam: isize,
 ) {
     unsafe {
-        // SIZE PROBE FIRST. Unlike the mouse arm, the payload length is not
-        // known up front: `dwSizeHid * dwCount` bytes trail the struct, so a
-        // fixed-size read would truncate every report from a device with more
-        // than a few bytes of state.
+        // Probe required buffer size first because `dwSizeHid * dwCount` variable report bytes
+        // trail `RAWINPUTHID`.
         let mut size: u32 = 0;
         let header_size = core::mem::size_of::<RAWINPUTHEADER>() as u32;
         if (user32.GetRawInputData)(
@@ -236,10 +198,7 @@ pub fn handle_wm_input(
             instance: 0,
         });
 
-        // `bRawData` is a flexible array: the reports start at its offset, and
-        // there are `dwCount` of them back to back, each `dwSizeHid` long.
-        // Treating the payload as ONE report would merge a coalesced batch
-        // into a single nonsense report.
+        // `bRawData` holds `dwCount` back-to-back reports of `dwSizeHid` bytes; push each separately.
         let data_offset = core::mem::size_of::<RAWINPUTHEADER>() + core::mem::size_of::<u32>() * 2;
         for i in 0..count {
             let start = data_offset + i * size_hid;
@@ -249,10 +208,8 @@ pub fn handle_wm_input(
             }
             channel.push_report(HidReport {
                 device: device.clone(),
-                // Windows keeps the report id as the FIRST byte for devices
-                // whose descriptor uses ids, and does not say which do - the
-                // same ambiguity hidraw has, resolved the same way: report 0
-                // and hand over the bytes exactly as they arrived.
+                // Raw Input prepends the report ID as the first byte when descriptors use IDs;
+                // like `hidraw`, pass bytes verbatim with `report_id: 0`.
                 report_id: 0,
                 bytes: buf[start..end].to_vec().into(),
             });
@@ -260,18 +217,15 @@ pub fn handle_wm_input(
     }
 }
 
-/// A FEATURE report of the device at interface path `name` (8f-i-a-i-b-i):
-/// `hid.dll`'s `HidD_GetFeature` on a handle opened for the call. `buf[0]`
-/// is the report id going in; the whole buffer comes back filled. `None`
-/// when hid.dll, the open or the call fails.
+/// Reads a HID feature report from `name` via `HidD_GetFeature`; `report_id` is passed in
+/// `buf[0]` and returns `None` if `hid.dll`, open, or the IOCTL fails.
 #[must_use]
 pub fn feature_report(name: &str, report_id: u8, len: usize) -> Option<Vec<u8>> {
     hid_dll::feature_report(name, report_id, len)
 }
 
-/// hid.dll, loaded on first use (8f-i-a-i-a). BLIND per the user's ruling:
-/// written against the documented signatures, cross-compiled, not yet run on
-/// a Windows machine.
+/// Lazily loaded `hid.dll` helpers for serial strings and feature reports (cross-compiled
+/// against documented Win32 signatures; unverified on Windows hardware).
 mod hid_dll {
     use std::sync::OnceLock;
 
@@ -326,10 +280,8 @@ mod hid_dll {
         .as_ref()
     }
 
-    /// Open the interface path for the HidD_* calls. Access 0 asks for no
-    /// read / write right at all, which is what hidapi's enumeration does:
-    /// the identity strings and feature reports still work, and a device
-    /// another process holds exclusively (keyboards, mice) still opens.
+    /// Opens the device interface path with `dwDesiredAccess = 0` so identity and feature-report
+    /// queries succeed even when another process holds exclusive read/write access (mice/keyboards).
     unsafe fn open(name: &str) -> Option<HANDLE> {
         use winapi::um::{
             fileapi::{CreateFileW, OPEN_EXISTING},

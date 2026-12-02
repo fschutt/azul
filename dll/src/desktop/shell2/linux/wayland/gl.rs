@@ -279,29 +279,13 @@ impl GlContext {
         })
     }
 
-    /// Configure VSync using eglSwapInterval.
+    /// Configures swap interval via `eglSwapInterval`, always passing `0` on Wayland.
     ///
-    /// ALWAYS 0 on Wayland. This is not "vsync off" — it moves the throttling
-    /// from Mesa to us, and it is the documented way to avoid hanging.
-    ///
-    /// With `eglSwapInterval > 0`, Mesa's `dri2_wl_swap_buffers_with_damage`
-    /// arms its own `wl_surface_frame` throttle callback, and the NEXT swap opens
-    /// with an unbounded dispatch loop:
-    ///     while (dri2_surf->throttle_callback != NULL) loader_wayland_dispatch(...)
-    /// Meanwhile wayland.xml says of `wl_surface.frame`: "A server should avoid
-    /// signaling the frame callbacks if the surface is not visible in any way,
-    /// e.g. the surface is off-screen, or completely obscured by other opaque
-    /// surfaces" — and Weston implements that literally. So minimising or fully
-    /// occluding a GPU-mode window made the next `eglSwapBuffers` block FOREVER,
-    /// on the main thread, inside the run loop. Not a stale frame: an
-    /// unresponsive app that could not even process `xdg_toplevel.close`.
-    ///
-    /// Interval 0 makes Mesa throttle with `wl_display_sync` instead, which the
-    /// compositor always answers. We lose nothing, because this backend already
-    /// runs its own `wl_surface_frame` throttle (`frame_callback_pending`) — the
-    /// two were redundant, and only one of them can deadlock.
-    ///
-    /// X11 keeps the caller's choice: GLX has no equivalent hazard.
+    /// With `eglSwapInterval > 0`, Mesa arms an internal `wl_surface_frame` throttle callback
+    /// and blocks inside `eglSwapBuffers` until the compositor signals it -- which compositors
+    /// such as Weston omit while minimized or fully occluded, deadlocking the main loop.
+    /// Interval `0` uses `wl_display_sync` instead while this backend already throttles frames
+    /// via `frame_callback_pending`.
     pub fn configure_vsync(&self, vsync: azul_core::window::Vsync) {
         use azul_core::window::Vsync;
 
@@ -340,7 +324,7 @@ impl GlContext {
     }
 
     /// Age of the current back buffer in frames (EGL_EXT_buffer_age).
-    /// 0 = unsupported / query failed / undefined content ⇒ full render.
+    /// 0 = unsupported / query failed / undefined content -> full render.
     pub fn buffer_age(&self) -> usize {
         if !self.partial_present.buffer_age_supported {
             return 0;
@@ -360,13 +344,10 @@ impl GlContext {
         }
     }
 
-    /// Swap, passing the damaged region (physical px, TOP-LEFT origin) to
-    /// eglSwapBuffersWithDamage[KHR|EXT]. Rects are y-flipped here (EGL
-    /// damage rects use a bottom-left origin). Falls back to a plain full
-    /// swap when the extension is unavailable or `rects` is empty.
+    /// Swaps buffers, passing `rects` (physical px, top-left origin; y-flipped for EGL) to
+    /// `eglSwapBuffersWithDamage[KHR|EXT]`, falling back to a full swap when unsupported or empty.
     ///
-    /// On Wayland this also posts the surface damage to the compositor, so
-    /// callers using it must NOT additionally call wl_surface_damage.
+    /// Callers must not also call `wl_surface_damage` because swap-with-damage already posts damage.
     pub fn swap_buffers_with_damage(
         &self,
         rects: &[(u32, u32, u32, u32)],

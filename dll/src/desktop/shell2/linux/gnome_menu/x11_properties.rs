@@ -1,14 +1,6 @@
-//! X11 Window Properties
-//!
-//! Sets X11 window properties to advertise DBus menu services to GNOME Shell.
-//!
-//! ## Properties Set
-//!
-//! - `_GTK_APPLICATION_ID` - Application identifier
-//! - `_GTK_UNIQUE_BUS_NAME` - DBus service name
-//! - `_GTK_APPLICATION_OBJECT_PATH` - DBus object path
-//! - `_GTK_APP_MENU_OBJECT_PATH` - App menu path (GNOME 3.x)
-//! - `_GTK_MENUBAR_OBJECT_PATH` - Menu bar path
+//! Sets X11 window properties (`_GTK_APPLICATION_ID`, `_GTK_UNIQUE_BUS_NAME`,
+//! `_GTK_APPLICATION_OBJECT_PATH`, `_GTK_APP_MENU_OBJECT_PATH`, `_GTK_MENUBAR_OBJECT_PATH`)
+//! to advertise D-Bus menu services to GNOME Shell.
 
 use std::ffi::CString;
 

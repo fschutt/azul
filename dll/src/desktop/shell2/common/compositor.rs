@@ -1,17 +1,5 @@
-//! Compositor abstraction — CPU or GPU rendering.
-//!
-//! This module defines the rendering backend selection and compositor
-//! pipeline types:
-//!
-//! - [`AzBackend`] — resolved from the `AZ_BACKEND` env var or programmatic `HwAcceleration`
-//!   setting.
-//! - [`CompositorMode`] — the concrete GPU / CPU / Auto mode derived from `AzBackend`.
-//! - [`Compositor`] trait — interface that concrete implementations (e.g. `CpuCompositor`, future
-//!   GPU compositor) must satisfy.
-//! - [`RenderContext`] — platform-specific rendering context handle (OpenGL, Metal, D3D11, Vulkan,
-//!   or CPU).
-//! - [`GpuInfo`] / [`check_gpu_blacklist`] — GPU driver inspection and blacklist for known-broken
-//!   configurations.
+//! Compositor backend abstraction and GPU driver selection (`AzBackend`, `CompositorMode`,
+//! `Compositor` trait, `RenderContext`, and [`check_gpu_blacklist`]).
 
 use azul_core::geom::PhysicalSizeU32;
 use azul_layout::solver3::display_list::DisplayList;
@@ -45,28 +33,14 @@ impl CompositorMode {
     }
 }
 
-// ============================================================================
-// AZ_BACKEND — unified backend selection
-// ============================================================================
+// AZ_BACKEND unified backend selection
 
-/// Backend selection for the entire application.
+/// Rendering and windowing backend selection resolved from `AZ_BACKEND` and `HwAcceleration`.
 ///
-/// Replaces the fragmented `AZUL_HEADLESS`, `AZUL_RENDERER`, and
-/// `AZ_COMPOSITOR` env vars with a single `AZ_BACKEND` variable.
-///
-/// ```text
-/// AZ_BACKEND=cpu       (default) CPU rendering in a native window (no GL context)
-/// AZ_BACKEND=gpu       Force GPU rendering, fail if unavailable
-/// AZ_BACKEND=auto      Try GPU, fall back to CPU on failure
-/// AZ_BACKEND=headless  CPU rendering without any window (for E2E tests)
-/// ```
-///
-/// The desktop shells default to **CPU** rendering on macOS, Windows and Linux
-/// so that on-screen output matches the software-rendered headless e2e tests.
-/// GPU/webrender is still fully supported: opt in with `AZ_BACKEND=gpu` (force)
-/// or `AZ_BACKEND=auto` (try GPU, fall back to CPU).
-///
-/// `AZ_BACKEND` fully replaces those older variables; they are no longer read.
+/// - `AZ_BACKEND=cpu`: software rendering in a native window (desktop default, matching headless E2E output).
+/// - `AZ_BACKEND=gpu`: force GPU rendering; fails if unavailable.
+/// - `AZ_BACKEND=auto`: try GPU, fall back to CPU on failure or blacklisted driver.
+/// - `AZ_BACKEND=headless`: CPU rendering without a native window (for headless/E2E tests).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[allow(missing_copy_implementations)] // `Web(WebConfig)` carries non-Copy fields
 pub enum AzBackend {
@@ -82,37 +56,22 @@ pub enum AzBackend {
     /// Implies `Cpu` for the compositor and `HeadlessWindow` for the
     /// window implementation.
     Headless,
-    /// Web backend: serve the app as HTML over HTTP.
-    /// `AZ_BACKEND=web://127.0.0.1:8080[?options]` starts an HTTP
-    /// server. Layout runs natively, DOM is rendered to HTML,
-    /// callbacks are transpiled to WASM (or executed server-side
-    /// when stubbed). See `crate::web::config::WebConfig` for the
-    /// supported query options.
+    /// Web backend: serve the app over HTTP (`AZ_BACKEND=web://127.0.0.1:8080[?options]`).
+    /// See `crate::web::config::WebConfig` for supported query parameters.
     #[cfg(feature = "web")]
     Web(crate::web::config::WebConfig),
 }
 
-/// What an `AZ_BACKEND` value says about the RENDER backend.
-///
-/// `None` means "this value is not a render selector" — resolution continues
-/// to the programmatic step and then to the default. That is the whole point:
-/// `AZ_BACKEND` carries two unrelated selectors, and `x11` / `wayland` choose a
-/// WINDOWING system, not a renderer. They used to `return AzBackend::Auto`,
-/// which short-circuited resolution and silently promoted rendering from the
-/// desktop default (`Cpu`) to GPU + WebRender for anyone who asked for a
-/// specific windowing backend.
-///
-/// GPU is OPT-IN: `AZ_BACKEND=gpu` (force) or `=auto` (try GPU, fall back), or
-/// `HwAcceleration::Enabled`. CPU is the default because it starts faster,
-/// uses less memory and is far more reliable across drivers.
+/// Parses a render backend selector from `AZ_BACKEND` (`cpu`, `gpu`/`opengl`/`gl`, `auto`,
+/// `headless`). Returns `None` for windowing selectors (`x11`, `wayland`) or unrecognized values
+/// so resolution falls through to `HwAcceleration` and the `Cpu` default.
 fn render_backend_from_env(val: &str) -> Option<AzBackend> {
     match val.to_lowercase().as_str() {
         "headless" => Some(AzBackend::Headless),
         "cpu" => Some(AzBackend::Cpu),
         "gpu" | "opengl" | "gl" => Some(AzBackend::Gpu),
         "auto" => Some(AzBackend::Auto),
-        // Windowing selectors, consumed by `LinuxWindow::select_backend`.
-        // They say nothing about rendering.
+        // Windowing selectors consumed by `LinuxWindow::select_backend`; do not select a renderer.
         "x11" | "wayland" => None,
         _ => None,
     }
@@ -125,13 +84,8 @@ impl AzBackend {
         val.and_then(render_backend_from_env) == Some(AzBackend::Headless)
     }
 
-    /// Resolve the backend from `AZ_BACKEND` (`backend`: its value as the app's environment
-    /// asked at the start, `ShellSettings::backend`) and config.
-    ///
-    /// Priority order:
-    /// 1. `AZ_BACKEND` (highest)
-    /// 2. `WindowCreateOptions.renderer.hw_accel` (programmatic)
-    /// 3. Default: `Auto`
+    /// Resolves the backend from `ShellSettings::backend` (`AZ_BACKEND`), then
+    /// `WindowCreateOptions.renderer.hw_accel`, defaulting to `AzBackend::Cpu`.
     pub fn resolve(
         backend: Option<&str>,
         hw_accel: Option<azul_core::window::HwAcceleration>,
@@ -160,14 +114,7 @@ impl AzBackend {
                             );
                         }
                     }
-                    // `web://…` selects the HTTP backend, which only exists
-                    // behind the `web` feature. Without it the value fell
-                    // through to the generic "unrecognized" warning below —
-                    // technically true, actively misleading: the value IS
-                    // recognized, the backend is compiled out. Same
-                    // say-so-when-inert contract as
-                    // `run::warn_about_inert_env_knobs`, at the read site
-                    // because only the `web…` values of AZ_BACKEND are inert.
+                    // Warn explicitly when `web://...` is requested without the `web` feature.
                     #[cfg(not(feature = "web"))]
                     if val.to_lowercase().starts_with("web") {
                         eprintln!(
@@ -195,20 +142,12 @@ impl AzBackend {
             }
         }
 
-        // 3. Default: CPU (software) rendering on all desktop platforms.
-        //
-        // The desktop shells now default to the same CpuBackend the headless
-        // e2e tests use, so "what the e2e tests render == what a user sees on
-        // screen". GPU/webrender is still fully supported and re-selectable via
-        // `AZ_BACKEND=gpu` (force GPU) or `AZ_BACKEND=auto` (try GPU, fall back
-        // to CPU) — or programmatically via `HwAcceleration::Enabled`.
+        // 3. Default: CPU software rendering across desktop platforms to match headless output.
         AzBackend::Cpu
     }
 }
 
-// ============================================================================
-// GPU blacklist — skip GPU on known-broken drivers
-// ============================================================================
+// GPU blacklist (skip GPU on known-broken drivers)
 
 /// GPU information gathered from the GL driver.
 #[derive(Debug, Clone, Default)]
@@ -234,23 +173,16 @@ pub enum GpuCheckResult {
     QueryFailed(String),
 }
 
-/// Query GPU vendor / renderer / version strings from a current GL context
-/// and run the result through [`check_gpu_blacklist`].
+/// Queries GL vendor/renderer/version strings from the current GL context and checks [`check_gpu_blacklist`].
 ///
-/// Callers must have made the GL context current on the calling thread before
-/// invoking this — `glGetString` only returns valid data for the current context.
-///
-/// Returns [`GpuCheckResult::QueryFailed`] when the vendor / renderer / version
-/// strings are missing, which is the symptom of a broken / partially loaded
-/// driver (azul#220).
+/// Returns [`GpuCheckResult::QueryFailed`] if all strings are empty (context not current or broken driver).
 pub fn query_gpu_info(gl: &gl_context_loader::GenericGlContext) -> GpuCheckResult {
     const GL_VENDOR: u32 = 0x1F00;
     const GL_RENDERER: u32 = 0x1F01;
     const GL_VERSION: u32 = 0x1F02;
     const GL_SHADING_LANGUAGE_VERSION: u32 = 0x8B8C;
 
-    // The loader returns each C string WITH its terminating NUL: cleaned here, where the strings enter the engine, so that the log
-    // lines, the GPU-check dialog and the blacklist's comparisons see the driver's own words (`gles_probe::clean_driver_string`).
+    // Strip trailing NUL bytes returned by the GL loader before logging or matching.
     let ask = |name: u32| super::gles_probe::clean_driver_string(&gl.get_string(name));
     let vendor = ask(GL_VENDOR);
     let renderer = ask(GL_RENDERER);
@@ -306,24 +238,15 @@ fn publish_gpu_status(result: &GpuCheckResult) {
     azul_layout::appenv::set_gpu_status(status);
 }
 
-/// Check if the current GPU is blacklisted.
-///
-/// Called during `Auto` backend resolution after successfully creating
-/// an OpenGL context.  If the GPU is blacklisted, the window switches
-/// to CPU rendering and the GL context is destroyed.
-///
-/// Known problematic configurations (see azul#220):
-/// - NVIDIA with missing shader compiler (driver bug on some Linux distros)
-/// - Mesa software rasteriser (llvmpipe) — works but is slower than cpurender
-/// - Very old Intel HD Graphics with GL < 3.0
+/// Checks `info` against known-broken GPU driver configurations (Mesa software rasterizers,
+/// NVIDIA drivers missing a GLSL compiler, and Intel HD GPUs with OpenGL < 3.0).
 pub fn check_gpu_blacklist(info: &GpuInfo) -> GpuCheckResult {
     let vendor_lower = info.vendor.to_lowercase();
     let renderer_lower = info.renderer.to_lowercase();
     let version_lower = info.version.to_lowercase();
 
-    // Mesa software rasterisers — they present as a real GL context but only
-    // support GLES-level GLSL, so desktop GLSL-150 SVG/FXAA shaders fail to
-    // compile (R1). cpurender is the right path for these anyway.
+    // Mesa software rasterizers only support GLES-level GLSL, causing desktop GLSL-150 shaders
+    // to fail; prefer CPU rendering instead.
     if renderer_lower.contains("llvmpipe")
         || renderer_lower.contains("softpipe")
         || renderer_lower.contains("swrast")
@@ -402,11 +325,8 @@ pub enum RenderContext {
         context: *mut core::ffi::c_void,
     },
 
-    /// Vulkan context (Linux, Windows, future).
-    ///
-    /// Handles are stored as `u64` rather than `*mut c_void` because
-    /// Vulkan defines dispatchable handles as pointers on 64-bit and
-    /// opaque `uint64_t` on 32-bit — `u64` is the portable representation.
+    /// Vulkan context (Linux, Windows, future); handles use `u64` rather than `*mut c_void` for
+    /// 32/64-bit dispatchable-handle portability.
     Vulkan {
         /// VkInstance handle
         instance: u64,
@@ -459,19 +379,8 @@ pub trait Compositor {
 mod render_selector_tests {
     use super::{render_backend_from_env, AzBackend};
 
-    /// `AZ_BACKEND` carries TWO unrelated selectors: which WINDOWING system to
-    /// use (`x11`, `wayland`) and which RENDER backend to use (`cpu`, `gpu`,
-    /// `auto`, `headless`). The windowing values must not answer the render
-    /// question at all.
-    ///
-    /// They did: `"x11" | "wayland" => return AzBackend::Auto` short-circuited
-    /// resolution, so asking for the X11 WINDOW backend silently promoted
-    /// rendering from the desktop default (`Cpu`) to `Auto`, i.e. GPU +
-    /// WebRender. Measured on this machine: `AZ_BACKEND=x11` logged
-    /// `[X11] GPU rendering initialized`, while the same run with no
-    /// `AZ_BACKEND` at all takes the cpurender path. Every "X11 draws too
-    /// much" measurement was therefore taken on a backend the user never
-    /// selected.
+    /// Windowing selectors (`x11`, `wayland`) must return `None` from `render_backend_from_env`
+    /// rather than promoting the renderer from `Cpu` to `Auto`/GPU.
     #[test]
     fn a_windowing_selector_does_not_choose_a_renderer() {
         // Windowing selectors: no opinion on the renderer, so resolution
@@ -491,7 +400,7 @@ mod render_selector_tests {
             Some(AzBackend::Headless)
         );
 
-        // An unrecognised value is not a renderer either.
+        // Unrecognized values do not select a renderer either.
         assert_eq!(render_backend_from_env("nonsense"), None);
     }
 
@@ -501,9 +410,8 @@ mod render_selector_tests {
         assert_eq!(AzBackend::default(), AzBackend::Cpu);
     }
 
-    /// `resolve` takes the `AZ_BACKEND` value the app's environment asked for as an argument
-    /// (`ShellSettings::backend`): it reads nothing, the environment decides before the
-    /// config, and a windowing word or an unknown word leaves the decision to the config.
+    /// Explicit `AZ_BACKEND` values override `HwAcceleration`, while windowing or unknown values
+    /// defer to `HwAcceleration` and then the `Cpu` default.
     #[test]
     fn the_backend_the_environment_asked_for_decides_before_the_config() {
         use azul_core::window::HwAcceleration::{Disabled, Enabled};
@@ -523,12 +431,8 @@ mod render_selector_tests {
         assert_eq!(AzBackend::resolve(Some("quantum"), Some(Enabled)), AzBackend::Gpu);
     }
 
-    /// A capability probe that runs BEFORE `App::run` - an app building its state: AzClock asks
-    /// `PlatformCapability::notifications()` whether to hand its alarms to the OS - must know
-    /// the run will be headless. The run loop's own switch (`use_headless_backend`) comes too
-    /// late for it: AzClock's E2E saw `UNUserNotificationCenter`, unavailable, and scheduled
-    /// nothing (E2E-A, 2026-10-06). The answer comes from the `AZ_BACKEND` value `resolve`
-    /// reads.
+    /// `headless_selected_by` detects `AZ_BACKEND=headless` before `App::run` initializes the loop,
+    /// allowing early capability probes (such as notifications) to observe headless mode.
     #[test]
     fn headless_is_known_from_az_backend_before_the_run_loop() {
         assert!(AzBackend::headless_selected_by(Some("headless")));

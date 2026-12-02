@@ -1,18 +1,8 @@
-//! Windows tooltip implementation using TOOLTIPS_CLASS.
+//! Native Win32 tooltip window (`TOOLTIPS_CLASS` / `tooltips_class32`).
 //!
-//! The native tooltip control draws, measures and wraps the text itself: it is
-//! told the width to wrap at (the tooltip width at the window's DPI, less on a
-//! narrow monitor) and asked the size it came out at (`TTM_GETBUBBLESIZE`). A
-//! tracking tooltip at an absolute position is not kept on the screen by the
-//! control, so it is placed by the rule every floating surface follows
-//! (`azul_layout::placement`): below its anchor, above it where there is no
-//! room, inside the work area of the monitor the anchor is on, in physical
-//! screen pixels.
-//!
-//! Architecture:
-//! - TooltipWindow: Wraps a Win32 tooltip control (HWND)
-//! - Lifecycle: Create once, show/hide as needed
-//! - Positioning: TTM_TRACKPOSITION at the placed frame's top-left
+//! Configures wrap width at window DPI, queries measured bubble size via `TTM_GETBUBBLESIZE`,
+//! and positions the tracking tooltip (`TTM_TRACKPOSITION`) using `azul_layout::placement`
+//! within the anchor monitor's physical work area.
 
 use std::ptr;
 
@@ -95,10 +85,7 @@ pub struct TooltipWindow {
 }
 
 impl TooltipWindow {
-    /// Create a new tooltip window
-    ///
-    /// Creates a Win32 tooltip control attached to the parent window.
-    /// The tooltip is initially hidden and can be shown with `show()`.
+    /// Creates a hidden Win32 tooltip control attached to `hwnd_parent`.
     pub fn new(hwnd_parent: HWND, win32: Win32Libraries) -> Result<Self, String> {
         // TOOLTIPS_CLASS name as wide string
         let class_name = "tooltips_class32\0".encode_utf16().collect::<Vec<u16>>();
@@ -267,10 +254,7 @@ impl TooltipWindow {
         Ok(())
     }
 
-    /// Hide the tooltip
-    ///
     /// Deactivates the tooltip without destroying it.
-    /// Can be shown again with `show()`.
     pub fn hide(&mut self) -> Result<(), String> {
         if !self.is_visible {
             return Ok(());

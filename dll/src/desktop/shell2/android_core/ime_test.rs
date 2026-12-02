@@ -11,10 +11,7 @@ fn mirror(text: &str, caret: usize) -> ImeMirror {
     }
 }
 
-/// `n` is a count of Java chars (UTF-16 units), not of bytes: ten characters of Japanese are thirty
-/// bytes and ten units.
-///
-/// Mutation: a slice of `n` bytes (what the shell answered: three characters for ten asked).
+/// Verifies `n` counts UTF-16 code units rather than UTF-8 bytes (10 Japanese chars = 30 bytes = 10 units).
 #[test]
 fn the_text_before_the_caret_counts_utf16_units_not_bytes() {
     let text = "こんにちは世界ですね";
@@ -35,10 +32,7 @@ fn the_text_after_the_caret_counts_utf16_units_not_bytes() {
     assert_eq!(mirror("abcdef", 2).text_after_cursor(99), "cdef");
 }
 
-/// An emoji is a surrogate pair, two units: a request that would cut it in half gets the text without
-/// it, never half of it (a lone surrogate is not valid text).
-///
-/// Mutation: a suffix cut at the unit; a count of one unit per char.
+/// Ensures surrogate-pair emoji (2 UTF-16 units) are omitted rather than split into a lone surrogate.
 #[test]
 fn a_surrogate_pair_is_never_cut_in_half() {
     let text = "a😀b";
@@ -57,8 +51,7 @@ fn a_negative_or_zero_count_is_an_empty_answer() {
     assert_eq!(mirror("abc", 1).text_after_cursor(0), "");
 }
 
-/// A caret the mirror holds past the text or inside a char answers nothing rather than panicking in
-/// the UI thread (the slice of a string at a byte that is not a boundary panics).
+/// Returns an empty slice without panicking when the cached caret is out of bounds or inside a char.
 #[test]
 fn a_caret_off_the_text_answers_nothing_and_does_not_panic() {
     assert_eq!(mirror("héllo", 2).text_before_cursor(5), "", "byte 2 is inside the é");
@@ -102,8 +95,8 @@ fn the_selection_rect_is_packed_into_four_16_bit_fields() {
     assert_eq!((packed >> 32) & 0xFFFF, 20);
     assert_eq!((packed >> 16) & 0xFFFF, 30);
     assert_eq!(packed & 0xFFFF, 40);
-    // a rect of no size is one pixel (so it is not the "no selection" zero), a negative origin is 0,
-    // a field past 16 bits is clamped, never wrapped into its neighbour
+    // Zero-sized rect expands to 1 px (distinguishing it from 0 = no selection); negative origins
+    // clamp to 0 and coordinates clamp to 16 bits without wrapping into a neighbor.
     let packed = pack_rect(Some((-5, 70_000, 0, 0)));
     assert_eq!((packed >> 48) & 0xFFFF, 0);
     assert_eq!((packed >> 32) & 0xFFFF, 65_535);
@@ -112,11 +105,7 @@ fn the_selection_rect_is_packed_into_four_16_bit_fields() {
     assert_ne!(pack_rect(Some((0, 0, 0, 0))), 0);
 }
 
-/// "Delete before the caret" is BACKSPACE: the engine's flag is `forward`, and Backspace is `false`
-/// everywhere (`CallbackChange::DeleteBackward`, every desktop shell). The shell had it the other way
-/// round, so an IME's delete-before ate the character after the caret.
-///
-/// Mutation: the two constants swapped; the counts swapped.
+/// Verifies delete-before maps to Backspace (`forward = false`, matching `CallbackChange::DeleteBackward`).
 #[test]
 fn deleting_before_the_caret_is_backspace_and_after_is_the_delete_key() {
     assert!(!DELETE_BACKWARD, "Backspace is `delete_selection(node, false)`");

@@ -1,16 +1,13 @@
-//! A stamp's drawing (a signature) - an SVG of `<path>`s - as the paths
-//! printpdf draws onto a page (`printpdf::forms::FormStamp`).
+//! Converts SVG signature `<path>` elements into `printpdf::forms::FormStamp` paths.
 //!
-//! Read: the `<svg>`'s `viewBox` (else its `width` / `height`) and every
-//! `<path>` in it (in groups too; a group's `transform` is not applied) with
-//! its `d`, `stroke`, `stroke-width` and `fill` (SVG's default fill is black;
-//! `none` paints nothing). That is what AzPdf's signature pad writes.
+//! Reads the `<svg>` `viewBox` (or `width`/`height`) and descendant `<path>` elements (`d`,
+//! `stroke`, `stroke-width`, and `fill`, defaulting fill to black and treating `none` as unfilled;
+//! group `transform` attributes are ignored).
 
 use azul_core::xml::{XmlNode, XmlNodeChild};
 use printpdf::forms::{StampPath, StampSegment};
 
-/// The view box (`[x, y, width, height]`) and the paths of the SVG `svg`;
-/// `None` when it is no SVG or draws nothing.
+/// Returns the SVG viewBox (`[x, y, width, height]`) and stamp paths, or `None` if invalid or empty.
 pub(super) fn svg_paths(svg: &str) -> Option<([f32; 4], Vec<StampPath>)> {
     let xml = azul_layout::xml::parse_xml(svg).ok()?;
     let root = xml.root.as_ref().iter().find_map(|child| match child {

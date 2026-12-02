@@ -60,24 +60,10 @@ pub type AdjustWindowRectExForDpi = unsafe extern "system" fn(
 
 /// Runtime-loaded Win32 DPI functions for backward-compatible DPI awareness.
 ///
-/// NOTE ON WHICH DLL EACH SYMBOL LIVES IN — this is not uniform, and getting it
-/// wrong fails SILENTLY (`GetProcAddress` returns NULL, the `Option` stays
-/// `None`, and the fallback tier is taken forever):
-///
-/// | symbol                          | dll        | since        |
-/// |---------------------------------|------------|--------------|
-/// | `SetProcessDPIAware`            | user32     | Vista        |
-/// | `SetProcessDpiAwareness`        | **shcore** | 8.1          |
-/// | `SetProcessDpiAwarenessContext` | user32     | 10 1703      |
-/// | `GetDpiForMonitor`              | **shcore** | 8.1          |
-/// | `GetDpiForWindow`               | user32     | 10 1607      |
-/// | `AdjustWindowRectExForDpi`      | user32     | 10 1607      |
-/// | `EnableNonClientDpiScaling`     | user32     | 10 1607      |
-///
-/// The two shcore ones were previously looked up in user32 and were therefore
-/// permanently `None`: on 8.1 / pre-1607 Win10 the process silently degraded to
-/// `SetProcessDPIAware()` (SYSTEM-dpi aware, not per-monitor), and `hwnd_dpi`'s
-/// `GetDpiForMonitor` tier was dead code.
+/// Symbol locations differ across DLLs and missing lookups fall back silently via `None`:
+/// - `user32.dll`: `SetProcessDPIAware` (Vista), `SetProcessDpiAwarenessContext` (10 1703),
+///   `GetDpiForWindow` / `AdjustWindowRectExForDpi` / `EnableNonClientDpiScaling` (10 1607).
+/// - `shcore.dll`: `SetProcessDpiAwareness` and `GetDpiForMonitor` (Windows 8.1+).
 #[derive(Default, Debug)]
 pub struct DpiFunctions {
     user32_dll_handle: Option<HINSTANCE>,
@@ -108,11 +94,10 @@ impl Drop for DpiFunctions {
 }
 
 impl DpiFunctions {
-    /// Loads DPI-related functions from user32.dll and shcore.dll at runtime.
+    /// Loads DPI-related functions from `user32.dll` and `shcore.dll` at runtime.
     ///
-    /// shcore.dll is absent on Windows 7 and earlier; `load_dll` returns `None`
-    /// there and the two shcore symbols stay `None`, which is exactly the
-    /// pre-8.1 behaviour the fallback tiers already handle.
+    /// On Windows 7 and earlier `shcore.dll` is absent, leaving the two `shcore` symbols `None`
+    /// for the pre-8.1 fallback tiers.
     pub fn init() -> Self {
         let user32_dll = super::load_dll("user32.dll").map(|dll| dll as HINSTANCE);
         let shcore_dll = super::load_dll("shcore.dll").map(|dll| dll as HINSTANCE);
@@ -206,9 +191,7 @@ impl DpiFunctions {
                     &mut dpi_y,
                 ) == S_OK
                 {
-                    // MSDN says that "the values of *dpiX and *dpiY are identical. You only need to
-                    // record one of the values to determine the DPI and respond appropriately".
-                    // https://msdn.microsoft.com/en-us/library/windows/desktop/dn280510(v=vs.85).aspx
+                    // MSDN notes *dpiX and *dpiY are identical for MDT_EFFECTIVE_DPI.
                     return Some(dpi_x);
                 }
             }

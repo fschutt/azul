@@ -6,8 +6,8 @@ use azul_css::AzString;
 #[cfg(az_desktop)]
 pub use crate::desktop::extra::capability::*;
 
-/// wasm stub of the desktop `PlatformCapability` — IDENTICAL `#[repr(C)]` layout. On
-/// wasm there are no native device backends, so every probe reports unavailable.
+/// Wasm stub of desktop `PlatformCapability` with matching `#[repr(C)]` layout.
+/// All probes report unavailable because wasm has no native device backends.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]

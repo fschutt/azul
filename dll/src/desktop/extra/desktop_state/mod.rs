@@ -1,31 +1,14 @@
-//! The desktop's state, polled: which app is in front, where the pointer is on the desktop, whether
-//! the screen is locked and whether the display sleeps.
+//! Synchronous polling of desktop session state: frontmost app, pointer position, screen lock,
+//! and display sleep.
 //!
-//! A synchronous READING, cheap enough to ask ten or twenty times a second from the thread that
-//! asks. A recorder of a review asks to tell the app in front (so a video can be cut where the
-//! person went to a browser), the pointer (so it can zoom to it outside the app) and the lock (so
-//! it pauses while nobody is there); an app that wants to be gentle asks the same.
+//! - macOS ([`macos`]): reads `NSWorkspace`, `CGEvent`, session lock state, and `CGDisplayIsAsleep`
+//!   without requesting OS permissions.
+//! - Other platforms: returns [`DesktopState::UNKNOWN`] (unlocked).
+//! - Headless/E2E (`AZ_BACKEND=headless`, `AZ_E2E_TEST` with `test-hooks`): reads
+//!   [`DesktopState::HEADLESS`] or the file in `AZ_DESKTOP_STATE_FILE` on each query.
 //!
-//! * macOS ([`macos`]): `NSWorkspace`'s front application, `CGEvent`'s mouse location, the
-//!   session's lock key and `CGDisplayIsAsleep`; none of them asks for a permission of the
-//!   system.
-//! * Windows, Linux, the others: not yet; every field answers "not known"
-//!   ([`DesktopState::UNKNOWN`]) and the screen is not locked.
-//! * A headless or E2E TEST run (`AZ_BACKEND=headless`, `AZ_E2E_TEST`; a build with the cargo
-//!   feature `test-hooks` only: a shipped build reads the desktop): [`DesktopState::HEADLESS`], or
-//!   what the file named by `AZ_DESKTOP_STATE_FILE` says, read at every query (see [`script`]), so
-//!   a test of an app that records or reacts needs no desktop and moves the pointer and switches
-//!   the app in front by writing a file.
-//!
-//! # Privacy: what is read, and that nothing of it leaves the device
-//!
-//! READ: the bundle id and the name of the app in front (which program the person is using), the
-//! pointer's place on the desktop, whether the screen is locked and whether the display is
-//! asleep. This is more about the person than the device-state readings of
-//! `crate::desktop::extra::sensors` say, so it is a module of its own: an app that asks says so to
-//! the person (AzReview's recorder shows it in its panel and writes it only to the recording the
-//! person made). NEVER READ: the windows' titles, their contents, the keys pressed, the clicks, the
-//! list of the other apps that run, the files. Nothing is kept here and nothing is sent anywhere.
+//! Only reads frontmost app bundle ID/name, pointer coordinates, lock state, and display sleep;
+//! window titles/contents, input events, background apps, and files are never accessed or retained.
 
 mod script;
 #[cfg(target_os = "macos")]
@@ -36,16 +19,19 @@ use macos as platform;
 use azul_core::geom::{OptionScreenPosition, ScreenPosition};
 use azul_css::{AzString, OptionString};
 
-/// The desktop's state (see the module documentation).
+/// Snapshot of desktop session state (frontmost app bundle ID and name, pointer position, screen lock, and display sleep), polled without OS permissions.
+///
+/// - Implemented on macOS; unsupported platforms report unknown fields and an unlocked screen.
+/// - In headless or E2E runs, reads from the file specified by `AZ_DESKTOP_STATE_FILE`.
+/// - Captures no window contents, keystrokes, clicks, or background app lists, and stores or transmits no data.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesktopState {
-    /// The bundle id of the app in front (`com.apple.Safari`); none where it is not known.
+    /// The bundle id of the app in front (com.apple.Safari); none where it is not known.
     pub front_bundle: OptionString,
     /// The name of the app in front.
     pub front_name: OptionString,
-    /// The pointer's place on the desktop, in points from the top left of the primary display; none
-    /// where it is not known.
+    /// The pointer's place on the desktop, points from the top left of the primary display; none where it is not known.
     pub pointer: OptionScreenPosition,
     /// The screen is locked, or the screen saver shows.
     pub locked: bool,
@@ -55,14 +41,14 @@ pub struct DesktopState {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    /// Nothing is known on this platform yet.
+    /// Returns [`DesktopState::UNKNOWN`] on platforms without desktop-state support.
     pub(super) fn read() -> super::DesktopState {
         super::DesktopState::UNKNOWN
     }
 }
 
 impl DesktopState {
-    /// What a platform without a reading reports: nothing is known, the screen is not locked.
+    /// Fallback state for unsupported platforms: all fields unknown and screen unlocked.
     pub const UNKNOWN: DesktopState = DesktopState {
         front_bundle: OptionString::None,
         front_name: OptionString::None,
@@ -84,7 +70,7 @@ impl DesktopState {
         platform::read()
     }
 
-    /// [`DesktopState::HEADLESS`].
+    /// Default state reported in headless or E2E runs when unscripted (all optional fields unknown, screen unlocked).
     #[must_use]
     pub fn headless() -> DesktopState {
         DesktopState::HEADLESS

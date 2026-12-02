@@ -43,12 +43,8 @@ mod tests {
 
     #[test]
     fn flip_never_scales_a_size_change() {
-        // USER ruling 2026-08-17 (was `flip_inverts_a_pure_scale`, asserting
-        // 0.5): a resized node has already RELAYOUTED at its final size, and
-        // drawing it at half scale for the flight squashes freshly laid-out
-        // content — a card growing from half-width to full-width rendered its
-        // text visibly compressed for the whole transition. Size is layout's
-        // job; the animation only travels.
+        // Resized nodes are already laid out at their target size; FLIP animates translation only
+        // so text and layout content are not compressed mid-flight.
         let f = flip(rect(0.0, 0.0, 50.0, 20.0), rect(0.0, 0.0, 100.0, 40.0));
         assert_eq!(f.scale_x, 1.0);
         assert_eq!(f.scale_y, 1.0);
@@ -90,10 +86,8 @@ mod tests {
 
     #[test]
     fn a_curve_reaches_its_target_at_the_duration() {
-        // NOTE the frame budget: 60 ticks of 1/60 sum to 0.99999994, not 1.0,
-        // so a curve legitimately lands on the frame AFTER its nominal
-        // duration. Asserting exact arrival at tick 60 would be asserting that
-        // f32 addition is exact.
+        // 60 ticks of 1/60 sum to 0.99999994 in f32, so a curve can finish on the frame after its
+        // nominal duration rather than exactly at tick 60.
         let mut c = AnimChannel::curve(0.0, 10.0, AnimationInterpolationFunction::Linear, 1.0);
         for _ in 0..60 {
             c.tick(1.0 / 60.0);
@@ -275,7 +269,7 @@ mod tests {
         }
         let mid = m.get(key).expect("still animating").current_transform();
 
-        // A second move for the SAME key must not create a second animation.
+        // A second move for the same key must not create a second animation.
         m.start_or_retarget_move(
             key,
             flip(rect(0.0, 0.0, 10.0, 10.0), rect(200.0, 0.0, 10.0, 10.0)),
@@ -332,10 +326,7 @@ mod tests {
 
     #[test]
     fn the_anim_key_survives_a_node_id_change() {
-        // THE property the whole store depends on. A keyed node that shifts
-        // position in the array (a sibling was prepended) must keep its
-        // identity — otherwise the second produce looks like a brand-new
-        // animation and retargeting never fires.
+        // Keyed nodes shifted in sibling order must retain their AnimKey so retargeting matches.
         use crate::dom::NodeData;
 
         let tree_a = [NodeData::create_div().with_key("hero")];
@@ -361,7 +352,7 @@ mod tests {
             "the same keyed node got two different AnimKeys"
         );
 
-        // And a DIFFERENT key must not collide with it.
+        // A different key must not collide with it.
         let other = AnimKey(calculate_reconciliation_key(
             &tree_b,
             &[],
@@ -406,7 +397,7 @@ mod tests {
 
     #[test]
     fn seed_moves_skips_nodes_that_did_not_move() {
-        // An identity FLIP would take a GPU key and animate nothing.
+        // An identity FLIP would allocate a GPU key for a no-op animation.
         let mut m = AnimationManager::new();
         let stayed = rect(0.0, 0.0, 10.0, 10.0);
         let moved_first = rect(0.0, 0.0, 10.0, 10.0);
@@ -426,8 +417,7 @@ mod tests {
 
     #[test]
     fn seed_moves_retargets_a_key_that_is_already_animating() {
-        // Two produces in quick succession must not stack two animations on
-        // one node — that is the visible "fighting" artefact.
+        // Two produces in quick succession must not stack two animations on one node ("fighting" artifact).
         let mut m = AnimationManager::new();
         let mode = InterpolationMode::Spring(Spring::SMOOTH);
         seed_moves(
@@ -465,20 +455,12 @@ mod tests {
         assert_eq!(m.get(key).map(|a| a.class), Some(AnimClass::Exit));
     }
 
-    // --- Settling (PR #476 ledger, idle leftovers) --------------------------
-    //
-    // AzWidgets at rest held 476 FLIP moves whose values had converged
-    // (translate 15 -> 0.016) but never finished, so `needs_animation_frame`
-    // stayed true and the window never reached `FrameDamage::None`. On a
-    // spring's tail |v| ~ omega * |x| (omega = 13 for SMOOTH), so a velocity
-    // epsilon of 0.06 units/s demanded |x| < 0.005: the VELOCITY decided, and
-    // a converged state like (0.016, -0.2) - invisible, sub-pixel - counted
-    // as moving. Settled means: the spring can never again move further than
-    // `EPSILON_VALUE` from its target (its energy bounds the excursion).
+    // Settling: springs finish once total energy guarantees excursion stays within `EPSILON_VALUE`,
+    // avoiding sub-pixel tails that keep `needs_animation_frame` active under velocity-only checks.
 
     #[test]
     fn a_spring_that_can_no_longer_move_visibly_has_settled() {
-        // The converged state FB3 saw never finish.
+        // Sub-pixel spring state near rest.
         assert!(Spring::SMOOTH.is_settled(0.016, 0.0, -0.2));
         // One tick at that state - even a zero-length one, a pass that is
         // not a frame - finishes the channel on its target.
@@ -547,10 +529,8 @@ mod tests {
         }
     }
 
-    /// A move or an enter whose node is not in the rebuilt tree has nothing
-    /// to composite against: it only kept the window asking for frames
-    /// (FB3: such keys "sit in `animations` forever"). An exit stays - its
-    /// departing node is retained by a zombie under the old identity.
+    /// Moves or enters missing from the rebuilt tree have no target to composite against and are
+    /// dropped, whereas exits remain tracked by zombie nodes under the old identity.
     #[test]
     fn a_move_whose_node_left_the_tree_is_dropped_but_an_exit_is_kept() {
         let mut m = AnimationManager::new();

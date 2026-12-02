@@ -31,6 +31,7 @@ use crate::{
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
                                         // field
 pub struct MsgBox {
+    /// Placeholder byte reserved for C ABI struct compatibility (zero in normal use).
     pub _reserved: u8,
 }
 
@@ -40,22 +41,27 @@ pub struct MsgBox {
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
                                         // field
 pub struct FileDialog {
+    /// Placeholder byte reserved for C ABI struct compatibility (zero in normal use).
     pub _reserved: u8,
 }
 
-/// Static-method namespace for the `tfd`-backed color picker.
+/// Static-method namespace for the `tfd`-backed color picker dialog.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
                                         // field
 pub struct ColorPickerDialog {
+    /// Placeholder byte reserved for C ABI struct compatibility (zero in normal use).
     pub _reserved: u8,
 }
 
+/// Result of an Ok/Cancel message box.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub enum OkCancel {
+    /// User confirmed by clicking OK.
     Ok,
+    /// User dismissed or clicked Cancel.
     Cancel,
 }
 
@@ -81,10 +87,13 @@ impl From<OkCancel> for tfd::OkCancel {
     }
 }
 
+/// Result of a Yes/No message box.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[repr(C)]
 pub enum YesNo {
+    /// User clicked the Yes button.
     Yes,
+    /// User clicked the No / close button.
     No,
 }
 
@@ -110,12 +119,17 @@ impl From<tfd::YesNo> for YesNo {
     }
 }
 
+/// Icon to display in the message box.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[repr(C)]
 pub enum MsgBoxIcon {
+    /// Informational icon.
     Info,
+    /// Warning triangle icon.
     Warning,
+    /// Error/stop icon.
     Error,
+    /// Question-mark prompt icon.
     Question,
 }
 
@@ -139,17 +153,25 @@ impl Default for MsgBox {
 }
 
 impl MsgBox {
-    /// Returns a zero-initialised namespace handle. The struct itself carries
-    /// no state — instances exist only so the FFI layer can hang static
-    /// methods off the type.
+    /// Returns a zero-initialized handle. The struct only exists so the FFI layer can hang static methods off it.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MsgBox` instance ready for configuration or use.
     #[must_use]
     pub const fn new() -> Self {
         Self { _reserved: 0 }
     }
 
-    /// "Ok" message box — title, message, icon. Quotes are stripped from the
+    /// "Ok" message box - title, message, icon. Quotes are stripped from the
     /// message to work around `tfd` misinterpreting them as shell metacharacters
     /// on some platforms.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `message` - Message string (for example `"Hello"`).
+    /// * `icon` - Icon parameter (`MsgBoxIcon`, passed as `MsgBoxIcon`).
     // owned C-ABI dialog types (AzString/MsgBoxIcon) are passed by value per the azul FFI
     // / api.json convention; taking them by reference would break the exported signature.
     #[allow(clippy::needless_pass_by_value)]
@@ -169,7 +191,18 @@ impl MsgBox {
         }
     }
 
-    /// "Ok / Cancel" message box — title, message, icon, default button.
+    /// Show an Ok/Cancel message box and return which button the user pressed.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `message` - Message string (for example `"Hello"`).
+    /// * `icon` - Icon parameter (`MsgBoxIcon`, passed as `MsgBoxIcon`).
+    /// * `default` - Default parameter (`OkCancel`, passed as `OkCancel`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `OkCancel` value from `MsgBox::ok_cancel`.
     // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -193,7 +226,18 @@ impl MsgBox {
         }
     }
 
-    /// "Yes / No" message box — title, message, icon, default button.
+    /// Show a Yes/No message box and return which button the user pressed.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `message` - Message string (for example `"Hello"`).
+    /// * `icon` - Icon parameter (`MsgBoxIcon`, passed as `MsgBoxIcon`).
+    /// * `default` - Default parameter (`YesNo`, passed as `YesNo`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `YesNo` value from `MsgBox::yes_no`.
     // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -212,7 +256,11 @@ impl MsgBox {
         }
     }
 
-    /// Convenience: "Ok" message box with the title "Info" and an info icon.
+    /// Convenience: Ok-only message box titled "Info" with an info icon.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content string (for example `"Hello"`).
     pub fn info(content: AzString) {
         Self::ok(AzString::from("Info"), content, MsgBoxIcon::Info);
     }
@@ -225,22 +273,28 @@ impl Default for ColorPickerDialog {
 }
 
 impl ColorPickerDialog {
-    /// Returns a zero-initialised namespace handle. Static-only — the struct
-    /// is just a hook for the FFI layer.
+    /// Returns a zero-initialized handle. The struct only exists so the FFI layer can hang static methods off it.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ColorPickerDialog` instance ready for configuration or use.
     #[must_use]
     pub const fn new() -> Self {
         Self { _reserved: 0 }
     }
 
-    /// Opens the system color picker and resumes `on_result` with a
-    /// [`ColorPickResult`] (`color` is `None` if the user cancelled).
+    /// Opens the system color picker and invokes `on_result` with a `ColorPickResult` (`color` is `None` if cancelled).
     ///
-    /// The callback never runs re-entrantly inside the requesting activation:
-    /// on desktop the picker is modal and the callback runs right after the
-    /// current activation returns; on web it runs on a later task. Browsers
-    /// only open the picker from a user gesture, and `<input type=color>` has
-    /// no cancel event everywhere, so a blur without a change resolves as
-    /// `None`.
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `default_value` - Optional `OptionColorU` specifying default value (pass `None` to use the default or omit).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `ColorPickerDialog::open` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `ColorPickerDialog::open`.
     // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -310,12 +364,14 @@ impl ColorPickerDialog {
 // the static `downcast(result)` accessor is the binding-portable way back
 // to the typed value.
 
-/// Result of [`FileDialog::open_file`] / [`FileDialog::open_directory`].
-/// `path` is `None` if the user cancelled.
+/// Result of `FileDialog::open_file` or `FileDialog::open_directory`, where `path` is `None` on cancellation or error and `error` describes failures (`None` on selection or cancellation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct FileOpenResult {
+    /// Selected file path, or `None` if the user cancelled or the dialog failed.
     pub path: OptionFilePath,
+    /// Why there is no `path` although the user did not cancel; `None` after a pick and after a cancel.
+    pub error: OptionString,
 }
 
 impl_option!(
@@ -326,19 +382,46 @@ impl_option!(
 );
 
 impl FileOpenResult {
-    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionFileOpenResult::Some(FileOpenResult)` when available, or `OptionFileOpenResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionFileOpenResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
+
+    /// A pick (`Some`) or a cancel (`None`): no error.
+    pub(crate) const fn new(path: OptionFilePath) -> Self {
+        Self {
+            path,
+            error: OptionString::None,
+        }
+    }
+
+    /// The dialog failed: no path and the reason, which is NOT a cancel.
+    pub(crate) const fn failed(reason: AzString) -> Self {
+        Self {
+            path: OptionFilePath::None,
+            error: OptionString::Some(reason),
+        }
+    }
 }
 
-/// Result of [`FileDialog::open_multiple_files`]. `paths` is empty if the
-/// user cancelled.
+/// Result of `FileDialog::open_multiple_files`. `paths` is empty if the
+/// user cancelled or the dialog failed; `error` says which.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct FileOpenMultiResult {
+    /// List of selected file paths (empty if the user cancelled or the dialog failed).
     pub paths: FilePathVec,
+    /// Why there are no `paths` although the user did not cancel; `None` after a pick and after a cancel.
+    pub error: OptionString,
 }
 
 impl_option!(
@@ -349,18 +432,42 @@ impl_option!(
 );
 
 impl FileOpenMultiResult {
-    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionFileOpenMultiResult::Some(FileOpenMultiResult)` when available, or `OptionFileOpenMultiResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionFileOpenMultiResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
+
+    /// A pick (some paths) or a cancel (none): no error.
+    pub(crate) const fn new(paths: FilePathVec) -> Self {
+        Self {
+            paths,
+            error: OptionString::None,
+        }
+    }
+
+    /// The dialog failed: no paths and the reason, which is NOT a cancel.
+    pub(crate) const fn failed(reason: AzString) -> Self {
+        Self {
+            paths: FilePathVec::from_vec(Vec::new()),
+            error: OptionString::Some(reason),
+        }
+    }
 }
 
-/// Result of [`ColorPickerDialog::open`]. `color` is `None` if the user
-/// cancelled.
+/// Result of `ColorPickerDialog::open`. `color` is `None` if cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct ColorPickResult {
+    /// Selected RGBA color, or `None` if the user cancelled the color picker.
     pub color: OptionColorU,
 }
 
@@ -372,14 +479,22 @@ impl_option!(
 );
 
 impl ColorPickResult {
-    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionColorPickResult::Some(ColorPickResult)` when available, or `OptionColorPickResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionColorPickResult {
         result.downcast_ref::<Self>().map(|r| *r).into()
     }
 }
 
-/// What kind of write target a [`SaveTarget`] is.
+/// What kind of write target a `SaveTarget` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub enum SaveTargetKind {
@@ -393,20 +508,16 @@ pub enum SaveTargetKind {
     Download,
 }
 
-/// An opaque write target obtained from [`FileDialog::save_file`].
-///
-/// Desktop: a real path. Web: a File-System-Access handle (Chromium) or a
-/// `Download` sentinel (Firefox / Safari, which will not ship the handle
-/// API), where [`SaveTarget::as_path`] returns `None`. Apps that only ever
-/// export bytes should call [`FileDialog::save_bytes`] instead and never
-/// touch this type.
+/// Opaque write target returned by `FileDialog::save_file`.
+/// Represents a file path on desktop, or a browser file handle on web (`as_path` returns `None` when unsupported). Use `FileDialog::save_bytes` for simple byte exports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct SaveTarget {
+    /// Backing destination kind (`Path` on desktop, `WebHandle` or `Download` on web).
     pub kind: SaveTargetKind,
+    /// Filesystem path chosen by the user for `SaveTargetKind::Path`, or `None` for web targets.
     pub path: OptionFilePath,
-    /// Identifies the browser-side handle for `WebHandle` targets; `0`
-    /// otherwise.
+    /// Identifies the browser-side handle for `WebHandle` targets; `0` otherwise.
     pub handle_id: u64,
 }
 
@@ -418,8 +529,16 @@ impl_option!(
 );
 
 impl SaveTarget {
-    /// Writes `bytes` to the target. Fire-and-forget: `true` means the write
-    /// was performed (desktop) or scheduled (web); durability is not implied.
+    /// Write `bytes` to the target. Fire-and-forget: `true` means the write was
+    /// performed (desktop) or scheduled (web); durability is not implied.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `write_bytes` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn write_bytes(&self, bytes: U8Vec) -> bool {
         match self.kind {
@@ -433,18 +552,25 @@ impl SaveTarget {
     }
 
     /// The real path behind the target, or `None` on the browser fallbacks.
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[must_use]
     pub fn as_path(&self) -> OptionFilePath {
         self.path.clone()
     }
 }
 
-/// Result of [`FileDialog::save_file`]. `target` is `None` if the user
-/// cancelled.
+/// Result of `FileDialog::save_file`. `target` is `None` if the user
+/// cancelled or the dialog failed; `error` says which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct SaveTargetResult {
+    /// Selected save target, or `None` if the user cancelled or the dialog failed.
     pub target: OptionSaveTarget,
+    /// Why there is no `target` although the user did not cancel; `None` after a pick and after a cancel.
+    pub error: OptionString,
 }
 
 impl_option!(
@@ -455,33 +581,95 @@ impl_option!(
 );
 
 impl SaveTargetResult {
-    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionSaveTargetResult::Some(SaveTargetResult)` when available, or `OptionSaveTargetResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionSaveTargetResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
+    }
+
+    /// A target (`Some`) or a cancel (`None`): no error.
+    pub(crate) const fn new(target: OptionSaveTarget) -> Self {
+        Self {
+            target,
+            error: OptionString::None,
+        }
+    }
+
+    /// The dialog failed: no target and the reason, which is NOT a cancel.
+    pub(crate) const fn failed(reason: AzString) -> Self {
+        Self {
+            target: OptionSaveTarget::None,
+            error: OptionString::Some(reason),
+        }
     }
 }
 
 /// Turns a picker status into the [`FileOpenResult`] the resumable API
 /// delivers; `None` while the picker is still open. Multiple selections
-/// collapse to the first path here (single-file request).
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn open_result_from_status(status: FilePickerStatus) -> Option<RefAny> {
-    let path = match status {
+/// collapse to the first path here (single-file request). An `Error` is a
+/// FAILURE with its reason, never a cancel.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn open_result_from_status(status: FilePickerStatus) -> Option<FileOpenResult> {
+    Some(match status {
         FilePickerStatus::Pending => return None,
-        FilePickerStatus::Selected(p) => OptionFilePath::Some(FilePath::new(p)),
+        FilePickerStatus::Selected(p) => FileOpenResult::new(OptionFilePath::Some(FilePath::new(p))),
         FilePickerStatus::SelectedMultiple(v) => {
-            v.as_ref().first().cloned().map(FilePath::new).into()
+            FileOpenResult::new(v.as_ref().first().cloned().map(FilePath::new).into())
         }
-        FilePickerStatus::Cancelled | FilePickerStatus::Error(_) => OptionFilePath::None,
-    };
-    Some(RefAny::new(FileOpenResult { path }))
+        FilePickerStatus::Cancelled => FileOpenResult::new(OptionFilePath::None),
+        FilePickerStatus::Error(reason) => FileOpenResult::failed(reason),
+    })
 }
 
+/// [`open_result_from_status`] for a request for several files.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn multi_result_from_status(status: FilePickerStatus) -> Option<FileOpenMultiResult> {
+    let paths = match status {
+        FilePickerStatus::Pending => return None,
+        FilePickerStatus::Selected(p) => vec![FilePath::new(p)],
+        FilePickerStatus::SelectedMultiple(v) => {
+            v.as_ref().iter().cloned().map(FilePath::new).collect()
+        }
+        FilePickerStatus::Cancelled => Vec::new(),
+        FilePickerStatus::Error(reason) => return Some(FileOpenMultiResult::failed(reason)),
+    };
+    Some(FileOpenMultiResult::new(FilePathVec::from_vec(paths)))
+}
+
+/// [`open_result_from_status`] for where to save: the target is the path the picker answered.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn save_result_from_status(status: FilePickerStatus) -> Option<SaveTargetResult> {
+    let to_target = |p: AzString| SaveTarget {
+        kind: SaveTargetKind::Path,
+        path: OptionFilePath::Some(FilePath::new(p)),
+        handle_id: 0,
+    };
+    Some(match status {
+        FilePickerStatus::Pending => return None,
+        FilePickerStatus::Selected(p) => SaveTargetResult::new(OptionSaveTarget::Some(to_target(p))),
+        FilePickerStatus::SelectedMultiple(v) => {
+            SaveTargetResult::new(v.as_ref().first().cloned().map(to_target).into())
+        }
+        FilePickerStatus::Cancelled => SaveTargetResult::new(OptionSaveTarget::None),
+        FilePickerStatus::Error(reason) => SaveTargetResult::failed(reason),
+    })
+}
+
+/// File extension filters and a display label used by file dialogs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct FileTypeList {
+    /// Accepted file extensions or MIME filters (for example `["png", "jpg"]`).
     pub document_types: StringVec,
+    /// Human-readable filter description displayed in the file dialog (for example `"Image files"`).
     pub document_descriptor: AzString,
 }
 
@@ -592,15 +780,11 @@ fn tfd_dialog(pick: &PickRequest) -> tfd::FileDialog {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn desktop_open_file(pick: &PickRequest) -> FileOpenResult {
     match request::mock::take_file_open("FileDialog::open_file") {
-        request::mock::Answer::Mocked(path) => FileOpenResult {
-            path: path.map(FilePath::new).into(),
-        },
-        request::mock::Answer::Unmocked => FileOpenResult {
-            path: OptionFilePath::None,
-        },
-        request::mock::Answer::NotArmed => FileOpenResult {
-            path: tfd_dialog(pick).open_file().map(file_path).into(),
-        },
+        request::mock::Answer::Mocked(path) => FileOpenResult::new(path.map(FilePath::new).into()),
+        request::mock::Answer::Unmocked => FileOpenResult::new(OptionFilePath::None),
+        request::mock::Answer::NotArmed => {
+            FileOpenResult::new(tfd_dialog(pick).open_file().map(file_path).into())
+        }
     }
 }
 
@@ -609,20 +793,14 @@ fn desktop_open_file(pick: &PickRequest) -> FileOpenResult {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn desktop_open_directory(pick: &PickRequest) -> FileOpenResult {
     match request::mock::take_file_open("FileDialog::open_directory") {
-        request::mock::Answer::Mocked(path) => FileOpenResult {
-            path: path.map(FilePath::new).into(),
-        },
-        request::mock::Answer::Unmocked => FileOpenResult {
-            path: OptionFilePath::None,
-        },
+        request::mock::Answer::Mocked(path) => FileOpenResult::new(path.map(FilePath::new).into()),
+        request::mock::Answer::Unmocked => FileOpenResult::new(OptionFilePath::None),
         request::mock::Answer::NotArmed => {
             #[cfg(target_os = "macos")]
             let picked = macos_choose_folder(&pick.title, pick.default_location.as_deref());
             #[cfg(not(target_os = "macos"))]
             let picked = tfd_dialog(pick).select_folder();
-            FileOpenResult {
-                path: picked.map(file_path).into(),
-            }
+            FileOpenResult::new(picked.map(file_path).into())
         }
     }
 }
@@ -641,9 +819,7 @@ fn desktop_open_multiple_files(pick: &PickRequest) -> FileOpenMultiResult {
             .map(file_path)
             .collect(),
     };
-    FileOpenMultiResult {
-        paths: FilePathVec::from_vec(paths),
-    }
+    FileOpenMultiResult::new(FilePathVec::from_vec(paths))
 }
 
 /// [`desktop_open_file`] for where to save: `pick.default_location` is the
@@ -655,9 +831,7 @@ fn desktop_save_file(pick: &PickRequest) -> SaveTargetResult {
         request::mock::Answer::Unmocked => None,
         request::mock::Answer::NotArmed => tfd_dialog(pick).save_file().map(path_target),
     };
-    SaveTargetResult {
-        target: target.into(),
-    }
+    SaveTargetResult::new(target.into())
 }
 
 /// The `AppleScript` of the macOS folder picker: `choose folder`, its answer
@@ -720,24 +894,30 @@ impl Default for FileDialog {
 }
 
 impl FileDialog {
-    /// Returns a zero-initialised namespace handle. Static-only — the struct
-    /// is just a hook for the FFI layer.
+    /// Returns a zero-initialized handle. The struct only exists so the FFI layer can hang static methods off it.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FileDialog` instance ready for configuration or use.
     #[must_use]
     pub const fn new() -> Self {
         Self { _reserved: 0 }
     }
 
-    /// Open a single file and resume `on_result` with a [`FileOpenResult`]
-    /// (`path` is `None` if the user cancelled).
+    /// Opens a single-file picker and invokes `on_result` with a `FileOpenResult` (`path` is `None` if cancelled).
+    /// On web, pickers require a user gesture; requests outside one resolve with `path: None`.
     ///
-    /// Never blocks the calling activation in an observable way: on desktop
-    /// the native modal dialog runs here and the callback runs right after
-    /// the current activation returns; on mobile the OS picker is presented
-    /// and the callback runs when its delegate answers; on web the callback
-    /// always runs on a later task. `data` is handed back untouched.
+    /// # Arguments
     ///
-    /// Browsers only open a picker from a user gesture: a request issued
-    /// outside one (from a timer, for example) resolves with `path: None`.
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `default_path` - Optional `OptionString` specifying default path (pass `None` to use the default or omit).
+    /// * `filter_list` - Optional `OptionFileTypeList` specifying filter list (pass `None` to use the default or omit).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `FileDialog::open_file` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `FileDialog::open_file`.
     // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -759,12 +939,10 @@ impl FileDialog {
                         let answer = pending.poll()?;
                         Some(RefAny::new(provider_answer(
                             answer,
-                            |paths| FileOpenResult {
-                                path: paths.into_iter().next().map(file_path).into(),
+                            |paths| {
+                                FileOpenResult::new(paths.into_iter().next().map(file_path).into())
                             },
-                            FileOpenResult {
-                                path: OptionFilePath::None,
-                            },
+                            FileOpenResult::new(OptionFilePath::None),
                             || desktop_open_file(&pick),
                         )))
                     }),
@@ -782,18 +960,14 @@ impl FileDialog {
                     return request::complete(
                         data,
                         on_result,
-                        FileOpenResult {
-                            path: path.map(FilePath::new).into(),
-                        },
+                        FileOpenResult::new(path.map(FilePath::new).into()),
                     );
                 }
                 request::mock::Answer::Unmocked => {
                     return request::complete(
                         data,
                         on_result,
-                        FileOpenResult {
-                            path: OptionFilePath::None,
-                        },
+                        FileOpenResult::new(OptionFilePath::None),
                     );
                 }
             }
@@ -808,7 +982,7 @@ impl FileDialog {
                     request::defer(
                         data,
                         on_result,
-                        Box::new(move || open_result_from_status(handle.poll())),
+                        Box::new(move || open_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
                 // A shell that registered no picker: resolve as cancelled
@@ -816,21 +990,25 @@ impl FileDialog {
                 None => request::complete(
                     data,
                     on_result,
-                    FileOpenResult {
-                        path: OptionFilePath::None,
-                    },
+                    FileOpenResult::new(OptionFilePath::None),
                 ),
             }
         }
     }
 
-    /// Open a directory and resume `on_result` with a [`FileOpenResult`]
-    /// whose `path` is the chosen directory (`None` if cancelled). Same
-    /// contract as [`Self::open_file`].
+    /// Opens a directory picker and invokes `on_result` with a `FileOpenResult` (`path` is `None` if cancelled).
+    /// On web, non-Chromium browsers fall back to a read-only virtual snapshot of the selected directory.
     ///
-    /// On web only Chromium has a directory picker; the portable fallback
-    /// yields a read-only snapshot of the chosen tree, and `path` is the
-    /// virtual root that snapshot is mounted at.
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `default_path` - Optional `OptionString` specifying default path (pass `None` to use the default or omit).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `FileDialog::open_directory` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `FileDialog::open_directory`.
     // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -851,12 +1029,10 @@ impl FileDialog {
                         let answer = pending.poll()?;
                         Some(RefAny::new(provider_answer(
                             answer,
-                            |paths| FileOpenResult {
-                                path: paths.into_iter().next().map(file_path).into(),
+                            |paths| {
+                                FileOpenResult::new(paths.into_iter().next().map(file_path).into())
                             },
-                            FileOpenResult {
-                                path: OptionFilePath::None,
-                            },
+                            FileOpenResult::new(OptionFilePath::None),
                             || desktop_open_directory(&pick),
                         )))
                     }),
@@ -872,18 +1048,14 @@ impl FileDialog {
                     return request::complete(
                         data,
                         on_result,
-                        FileOpenResult {
-                            path: path.map(FilePath::new).into(),
-                        },
+                        FileOpenResult::new(path.map(FilePath::new).into()),
                     );
                 }
                 request::mock::Answer::Unmocked => {
                     return request::complete(
                         data,
                         on_result,
-                        FileOpenResult {
-                            path: OptionFilePath::None,
-                        },
+                        FileOpenResult::new(OptionFilePath::None),
                     );
                 }
             }
@@ -893,23 +1065,32 @@ impl FileDialog {
                     request::defer(
                         data,
                         on_result,
-                        Box::new(move || open_result_from_status(handle.poll())),
+                        Box::new(move || open_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
                 None => request::complete(
                     data,
                     on_result,
-                    FileOpenResult {
-                        path: OptionFilePath::None,
-                    },
+                    FileOpenResult::new(OptionFilePath::None),
                 ),
             }
         }
     }
 
-    /// Open multiple files and resume `on_result` with a
-    /// [`FileOpenMultiResult`] (`paths` is empty if the user cancelled).
-    /// Same contract as [`Self::open_file`].
+    /// Open multiple files and resume `on_result` with a `FileOpenMultiResult` (`paths`
+    /// is empty if the user cancelled). Same contract as `open_file`.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `default_path` - Optional `OptionString` specifying default path (pass `None` to use the default or omit).
+    /// * `filter_list` - Optional `OptionFileTypeList` specifying filter list (pass `None` to use the default or omit).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `FileDialog::open_multiple_files` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `FileDialog::open_multiple_files`.
     // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -931,14 +1112,12 @@ impl FileDialog {
                         let answer = pending.poll()?;
                         Some(RefAny::new(provider_answer(
                             answer,
-                            |paths| FileOpenMultiResult {
-                                paths: FilePathVec::from_vec(
+                            |paths| {
+                                FileOpenMultiResult::new(FilePathVec::from_vec(
                                     paths.into_iter().map(file_path).collect(),
-                                ),
+                                ))
                             },
-                            FileOpenMultiResult {
-                                paths: FilePathVec::from_vec(Vec::new()),
-                            },
+                            FileOpenMultiResult::new(FilePathVec::from_vec(Vec::new())),
                             || desktop_open_multiple_files(&pick),
                         )))
                     }),
@@ -955,18 +1134,14 @@ impl FileDialog {
                     return request::complete(
                         data,
                         on_result,
-                        FileOpenMultiResult {
-                            paths: FilePathVec::from_vec(paths),
-                        },
+                        FileOpenMultiResult::new(FilePathVec::from_vec(paths)),
                     );
                 }
                 request::mock::Answer::Unmocked => {
                     return request::complete(
                         data,
                         on_result,
-                        FileOpenMultiResult {
-                            paths: FilePathVec::from_vec(Vec::new()),
-                        },
+                        FileOpenMultiResult::new(FilePathVec::from_vec(Vec::new())),
                     );
                 }
             }
@@ -981,45 +1156,30 @@ impl FileDialog {
                     request::defer(
                         data,
                         on_result,
-                        Box::new(move || {
-                            let paths = match handle.poll() {
-                                FilePickerStatus::Pending => return None,
-                                FilePickerStatus::Selected(p) => vec![FilePath::new(p)],
-                                FilePickerStatus::SelectedMultiple(v) => {
-                                    v.as_ref().iter().cloned().map(FilePath::new).collect()
-                                }
-                                FilePickerStatus::Cancelled | FilePickerStatus::Error(_) => {
-                                    Vec::new()
-                                }
-                            };
-                            Some(RefAny::new(FileOpenMultiResult {
-                                paths: FilePathVec::from_vec(paths),
-                            }))
-                        }),
+                        Box::new(move || multi_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
                 None => request::complete(
                     data,
                     on_result,
-                    FileOpenMultiResult {
-                        paths: FilePathVec::from_vec(Vec::new()),
-                    },
+                    FileOpenMultiResult::new(FilePathVec::from_vec(Vec::new())),
                 ),
             }
         }
     }
 
-    /// Save-file dialog: resumes `on_result` with a [`SaveTargetResult`]
-    /// whose `target` (`None` if cancelled) is *where to write*, not a
-    /// string path - see [`SaveTarget`]. `suggested_name` is the file name
-    /// the dialog proposes, not a path.
+    /// Opens a save-file dialog proposing `suggested_name` and invokes `on_result` with a `SaveTargetResult` (for simple byte exports, prefer `save_bytes`).
     ///
-    /// Decision tree: an app that only ever exports a blob of bytes (a PDF,
-    /// an image) should call [`Self::save_bytes`] and never see a target;
-    /// use `save_file` when the app needs to write the same file again later
-    /// (a document it keeps open). On web the real-path form exists only on
-    /// Chromium; Firefox and Safari resolve with a `Download` target whose
-    /// `as_path` is `None`.
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `suggested_name` - Suggested name string (for example `"Hello"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `FileDialog::save_file` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `FileDialog::save_file`.
     // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -1045,12 +1205,10 @@ impl FileDialog {
                         let answer = pending.poll()?;
                         Some(RefAny::new(provider_answer(
                             answer,
-                            |paths| SaveTargetResult {
-                                target: paths.into_iter().next().map(path_target).into(),
+                            |paths| {
+                                SaveTargetResult::new(paths.into_iter().next().map(path_target).into())
                             },
-                            SaveTargetResult {
-                                target: OptionSaveTarget::None,
-                            },
+                            SaveTargetResult::new(OptionSaveTarget::None),
                             || desktop_save_file(&pick),
                         )))
                     }),
@@ -1071,18 +1229,14 @@ impl FileDialog {
                     return request::complete(
                         data,
                         on_result,
-                        SaveTargetResult {
-                            target: target.into(),
-                        },
+                        SaveTargetResult::new(target.into()),
                     );
                 }
                 request::mock::Answer::Unmocked => {
                     return request::complete(
                         data,
                         on_result,
-                        SaveTargetResult {
-                            target: OptionSaveTarget::None,
-                        },
+                        SaveTargetResult::new(OptionSaveTarget::None),
                     );
                 }
             }
@@ -1097,50 +1251,29 @@ impl FileDialog {
                     request::defer(
                         data,
                         on_result,
-                        Box::new(move || {
-                            let target = match handle.poll() {
-                                FilePickerStatus::Pending => return None,
-                                FilePickerStatus::Selected(p) => Some(SaveTarget {
-                                    kind: SaveTargetKind::Path,
-                                    path: OptionFilePath::Some(FilePath::new(p)),
-                                    handle_id: 0,
-                                }),
-                                FilePickerStatus::SelectedMultiple(v) => {
-                                    v.as_ref().first().cloned().map(|p| SaveTarget {
-                                        kind: SaveTargetKind::Path,
-                                        path: OptionFilePath::Some(FilePath::new(p)),
-                                        handle_id: 0,
-                                    })
-                                }
-                                FilePickerStatus::Cancelled | FilePickerStatus::Error(_) => None,
-                            };
-                            Some(RefAny::new(SaveTargetResult {
-                                target: target.into(),
-                            }))
-                        }),
+                        Box::new(move || save_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
                 None => request::complete(
                     data,
                     on_result,
-                    SaveTargetResult {
-                        target: OptionSaveTarget::None,
-                    },
+                    SaveTargetResult::new(OptionSaveTarget::None),
                 ),
             }
         }
     }
 
-    /// Hand the user a file: `bytes` under `suggested_name` (a file name,
-    /// not a path) with the given MIME type. Fire-and-forget; `true` means
-    /// the export was performed (desktop: the user picked a location in the
-    /// native save dialog and the file was written) or scheduled (web: a
-    /// download was triggered). `false` means cancelled or failed.
+    /// Prompts the user to save `bytes` under `suggested_name` with MIME type `mime` (triggers a browser download on web). Returns `false` if cancelled or failed.
     ///
-    /// This is the portable "export a document" primitive: it works from
-    /// any event-driven callback chain on every target, needs no write
-    /// target and no path. Compose it with `CallbackInfo::take_screenshot`
-    /// or `Pdf::save_to_bytes` for "save this as a file".
+    /// # Arguments
+    ///
+    /// * `suggested_name` - Suggested name string (for example `"Hello"`).
+    /// * `mime` - Mime string (for example `"Hello"`).
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `save_bytes` succeeded or matched, or `false` otherwise.
     // owned C-ABI dialog types passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -1168,20 +1301,25 @@ impl FileDialog {
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
-            // No save dialog on mobile: the file lands in the app's
-            // documents directory under the suggested name.
-            let Some(dir) = FilePath::get_document_dir().or_else(FilePath::get_data_dir) else {
-                return false;
-            };
-            let name = if suggested_name.as_str().is_empty() {
-                "download"
-            } else {
-                suggested_name.as_str()
-            };
-            let target = dir.join_str(&AzString::from(name.to_string()));
-            crate::file::file_write(target.as_str(), bytes.as_ref()).is_ok()
+            // The system's export dialog is not behind this call on a phone yet. The one thing it must NEVER do
+            // is what it did: write the app's own (private) folder and answer `true` - the user chose no place
+            // and cannot find that file. The truth is `false`, and the reason goes to the log.
+            drop(bytes);
+            eprintln!("[azul][file-dialog] {}", export_unavailable(suggested_name.as_str()));
+            false
         }
     }
+}
+
+/// Why [`FileDialog::save_bytes`] answers `false` on a phone: nothing was written, because there is no dialog yet that
+/// lets the user choose where.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn export_unavailable(suggested_name: &str) -> String {
+    let name = if suggested_name.is_empty() { "the file" } else { suggested_name };
+    format!(
+        "save_bytes: {name} was NOT saved: this phone build has no dialog yet that lets the user choose where to \
+         save, and the app's private folder is not a place the user can reach"
+    )
 }
 
 // ============================================================================
@@ -1408,6 +1546,10 @@ fn filter_patterns(filter_list: OptionFileTypeList) -> OptionStringVec {
 pub fn msg_box(content: &str) {
     MsgBox::info(AzString::from(content));
 }
+
+#[cfg(test)]
+#[path = "dialogs_mobile_test.rs"]
+mod dialogs_mobile_test;
 
 #[cfg(test)]
 mod macos_folder_picker_tests {

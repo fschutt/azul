@@ -1,18 +1,9 @@
-//! The system's chrome around the render view, and what the engine is told about the display.
+//! iOS system chrome (`AzulViewController`) and display-feature derivation without private APIs.
 //!
-//! * `AzulViewController`: the window's root view controller, the one place UIKit asks about the status bar
-//!   (`prefersStatusBarHidden`, `preferredStatusBarStyle`), the home indicator (`prefersHomeIndicatorAutoHidden`) and
-//!   the edges whose system gesture needs a second swipe (`preferredScreenEdgesDeferringSystemGestures`). The answers
-//!   are instance variables the window sets from `WindowFlags::system_bars` ([`apply`]); the numbers and what they
-//!   come to are `ios_display::system_ui_of` (host-tested). A plain `UIViewController` answered "not hidden, default
-//!   style, no deferral" to all four for ever: an app could neither hide the status bar nor take the top edge.
-//! * [`display_features`]: the cutout, the corners, the bars and the fingerprint sensor in the window's coordinates, as
-//!   the engine's `DisplayFeatures` (the shapes the safe-area insets are made of), from the host-tested table of
-//!   `ios_display` and what UIKit does measure here (the interface orientation, the status bar's frame and whether it
-//!   is hidden).
-//!
-//! Nothing here uses private API: the cutout's shape and the corner radius have no public number, so they come from the
-//! table and the cutout is reported `approximate`.
+//! - `AzulViewController` overrides `UIViewController` bar visibility, style, home-indicator
+//!   auto-hide, and edge-gesture deferral via ivars updated by [`apply`] from `ios_display::system_ui_of`.
+//! - [`display_features`] combines UIKit's measured orientation and status-bar frame with
+//!   `ios_display`'s lookup table (reporting cutouts as `approximate`) to build `DisplayFeatures`.
 
 use core::ptr;
 
@@ -54,8 +45,8 @@ extern "C" fn preferred_screen_edges_deferring_system_gestures(this: &Object, _c
     unsafe { *this.get_ivar::<u64>(IVAR_DEFERRED_EDGES) }
 }
 
-/// Declares `AzulViewController` (a subclass of `UIViewController`); `None` when the runtime refuses every name, and
-/// the window then keeps a plain view controller (no options for the bars, nothing else lost).
+/// Registers the `AzulViewController` `UIViewController` subclass (`None` if registration fails,
+/// leaving a plain view controller with default system-bar behavior).
 pub(super) fn declare_view_controller() -> Option<&'static Class> {
     let mut decl = declare_class("AzulViewController", class!(UIViewController))?;
     decl.add_ivar::<u8>(IVAR_STATUS_HIDDEN);
@@ -109,10 +100,10 @@ unsafe fn responds(object: *mut Object, selector: Sel) -> bool {
     msg_send![object, respondsToSelector: selector]
 }
 
-/// Hand the view controller what the system's chrome is to look like, and have UIKit ask again.
+/// Updates the view controller's system-bar ivars and schedules a UIKit appearance refresh.
 ///
 /// # Safety
-/// `view_controller` is null or a live `AzulViewController` (the shell's own, on the main thread).
+/// `view_controller` must be null or a valid `AzulViewController` pointer on the main thread.
 pub(super) unsafe fn apply(view_controller: *mut Object, ui: IosSystemUi) {
     if view_controller.is_null() {
         return;
@@ -183,13 +174,11 @@ unsafe fn is_pad() -> bool {
     idiom == 1
 }
 
-/// The display features of the window whose render view is `view`, `width` x `height` points with `insets` (top,
-/// right, bottom, left) as `layoutSubviews` read them, and the display they come from (the shell derives the system's
-/// gesture zones from it, `ios_display::gesture_zones`). `options` are the app's `system_bars`; `touch_id_hardware` is
-/// asked once at window creation.
+/// Computes [`DisplayFeatures`] and [`IosDisplay`] for `view` from its logical size, `insets`
+/// `(top, right, bottom, left)`, `touch_id_hardware`, and `options`.
 ///
 /// # Safety
-/// `view` is null or the shell's own render view, on the main thread.
+/// `view` must be null or a valid render-view pointer on the main thread.
 pub(super) unsafe fn display_features(
     view: *mut Object,
     width: f32,

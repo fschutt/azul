@@ -1,10 +1,5 @@
-//! One printer per binding language.
-//!
-//! Every printer implements [`ExprSyntax`] (how to spell the IR node kinds in
-//! that language, following the naming rules of its bindings generator in
-//! `doc/src/codegen/v2/lang_*`) plus the module / project layout in its
-//! [`CodegenBackend`](super::CodegenBackend) impl. [`expr_doc`] walks the IR
-//! once for all of them.
+//! Per-language codegen printers implementing [`ExprSyntax`] and
+//! [`CodegenBackend`](super::CodegenBackend), walked uniformly via [`expr_doc`].
 
 use alloc::{
     boxed::Box,
@@ -80,7 +75,7 @@ pub trait ExprSyntax {
     /// A value the bindings cannot express (only reached outside a Vec).
     fn unsupported(&self, what: &str) -> Doc;
 
-    /// Why THIS language's bindings cannot build the node `e` itself (not its
+    /// Why this language's bindings cannot build the node `e` itself (not its
     /// children), e.g. "the Python bindings cannot build a Vec of 2+ items".
     /// The nearest droppable list (see [`is_droppable_vec`]) then drops the
     /// item containing it. Default: no limitation.
@@ -152,11 +147,10 @@ pub trait ExprSyntax {
         self.unsupported(&format!("a call of {}", item.snake()))
     }
 
-    /// A `String` ARGUMENT of an item call, from `parts`: the language's
-    /// native string, which the callee's parameter takes. Default: the
+    /// A `String` argument of an item call, from `parts`: the language's
+    /// native string accepted by the callee's parameter. Defaults to the
     /// api.json `String` spelling ([`Self::string`] / [`Self::param`] /
-    /// [`Self::concat`]), right for every binding whose `String` IS its
-    /// native string (Python, the wrapper-layer bindings, ...).
+    /// [`Self::concat`]) when the binding's `String` matches its native string.
     fn native_string(&self, parts: &[ConcatPart<'_>]) -> Doc {
         match parts {
             [] => self.string(""),
@@ -288,11 +282,9 @@ pub fn kept_items<'a>(s: &dyn ExprSyntax, ty: &str, items: &'a [Expr]) -> Vec<&'
     }
 }
 
-/// Why each item a LANGUAGE limitation dropped from a droppable list inside `e`
-/// was dropped (the language-independent `Unsupported` drops are already in the
-/// item's doc, from the lowering).
-///
-/// Printers add these as comments.
+/// Returns why each item dropped from a droppable list inside `e` failed due to
+/// a language limitation (lowering-level `Unsupported` notes are already in the
+/// item's doc). Printers emit these as comments.
 #[must_use]
 pub fn limitation_notes(s: &dyn ExprSyntax, e: &Expr) -> Vec<String> {
     let mut out = Vec::new();
@@ -371,12 +363,9 @@ pub fn item_dom_blocker(s: &dyn ExprSyntax, item: &super::ir::Item) -> Option<St
     s.dom_limitation().map(ToString::to_string)
 }
 
-/// For languages that return a style as a NATIVE list of
-/// `CssPropertyWithConditions` (their bindings cannot build the Vec type from
-/// many items, or take native lists anyway).
-///
-/// The kept items of a top-level droppable `Vec`, one per line, in `open ..
-/// close`. `None` if the value is not such a Vec.
+/// Formats a top-level droppable `Vec` as a native list (`open .. close`,
+/// one item per line) for languages that do not wrap `CssPropertyWithConditionsVec`,
+/// returning `None` if `e` is not such a `Vec`.
 #[must_use]
 pub fn native_list(s: &dyn ExprSyntax, e: &Expr, open: &str, close: &str) -> Option<Doc> {
     match e {
@@ -609,8 +598,8 @@ pub fn unicode_u4(cp: u32) -> String {
     }
 }
 
-/// `é`; above U+FFFF a UTF-16 surrogate pair (`😀`): Java
-/// and Kotlin have no `\U` escape.
+/// Formats `cp` as `\uXXXX`, using a UTF-16 surrogate pair above `U+FFFF`
+/// for languages without `\U` escapes (Java, Kotlin).
 #[must_use]
 pub fn unicode_utf16(cp: u32) -> String {
     if cp < 0x1_0000 {

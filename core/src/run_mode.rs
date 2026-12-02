@@ -1,32 +1,9 @@
-//! What only a TEST run may do (ARCH28 RF38; decision of 2026-11-04: a shipped build reads no test
-//! switch).
+//! Process-wide test hooks (`TestHooks`, `test_hooks()`, `install()`).
 //!
-//! A test run of an azul app replaces a few things that talk to the machine: the keyring is a map
-//! in memory or a plaintext file, a sign-in is answered by a variable, `Url::open` opens nothing,
-//! the biometric prompt says "unavailable", the battery and the network read fixed values, speech
-//! says nothing, and file dialogs, color pickers and HTTP requests are answered from a canned
-//! table. Each of those is right in a test and a hole in a user's run: a variable in a shell
-//! profile, a launcher or a wrapper script would send a user's drive keys to process memory (lost
-//! at exit) or to a plaintext file, answer a sign-in without the user, or let a key change through
-//! a presence check that was never made.
-//!
-//! So they are asked for in ONE place. [`test_hooks`] is the hooks of this process:
-//!
-//! - in a build with the cargo feature `test-hooks` (the unit tests of the crates that need it and
-//!   the E2E builds: `--features build-dll,test-hooks`), what the environment the dll read at the
-//!   start asks for ([`install`] with [`TestHooks::from_lookup`]) -
-//!   `AZ_BACKEND=headless` as a STAND-IN switch (everywhere else it stays what it always was: a
-//!   windowing choice), `AZ_E2E_TEST`, `AZ_E2E`, `AZ_KEYRING`, `AZ_KEYRING_FILE` and
-//!   `AZ_AUTH_SESSION_REDIRECT`;
-//! - in every other build, [`TestHooks::NONE`], whatever the environment holds: the variables are
-//!   not even read.
-//!
-//! A consumer asks the hook it needs (`test_hooks().open_nothing`, ...) and never reads one of
-//! those variables itself; `dll/tests/run_mode_gate.rs` fails when one does. This crate reads no
-//! environment: the dll installs the hooks once, at the start ([`install`]), and until then the
-//! hooks are none. A test that must see another environment builds its own [`TestHooks`]
-//! ([`TestHooks::from_lookup`] takes the environment as a value) and hands it to the pure
-//! function behind the consumer.
+//! Builds without the `test-hooks` cargo feature always observe `TestHooks::NONE` without
+//! reading environment variables. When `test-hooks` is enabled, `dll` installs hooks once
+//! at startup from `AZ_BACKEND=headless`, `AZ_E2E*`, `AZ_KEYRING*`, and
+//! `AZ_AUTH_SESSION_REDIRECT` so consumers query `test_hooks()` instead of reading env vars.
 
 use std::ffi::OsString;
 
@@ -78,17 +55,13 @@ const GPU_FAIL_VAR: &str = "AZ_GPU_FAIL";
 /// (`dist`) is built without it.
 pub const AVAILABLE: bool = cfg!(feature = "test-hooks");
 
-/// The stand-ins a test run turns on.
-///
-/// Every field is its own switch (a test of one consumer builds a value with just that field);
-/// the environment turns them on together, as the old per-consumer reads did.
+/// Independent test-run stand-in switches enabled by the `test-hooks` feature.
 // Each field is one independent switch of a test: a state machine or a set of enums would only
 // rename them.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestHooks {
-    /// `AZ_KEYRING` as typed: `system`, `file` or `memory` (any case); another word chooses
-    /// nothing.
+    /// `AZ_KEYRING` backend override (`system`, `file`, or `memory`, case-insensitive); ignored otherwise.
     pub keyring_choice: Option<OsString>,
     /// `AZ_KEYRING_FILE` as typed: the file that keeps the stand-in keyring (a blank name is
     /// none).
@@ -115,30 +88,25 @@ pub struct TestHooks {
     /// `AZ_SPEECH_HEARD` as text (a value that is not UTF-8 is none): what a run with `no_speech`
     /// hears.
     pub speech_heard: Option<String>,
-    /// `AZ_SPEECH_SCRIPT` as typed: the JSON script a run with `no_speech` takes its recognizers'
-    /// answers from (what the system's and the built-in recognizer hear, refuse or fail at, with
-    /// their delays); it replaces `speech_heard` when both are set (a blank name is none).
+    /// `AZ_SPEECH_SCRIPT` path to the JSON script used by `no_speech` runs for simulated
+    /// recognizer outputs and delays; overrides `speech_heard` when both are set.
     pub speech_script: Option<OsString>,
-    /// `AZ_GPU_FAIL` as text (a value that is not UTF-8 is none): the stages of a phone's GPU bring-up
-    /// that fail on purpose, so that the fall back to the CPU renderer and the rebuild after a loss can
-    /// be tested on a device that has a working GPU: `<stage>` fails every time, `<stage>:<n>` n
-    /// times, `lost` is a simulated loss of the context, a comma separated list does several (the
-    /// words and the grammar are `shell2/common/gpu_select.rs`'s `FailPlan`). A value, not a stand-in:
-    /// nothing else is turned on by it.
+    /// `AZ_GPU_FAIL` plan simulating GPU initialization failures or context loss
+    /// (`<stage>`, `<stage>:<n>`, `lost`, comma-separated); does not enable other stand-ins.
     pub gpu_fail: Option<String>,
-    /// `Url::open` starts nothing and answers "opened".
+    /// `Url::open` skips launching an external opener and reports success.
     pub open_nothing: bool,
     /// The biometric prompt answers "unavailable" and shows no sheet. `presence::decide` of
-    /// `AzDrive` runs the action of an unavailable sensor ONLY when this is on.
+    /// `AzDrive` runs the action of an unavailable sensor only when this is on.
     pub no_biometric: bool,
     /// The device-state readings (battery, network, power) are fixed values or a test's switch
     /// file, never the machine's own.
     pub no_sensors: bool,
-    /// Nothing is said or heard: utterances are logged, the heard text is the test's.
+    /// Speech output/input uses test logs and canned text instead of system audio.
     pub no_speech: bool,
     /// The request mock store (file dialogs, color pickers, HTTP) is armed by the environment.
     pub mocks: bool,
-    /// A SCRIPT drives the run (`AZ_E2E` or `AZ_E2E_TEST`, non-empty), rather than a bare
+    /// A script drives the run (`AZ_E2E` or `AZ_E2E_TEST`, non-empty), rather than a bare
     /// headless launch: unmocked HTTP requests are refused unless a pattern allows them.
     pub scripted: bool,
 }
@@ -173,8 +141,7 @@ impl TestHooks {
         scripted: false,
     };
 
-    /// Every stand-in of a headless run on, nothing chosen: what `AZ_BACKEND=headless` alone asks
-    /// for (for the tests of the consumers).
+    /// All headless stand-ins enabled with no specific keyring or script options set.
     pub const HEADLESS: Self = Self {
         keyring_choice: None,
         keyring_file: None,
@@ -203,14 +170,10 @@ impl TestHooks {
         Self::from_env(&|name| env.var_os(name))
     }
 
-    /// The hooks a run asks for whose environment is `var`. Pure: this is the one place that
-    /// knows which variable means what, and a test hands it an environment of its own.
+    /// Derive [`TestHooks`] from an environment lookup function `var`.
     ///
-    /// - A STAND-IN run is `AZ_BACKEND=headless` or ANY value of `AZ_E2E_TEST` (an empty one
-    ///   too): the keyring, the sign-in, `Url::open`, the biometric prompt, the sensors and the
-    ///   speech all answer from their stand-ins.
-    /// - The request mocks are armed by the same, or by a non-empty `AZ_E2E`; `scripted` is a
-    ///   non-empty `AZ_E2E` or `AZ_E2E_TEST` without the bare headless launch.
+    /// - `AZ_BACKEND=headless` or any `AZ_E2E_TEST` value enables all stand-ins and request mocks.
+    /// - Non-empty `AZ_E2E` enables request mocks; non-empty `AZ_E2E` or `AZ_E2E_TEST` sets `scripted`.
     #[must_use]
     pub fn from_env(var: &dyn Fn(&str) -> Option<OsString>) -> Self {
         let non_empty = |name: &str| var(name).is_some_and(|value| !value.is_empty());
@@ -240,16 +203,10 @@ impl TestHooks {
     }
 }
 
-/// The words a libazul built with the cargo feature `test-hooks` carries in its binary.
+/// Binary marker embedded when `test-hooks` is compiled in via the `#[used]` static in [`test_hooks`].
 ///
-/// A `#[used]` static that [`test_hooks`] reads holds them: such a build takes its keyring, its
-/// sign-in, `Url::open`, its biometric prompt, its sensors and its launch from environment variables,
-/// so nothing signed and shipped may be one - and cargo unifies features across a workspace build, so
-/// a binary can be one by accident. The prefix is the one `scripts/sign-release.sh release` refuses and
-/// `scripts/check_no_test_hooks.py` looks for (azul-appkit's `anchors::TEST_HOOKS_MARKER` carries it
-/// for its own `test-hooks`); `scripts/azlin_e2e.py` builds libazul with the feature on purpose
-/// (X-DELTA-AZDRIVE-KEYS-37). A shipped build never refers to the constant, so its binary does not
-/// hold the bytes.
+/// Checked by `scripts/sign-release.sh` and `scripts/check_no_test_hooks.py` to reject accidental
+/// release builds that pull in `test-hooks` via workspace feature unification.
 pub const TEST_HOOKS_MARKER: &str =
     "AZLIN-BUILD-MARKER:test-hooks:libazul-reads-its-stand-ins-from-the-environment";
 
@@ -263,8 +220,7 @@ static TEST_HOOKS_IN_THIS_BINARY: &str = TEST_HOOKS_MARKER;
 #[cfg(feature = "test-hooks")]
 #[must_use]
 pub fn test_hooks() -> &'static TestHooks {
-    // Every binary that asks for a hook keeps the marker (a linker that drops what nothing reads
-    // would drop it otherwise).
+    // Keep the marker referenced so the linker preserves it whenever hooks are queried.
     std::hint::black_box(TEST_HOOKS_IN_THIS_BINARY);
     HOOKS.get().unwrap_or(&TestHooks::NONE)
 }
@@ -277,17 +233,12 @@ pub const fn test_hooks() -> &'static TestHooks {
     &TestHooks::NONE
 }
 
-// The hooks of the process: the test switches of the environment, installed once at the start
-// (`install`), then only read. The consumers are public context-free functions (`Url::open`, the
-// keyring, the request mocks), which carry nothing to ask.
+// Process-wide test hooks installed once at startup via `install` for context-free consumers.
 #[cfg(feature = "test-hooks")]
 static HOOKS: std::sync::OnceLock<TestHooks> = std::sync::OnceLock::new();
 
-/// Installs the hooks of this process, once, at the start.
-///
-/// The dll builds them from the environment it read ([`TestHooks::from_lookup`]); the first
-/// install wins and the hooks never change while the process runs. A build without the cargo
-/// feature `test-hooks` keeps none.
+/// Installs the process-wide [`TestHooks`] once at startup; subsequent calls have no effect,
+/// and builds without `test-hooks` ignore the value.
 pub fn install(hooks: TestHooks) {
     #[cfg(feature = "test-hooks")]
     {
@@ -317,8 +268,7 @@ mod tests {
         TestHooks::from_env(&env(pairs))
     }
 
-    /// X-DELTA-AZDRIVE-KEYS-37: libazul's own `test-hooks` carries the marker the release script
-    /// refuses and the CI step looks for, with the prefix the scripts share with azul-appkit's.
+    /// Verifies `TEST_HOOKS_MARKER` carries the expected `AZLIN-BUILD-MARKER:test-hooks:` prefix.
     #[test]
     fn x_delta_azdrive_keys_37_libazuls_test_hooks_carry_the_marker_the_release_script_refuses() {
         assert!(TEST_HOOKS_MARKER.starts_with("AZLIN-BUILD-MARKER:test-hooks:"));
@@ -376,8 +326,7 @@ mod tests {
         assert!(!empty.scripted);
     }
 
-    /// `AZ_E2E` arms the mocks of a script, nothing else: it never made a run headless for the
-    /// keyring, the sign-in, the opener, the biometric prompt, the sensors or the speech.
+    /// Verifies `AZ_E2E` arms request mocks without enabling headless stand-ins.
     #[test]
     fn a_script_arms_the_mocks_and_no_stand_in() {
         let script = hooks(&[("AZ_E2E", "/tmp/script.json")]);
@@ -438,9 +387,7 @@ mod tests {
         }
     }
 
-    /// A build without the cargo feature has no hook, whatever the environment is: this is the
-    /// answer every consumer gets in a shipped build. (The process-level proof, with the
-    /// variables really set, is `tests/run_mode_release.rs`.)
+    /// Verifies that builds without `test-hooks` always return `TestHooks::NONE` regardless of environment.
     #[cfg(not(feature = "test-hooks"))]
     #[test]
     fn a_build_without_the_feature_has_no_hook() {
@@ -516,7 +463,7 @@ mod tests {
         }
     }
 
-    /// The environment is an `EnvSource`: a map, nothing, and a path that is not text.
+    /// Verifies `TestHooks::from_source` across map, empty, and non-UTF-8 `EnvSource` inputs.
     #[test]
     fn the_hooks_of_an_env_source_are_those_of_its_variables() {
         use azul_css::env::{MapEnv, NoEnv};

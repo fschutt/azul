@@ -88,6 +88,16 @@ pub const CATEGORY_BADGE_CLASS: &str = "__azul-native-settings-layout-category-b
 pub const FOOTER_CLASS: &str = "__azul-native-settings-layout-footer";
 
 /// Callback invoked when a category is chosen: its index.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the chosen settings category (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellSettingsLayoutOnCategoryCallbackType =
     extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
@@ -112,6 +122,16 @@ azul_core::impl_managed_callback! {
 }
 
 /// Callback invoked when the search text changed.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated search or query text (for example `"export"`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellSettingsLayoutOnSearchCallbackType =
     extern "C" fn(RefAny, CallbackInfo, AzString) -> Update;
 impl_widget_callback!(
@@ -183,7 +203,7 @@ impl ShellSettingsSection {
         self.keywords = keywords;
     }
 
-    /// [`Self::set_keywords`] for the builder chain.
+    /// Builder method for `set_keywords`.
     #[must_use]
     pub fn with_keywords(mut self, keywords: AzString) -> Self {
         self.set_keywords(keywords);
@@ -217,8 +237,7 @@ pub struct ShellSettingsLayout {
     pub footer: OptionDom,
     /// The active category.
     pub active_category: usize,
-    /// The widget theme this layout is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
@@ -246,7 +265,7 @@ impl ShellSettingsLayout {
         self.category_icons = icons;
     }
 
-    /// [`Self::set_category_icons`] for the builder chain.
+    /// Builder method for `set_category_icons`.
     #[must_use]
     pub fn with_category_icons(mut self, icons: StringVec) -> Self {
         self.set_category_icons(icons);
@@ -258,7 +277,7 @@ impl ShellSettingsLayout {
         self.category_badges = badges;
     }
 
-    /// [`Self::set_category_badges`] for the builder chain.
+    /// Builder method for `set_category_badges`.
     #[must_use]
     pub fn with_category_badges(mut self, badges: StringVec) -> Self {
         self.set_category_badges(badges);
@@ -270,7 +289,7 @@ impl ShellSettingsLayout {
         self.footer = OptionDom::Some(footer);
     }
 
-    /// [`Self::set_footer`] for the builder chain.
+    /// Builder method for `set_footer`.
     #[must_use]
     pub fn with_footer(mut self, footer: Dom) -> Self {
         self.set_footer(footer);
@@ -284,7 +303,7 @@ impl ShellSettingsLayout {
         self.sections = ShellSettingsSectionVec::from_vec(v);
     }
 
-    /// [`Self::add_section`] for the builder chain.
+    /// Builder method for `add_section`.
     #[must_use]
     pub fn with_section(mut self, section: ShellSettingsSection) -> Self {
         self.add_section(section);
@@ -296,7 +315,7 @@ impl ShellSettingsLayout {
         self.sections = sections;
     }
 
-    /// [`Self::set_sections`] for the builder chain.
+    /// Builder method for `set_sections`.
     #[must_use]
     pub fn with_sections(mut self, sections: ShellSettingsSectionVec) -> Self {
         self.set_sections(sections);
@@ -308,7 +327,7 @@ impl ShellSettingsLayout {
         self.search = search;
     }
 
-    /// [`Self::set_search`] for the builder chain.
+    /// Builder method for `set_search`.
     #[must_use]
     pub fn with_search(mut self, search: AzString) -> Self {
         self.set_search(search);
@@ -320,7 +339,7 @@ impl ShellSettingsLayout {
         self.search_placeholder = placeholder;
     }
 
-    /// [`Self::set_search_placeholder`] for the builder chain.
+    /// Builder method for `set_search_placeholder`.
     #[must_use]
     pub fn with_search_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_search_placeholder(placeholder);
@@ -332,7 +351,7 @@ impl ShellSettingsLayout {
         self.active_category = index;
     }
 
-    /// [`Self::set_active_category`] for the builder chain.
+    /// Builder method for `set_active_category`.
     #[must_use]
     pub const fn with_active_category(mut self, index: usize) -> Self {
         self.set_active_category(index);
@@ -352,7 +371,7 @@ impl ShellSettingsLayout {
         .into();
     }
 
-    /// [`Self::set_on_category`] for the builder chain.
+    /// Builder method for `set_on_category`.
     #[must_use]
     pub fn with_on_category<C: Into<ShellSettingsLayoutOnCategoryCallback>>(
         mut self,
@@ -376,7 +395,7 @@ impl ShellSettingsLayout {
         .into();
     }
 
-    /// [`Self::set_on_search`] for the builder chain.
+    /// Builder method for `set_on_search`.
     #[must_use]
     pub fn with_on_search<C: Into<ShellSettingsLayoutOnSearchCallback>>(
         mut self,
@@ -392,7 +411,7 @@ impl ShellSettingsLayout {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
