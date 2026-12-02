@@ -710,6 +710,15 @@ def e2e_session(args):
             up = dev.ime_shown()
             s.check("a tap into the search field raises the soft keyboard", bool(field) and up, f"the field found {field}; the window system says {'shown' if up else 'hidden'}", required=False)
             if up:
+                # WP-E2 (via main, 2 Dec 2026): a REAL tap on the first suggestion; the keyboard should go away and the sheet settle at the bottom
+                # (the engine frames of a scenario that types are taken with the keyboard up and are not comparable with the host's: the sheet is lifted by the keyboard's inset)
+                row = tap_node(s, "#__azmaps_place-0")
+                dev.settle(2.5)
+                row_up = dev.ime_shown()
+                device_shot(s, "maps-first-suggestion-tapped")
+                s.check("a real tap on the first suggestion takes the keyboard down", bool(row) and not row_up,
+                        f"the row found {row}; the window system says {'shown' if row_up else 'hidden'}", required=False)
+            if dev.ime_shown():
                 dev.hide_ime()
                 dev.settle(1.0)
             last = typed
