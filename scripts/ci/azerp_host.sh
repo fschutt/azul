@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# azerp_host.sh: AzERP on the HOST in one runner job: the desktop QA build of AzERP
+# (scripts/ci/desktop_e2e_build.sh: the shipped libazul plus the engine's debug server and e2e executor, the app linked
+# against it as AzERP-e2e-linux) and what runs on it, every step with its REAL exit code.
+#
+#   scripts/remote.sh run <full sha> ubuntu-22.04 'AZERP_ONLY=build,scenarios bash scripts/ci/azerp_host.sh' --codegen --artifacts 'demo-out/azerp/**/*.png
+#   demo-out/azerp/*.txt
+#   demo-out/results/*'
+#
+# Steps (AZERP_ONLY names them, comma separated; none named = all of them; a step needs the build before it):
+#   build      desktop_e2e_build.sh linux AzERP (about 25 minutes cold for the library, a cache of the run before makes it less)
+#   scenarios  every examples/azul-erp/e2e/*.json in the app's binary, one process per file: AZ_E2E=<file>, the headless backend; the
+#              engine's frames of each file in demo-out/azerp/scenarios/<file stem>/ (AZ_E2E_SHOT_DIR) and the report in
+#              demo-out/azerp/scenarios/<file stem>.txt. AZERP_FILES names files (stems, space separated) to run only those.
+#   flows      scripts/azerp_e2e.py: the flows with files (new asset, check-out, maintenance, delete, export, reports, run, restart + import)
+#              over the debug server; its pictures in demo-out/azerp/flows/
+# A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the
+# script is 0 only when every step that ran passed.
+set -uo pipefail
+only="${AZERP_ONLY:-}"
+names=()
+codes=()
+out=demo-out/azerp
+app=demo-out/apps/AzERP-e2e-linux
+mkdir -p "$out"
+
+run() {
+  local name="$1"
+  shift
+  case ",$only," in
+    ",,") ;;
+    *",$name,"*) ;;
+    *) return 0 ;;
+  esac
+  echo "=== STEP $name: $*"
+  "$@"
+  local code=$?
+  names+=("$name")
+  codes+=("$code")
+  echo "=== STEP $name: exit $code"
+}
+
+build() {
+  bash scripts/ci/desktop_e2e_build.sh linux AzERP 2>&1 | tee "$out/build.txt"
+  local code="${PIPESTATUS[0]}"
+  [ -x "$app" ] || { echo "no $app"; return 3; }
+  return "$code"
+}
+run build build
+
+scenarios() {
+  [ -x "$app" ] || { echo "no $app: the build step has not run"; return 3; }
+  local code=0 f stem one
+  mkdir -p "$out/scenarios"
+  for f in examples/azul-erp/e2e/*.json; do
+    [ -f "$f" ] || continue
+    stem="$(basename "$f" .json)"
+    if [ -n "${AZERP_FILES:-}" ]; then
+      case " $AZERP_FILES " in
+        *" $stem "*) ;;
+        *) continue ;;
+      esac
+    fi
+    mkdir -p "$out/scenarios/$stem"
+    # one fresh data folder per file: a scenario that wants records loads the sample with the app's own button
+    AZ_E2E="$PWD/$f" AZ_BACKEND=headless AZ_LOG=off AZ_E2E_SHOT_DIR="$PWD/$out/scenarios/$stem" \
+      AZERP_TODAY=2026-10-03 timeout 600 "$app" --data-dir "$PWD/$out/scenarios/$stem/data" --language en \
+      > "$out/scenarios/$stem.txt" 2>&1
+    one=$?
+    echo "scenario $stem: exit $one"
+    grep -E "^test |test result|FAILED|step [0-9]+:" "$out/scenarios/$stem.txt" | head -12
+    [ "$one" -eq 0 ] || code=1
+  done
+  return "$code"
+}
+run scenarios scenarios
+
+flows() {
+  [ -x "$app" ] || { echo "no $app: the build step has not run"; return 3; }
+  mkdir -p "$out/flows"
+  timeout 1500 python3 scripts/azerp_e2e.py --bin "$app" --out "$out/flows" --keep 2>&1 | tee "$out/flows.txt"
+  return "${PIPESTATUS[0]}"
+}
+run flows flows
+
+echo
+bad=0
+if [ "${#names[@]}" -eq 0 ]; then
+  echo "no step ran: AZERP_ONLY=$only names none"
+  exit 1
+fi
+for i in "${!names[@]}"; do
+  echo "STEP ${names[$i]} ${codes[$i]}"
+  [ "${codes[$i]}" -eq 0 ] || bad=1
+done
+exit "$bad"
