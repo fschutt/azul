@@ -1297,6 +1297,16 @@ class ImeAndTableTests(unittest.TestCase):
             self.assertTrue(doc["render"]["cpu_against_gpu"]["ok"])
 
 
+class ScenarioApplicabilityTests(unittest.TestCase):
+    def test_a_test_that_names_other_platforms_is_not_applicable_here(self):
+        import mobile_e2e as e
+        self.assertTrue(e.not_applicable_here({"name": "x", "only_on": ["linux", "windows", "macos"]}, "android"))
+        self.assertFalse(e.not_applicable_here({"name": "x", "only_on": ["linux", "android"]}, "android"))
+        self.assertFalse(e.not_applicable_here({"name": "x"}, "android"))
+        self.assertFalse(e.not_applicable_here({"name": "x", "only_on": []}, "ios"))
+        self.assertFalse(e.not_applicable_here(None, "ios"))
+
+
 class LayoutOverflowTests(unittest.TestCase):
     def test_nodes_crossing_the_right_edge_are_found_widest_first_without_their_children(self):
         import mobile_e2e as e

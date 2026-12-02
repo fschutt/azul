@@ -132,6 +132,13 @@ def walk_nodes(obj, out=None):
     return out
 
 
+def not_applicable_here(test, platform):
+    """A test whose `only_on` names other platforms runs no step on this one: not a failure of the app (SIDEBAR's phone_sections.json says only_on linux / windows / macos and was reported
+    'FAIL (0 steps)' on an Android emulator, 2 Dec 2026)."""
+    only = (test or {}).get("only_on")
+    return bool(only) and platform not in only
+
+
 def layout_overflow(layout_answer, width, scroll_answer=None, height=None):
     """The nodes of `get_all_nodes_layout` whose rect crosses the window's right edge: the page does not fit a phone's width
     (a toolbar that cannot wrap, a card or video of a fixed 480 px). -> (count, [(tag, id, classes, x, y, w, h), ...] the
@@ -977,9 +984,13 @@ def e2e_session(args):
             if results is None and isinstance(data, dict) and isinstance(data.get("value"), dict):
                 results = data["value"].get("results")
             s.check("the server ran the scenario", results is not None, json.dumps(answer)[:200] if results is None else f"{len(results)} test(s)")
+            by_name = {t.get("name"): t for t in tests if isinstance(t, dict)}
             for r in results or []:
                 steps = r.get("steps") or []
                 bad = [st for st in steps if st.get("status") not in ("pass", "ok")]
+                if not steps and not_applicable_here(by_name.get(r.get("name")), args.platform):
+                    s.check(f"test {r.get('name', '?')[:70]}", True, f"not applicable on {args.platform}: only_on {by_name[r.get('name')].get('only_on')} (0 steps ran)")
+                    continue
                 s.check(f"test {r.get('name', '?')[:70]}", r.get("status") == "pass",
                         f"{len(steps)} steps" + (f"; first failing: {json.dumps(bad[0])[:240]}" if bad else ""))
             dev.settle(1.0)
