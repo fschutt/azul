@@ -1,0 +1,100 @@
+[
+  {
+    "name": "azcontacts_desktop_the_status_lines_link_to_the_possible_duplicates_opens_the_merge_screen",
+    "description": "The status line names the possible duplicates of the sample and a click on that segment opens the merge screen at the first pair (the same action as the ribbon's Merge duplicates and Mod+D).",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "card"
+      },
+      {
+        "op": "click",
+        "text": "review"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "merge"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The status line's link clicked: the merge screen at the first pair"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

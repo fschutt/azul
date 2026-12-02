@@ -86,6 +86,14 @@
         "expected": 1
       },
       {
+        "op": "aztasks_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected.title",
+        "equals": "Submit expenses"
+      },
+      {
         "op": "print",
         "text": "SHOT All: the first task of the first list is selected and shown in the Preview"
       },
@@ -97,7 +105,119 @@
         "x": 600,
         "y": 450,
         "delta_x": 0,
-        "delta_y": 500
+        "delta_y": -500
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -116,6 +236,14 @@
         "op": "assert_node_count",
         "selector": ".__aztasks_task-row-selected",
         "expected": 1
+      },
+      {
+        "op": "aztasks_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected.title",
+        "not_equals": "Submit expenses"
       },
       {
         "op": "print",
@@ -151,6 +279,14 @@
         "expected": 1
       },
       {
+        "op": "aztasks_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected.title",
+        "not_equals": "Submit expenses"
+      },
+      {
         "op": "print",
         "text": "SHOT A key moved the selection by one row: it holds until the list is scrolled on"
       },
@@ -162,7 +298,119 @@
         "x": 600,
         "y": 450,
         "delta_x": 0,
-        "delta_y": -2000
+        "delta_y": 2000
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 50
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -181,6 +429,14 @@
         "op": "assert_node_count",
         "selector": ".__aztasks_task-row-selected",
         "expected": 1
+      },
+      {
+        "op": "aztasks_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.selected.title",
+        "equals": "Submit expenses"
       },
       {
         "op": "print",

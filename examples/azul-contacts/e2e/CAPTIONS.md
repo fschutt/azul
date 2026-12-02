@@ -89,13 +89,18 @@ Delete does not delete: it asks at the top of the card (Delete in red, Keep).
 
 ## contacts_desktop_merge_duplicates
 
-Merge duplicates (and the status line's link) opens the merge screen at the first of the three pairs of possible duplicates of the sample: the Left / Right pickers stand in one column; Merge writes one contact and removes the other (299 contacts, two pairs left); Not a duplicate dismisses a pair for good.
+Merge duplicates opens the merge screen at the first of the three pairs of possible duplicates of the sample: the Left / Right pickers stand in one column; Merge writes one contact and removes the other (299 contacts, two pairs left); Not a duplicate dismisses a pair for good.
 
 1. The merge screen: the first pair, a Left / Right choice per field, Merge and Not a duplicate
 2. The next pair
 3. Merged: one contact fewer, the status line names the one that stayed
 4. Not a duplicate: the pair is dismissed for good
-5. (the second test of the file, a fresh window) The status line's link clicked: the merge screen at the first pair
+
+## contacts_desktop_status_line_links_to_the_duplicates
+
+The status line under the window says how many possible duplicates there are and its link (review) opens the merge screen at the first pair - the same screen as Merge duplicates in the ribbon.
+
+1. The status line's link clicked: the merge screen at the first pair
 
 ## contacts_desktop_import_a_vcard_file
 
