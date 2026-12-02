@@ -29,6 +29,7 @@ pub mod content;
 /// The ops of the scenario files and the debug server (the sample book).
 pub mod e2e_ops;
 pub mod epub;
+pub mod exports;
 pub mod ids;
 pub mod jobs;
 mod l10n;
@@ -54,6 +55,7 @@ use azul::{
         CallbackInfo, LayoutCallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update,
     },
     css::{DarkLightMode, EventFilter},
+    dialog::OpenedKind,
     dom::{Dom, VirtualKeyCode},
     font::FontCacheSnapshot,
     shells::{ShellThemeAccent, ShellThemeScope},
@@ -65,7 +67,7 @@ use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec, LanguagePref},
     phone::phone_window,
-    l10n::begin_layout,
+    l10n::{begin_layout, t_args, Arg},
     shortcuts::Shortcut,
     ui as kit,
 };
@@ -271,6 +273,10 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     };
     let st = &mut *guard;
     kit::on_window_created(&st.kit, &mut info);
+    st.can_share = info.can_share();
+    // The books other apps open with this one or share to it (the types it opens are declared in scripts/demo_apps.toml): a request that started the app waits
+    // for this handler and arrives when it is set.
+    info.set_open_handler(app.clone(), on_open);
     commands::scan_library(st, &mut info, &app);
     let files = st.import_on_start.clone();
     if !files.is_empty() {
@@ -283,6 +289,34 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     info.add_timer(TimerId::unique(), timer);
     println!("AZREADER_READY");
     Update::DoNothing
+}
+
+/// The system asks the app to open something (`set_open_handler`): each FILE of the request is a working copy in the app's folder and goes to the library like a
+/// book picked with the file dialog; a link or a text is no book and is left alone. A file that arrived with an error says so in the notice.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    let app = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let st = &mut *guard;
+    let mut paths = Vec::new();
+    for item in request.items.as_ref() {
+        if !matches!(item.kind, OpenedKind::File) {
+            continue;
+        }
+        if let Some(why) = item.error.clone().into_option() {
+            st.notice = t_args("azreader-not-opened", &[("why", Arg::from(why.as_str().to_string()))]);
+            continue;
+        }
+        if let Some(path) = item.path.clone().into_option() {
+            paths.push(std::path::PathBuf::from(path.as_str()));
+        }
+    }
+    commands::import_files(st, &mut info, &app, paths);
+    Update::RefreshDom
 }
 
 /// Measures the reading area (its node, found by its marker) and lays the pages out again

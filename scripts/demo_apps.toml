@@ -443,6 +443,29 @@ weight = 2
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
+# What AzReader opens (the books `library::Format` reads; a viewer: it never writes a book back): the system's "Open with" and "Share to" lists
+# offer it for these files, and its open handler (`set_open_handler`, examples/azul-reader/src/lib.rs) puts them in the library.
+[[app.documents]]
+name = "EPUB book"
+role = "viewer"
+extensions = ["epub"]
+mime = ["application/epub+zip"]
+uti = "org.idpf.epub-container"
+
+[[app.documents]]
+name = "Text book"
+role = "viewer"
+extensions = ["txt", "text"]
+mime = ["text/plain"]
+uti = "public.plain-text"
+
+[[app.documents]]
+name = "HTML book"
+role = "viewer"
+extensions = ["html", "htm"]
+mime = ["text/html"]
+uti = "public.html"
+
 [[app]]
 package = "AzSetup"
 dir = "examples/azul-setup"
