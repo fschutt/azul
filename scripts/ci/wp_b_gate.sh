@@ -19,6 +19,7 @@
 #   doc_check    azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
 #   scenarios    the apps' own scenario files (examples/azul-*/e2e/*.json) through the engine's executor on the QA builds, one test per
 #                file, the pictures of their take_screenshot steps kept in demo-out/wp-b/scenarios/<app>/
+#   audit        scripts/wp_b_audit.sh label `after`: the acceptance walk of each app on those QA builds, demo-out/wp-b/after/<app>/
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the script is 0
 # only when every step that ran passed.
 set -uo pipefail
@@ -247,6 +248,17 @@ scenarios() {
   return "$code"
 }
 run scenarios scenarios
+
+# the host pictures of the acceptance walk (scripts/wp_b_audit.py: the desktop, the phone sizes, the dark mode, the landscape, the tablet, the states of each
+# card), on the QA builds the scenarios step made (a step run alone builds them itself)
+audit() {
+  local skip=""
+  if ls demo-out/apps/*-e2e-linux >/dev/null 2>&1; then
+    skip=demo-out/apps
+  fi
+  WP_B_LABEL=after WP_B_SKIP_BUILD="$skip" bash scripts/ci/wp_b_audit.sh
+}
+run audit audit
 
 echo
 bad=0
