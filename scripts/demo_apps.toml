@@ -265,8 +265,10 @@ weight = 2
 package = "AzCalculator"
 dir = "examples/azul-calculator"
 description = "Standard, Scientific, Programmer, Date and Convert calculators"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
+mobile_lib = "mobile"
+e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
 [[app]]
 package = "AzCalendar"
