@@ -9,15 +9,17 @@ echo "=== runner: $(uname -a), cores $(nproc)"
 mkdir -p out
 echo "=== libazul (release, build-dll)"
 cargo build -p azul-dll --features build-dll --release 2>&1 | tail -4
-mkdir -p "$RUNNER_TEMP/azul-cabi"
-cp target/release/libazul.so "$RUNNER_TEMP/azul-cabi/" || { echo "NO libazul.so"; ls target/release | head -30; }
+# a GitHub runner has RUNNER_TEMP; the Linux box has not
+cabi="${RUNNER_TEMP:-$PWD/out}/azul-cabi"
+mkdir -p "$cabi"
+cp target/release/libazul.so "$cabi/" || { echo "NO libazul.so"; ls target/release | head -30; }
 echo "=== AzWidgets (release, linked dynamically)"
-AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo build -p AzWidgets --release 2>&1 | tail -4
+AZ_LINK_PATH="$cabi" cargo build -p AzWidgets --release 2>&1 | tail -4
 ls -la target/release/AzWidgets
 Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
 sleep 2
 export DISPLAY=:99
-export LD_LIBRARY_PATH="$RUNNER_TEMP/azul-cabi"
+export LD_LIBRARY_PATH="$cabi"
 export XDG_CACHE_HOME="$(mktemp -d)"
 for run in 1 2 3; do
   echo "=== X11 start $run (AZ_STARTUP=1, 25 s, nobody touches it)"
