@@ -117,3 +117,11 @@ fn the_readers_type_size_follows_the_system_text_size_in_whole_px() {
     assert_eq!(scaled_px(0, 100), 1);
     assert_eq!(scaled_px(u32::MAX, u32::MAX), u32::MAX);
 }
+
+#[test]
+fn a_screen_reader_reads_the_live_page_never_its_picture() {
+    assert!(page_as_picture(false, true), "no screen reader: the picture a worker drew ahead");
+    assert!(!page_as_picture(false, false), "no picture fits the window as it is now");
+    assert!(!page_as_picture(true, true), "the picture holds the words as pixels");
+    assert!(!page_as_picture(true, false));
+}
