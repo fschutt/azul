@@ -42,7 +42,7 @@ use crate::{
 };
 
 /// The open form's view, when it is of `kind`.
-fn open_view<'a>(s: &'a Erp, kind: ViewKind) -> Option<(&'a View, &'a FormDraft)> {
+fn open_view(s: &Erp, kind: ViewKind) -> Option<(&View, &FormDraft)> {
     let draft = s.state.form.as_ref()?;
     let view = s.state.views.view(&draft.view)?;
     (view.kind == kind).then_some((view, draft))
@@ -230,7 +230,7 @@ fn money_input(app: &RefAny, f: &FieldSpec, value: &str) -> Dom {
     }
     .with_locale(money::locale())
     .with_show_currency(false)
-    .with_allow_negative(f.min.map_or(true, |min| min < 0))
+    .with_allow_negative(f.min.is_none_or(|min| min < 0))
     .with_placeholder("0.00")
     .with_accessibility_name(f.label.as_str())
     .with_on_change(

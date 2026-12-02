@@ -40,6 +40,8 @@ pub mod app;
 pub mod csv_io;
 /// Straight-line and declining-balance schedules, the book value on a day.
 pub mod depreciation;
+/// AzERP's ops for the scenario files: a first start, the form factor.
+pub mod e2e_ops;
 /// What the window's tests share: the sample register as a state, the app on it.
 #[cfg(test)]
 #[path = "fixtures_test.rs"]
@@ -186,6 +188,7 @@ pub fn start() {
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);
+    e2e_ops::register_ops(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
     if let Some(language) = language.filter(|l| *l != LanguagePref::System) {

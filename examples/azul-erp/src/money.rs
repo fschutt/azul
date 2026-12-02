@@ -238,8 +238,8 @@ mod tests {
         assert_eq!(format_amount(0), "0.00");
         assert_eq!(format_amount(5), "0.05");
         assert_eq!(format_amount(-50), "-0.50");
-        assert_eq!(format_amount(123_456_789_01), "123,456,789.01");
-        assert_eq!(format_amount(-100_000_00), "-100,000.00");
+        assert_eq!(format_amount(12_345_678_901), "123,456,789.01");
+        assert_eq!(format_amount(-10_000_000), "-100,000.00");
     }
 
     #[test]

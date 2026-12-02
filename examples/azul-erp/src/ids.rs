@@ -26,6 +26,7 @@ names! {
     /// The Preview's "Open" button, its card and the card's status pill.
     PREVIEW_OPEN = "preview-open";
     PREVIEW_CARD = "preview-card";
+    PREVIEW_TITLE = "preview-title";
     PREVIEW_STATUS = "preview-status";
     /// The designed empty state's buttons: a first record, the CSV import, the sample register.
     EMPTY_NEW = "empty-new";

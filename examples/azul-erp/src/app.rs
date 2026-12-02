@@ -141,6 +141,25 @@ impl State {
         }
     }
 
+    /// Back to a first start: every record's file is queued for deletion, the book is empty, the
+    /// register is the page, no form, no import, no selection. What a scenario file starts from
+    /// (`azerp_reset`), so that a first launch is a first launch on every run.
+    pub fn reset(&mut self) {
+        for key in self.book.keys() {
+            self.queue.delete(key);
+        }
+        self.book = Book::default();
+        self.page = HOME.to_string();
+        self.back.clear();
+        self.tab = 0;
+        self.form = None;
+        self.import = None;
+        self.run_step = 0;
+        self.notice.clear();
+        self.confirm_delete = None;
+        self.selected = None;
+    }
+
     /// The Preview shows the record of kind `kind` with id `id` (the row the selection is on).
     pub fn select(&mut self, kind: Kind, id: &str) {
         self.selected = Some(Selected {
@@ -252,7 +271,7 @@ impl State {
             BTreeMap::new()
         };
         for f in &fields {
-            if values.get(&f.name).map_or(true, String::is_empty) {
+            if values.get(&f.name).is_none_or(String::is_empty) {
                 values.insert(f.name.clone(), spec::default_text(f, self.today));
             }
         }

@@ -252,8 +252,22 @@ fn home(s: &Erp, app: &RefAny) -> RibbonTab {
     tab
 }
 
+/// The asset the commands of the Reports tab are about: the selected row of the register, or the
+/// asset whose own page is shown.
+#[must_use]
+pub(crate) fn current_asset(s: &Erp) -> Option<String> {
+    if let Some(id) = s.state.selected_asset() {
+        return Some(id.to_string());
+    }
+    let route = s.state.route()?;
+    (route.view.kind == ViewKind::Detail && s.state.form.is_none())
+        .then(|| route.params.get("id").cloned())
+        .flatten()
+        .filter(|id| s.state.book.get::<crate::model::Asset>(id).is_some())
+}
+
 fn reports(s: &Erp, app: &RefAny) -> RibbonTab {
-    let selected_asset = s.state.selected_asset().map(str::to_string);
+    let selected_asset = current_asset(s);
     let mut report = RibbonGroup::create(label("azerp-group-report"));
     if let Some(path) = path_of(s, ViewKind::Report) {
         let on = s

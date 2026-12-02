@@ -300,15 +300,15 @@ pub(crate) fn card(state: &State) -> Option<Card> {
     fields.extend(columns.iter().map(|c| c.field.as_str()));
     let ctx = state.ctx();
     let values = rows::values_of(sel.kind, &sel.id, &fields, &ctx)?;
-    let shown = |i: usize| values.get(i).map(Value::display).unwrap_or_default();
-    let title = shown(0);
+    let read = |i: usize| values.get(i).map(Value::display).unwrap_or_default();
+    let title = read(0);
     let subtitle = if subtitle_f.is_empty() {
         String::new()
     } else {
-        shown(1)
+        read(1)
     };
     let status = (!status_f.is_empty())
-        .then(|| shown(2))
+        .then(|| read(2))
         .filter(|s| !s.is_empty());
     let named = |name: &str| {
         !name.is_empty()
@@ -321,7 +321,7 @@ pub(crate) fn card(state: &State) -> Option<Card> {
         .enumerate()
         .filter(|(_, c)| !named(&c.field))
         .filter_map(|(i, c)| {
-            let text = shown(3 + i);
+            let text = read(3 + i);
             (!text.is_empty()).then(|| (c.title.clone(), text))
         })
         .collect();
@@ -347,9 +347,9 @@ pub(crate) fn card(state: &State) -> Option<Card> {
             if let Some(v) =
                 rows::values_of(sel.kind, &sel.id, &[name], &ctx).and_then(|v| v.into_iter().next())
             {
-                let shown = v.display();
-                if !shown.is_empty() {
-                    properties.push(format!("{}: {shown}", f.label));
+                let said = v.display();
+                if !said.is_empty() {
+                    properties.push(format!("{}: {said}", f.label));
                 }
             }
         }
@@ -433,7 +433,9 @@ fn pane(card: Option<&Card>) -> Dom {
     let mut head = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: baseline; gap: 10px; min-width: 0px;")
         .with_child(
-            text(&card.title).with_css("font-size: 1rem; font-weight: 700; flex-grow: 1; min-width: 0px; overflow-wrap: anywhere;"),
+            text(&card.title)
+                .with_id(crate::ids::PREVIEW_TITLE)
+                .with_css("font-size: 1rem; font-weight: 700; flex-grow: 1; min-width: 0px; overflow-wrap: anywhere;"),
         );
     if let Some(status) = &card.status {
         head.add_child(
@@ -463,17 +465,17 @@ fn pane(card: Option<&Card>) -> Dom {
 
 /// The Preview of the window now.
 pub(crate) fn preview(s: &Erp, app: &RefAny) -> Preview {
-    let card = card(&s.state);
-    let title = card
+    let record = card(&s.state);
+    let title = record
         .as_ref()
         .map_or_else(|| t("azerp-preview"), |c| c.title.clone());
-    let mut preview = Preview::create(Dom::create_div(), pane(card.as_ref()))
+    let mut preview = Preview::create(Dom::create_div(), pane(record.as_ref()))
         .with_title(title.as_str())
         .with_size(clamped_size(s.preview_size))
         .with_form(s.form)
         .with_dom_id(crate::ids::PREVIEW)
         .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType);
-    if let Some(card) = &card {
+    if let Some(card) = &record {
         preview = preview.with_header_end(
             Button::with_type(label("azerp-open"), ButtonType::Secondary)
                 .with_on_click(app.clone(), on_open as ButtonOnClickCallbackType)

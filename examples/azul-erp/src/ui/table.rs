@@ -99,24 +99,24 @@ pub struct TableSpec<'a> {
 /// A read-only DataTable over `grid`; a phone's has rows a finger hits and no filter row.
 #[must_use]
 pub fn grid_table(
-    spec: TableSpec<'_>,
+    made: TableSpec<'_>,
     grid: Grid,
     app: &RefAny,
     on_event: DataTableOnEventCallbackType,
 ) -> Dom {
     let count = u32::try_from(grid.len()).unwrap_or(u32::MAX);
-    let mut table = DataTable::create(data_columns(spec.columns), count)
-        .with_id(spec.id)
-        .with_accessibility_name(spec.name)
-        .with_view(spec.view)
+    let mut table = DataTable::create(data_columns(made.columns), count)
+        .with_id(made.id)
+        .with_accessibility_name(made.name)
+        .with_view(made.view)
         .with_viewport(
-            spec.size.0.max(metrics::MIN_WIDTH),
-            spec.size.1.max(metrics::MIN_HEIGHT),
+            made.size.0.max(metrics::MIN_WIDTH),
+            made.size.1.max(metrics::MIN_HEIGHT),
         )
         .with_read_only(true)
         .with_data_source(RefAny::new(grid), cell as DataTableDataSourceCallbackType)
         .with_on_event(app.clone(), on_event);
-    if spec.phone {
+    if made.phone {
         table = table
             .with_row_height(PHONE_ROW_PX)
             .with_show_filter_row(false);

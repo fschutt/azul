@@ -151,6 +151,26 @@ impl Erp {
         }
     }
 
+    /// Back to a first start (`azerp_reset`): no record, the register, the window as it opens.
+    pub fn fresh(&mut self) {
+        self.state.reset();
+        self.table = DataTableView::create();
+        self.inner_table = DataTableView::create();
+        self.table_page = self.state.page.clone();
+        self.table_kind = None;
+        self.row_ids.clear();
+        self.row_paths.clear();
+        self.follow.reset();
+        self.sidebar = frame::initial_sidebar(self.form, frame::touch_platform());
+        self.module_open = true;
+        self.preview_open = true;
+        self.preview_size = 0.0;
+        self.ribbon_tab = 0;
+        self.sheet_open = false;
+        self.asking = false;
+        self.reference_query = None;
+    }
+
     /// The data root (the bucket's root, later).
     #[must_use]
     pub fn data_root(&self) -> PathBuf {
@@ -169,10 +189,10 @@ pub(crate) fn metrics_room(
     root: (f32, f32),
     phone: bool,
     sidebar: f32,
-    preview: bool,
+    with_preview: bool,
 ) -> metrics::Room {
     let dragged = preview::clamped_size(s.preview_size);
-    let preview_px = if !preview {
+    let preview_px = if !with_preview {
         0.0
     } else if dragged > 0.0 {
         dragged
@@ -206,8 +226,8 @@ pub fn with_erp(
     let Some(mut guard) = data.downcast_mut::<Erp>() else {
         return Update::DoNothing;
     };
-    f(&mut *guard, info);
-    pump(&mut *guard, info, &app);
+    f(&mut guard, info);
+    pump(&mut guard, info, &app);
     Update::RefreshDom
 }
 
@@ -617,11 +637,16 @@ fn status_bar(s: &Erp) -> Dom {
 }
 
 /// One step back: what Escape undoes - and a phone's Back, which the shell sends as an Escape to a
-/// window that claims it: the open sheet, then the open form, then the page before. `true` = it did
-/// something, so the key is the app's.
+/// window that claims it: the open sheet, the open drawer, the open form, then the page before.
+/// `true` = it did something, so the key is the app's.
 fn back_step(s: &mut Erp) -> bool {
     if s.sheet_open {
         s.sheet_open = false;
+        return true;
+    }
+    // a phone's drawer is a layer over the view: BACK closes it before it leaves the page
+    if s.sidebar == SidebarState::Expanded && frame::phone_now(s) {
+        s.sidebar = SidebarState::Rail;
         return true;
     }
     if s.state.form.is_some() {
@@ -656,7 +681,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Some(VirtualKeyCode::Escape) => {
             let stepped = data
                 .downcast_mut::<Erp>()
-                .is_some_and(|mut s| back_step(&mut *s));
+                .is_some_and(|mut s| back_step(&mut s));
             if stepped {
                 info.prevent_default();
                 Update::RefreshDom

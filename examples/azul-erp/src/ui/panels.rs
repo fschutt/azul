@@ -35,7 +35,7 @@ use crate::{
     depreciation, ids,
     metrics::{self, Room},
     model::Asset,
-    money, reports,
+    money, nav, reports,
     views::{
         rows::{Grid, ViewRecord},
         spec::{self, ActionKind, ColumnSpec, ColumnType},
@@ -160,6 +160,12 @@ fn schedule_columns() -> Vec<ColumnSpec> {
     ]
 }
 
+/// How many columns the schedule has (year, months, opening, depreciation, accumulated, closing).
+const SCHEDULE_COLUMNS: usize = 6;
+
+/// The schedule's columns a phone keeps: the year, the depreciation, the closing value.
+static PHONE_SCHEDULE_COLUMNS: [usize; 3] = [0, 3, 5];
+
 /// The asset's schedule as a table, and its book value year by year as a line.
 #[allow(clippy::cast_precision_loss)] // chart coordinates, not money arithmetic
 pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, room: &Room, phone: bool) -> Dom {
@@ -171,33 +177,56 @@ pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, room: &Room, phone: bool) 
             &t("azerp-nothing-to-depreciate-detail"),
         );
     }
+    // a phone's table keeps the year, what is written off in it and what is left; its widths fill
+    // the width (the same rule as the register's: `nav::fit_widths`)
+    let keep: Vec<usize> = if phone {
+        PHONE_SCHEDULE_COLUMNS.to_vec()
+    } else {
+        (0..SCHEDULE_COLUMNS).collect()
+    };
+    let chart_height = 180.0;
+    let (width, height) = metrics::table(room, detail::HEADER_HEIGHT + chart_height);
+    let mut columns: Vec<ColumnSpec> = schedule_columns()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| keep.contains(i))
+        .map(|(_, c)| c)
+        .collect();
+    if phone {
+        let widths: Vec<f32> = columns.iter().map(|c| c.width).collect();
+        let fitted = nav::fit_widths(&widths, width - 12.0, nav::MIN_COLUMN_PX);
+        for (column, w) in columns.iter_mut().zip(fitted) {
+            column.width = w;
+        }
+    }
     let mut grid = Grid::default();
     for r in &rows {
-        grid.ids.push(r.year.to_string());
-        grid.text.push(vec![
+        let cells = [
             r.year.to_string(),
             r.months.to_string(),
             money::format_amount(r.opening),
             money::format_amount(r.depreciation),
             money::format_amount(r.accumulated),
             money::format_amount(r.closing),
-        ]);
-        grid.sort.push(vec![
+        ];
+        let keys = [
             f64::from(r.year),
             f64::from(r.months),
             r.opening as f64 / 100.0,
             r.depreciation as f64 / 100.0,
             r.accumulated as f64 / 100.0,
             r.closing as f64 / 100.0,
-        ]);
+        ];
+        grid.ids.push(r.year.to_string());
+        grid.text
+            .push(keep.iter().map(|i| cells[*i].clone()).collect());
+        grid.sort.push(keep.iter().map(|i| keys[*i]).collect());
     }
-    let chart_height = 180.0;
-    let (width, height) = metrics::table(room, detail::HEADER_HEIGHT + chart_height);
     let table = table::grid_table(
         TableSpec {
             id: ids::SCHEDULE_TABLE,
             name: &t("azerp-schedule"),
-            columns: &schedule_columns(),
+            columns: &columns,
             view: s.inner_table.clone(),
             size: (width, height),
             phone,

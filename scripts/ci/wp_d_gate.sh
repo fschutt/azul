@@ -22,6 +22,7 @@ codes=()
 only="${WPD_GATE:-}"
 apps="${WPD_APPS:-AzERP}"
 
+compile_failed=0
 run() {
   local name="$1"
   shift
@@ -29,6 +30,17 @@ run() {
     ",,") ;;
     *",$name,"*) ;;
     *) return 0 ;;
+  esac
+  # the steps that build libazul or lint wait for a tree that compiles: the `check` step says so first
+  case "$name" in
+    apps | apps_clippy)
+      if [ "$compile_failed" -ne 0 ]; then
+        echo "=== STEP $name: SKIPPED (the check step found compile errors)"
+        names+=("$name")
+        codes+=("99")
+        return 0
+      fi
+      ;;
   esac
   echo "=== STEP $name: $*"
   "$@"
@@ -55,10 +67,14 @@ run demo_apps demo_apps
 
 check() {
   local code=0 p packages=()
-  cargo run -r -p azul-doc -- codegen all || return 1
+  cargo run -r -p azul-doc -- codegen all || { compile_failed=1; return 1; }
   for p in $apps; do packages+=(-p "$p"); done
   cargo check "${packages[@]}" --lib --tests 2>&1 | tee check.txt
-  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+    compile_failed=1
+    code=1
+  fi
+  # lints are a finding, not a stop: the steps after this one still run
   cargo clippy "${packages[@]}" --all-targets --no-deps -- -D warnings 2>&1 | tee check-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   return "$code"
