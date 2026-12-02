@@ -66,6 +66,7 @@ fn a_timer_with_a_queued_scenario(
             window_id: Some(window_id.to_string()),
             wait_for_render: false,
             dom_id: None,
+            text_exact: false,
             response_tx,
             answered: Mutex::new(None),
         })

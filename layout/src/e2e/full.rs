@@ -167,6 +167,9 @@ pub struct DebugRequest {
     /// rather than per op, so EVERY node-addressing op honours it.
     /// Discover the live ids with the `list_doms` op.
     pub dom_id: Option<u64>,
+    /// Whether a `text` target of the op must EQUAL the text a node shows (the envelope key `text_exact`, a sibling of `op` like `dom_id`).
+    /// Without it an equal text is preferred and a text that contains the given one is the fallback: see [`resolve_node_target`].
+    pub text_exact: bool,
     pub response_tx: mpsc::Sender<DebugResponseData>,
     /// What the op answered with, as JSON, written by [`send_ok`] and read by the executor
     /// ([`process_debug_event`]) once the op returned: the window's session keeps it for
@@ -4731,6 +4734,10 @@ fn parse_accessibility_action(
 
 /// Resolves a node target (selector, `node_id`, or text) to a `NodeId`.
 /// Returns the first matching node or None if no match found.
+///
+/// A `text` target takes the first node whose shown text EQUALS it (surrounding whitespace aside), and only when there is none the
+/// first node whose text CONTAINS it: `VIEW` finds the tab "VIEW" before the tab "REVIEW", and `EVIEW` still finds "REVIEW". With
+/// `exact` only an equal text counts (the request's `text_exact`).
 #[cfg(feature = "std")]
 fn resolve_node_target(
     callback_info: &azul_layout::callbacks::CallbackInfo,
@@ -4738,6 +4745,7 @@ fn resolve_node_target(
     selector: Option<&str>,
     node_id: Option<u64>,
     text: Option<&str>,
+    exact: bool,
 ) -> Option<azul_core::id::NodeId> {
     use azul_core::{dom::DomId, id::NodeId};
 
@@ -4776,13 +4784,19 @@ fn resolve_node_target(
         }
     }
 
-    // Text content: what the node shows (typed text included).
+    // Text content: what the node shows (typed text included). An equal text first, a text that contains it second.
     if let Some(txt) = text {
         let shown = shown_texts(callback_info.get_layout_window(), dom_id);
-        if let Some(i) = shown
+        let wanted = txt.trim();
+        let found = shown
             .iter()
-            .position(|t| t.as_deref().is_some_and(|t| t.contains(txt)))
-        {
+            .position(|t| t.as_deref().is_some_and(|t| t.trim() == wanted))
+            .or_else(|| {
+                (!exact)
+                    .then(|| shown.iter().position(|t| t.as_deref().is_some_and(|t| t.contains(txt))))
+                    .flatten()
+            });
+        if let Some(i) = found {
             return Some(NodeId::new(i));
         }
     }
@@ -5262,13 +5276,14 @@ fn resolve_node_center(
     selector: Option<&str>,
     node_id: Option<u64>,
     text: Option<&str>,
+    exact: bool,
 ) -> Option<(f32, f32)> {
     use azul_core::{
         dom::{DomId, DomNodeId},
         id::NodeId,
     };
 
-    if let Some(nid) = resolve_node_target(callback_info, dom_id, selector, node_id, text) {
+    if let Some(nid) = resolve_node_target(callback_info, dom_id, selector, node_id, text, exact) {
         let dom_node_id = DomNodeId {
             dom: dom_id,
             node: Some(nid).into(),
@@ -6513,6 +6528,7 @@ pub fn queue_e2e_tests(tests: Vec<E2eTest>) -> mpsc::Receiver<DebugResponseData>
         window_id: None,
         wait_for_render: false,
         dom_id: None,
+        text_exact: false,
         response_tx: tx,
         answered: Mutex::new(None),
     };
@@ -7364,6 +7380,8 @@ pub fn handle_event_request(
         /// The DOM this op addresses; omitted = the root DOM (0).
         /// A sibling of `op`, not a field of it: one spelling for every op.
         dom_id: Option<u64>,
+        /// `text` targets must equal the shown text (envelope key `text_exact`).
+        text_exact: bool,
         /// Override the default 30 s response timeout (seconds).
         /// E2E tests should set this to 300+.
         timeout_secs: Option<u64>,
@@ -7383,6 +7401,7 @@ pub fn handle_event_request(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let dom_id = fields.remove("dom_id").and_then(|v| v.as_u64());
+            let text_exact = fields.remove("text_exact").and_then(|v| v.as_bool()).unwrap_or(false);
             let timeout_secs = fields.remove("timeout_secs").and_then(|v| v.as_u64());
             let event = parse_debug_event(serde_json::Value::Object(fields))?;
             Ok(EventRequest {
@@ -7390,6 +7409,7 @@ pub fn handle_event_request(
                 window_id,
                 wait_for_render,
                 dom_id,
+                text_exact,
                 timeout_secs,
             })
         });
@@ -7406,6 +7426,7 @@ pub fn handle_event_request(
                 window_id: req.window_id,
                 wait_for_render: req.wait_for_render,
                 dom_id: req.dom_id,
+                text_exact: req.text_exact,
                 response_tx: tx,
                 answered: Mutex::new(None),
             };
@@ -7881,6 +7902,7 @@ fn eval_assert_text(
         Some(selector),
         None,
         None,
+        false,
     ) else {
         return AssertionResult::fail(format!(
             "assert_text: no node matches selector '{selector}'"
@@ -8374,6 +8396,7 @@ fn reveal_click_target(
     node_id: Option<&u64>,
     selector: Option<&String>,
     text: Option<&String>,
+    exact: bool,
     at: (f32, f32),
 ) -> (f32, f32) {
     use azul_core::{
@@ -8387,6 +8410,7 @@ fn reveal_click_target(
         selector.map(String::as_str),
         node_id.copied(),
         text.map(String::as_str),
+        exact,
     ) else {
         return at;
     };
@@ -8564,6 +8588,7 @@ fn eval_assert_layout(
         Some(selector),
         None,
         None,
+        false,
     ) else {
         return AssertionResult::fail(format!(
             "assert_layout: no node matches selector '{selector}'"
@@ -8636,6 +8661,7 @@ fn eval_assert_css(
         Some(selector),
         None,
         None,
+        false,
     ) else {
         return AssertionResult::fail(format!(
             "assert_css: no node matches selector '{selector}'"
@@ -8981,7 +9007,7 @@ fn eval_assert_above_keyboard(
         Some("") => return AssertionResult::fail("assert_above_keyboard: 'selector' is empty"),
         Some(selector) => {
             let Some(node_id) =
-                resolve_node_target(callback_info, params_dom(params), Some(selector), None, None)
+                resolve_node_target(callback_info, params_dom(params), Some(selector), None, None, false)
             else {
                 return AssertionResult::fail(format!(
                     "assert_above_keyboard: no node matches selector '{selector}'"
@@ -9072,6 +9098,7 @@ fn eval_assert_scroll(
         Some(selector),
         None,
         None,
+        false,
     ) else {
         return AssertionResult::fail(format!(
             "assert_scroll: no node matches selector '{selector}'"
@@ -9724,7 +9751,7 @@ fn reject_unknown_params(
 ) -> Option<AssertionResult> {
     // `dom_id` is an ENVELOPE key (see `DebugRequest::dom_id`), valid on
     // every op and every assertion — not something each whitelist repeats.
-    const HARNESS_KEYS: &[&str] = &["op", "screenshot", "dom_id"];
+    const HARNESS_KEYS: &[&str] = &["op", "screenshot", "dom_id", "text_exact"];
     let obj = params.as_object()?;
     for key in obj.keys() {
         if HARNESS_KEYS.contains(&key.as_str()) || allowed.contains(&key.as_str()) {
@@ -15378,6 +15405,7 @@ fn resume_e2e_continuation_inner(
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: None,
+                            text_exact: false,
                             response_tx: tx,
                             answered: Mutex::new(None),
                         };
@@ -15827,6 +15855,9 @@ fn resume_e2e_continuation_inner(
                 // would drop it silently and the step would address DOM 0.
                 let step_dom_id = cmd.get("dom_id").and_then(serde_json::Value::as_u64);
                 cmd.remove("dom_id");
+                // `text_exact` is an envelope key too: a `text` of the step must equal the shown text.
+                let step_text_exact = cmd.get("text_exact").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                cmd.remove("text_exact");
                 let cmd_json = serde_json::Value::Object(cmd);
                 match parse_debug_event(cmd_json) {
                     Ok(mut debug_event) => {
@@ -15850,6 +15881,7 @@ fn resume_e2e_continuation_inner(
                             window_id: cont.window_id.clone(),
                             wait_for_render: false,
                             dom_id: step_dom_id,
+                            text_exact: step_text_exact,
                             response_tx: step_tx,
                             answered: Mutex::new(None),
                         };
@@ -18373,6 +18405,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
+                request.text_exact,
             );
 
             // Is the node one assistive technology can actually see? Same
@@ -18971,6 +19004,7 @@ fn serve_debug_event(
                     node_id.as_ref(),
                     selector.as_ref(),
                     text.as_ref(),
+                    request.text_exact,
                     at,
                 )
             });
@@ -19093,6 +19127,7 @@ fn serve_debug_event(
                     node_id.as_ref(),
                     selector.as_ref(),
                     text.as_ref(),
+                    request.text_exact,
                     at,
                 )
             };
@@ -20331,6 +20366,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
+                request.text_exact,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -20454,6 +20490,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
+                request.text_exact,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -21482,6 +21519,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
+                request.text_exact,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -21537,6 +21575,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
+                request.text_exact,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -21589,6 +21628,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
+                request.text_exact,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -21851,6 +21891,7 @@ fn serve_debug_event(
                 selector.as_deref(),
                 *node_id,
                 text.as_deref(),
+                request.text_exact,
             );
 
             let nid = if let Some(n) = resolved_node_id { n.index() as u64 } else {
@@ -26889,6 +26930,7 @@ mod dom_id_envelope_tests {
             window_id: None,
             wait_for_render: false,
             dom_id,
+            text_exact: false,
             response_tx: tx,
             answered: std::sync::Mutex::new(None),
         }
@@ -27178,6 +27220,7 @@ mod debug_routing_tests {
                 window_id: Some(String::from("azmail-compose-1")),
                 wait_for_render: false,
                 dom_id: None,
+                text_exact: false,
                 response_tx: tx,
                 answered: std::sync::Mutex::new(None),
             }
