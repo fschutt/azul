@@ -199,7 +199,7 @@ const PAGE_RADIUS: isize = 6;
 /// Row container: a horizontal flex row that hugs its content.
 ///
 /// It is never wider than the room it stands in: a bar of ten pages is 460 dp wide, and on a phone it crossed the
-/// window's edge (the Android audit of the AzWidgets page, 2026-12-02), so its buttons wrap onto a second line.
+/// window's edge (the Android audit of the `AzWidgets` page, 2026-12-02), so its buttons wrap onto a second line.
 static PAGINATION_CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),

@@ -44,7 +44,7 @@ pub(crate) const PHONE_WINDOW_MAX_PX: f32 = 480.0;
 
 /// The `min-width: 0` that a dialog body takes in a window of a phone's width, after the theme's own minimum.
 ///
-/// The themes give the body a minimum of 360 px (and 20 px of padding on each side): a dialog of the AzWidgets page, in a column
+/// The themes give the body a minimum of 360 px (and 20 px of padding on each side): a dialog of the `AzWidgets` page, in a column
 /// of 327 dp on a phone, was 400 dp wide and crossed the window's edge (the Android audit, 2026-12-02). In such a window the
 /// body takes the width it has.
 #[must_use]
