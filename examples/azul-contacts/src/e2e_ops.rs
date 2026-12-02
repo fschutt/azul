@@ -1,16 +1,32 @@
 //! The debug server's ops of AzContacts: a phone has no command line (`--sample`), a scenario file
-//! cannot long-press a row it cannot find by coordinates. They exist only where the debug server
-//! does: a shipped build has no server to call them.
+//! cannot long-press a row it cannot find by coordinates, cannot hand the app a file the way the
+//! system does and cannot read what the window holds besides the words on it. They exist only where
+//! the debug server does: a shipped build has no server to call them.
 //!
 //! - `azcontacts_load_sample`: fills an EMPTY address book with the sample contacts (the same 300
 //!   `--sample` writes, their files too), reads it and selects the first contact;
 //! - `azcontacts_open_sheet` (`index`: the place in the list, 0 the first): selects that contact and
-//!   opens its quick-action sheet, as a long press on its row does on a phone.
+//!   opens its quick-action sheet, as a long press on its row does on a phone;
+//! - `azcontacts_show_tab` (`index`: 0 File, 1 Home, 2 Share, 3 View): shows that ribbon tab, as a
+//!   tap on its header does (a phone's headers are icons: a scenario has no text to tap them by);
+//! - `azcontacts_arrive_file` (`name`: `friends.vcf`, `outlook.csv`, `picture.vcf` or `notes.txt`):
+//!   writes that sample file under `<data>/arrivals` and hands it to the app as a drop does (the one
+//!   function the drop, File's Import and the system's open handler use); the op answers `pending`
+//!   while the import preview reads the file on its thread, so the step after it sees the preview;
+//! - `azcontacts_state`: what the window holds, as JSON (`snapshot.rs`): the book, the list, the
+//!   selected contact, the screen, the sidebar, the sheet, the notice.
 
-use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff};
+use azul::{
+    error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff,
+    widgets::SidebarState,
+};
 
 use crate::{
-    ui::{self, ContactsApp},
+    arrive,
+    nav::{self, Shown},
+    snapshot::{quoted, Snapshot},
+    ui::{self, ContactsApp, Reading},
+    ui_ribbon,
     ui_sheet::Sheet,
 };
 
@@ -18,51 +34,184 @@ use crate::{
 pub const LOAD_SAMPLE: &str = "azcontacts_load_sample";
 /// The op that opens a contact's sheet.
 pub const OPEN_SHEET: &str = "azcontacts_open_sheet";
+/// The op that shows a ribbon tab.
+pub const SHOW_TAB: &str = "azcontacts_show_tab";
+/// The op that delivers a sample file.
+pub const ARRIVE_FILE: &str = "azcontacts_arrive_file";
+/// The op that reports the window's state.
+pub const STATE: &str = "azcontacts_state";
 
-/// The definition the server lists for an op: its name, what it does and its arguments (`args` is
-/// the JSON of the argument list).
-fn definition(name: &str, summary: &str, description: &str, args: &str) -> Json {
+/// What the server lists of an op: its name, what it does, and its arguments (`args` is the JSON of
+/// the list). No quote or backslash stands in these texts: they go into the definition as they are.
+struct Op {
+    name: &'static str,
+    summary: &'static str,
+    description: &'static str,
+    args: &'static str,
+}
+
+/// The ops, in the order the server lists them.
+static OPS: [Op; 5] = [
+    Op {
+        name: LOAD_SAMPLE,
+        summary: "fill an empty address book with the sample contacts",
+        description: "Writes the 300 contacts of the sample (the same files --sample writes) and reads them: the first \
+                      contact is selected. An address book that has contacts is left as it is.",
+        args: "[]",
+    },
+    Op {
+        name: OPEN_SHEET,
+        summary: "open the quick-action sheet of a contact (a phone's long press)",
+        description: "index: the place of the contact in the list (0 is the first). The contact is selected and its \
+                      sheet opens; on a desktop layout the sheet draws nothing.",
+        args: r#"[{"name":"index","type":"number"}]"#,
+    },
+    Op {
+        name: SHOW_TAB,
+        summary: "show a tab of the ribbon (0 File, 1 Home, 2 Share, 3 View)",
+        description: "index: the tab, as a tap on its header shows it. A phone's headers are icons with no text a \
+                      scenario can tap them by.",
+        args: r#"[{"name":"index","type":"number"}]"#,
+    },
+    Op {
+        name: ARRIVE_FILE,
+        summary: "hand the app a sample file as a drop on the window does",
+        description: "name: friends.vcf (three people, two new and one possible duplicate), outlook.csv (a CSV with \
+                      five columns, two people), picture.vcf (a picture with a contacts file's name) or notes.txt (a \
+                      text file that is no contacts file). The file is written under arrivals in the data folder \
+                      and arrives like a dropped one: a contacts file opens as the import preview, a file that is \
+                      none is named in the status line.",
+        args: r#"[{"name":"name","type":"string"}]"#,
+    },
+    Op {
+        name: STATE,
+        summary: "what the window holds: the book, the list, the selection, the screen, the sidebar, the sheet",
+        description: "Answers one JSON object: contacts, listed, shown, group, query, sort, selected (the shown name), \
+                      selected_row (the place among the list's rows, letters included), reading (card, edit, import \
+                      or merge), preview, sidebar, sheet, tab, notice, confirm_delete, import_rows, import_problems, \
+                      merge_pairs, settings, phone. A scenario reads one with assert_response and a path such as \
+                      result.reading.",
+        args: "[]",
+    },
+];
+
+/// The definition the server lists for an op.
+fn definition(op: &Op) -> Json {
     let text = format!(
-        "{{\"name\":\"{name}\",\"summary\":\"{summary}\",\"description\":\"{description}\",\"args\":{args},\"examples\":[]}}"
+        "{{\"name\":\"{}\",\"summary\":\"{}\",\"description\":\"{}\",\"args\":{},\"examples\":[]}}",
+        op.name, op.summary, op.description, op.args
     );
     Json::parse(AzString::from(text.as_str())).into_result().unwrap_or_else(|_| Json::null())
 }
 
 /// Adds the debug server's ops to `config`.
 pub fn register_ops(config: &mut AppConfig) {
-    config.add_e2e_command(
-        AzString::from(LOAD_SAMPLE),
-        definition(
-            LOAD_SAMPLE,
-            "fill an empty address book with the sample contacts",
-            "Writes the 300 contacts of the sample (the same files --sample writes) and reads them: the first \
-             contact is selected. An address book that has contacts is left as it is.",
-            "[]",
-        ),
-        on_op,
-    );
-    config.add_e2e_command(
-        AzString::from(OPEN_SHEET),
-        definition(
-            OPEN_SHEET,
-            "open the quick-action sheet of a contact (a phone's long press)",
-            "index: the place of the contact in the list (0 is the first). The contact is selected and its sheet \
-             opens; on a desktop layout the sheet draws nothing.",
-            r#"[{"name":"index","type":"number"}]"#,
-        ),
-        on_op,
-    );
+    for op in &OPS {
+        config.add_e2e_command(AzString::from(op.name), definition(op), on_op);
+    }
+}
+
+/// The argument `key` of an op, as the JSON value the server passed (none: the text is no JSON, or
+/// holds no such key).
+fn argument(args: &str, key: &str) -> Option<Json> {
+    Json::parse(AzString::from(args)).into_result().ok()?.get_key(key).into_option()
+}
+
+/// The number argument `key` (none, or no number, or a negative one: 0).
+fn number_of(args: &str, key: &str) -> usize {
+    argument(args, key)
+        .and_then(|value| value.as_int().into_option())
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0)
 }
 
 /// The place in the list the op's arguments ask for (none: 0).
 fn index_of(args: &str) -> usize {
-    Json::parse(AzString::from(args))
-        .into_result()
-        .ok()
-        .and_then(|json| json.get_key("index").into_option())
-        .and_then(|value| value.as_int().into_option())
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(0)
+    number_of(args, "index")
+}
+
+/// The text argument `key` (none: empty).
+fn text_of(args: &str, key: &str) -> String {
+    argument(args, key)
+        .and_then(|value| value.as_string().into_option())
+        .map(|text| text.as_str().to_string())
+        .unwrap_or_default()
+}
+
+/// How the state op says the sidebar stands.
+const fn sidebar_word(state: SidebarState) -> &'static str {
+    match state {
+        SidebarState::Expanded => "expanded",
+        SidebarState::Rail => "rail",
+        SidebarState::Handle => "handle",
+    }
+}
+
+/// The state of the window, as `azcontacts_state` answers it.
+pub(crate) fn snapshot_of(s: &ContactsApp) -> Snapshot {
+    let list = s.list();
+    let selected = s.selected_index();
+    let (shown, group) = match &s.shown {
+        Shown::All => ("all", String::new()),
+        Shown::Favourites => ("favourites", String::new()),
+        Shown::Recent => ("recent", String::new()),
+        Shown::Group(name) => ("group", name.clone()),
+    };
+    let (import_rows, import_problems) = match &s.reading {
+        Reading::Import(st) => (st.rows.len(), st.problems.len()),
+        _ => (0, 0),
+    };
+    Snapshot {
+        phone: s.phone,
+        contacts: s.book.len(),
+        listed: list.view.len(),
+        shown,
+        group,
+        query: s.query.clone(),
+        sort: s.sort.key(),
+        selected: selected.map(|i| ui::shown_name(&s.book[i])).unwrap_or_default(),
+        selected_row: selected.and_then(|i| nav::row_of(&list.rows, i)),
+        reading: match &s.reading {
+            Reading::Card => "card",
+            Reading::Edit(_) => "edit",
+            Reading::Import(_) => "import",
+            Reading::Merge(_) => "merge",
+        },
+        preview: crate::ui_preview::shows(matches!(s.reading, Reading::Card), s.loaded, !s.book.is_empty()),
+        sidebar: sidebar_word(s.sidebar),
+        sheet: match (&s.sheet, s.confirm_delete) {
+            (_, true) if s.phone => "question",
+            (Some(Sheet::Contact(_)), _) => "contact",
+            (Some(Sheet::File), _) => "file",
+            (None, _) => "none",
+        },
+        tab: s.ribbon_tab,
+        notice: s.notice.clone(),
+        confirm_delete: s.confirm_delete,
+        import_rows,
+        import_problems,
+        merge_pairs: match &s.reading {
+            Reading::Merge(st) => st.pairs.len(),
+            _ => 0,
+        },
+        settings: azul_appkit::ui::settings_open(&s.kit),
+    }
+}
+
+/// `{"success":false,"error":"..."}`.
+fn failure(why: &str) -> String {
+    format!("{{\"success\":false,\"error\":{}}}", quoted(why))
+}
+
+/// What the arguments of an op say about the try: the runner calls an op again, with `_attempt` one
+/// higher, while it answers `"pending": true`.
+fn attempt_of(args: &str) -> usize {
+    number_of(args, "_attempt")
+}
+
+/// Whether the import preview still waits for the file it was asked to read (on a thread).
+fn waits_for_file(s: &ContactsApp) -> bool {
+    matches!(&s.reading, Reading::Import(st) if st.reading)
 }
 
 extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
@@ -71,12 +220,17 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         json: AzString::from(json),
     };
     let app = data.clone();
+    // Whether the window is built again after the op: it has the contacts, the sheet, the tab or the
+    // file only then.
+    let mut rebuild = true;
     let answer = {
         let Some(mut guard) = data.downcast_mut::<ContactsApp>() else {
-            return reply("{\"success\":false,\"error\":\"no app state\"}");
+            return reply(&failure("no app state"));
         };
         let s = &mut *guard;
         match name.as_str() {
+            // a reading changes nothing: no rebuild
+            STATE => return reply(&snapshot_of(s).to_json()),
             LOAD_SAMPLE => {
                 let loaded = ui::load_sample(s, &mut info, &app);
                 s.loaded = true;
@@ -95,16 +249,39 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                         s.sheet = Some(Sheet::Contact(uid));
                         "{\"success\":true}".to_string()
                     }
-                    None => "{\"success\":false,\"error\":\"no such contact\"}".to_string(),
+                    None => failure("no such contact"),
+                }
+            }
+            SHOW_TAB => {
+                s.ribbon_tab = index_of(args.as_str()).min(ui_ribbon::TAB_COUNT - 1);
+                format!("{{\"success\":true,\"tab\":{}}}", s.ribbon_tab)
+            }
+            ARRIVE_FILE => {
+                let file = text_of(args.as_str(), "name");
+                let path = s.data_root.join(arrive::ARRIVALS_FOLDER).join(&file);
+                // the first try hands the file over; the next ones only wait for its reading
+                if attempt_of(args.as_str()) == 0 {
+                    match arrive::write_sample_file(&s.data_root.join(arrive::ARRIVALS_FOLDER), &file) {
+                        Ok(written) => ui::arrive_files(s, &mut info, &app, std::slice::from_ref(&written)),
+                        Err(e) => return reply(&failure(&e.to_string())),
+                    }
+                } else {
+                    rebuild = false;
+                }
+                if waits_for_file(s) {
+                    "{\"success\":true,\"pending\":true}".to_string()
+                } else {
+                    format!("{{\"success\":true,\"path\":{}}}", quoted(&path.display().to_string()))
                 }
             }
             _ => return CustomE2eOpResult { handled: false, json: AzString::from("") },
         }
     };
-    // The window is built again, now that it has the contacts (or the sheet).
-    let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
-        .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
-    info.add_timer(TimerId::unique(), timer);
+    if rebuild {
+        let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
+            .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
+        info.add_timer(TimerId::unique(), timer);
+    }
     reply(&answer)
 }
 

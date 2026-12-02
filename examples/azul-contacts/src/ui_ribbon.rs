@@ -34,6 +34,9 @@ use crate::{
     ui_location,
 };
 
+/// How many tabs the ribbon has: File, Home, Share and View.
+pub(crate) const TAB_COUNT: usize = 4;
+
 /// The ribbon; `strip` is the room the OS's window controls take at the tab strip's ends and the
 /// width the ribbon is laid out in.
 pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts) -> Dom {
@@ -120,7 +123,9 @@ pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts
                 .with_item(toggle("view_sidebar", "azcontacts-cmd-sidebar", Action::ToggleSidebar, s.sidebar == SidebarState::Expanded)),
         );
     let phone = strip.phone;
-    Ribbon::create(vec![file, home, share, view])
+    let tabs = vec![file, home, share, view];
+    debug_assert_eq!(tabs.len(), TAB_COUNT);
+    Ribbon::create(tabs)
         .with_active_tab(s.ribbon_tab)
         .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
         // No title row over the ribbon: its tabs are the title bar.

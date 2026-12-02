@@ -1344,8 +1344,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 /// body without it is only as tall as its content).
 const WINDOW_BODY_CSS: &str = "display: flex; flex-direction: column; height: 100%; margin: 0px;";
 
-/// Files dropped on the window: the first one that is a contacts file (`.vcf`, `.csv`) opens as the
-/// import preview, as a file given on the command line does (`open_import_file`).
+/// Files dropped on the window arrive (`arrive_files`).
 extern "C" fn on_dropped_file(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let dropped: Vec<PathBuf> = info
         .get_dropped_files()
@@ -1353,16 +1352,38 @@ extern "C" fn on_dropped_file(mut data: RefAny, mut info: CallbackInfo) -> Updat
         .iter()
         .map(|f| PathBuf::from(f.as_str()))
         .collect();
-    let Some(path) = dropped.into_iter().find(|p| crate::arrive::is_contacts_file(p)) else {
+    if dropped.is_empty() {
         return Update::DoNothing;
-    };
-    with_app(&mut data, &mut info, |s, info, app| {
+    }
+    with_app(&mut data, &mut info, |s, info, app| arrive_files(s, info, app, &dropped))
+}
+
+/// Files arrive together (a drop on the window, the debug server's op, the system's open handler once
+/// WP-F lands): the first contacts file (`.vcf`, `.csv`) opens as the import preview, as a file given
+/// on the command line does (`open_import_file`); every file that is none, and every contacts file
+/// after the first, is named in the status line - no file is dropped without a word.
+pub(crate) fn arrive_files(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny, paths: &[PathBuf]) {
+    let arrival = crate::arrive::sort_out(paths);
+    let mut said = Vec::new();
+    if let Some(name) = &arrival.first_refused {
+        said.push(t_args(
+            "azcontacts-arrive-not-contacts",
+            &[("count", Arg::from(arrival.refused)), ("name", Arg::from(name.as_str()))],
+        ));
+    }
+    if arrival.left_out > 0 {
+        said.push(t_args("azcontacts-arrive-left-out", &[("count", Arg::from(arrival.left_out))]));
+    }
+    if let Some(path) = &arrival.open {
         if leave_reading(s) {
             s.reading = Reading::Import(empty_import());
-            open_import_file(s, info, app, &path);
+            open_import_file(s, info, app, path);
             s.close_drawer();
         }
-    })
+    }
+    if !said.is_empty() {
+        s.notice = said.join(" ");
+    }
 }
 
 
@@ -1685,11 +1706,11 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             after_load(s, info, handle);
         }
         TAG_IMPORT_FILE => {
-            let mut text = None;
+            let mut bytes = None;
             let mut problem = None;
             for outcome in reply.outcomes {
                 match outcome {
-                    FileOutcome::Got { result: Ok(Some(bytes)), .. } => text = Some(String::from_utf8_lossy(&bytes).into_owned()),
+                    FileOutcome::Got { result: Ok(Some(read)), .. } => bytes = Some(read),
                     FileOutcome::Got { result: Ok(None), key } => {
                         problem = Some(Text::from(Phrase::new("azcontacts-file-missing").arg("file", key.as_str())));
                     }
@@ -1701,6 +1722,17 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
             let book = s.book.clone();
             if let Reading::Import(st) = &mut s.reading {
                 st.reading = false;
+                // the kit's rule for what is text: a byte-order mark goes, the line ends are one kind, a
+                // picture with a contacts file's name is refused by name
+                let text = match bytes.map(|b| azul_appkit::arrive::decode(&b)) {
+                    Some(Ok(text)) => Some(text),
+                    Some(Err(refusal)) => {
+                        let file = azul_appkit::arrive::file_label(Path::new(&st.path));
+                        problem = Some(Text::from(refusal.phrase(&file)));
+                        None
+                    }
+                    None => None,
+                };
                 if let Some(p) = problem {
                     st.problems = vec![p];
                 }

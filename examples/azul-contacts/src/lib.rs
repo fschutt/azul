@@ -15,7 +15,7 @@
 //! The window is split by the parts of its frame, each with the tests that need no window next to it:
 //! - plain logic (no azul types): `nav` (what the sidebar, the rail, the sheets, File's `...` and the
 //!   place hold, the list's rows, the Call and Mail links), `recent` (the date a contact was added),
-//!   `arrive` (the files that arrive from outside);
+//!   `arrive` (the files that arrive from outside), `snapshot` (the state a scenario asks for);
 //! - the frame: `ui_frame`, `ui_sidebar`, `ui_ribbon`, `ui_location`, `ui_list`, `ui_preview`,
 //!   `ui_sheet`, `ui_more`, `ui_status`; what the commands do: `actions`; what leaves the app: `share`
 //!   and `print`; the debug server's ops: `e2e_ops`;
@@ -36,6 +36,7 @@ pub mod photo;
 mod print;
 mod recent;
 mod share;
+mod snapshot;
 mod ui_frame;
 mod ui_list;
 mod ui_location;

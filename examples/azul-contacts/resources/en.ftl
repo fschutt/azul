@@ -255,3 +255,11 @@ azcontacts-list-more = { $count ->
     [one] 1 more contact is not listed: search, or pick a group.
    *[other] { $count } more contacts are not listed: search, or pick a group.
  }
+azcontacts-arrive-not-contacts = { $count ->
+    [one] { $name } is not a contacts file (.vcf, .vcard or .csv).
+   *[other] { $count } files are not contacts files (.vcf, .vcard or .csv), the first is { $name }.
+ }
+azcontacts-arrive-left-out = { $count ->
+    [one] 1 more contacts file was left out: one file opens at a time.
+   *[other] { $count } more contacts files were left out: one file opens at a time.
+ }
