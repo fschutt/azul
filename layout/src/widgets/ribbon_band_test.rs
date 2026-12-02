@@ -469,3 +469,57 @@ fn the_application_button_is_the_first_icon_pill_where_it_names_an_icon() {
     let bar = tab_bar_of(&unnamed);
     assert!(pills_of(bar).iter().all(|p| !has_class(p, ICON_PILL_CLASS)));
 }
+
+// ---- the tab bar stays shown under the pointer ----
+
+/// The desktop chrome pins its tab bar shown (`display: flex`, written after the phone chrome's viewport-conditional
+/// `display: none`). A tab under the pointer - the bar is hovered with it, pressed, focused - must not bring that `none` back:
+/// in a window of 720 px or less (a phone, the AzWidgets page at 640 px) the bar was gone after the first tap on a tab, with its
+/// pills, in every look.
+#[test]
+fn the_desktop_chromes_tab_bar_stays_shown_while_a_tab_is_under_the_pointer() {
+    use azul_core::{
+        dom::NodeId,
+        styled_dom::{StyledDom, StyledNodeState},
+    };
+    use azul_css::{
+        dynamic_selector::DynamicSelectorContext,
+        props::{layout::LayoutDisplay, property::CssPropertyType},
+    };
+
+    for style in [TabStyle::TouchPills, TabStyle::Pills, TabStyle::Rectangular] {
+        let mut dom = Dom::create_body().with_child(ribbon(style, UiTheme::Flat, 1).dom_desktop());
+        let context = DynamicSelectorContext {
+            viewport_width: 411.0,
+            viewport_height: 800.0,
+            ..Default::default()
+        };
+        let styled = StyledDom::create_with_context(&mut dom, azul_css::css::Css::empty(), Some(context));
+        let nodes = styled.node_data.as_container();
+        let bar = (0..nodes.len())
+            .map(NodeId::new)
+            .find(|n| {
+                nodes[*n]
+                    .get_ids_and_classes()
+                    .as_ref()
+                    .iter()
+                    .any(|c| matches!(c, Class(c) if c.as_str() == TAB_BAR))
+            })
+            .expect("the tab bar");
+        let states = [
+            ("at rest", StyledNodeState::default()),
+            ("hovered", StyledNodeState { hover: true, ..Default::default() }),
+            ("pressed", StyledNodeState { hover: true, active: true, ..Default::default() }),
+            ("focused", StyledNodeState { focused: true, ..Default::default() }),
+        ];
+        for (name, state) in &states {
+            let shown = styled
+                .get_css_property_cache()
+                .get_property(&nodes[bar], &bar, state, &CssPropertyType::Display);
+            assert!(
+                matches!(shown, Some(CssProperty::Display(v)) if v.get_property() == Some(&LayoutDisplay::Flex)),
+                "{style:?}, {name}: the tab bar is shown on a phone's viewport: {shown:?}"
+            );
+        }
+    }
+}
