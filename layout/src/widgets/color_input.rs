@@ -365,7 +365,7 @@ impl ColorInput {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::color_input(self),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::color_input(self),
             // No theme: follow the app theme - both looks in one DOM, each
@@ -375,7 +375,7 @@ impl ColorInput {
                 crate::widgets::themes::flat::color_input,
                 crate::widgets::themes::flora::color_input,
             ),
-        }
+        })
     }
 }
 
