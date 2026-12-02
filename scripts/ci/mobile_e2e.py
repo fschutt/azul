@@ -925,11 +925,14 @@ def e2e_session(args):
                 s.note(f"scroll_node_by: {str(ex)[:120]}")
         if args.platform == "android":
             # a real finger through the OS: up (the page scrolls down), then down again (it comes back)
-            dev.swipe(w * 0.5, h * 0.7, w * 0.5, h * 0.3, 350)
+            # the finger goes down in the page's MARGIN (x 4 % of the width: left of the cards), not at the middle of the screen: the page changed on 2 Dec 2026 and a swipe that starts at
+            # (50 %, 70 %) lands on the Inputs card's SLIDER, which takes the touch (its thumb moved, the page did not: e05 failed in runs 46926669367 and 46948032295)
+            sx = w * 0.04
+            dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
             s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}")
-            dev.swipe(w * 0.5, h * 0.3, w * 0.5, h * 0.7, 350)
+            dev.swipe(sx, h * 0.3, sx, h * 0.7, 350)
             dev.settle(1.5)
             back = device_shot(s, "after-adb-swipe-back")
             s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}")
