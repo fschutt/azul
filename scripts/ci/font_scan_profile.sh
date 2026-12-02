@@ -36,6 +36,7 @@ rm -rf "$dir"
 git clone -q --depth 1 --branch "$ref" https://github.com/fschutt/rust-fontconfig "$dir" || { echo "cannot clone $ref"; exit 3; }
 cd "$dir" || exit 3
 echo "=== rust-fontconfig at $(git rev-parse --short HEAD) ($ref)"
+export CARGO_TARGET_DIR="$dir/target"   # not the box's shared one: the binary is looked for under the clone
 cargo build --release --features "async-registry cache" --example scan_profile 2>&1 | tail -15
 bin="$dir/target/release/examples/scan_profile"
 [ -x "$bin" ] || { echo "the example did not build"; exit 3; }

@@ -16,6 +16,7 @@ rustup target add aarch64-apple-ios-sim
 dir="${RUNNER_TEMP:-/tmp}/rfc-scan-profile"
 rm -rf "$dir"
 git clone -q --depth 1 --branch "$ref" https://github.com/fschutt/rust-fontconfig "$dir" || { echo "cannot clone $ref"; exit 3; }
+export CARGO_TARGET_DIR="$dir/target"
 ( cd "$dir" && echo "=== rust-fontconfig at $(git rev-parse --short HEAD) ($ref)" \
   && cargo build --release --target aarch64-apple-ios-sim --features "async-registry cache" --example scan_profile 2>&1 | tail -15 )
 bin="$dir/target/aarch64-apple-ios-sim/release/examples/scan_profile"
