@@ -40,9 +40,10 @@ use crate::{
 /// A phone's row: a touch target (Android's 48 dp).
 pub const PHONE_ROW_PX: f32 = 48.0;
 
-/// The DataTable columns of the view's columns, `scale` times as wide (the text is).
+/// The DataTable columns of the view's columns, their widths as the view says them: the table makes
+/// them as many times wider as the system's text size makes its text ([`TableSpec::scale`]).
 #[must_use]
-pub fn data_columns(columns: &[ColumnSpec], scale: f32) -> Vec<DataTableColumn> {
+pub fn data_columns(columns: &[ColumnSpec]) -> Vec<DataTableColumn> {
     columns
         .iter()
         .map(|c| {
@@ -51,12 +52,8 @@ pub fn data_columns(columns: &[ColumnSpec], scale: f32) -> Vec<DataTableColumn> 
                 ColumnType::Date => DataTableSortKind::Date,
                 ColumnType::Text | ColumnType::Status => DataTableSortKind::Text,
             };
-            DataTableColumn::create(
-                AzString::from(c.title.as_str()),
-                metrics::scaled(c.width, scale),
-                kind,
-            )
-            .with_sortable(c.sortable)
+            DataTableColumn::create(AzString::from(c.title.as_str()), c.width, kind)
+                .with_sortable(c.sortable)
         })
         .collect()
 }
@@ -98,7 +95,8 @@ pub struct TableSpec<'a> {
     /// The px it fills.
     pub size: (f32, f32),
     pub phone: bool,
-    /// The system's text scale: the rows, the header and the columns are as many times larger.
+    /// The system's text scale (`metrics::text_scale_of`): the table makes its rows, its header and
+    /// its columns as large as the text needs.
     pub scale: f32,
 }
 
@@ -111,7 +109,7 @@ pub fn grid_table(
     on_event: DataTableOnEventCallbackType,
 ) -> Dom {
     let count = u32::try_from(grid.len()).unwrap_or(u32::MAX);
-    let mut table = DataTable::create(data_columns(made.columns, made.scale), count)
+    let mut table = DataTable::create(data_columns(made.columns), count)
         .with_id(made.id)
         .with_accessibility_name(made.name)
         .with_view(made.view)
@@ -120,30 +118,26 @@ pub fn grid_table(
             made.size.1.max(metrics::MIN_HEIGHT),
         )
         .with_read_only(true)
+        .with_text_scale(made.scale)
         .with_data_source(RefAny::new(grid), cell as DataTableDataSourceCallbackType)
         .with_on_event(app.clone(), on_event);
     if made.phone {
-        table = table.with_show_filter_row(false);
+        // rows a finger hits (the table makes a row taller where its text needs it)
+        table = table.with_show_filter_row(false).with_row_height(PHONE_ROW_PX);
     }
-    // whole rows of `px`: a table of larger text needs taller rows, or its text runs out of them
-    let row = if made.phone {
-        PHONE_ROW_PX
-    } else {
-        metrics::ROW_PX
-    };
-    table = table.with_row_height(metrics::scaled(row, made.scale));
-    table.header_height = metrics::scaled(metrics::HEADER_PX, made.scale);
     table.dom()
 }
 
 /// The columns the page's table shows: all of them, or a phone's (the first two and the last, their
-/// widths squeezed to fill `width`).
+/// widths squeezed to fill `width` px). The table makes a column `scale` times as wide as it is set,
+/// so the squeezed widths are set `scale` times narrower.
 #[must_use]
 pub fn columns_for(
     view: &View,
     labels: &crate::views::Labels,
     phone: bool,
     width: f32,
+    scale: f32,
 ) -> Vec<ColumnSpec> {
     let all = spec::columns(view, labels);
     if !phone {
@@ -153,13 +147,20 @@ pub fn columns_for(
         .into_iter()
         .filter_map(|i| all.get(i).cloned())
         .collect();
-    // the table's own vertical scroll bar takes a few px
-    let widths: Vec<f32> = kept.iter().map(|c| c.width).collect();
-    let fitted = nav::fit_widths(&widths, width - 12.0, nav::MIN_COLUMN_PX);
-    for (column, w) in kept.iter_mut().zip(fitted) {
+    fill_width(&mut kept, width, scale);
+    kept
+}
+
+/// `columns` set so that the table, which makes a column `scale` times as wide as it is set, fills
+/// `width` px less its own vertical scroll bar (a few px), none narrower than a finger-sized
+/// column.
+pub fn fill_width(columns: &mut [ColumnSpec], width: f32, scale: f32) {
+    let scale = metrics::text_scale_of(Some(scale));
+    let widths: Vec<f32> = columns.iter().map(|c| c.width).collect();
+    let fitted = nav::fit_widths(&widths, (width - 12.0) / scale, nav::MIN_COLUMN_PX / scale);
+    for (column, w) in columns.iter_mut().zip(fitted) {
         column.width = w;
     }
-    kept
 }
 
 /// The page of a `table` view: the table of its records, or the designed empty state when there
@@ -170,7 +171,7 @@ pub fn page(s: &mut Erp, app: &RefAny, view: &View, room: &Room, phone: bool) ->
         return states::quiet("table_chart", &t("azerp-table-no-records"), &view.id);
     };
     let (width, height) = metrics::table(room, 0.0);
-    let columns = columns_for(view, &s.state.labels, phone, width);
+    let columns = columns_for(view, &s.state.labels, phone, width, s.text_scale);
     let grid = rows::grid(kind, &columns, None, &s.state.ctx());
     s.row_ids = grid.ids.clone();
     s.row_paths = grid

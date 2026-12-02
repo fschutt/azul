@@ -121,7 +121,7 @@ pub enum DataTableSortKind {
 pub struct DataTableColumn {
     /// The header's title (also what a screen reader names its cells by).
     pub title: AzString,
-    /// The width in px (the user's resizing is kept in the view).
+    /// The width in px at a text scale of 1.0 (the user's resizing is kept in the view, in px as drawn).
     pub width: f32,
     /// The cells' alignment: `General` puts numbers and dates right, text
     /// left.
@@ -1693,12 +1693,22 @@ pub struct DataTable {
     pub viewport_width: f32,
     /// See `viewport_width`.
     pub viewport_height: f32,
-    /// A row's height in px.
+    /// A row's least height in px (the text size may make it taller: `text_scale`).
     pub row_height: f32,
-    /// The header's height in px.
+    /// The header's least height in px (0: no header).
     pub header_height: f32,
     /// The cells' font size in px.
     pub font_size: f32,
+    /// The system's text size as the factor the user set (1.0: the sizes as
+    /// they are written). The engine makes the TEXT that much bigger (the
+    /// font size above is a px size) but never a box written in px, so the
+    /// table's own boxes that hold text follow it: a row, the header and
+    /// the filter row are at least as high as one line of the text (the
+    /// heights above are their MINIMUM), the columns are this many times as
+    /// wide, the editor's caret as high as the text. The table has no
+    /// window to ask: the app passes what its layout callback reads
+    /// (`LayoutCallbackInfo::get_accessibility_preferences`).
+    pub text_scale: f32,
     /// How many rows the app has.
     pub row_count: u32,
     /// The columns frozen at the left (always shown, never scrolled).
@@ -1747,6 +1757,7 @@ impl DataTable {
             row_height: 26.0,
             header_height: 30.0,
             font_size: DEFAULT_FONT_PX,
+            text_scale: 1.0,
             row_count,
             frozen_columns: 0,
             theme: None.into(),
@@ -1920,7 +1931,8 @@ impl DataTable {
         self
     }
 
-    /// A row's height in px.
+    /// A row's least height in px (the filter row is as high; a larger text
+    /// size - `set_text_scale` - makes a row as high as its line needs).
     pub const fn set_row_height(&mut self, px: f32) {
         self.row_height = px;
     }
@@ -1941,6 +1953,20 @@ impl DataTable {
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
+        self
+    }
+
+    /// The system's text size factor the table's boxes follow (1.0: the
+    /// sizes as set). A factor outside the engine's range is capped, one
+    /// that is not a number is 1.0.
+    pub const fn set_text_scale(&mut self, scale: f32) {
+        self.text_scale = scale;
+    }
+
+    /// Builder method for `set_text_scale`.
+    #[must_use]
+    pub const fn with_text_scale(mut self, scale: f32) -> Self {
+        self.set_text_scale(scale);
         self
     }
 
@@ -2087,6 +2113,54 @@ pub(crate) const DEFAULT_COLUMN_PX: f32 = 100.0;
 /// The narrowest a drag leaves a column, px.
 pub(crate) const MIN_COLUMN_PX: f32 = 24.0;
 
+/// The factor the table's own boxes that hold text are scaled by: the app's
+/// `text_scale` as the engine takes a text scale (finite, within its range;
+/// a value that is not a number is no scale).
+pub(crate) fn scale_of(t: &DataTable) -> f32 {
+    azul_css::accessibility::clamp_text_scale(t.text_scale).map_or(1.0, |(scale, _)| scale)
+}
+
+/// A column's width when nothing says otherwise: [`DEFAULT_COLUMN_PX`] of the text size.
+pub(crate) fn default_column_px(t: &DataTable) -> f32 {
+    DEFAULT_COLUMN_PX * scale_of(t)
+}
+
+/// A line of text in a row is at most this many times the font size high.
+pub(crate) const TEXT_LINE_EM: f32 = 1.4;
+/// What a row keeps above and below its line of text together, px.
+pub(crate) const TEXT_BOX_PAD_PX: f32 = 4.0;
+
+/// The cells' font size in px, as the table is built with it.
+pub(crate) fn font_px(t: &DataTable) -> f32 {
+    if t.font_size.is_finite() && t.font_size > 0.0 {
+        t.font_size
+    } else {
+        DEFAULT_FONT_PX
+    }
+}
+
+/// The least a box that holds ONE line of the table's text is high under the text size: the line (the
+/// font size the engine lays the text out in - the px size times the scale - and its line height) and
+/// a little air above and below, whole px.
+pub(crate) fn text_box_px(t: &DataTable) -> f32 {
+    (font_px(t) * scale_of(t) * TEXT_LINE_EM + TEXT_BOX_PAD_PX).ceil()
+}
+
+/// A row's height under the text size: what the setter says, and never less than its text needs
+/// (a MINIMUM height: a phone's 48 px touch row stays 48 px until the text outgrows it).
+pub(crate) fn row_px(t: &DataTable) -> f32 {
+    t.row_height.max(1.0).max(text_box_px(t))
+}
+
+/// The header's height under the text size, by the same rule (a header of height 0 is no header).
+pub(crate) fn header_px(t: &DataTable) -> f32 {
+    if t.header_height <= 0.0 {
+        0.0
+    } else {
+        t.header_height.max(text_box_px(t))
+    }
+}
+
 /// One scroll bar: its track (px from the table's top-left) and its thumb
 /// along it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2158,7 +2232,7 @@ pub(crate) fn column_sizes(t: &DataTable) -> Vec<CellGridSize> {
         .as_slice()
         .iter()
         .enumerate()
-        .map(|(i, c)| CellGridSize::create(u32::try_from(i).unwrap_or(u32::MAX), c.width))
+        .map(|(i, c)| CellGridSize::create(u32::try_from(i).unwrap_or(u32::MAX), c.width * scale_of(t)))
         .collect();
     sizes.extend(t.view.widths.as_slice().iter().copied());
     if t.view.drag.kind == DataTableDragKind::ResizeColumn {
@@ -2190,14 +2264,15 @@ pub(crate) fn thumb(len: f32, page: f32, total: f32, at: u32, max: u32) -> (f32,
 pub(crate) fn geometry(t: &DataTable) -> Geometry {
     let width = t.viewport_width.max(0.0);
     let height = t.viewport_height.max(0.0);
-    let header_height = t.header_height.max(0.0);
-    let row_h = t.row_height.max(1.0);
+    let header_height = header_px(t);
+    let row_h = row_px(t);
+    let default_column = default_column_px(t);
     let filter_height = if t.show_filter_row { row_h } else { 0.0 };
     let body_top = header_height + filter_height;
     let shown = t.view.shown_count(t.row_count);
     let sizes = column_sizes(t);
     let ncols = u32::try_from(t.columns.len()).unwrap_or(u32::MAX);
-    let total_width: f32 = (0..ncols).map(|i| size_at(&sizes, i, DEFAULT_COLUMN_PX)).sum();
+    let total_width: f32 = (0..ncols).map(|i| size_at(&sizes, i, default_column)).sum();
 
     // The bars take room from each other: decide the vertical one, then the
     // horizontal one, then the vertical one again in what is left.
@@ -2219,13 +2294,13 @@ pub(crate) fn geometry(t: &DataTable) -> Geometry {
     // Columns: the frozen ones, then whole columns from `left`; the last
     // `left` is the first column of the widest tail that still fits.
     let frozen = t.frozen_columns.min(ncols);
-    let frozen_width: f32 = (0..frozen).map(|i| size_at(&sizes, i, DEFAULT_COLUMN_PX)).sum::<f32>()
+    let frozen_width: f32 = (0..frozen).map(|i| size_at(&sizes, i, default_column)).sum::<f32>()
         + if frozen > 0 { FREEZE_LINE_PX } else { 0.0 };
     let room = (body_width - frozen_width).max(0.0);
     let mut first_of_tail = ncols;
     let mut tail = 0.0;
     while first_of_tail > frozen {
-        let w = size_at(&sizes, first_of_tail - 1, DEFAULT_COLUMN_PX);
+        let w = size_at(&sizes, first_of_tail - 1, default_column);
         if tail + w > room {
             break;
         }
@@ -2235,7 +2310,7 @@ pub(crate) fn geometry(t: &DataTable) -> Geometry {
     let max_left = first_of_tail.max(frozen).min(ncols.saturating_sub(1).max(frozen));
     let left = t.view.left_column.max(frozen).min(max_left);
     let (columns, frozen_columns, page_columns) =
-        axis_bands(ncols, frozen, left, &sizes, DEFAULT_COLUMN_PX, 1.0, 0.0, body_width);
+        axis_bands(ncols, frozen, left, &sizes, default_column, 1.0, 0.0, body_width);
 
     let vbar = has_vbar.then(|| {
         let len = body_bottom - body_top;
@@ -2964,7 +3039,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         p.extend(place(x, y, w, h));
         let mut caret_props = look.caret.clone();
         caret_props.push(px_width(1.0));
-        caret_props.push(px_height((table.font_size + 2.0).max(8.0)));
+        caret_props.push(px_height((table.font_size * scale_of(&table) + 2.0).max(8.0)));
         children.push(
             Dom::create_div()
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(EDITOR_CLASS))
@@ -3173,7 +3248,8 @@ pub(crate) fn reveal_column(t: &DataTable, view: &mut DataTableView, geo: &Geome
     }
     let sizes = column_sizes(t);
     let room = (geo.body_width - geo.frozen_width).max(0.0);
-    let span = |from: u32| -> f32 { (from..=column).map(|i| size_at(&sizes, i, DEFAULT_COLUMN_PX)).sum() };
+    let default_column = default_column_px(t);
+    let span = |from: u32| -> f32 { (from..=column).map(|i| size_at(&sizes, i, default_column)).sum() };
     let mut left = view.left_column.max(frozen);
     while left < column && span(left) > room {
         left += 1;
@@ -3725,7 +3801,7 @@ pub(crate) fn press(
             Some(e)
         }
         Hit::HeaderEdge(c) => {
-            let width = size_at(&column_sizes(t), c, DEFAULT_COLUMN_PX);
+            let width = size_at(&column_sizes(t), c, default_column_px(t));
             let mut next = view.clone();
             next.drag = DataTableDrag {
                 start_px: window_px.0,
@@ -3947,12 +4023,8 @@ pub(crate) fn fit_width(t: &DataTable, geo: &Geometry, column: u32) -> f32 {
         .chain(core::iter::once(header.chars().count()))
         .max()
         .unwrap_or(0);
-    let font = if t.font_size.is_finite() && t.font_size > 0.0 {
-        t.font_size
-    } else {
-        DEFAULT_FONT_PX
-    };
-    (widest as f32 * font * crate::widgets::cell_grid::SPILL_EM + 2.0 * CELL_PADDING_X as f32)
+    // the text is drawn `scale_of(t)` times as big, its padding is not
+    (widest as f32 * font_px(t) * scale_of(t) * crate::widgets::cell_grid::SPILL_EM + 2.0 * CELL_PADDING_X as f32)
         .max(MIN_COLUMN_PX)
 }
 
@@ -4430,7 +4502,7 @@ extern "C" fn on_table_wheel(mut data: RefAny, mut info: CallbackInfo) -> Update
         (delta.x, delta.y)
     };
     let (rows, columns) =
-        crate::widgets::cell_grid::take_wheel(dx, dy, t.row_height.max(1.0), DEFAULT_COLUMN_PX);
+        crate::widgets::cell_grid::take_wheel(dx, dy, row_px(&t), default_column_px(&t));
     if rows == 0 && columns == 0 {
         return Update::DoNothing;
     }

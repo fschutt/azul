@@ -35,7 +35,7 @@ use crate::{
     depreciation, ids,
     metrics::{self, Room},
     model::Asset,
-    money, nav, reports,
+    money, reports,
     views::{
         rows::{Grid, ViewRecord},
         spec::{self, ActionKind, ColumnSpec, ColumnType},
@@ -178,7 +178,7 @@ pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, room: &Room, phone: bool) 
         );
     }
     // a phone's table keeps the year, what is written off in it and what is left; its widths fill
-    // the width (the same rule as the register's: `nav::fit_widths`)
+    // the width (the same rule as the register's: `table::fill_width`)
     let keep: Vec<usize> = if phone {
         PHONE_SCHEDULE_COLUMNS.to_vec()
     } else {
@@ -193,11 +193,7 @@ pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, room: &Room, phone: bool) 
         .map(|(_, c)| c)
         .collect();
     if phone {
-        let widths: Vec<f32> = columns.iter().map(|c| c.width).collect();
-        let fitted = nav::fit_widths(&widths, width - 12.0, nav::MIN_COLUMN_PX);
-        for (column, w) in columns.iter_mut().zip(fitted) {
-            column.width = w;
-        }
+        table::fill_width(&mut columns, width, s.text_scale);
     }
     let mut grid = Grid::default();
     for r in &rows {

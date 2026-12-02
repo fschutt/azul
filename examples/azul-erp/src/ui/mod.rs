@@ -117,8 +117,9 @@ pub struct Erp {
     pub ribbon_tab: usize,
     /// The phone's action sheet is open for the selected record.
     pub sheet_open: bool,
-    /// The system's text scale as the last layout read it (1.0 at the start): the tables' rows,
-    /// header and columns are as many times taller and wider (`metrics::text_scale_of`).
+    /// The system's text scale as the last layout read it (1.0 at the start,
+    /// `metrics::text_scale_of`): the tables follow it (`DataTable::with_text_scale`), and a phone's
+    /// columns are set by it to fill the width.
     pub text_scale: f32,
 }
 

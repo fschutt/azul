@@ -39,9 +39,9 @@ fn view_at(top: u32, row: Option<u64>) -> DataTableView {
 fn a_desktop_keeps_every_column_and_a_phone_the_first_two_and_the_last() {
     let s = erp();
     let view = s.state.views.view("assets_fixed_asset_list").unwrap();
-    let desktop = columns_for(view, &s.state.labels, false, 1000.0);
+    let desktop = columns_for(view, &s.state.labels, false, 1000.0, 1.0);
     assert_eq!(desktop.len(), 8);
-    let phone = columns_for(view, &s.state.labels, true, 342.0);
+    let phone = columns_for(view, &s.state.labels, true, 342.0, 1.0);
     let titles: Vec<&str> = phone.iter().map(|c| c.title.as_str()).collect();
     assert_eq!(titles, ["Asset no.", "Name", "Status"]);
     let total: f32 = phone.iter().map(|c| c.width).sum();
@@ -50,6 +50,26 @@ fn a_desktop_keeps_every_column_and_a_phone_the_first_two_and_the_last() {
         "the columns fill the width less the scroll bar: {total}"
     );
     assert!(phone.iter().all(|c| c.width >= nav::MIN_COLUMN_PX));
+}
+
+#[test]
+fn a_phone_sets_its_columns_narrower_by_the_factor_the_table_widens_them_by() {
+    let s = erp();
+    let view = s.state.views.view("assets_fixed_asset_list").unwrap();
+    for scale in [1.3_f32, 2.0] {
+        let phone = columns_for(view, &s.state.labels, true, 342.0, scale);
+        let total: f32 = phone.iter().map(|c| c.width).sum();
+        assert!(
+            (total * scale - 330.0).abs() < 0.5,
+            "at {scale} the table's columns ({}) still fill the width less the scroll bar",
+            total * scale
+        );
+    }
+    let plain = columns_for(view, &s.state.labels, true, 342.0, 1.0);
+    let wide = columns_for(view, &s.state.labels, true, 342.0, 2.0);
+    for (a, b) in plain.iter().zip(&wide) {
+        assert!((a.width - 2.0 * b.width).abs() < 0.5, "{} against {}", a.width, b.width);
+    }
 }
 
 #[test]

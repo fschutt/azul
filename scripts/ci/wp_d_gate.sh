@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # wp_d_gate.sh: the gate of AzERP (examples/azul-erp) on one Ubuntu runner (or the box), every step with its REAL exit code.
 #
-#   scripts/remote.sh run <full sha> ubuntu-22.04 'WPD_GATE=apps,apps_clippy bash scripts/ci/wp_d_gate.sh' --codegen --artifacts '*.txt'
+#   scripts/remote.sh run <full sha> ubuntu-22.04 'WPD_GATE=apps,apps_clippy bash scripts/ci/wp_d_gate.sh' --codegen \
+#     --artifacts '*.txt
+# api.json
+# api.diff'
 #
 # Steps (WPD_GATE names them, comma separated; none named = all of them):
 #   srcgate      the repository's source rules alone (cargo test -p azul-srcgate): no libazul
@@ -11,8 +14,9 @@
 #   apps         the app over the bindings: cargo check --lib --tests and the app's own unit tests; libazul is built once in a
 #                folder of its own (the apps link it over the C ABI, as the CI's lib tests do)
 #   apps_clippy  clippy -D warnings of the app alone (--no-deps: the path dependencies are not this app's to lint)
-#   autofix      api.json through azul-doc (only when this branch adds API): `autofix`, patches until none, normalize, a second round
-#                that must change nothing; the result is api.json (upload it) and api.diff
+#   autofix      api.json through azul-doc (when this branch adds API): `autofix add` of the functions listed in this script, patches
+#                until none, normalize, a second round that must change nothing; the result is api.json and api.diff (artifacts to
+#                commit). It runs BEFORE check / apps / apps_clippy, which then compile against that api.json.
 #   doc_check    azul-doc check
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the
 # script is 0 only when every step that ran passed.
@@ -65,6 +69,59 @@ demo_apps() {
 }
 run demo_apps demo_apps
 
+# api.json: the functions this branch adds to the API are staged with `autofix add` (a plain `autofix` syncs TYPES only), the
+# patches are applied until the scan finds none, and the tree is normalized. It runs BEFORE the steps that compile the app: they
+# read the bindings of the api.json as it stands then.
+api_functions=(
+  DataTable.set_text_scale
+  DataTable.with_text_scale
+)
+autofix_round() {
+  local out code=0
+  out=$(cargo run -r -p azul-doc -- autofix 2>&1) || code=$?
+  echo "$out" | grep -E "Types to add|Type modifications|Path fixes|Generated|^  [+~] " | head -40
+  if [ "$code" -ne 0 ]; then
+    echo "$out" | grep -A 160 "critical FFI safety errors" | head -400
+    echo "$out" | tail -8
+  fi
+  if echo "$out" | grep -q "Generated 0 patches"; then
+    return "$code"
+  fi
+  cargo run -r -p azul-doc -- autofix explain >/dev/null 2>&1
+  cargo run -r -p azul-doc -- patch safe target/autofix/patches || return 1
+  cargo run -r -p azul-doc -- patch target/autofix/patches || return 1
+  return 0
+}
+autofix() {
+  # all the functions in one run; if that fails (one spec the index cannot place), one by one, so the types and the rest still land
+  if ! cargo run -r -p azul-doc -- autofix add "${api_functions[@]}"; then
+    echo "autofix add of the whole list failed: one function at a time"
+    local f
+    for f in "${api_functions[@]}"; do
+      cargo run -r -p azul-doc -- autofix add "$f" || echo "ADD FAILED: $f"
+    done
+  fi
+  cargo run -r -p azul-doc -- autofix apply || return 1
+  local i
+  for i in 1 2 3 4 5 6; do
+    autofix_round || return 1
+  done
+  cargo run -r -p azul-doc -- normalize || return 1
+  git diff api.json > api.diff
+  echo "api.json: $(git diff --stat api.json | tail -1)"
+  cp api.json api.round1.json
+  autofix_round || return 1
+  cargo run -r -p azul-doc -- normalize || return 1
+  if ! cmp -s api.json api.round1.json; then
+    echo "autofix round 2 changed api.json"
+    diff api.round1.json api.json | head -40
+    return 1
+  fi
+  echo "autofix round 2 changed nothing"
+  return 0
+}
+run autofix autofix
+
 check() {
   local code=0 p packages=()
   cargo run -r -p azul-doc -- codegen all || { compile_failed=1; return 1; }
@@ -110,41 +167,6 @@ apps_clippy() {
 }
 run apps_clippy apps_clippy
 
-autofix_round() {
-  local out code=0
-  out=$(cargo run -r -p azul-doc -- autofix 2>&1) || code=$?
-  echo "$out" | grep -E "Types to add|Type modifications|Path fixes|Generated|^  [+~] " | head -40
-  if [ "$code" -ne 0 ]; then
-    echo "$out" | tail -8
-  fi
-  if echo "$out" | grep -q "Generated 0 patches"; then
-    return "$code"
-  fi
-  cargo run -r -p azul-doc -- autofix explain >/dev/null 2>&1
-  cargo run -r -p azul-doc -- patch safe target/autofix/patches || return 1
-  cargo run -r -p azul-doc -- patch target/autofix/patches || return 1
-  return 0
-}
-autofix() {
-  cargo run -r -p azul-doc -- autofix apply || return 1
-  local i
-  for i in 1 2 3 4 5 6; do
-    autofix_round || return 1
-  done
-  cargo run -r -p azul-doc -- normalize || return 1
-  git diff api.json > api.diff
-  cp api.json api.round1.json
-  autofix_round || return 1
-  cargo run -r -p azul-doc -- normalize || return 1
-  if ! cmp -s api.json api.round1.json; then
-    echo "autofix round 2 changed api.json"
-    diff api.round1.json api.json | head -40
-    return 1
-  fi
-  echo "autofix round 2 changed nothing"
-  return 0
-}
-run autofix autofix
 
 doc_check() {
   local code=0

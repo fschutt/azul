@@ -127,7 +127,7 @@ fn embedded(
         return states::quiet("table_chart", &t("azerp-table-no-records"), view_id);
     };
     let (width, height) = metrics::table(room, HEADER_HEIGHT);
-    let columns = table::columns_for(view, &s.state.labels, phone, width);
+    let columns = table::columns_for(view, &s.state.labels, phone, width, s.text_scale);
     let filter = view
         .api
         .get

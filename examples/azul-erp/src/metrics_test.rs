@@ -103,19 +103,6 @@ fn the_text_scale_is_what_the_system_reported_within_the_engines_bounds() {
 }
 
 #[test]
-fn a_box_that_holds_text_grows_with_it_and_never_shrinks_below_its_floor() {
-    assert_eq!(scaled(26.0, 1.0), 26.0);
-    assert_eq!(scaled(26.0, 2.0), 52.0);
-    assert_eq!(scaled(48.0, 1.3), 48.0 * 1.3);
-    assert_eq!(
-        scaled(48.0, 0.7),
-        48.0,
-        "smaller text keeps the touch target"
-    );
-    assert_eq!(scaled(26.0, f32::NAN), 26.0);
-}
-
-#[test]
 fn the_table_is_the_body_less_a_header_and_the_hairlines() {
     let room = desktop();
     let (bw, bh) = body(&room);
