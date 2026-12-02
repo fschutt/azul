@@ -7,7 +7,7 @@
 set +e
 mkdir -p out
 echo "=== runner: $(uname -a), cores $(nproc)"
-sudo apt-get install -y -qq libv4l-dev fonts-dejavu-core fonts-liberation > /dev/null 2>&1
+[ "${GITHUB_ACTIONS:-}" = "true" ] && sudo apt-get install -y -qq libv4l-dev fonts-dejavu-core fonts-liberation > /dev/null 2>&1
 cargo test --release -p azul-dll --lib -- a_pass_names_the_exit every_kind_of_change a_composing_step regeneration_invariants the_table_of_what_one_changed_node_costs --include-ignored --nocapture --test-threads=1 > out/one-node-table.txt 2>&1
 echo "TABLE_EXIT=$?"
 grep -aE "^test |test result|E78 table|panicked|assertion|left:|right:|error(\[E[0-9]+\])?:|^ +--> " out/one-node-table.txt | cut -c1-1200 | head -160

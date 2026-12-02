@@ -5,7 +5,7 @@
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/x11_start_timeline.sh' --codegen --artifacts 'out/*.txt'
 set +e
 echo "=== runner: $(uname -a), cores $(nproc)"
-sudo apt-get install -y -qq xvfb xauth libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0 libgles2 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxext6 libxrender1 libxrandr2 libxi6 libxcursor1 fonts-dejavu-core fonts-liberation libv4l-dev >/dev/null 2>&1
+[ "${GITHUB_ACTIONS:-}" = "true" ] && sudo apt-get install -y -qq xvfb xauth libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libglx-mesa0 libgles2 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxext6 libxrender1 libxrandr2 libxi6 libxcursor1 fonts-dejavu-core fonts-liberation libv4l-dev >/dev/null 2>&1
 mkdir -p out
 echo "=== libazul (release, build-dll)"
 cargo build -p azul-dll --features build-dll --release 2>&1 | tail -4
