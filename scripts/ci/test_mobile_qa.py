@@ -1902,7 +1902,7 @@ class TasksScriptTests(unittest.TestCase):
     SHELL = (Path(__file__).resolve().parent / "android_qa.sh").read_text(encoding="utf-8")
 
     def body(self):
-        return self.TEXT[self.TEXT.index("def s_script_tasks(s):"):self.TEXT.index('scripts = {"paint"')]
+        return self.TEXT[self.TEXT.index("def s_script_tasks(s):"):self.TEXT.index("def s_script_contacts(s):")]
 
     def test_the_script_is_registered_and_selectable_and_named_after_the_apk(self):
         self.assertIn('"tasks": s_script_tasks', self.TEXT)
@@ -1921,6 +1921,57 @@ class TasksScriptTests(unittest.TestCase):
         body = self.body()
         self.assertIn("tap_node(s,", body)
         self.assertGreaterEqual(body.count("dev.swipe("), 3, "the month once, the board's columns twice")
+
+    def test_the_export_is_handed_to_the_share_sheet_and_the_app_says_so(self):
+        body = self.body()
+        self.assertIn('"Export as iCalendar"', body)
+        self.assertIn('"AZTASKS_SHARED"', body)
+        self.assertIn('device_shot(s, "tasks-share-sheet")', body)
+
+
+class ContactsScriptTests(unittest.TestCase):
+    """The audit script of AzContacts (mobile_e2e.py s_script_contacts, WP-B 2026-12-03): the sample op, the A-Z strip with a REAL finger (down, dragged, lifted through
+    `input motionevent`), a contact's sheet with its Share row and the card handed to the system's share sheet"""
+
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+    SHELL = (Path(__file__).resolve().parent / "android_qa.sh").read_text(encoding="utf-8")
+
+    def body(self):
+        return self.TEXT[self.TEXT.index("def s_script_contacts(s):"):self.TEXT.index('scripts = {"paint"')]
+
+    def test_the_script_is_registered_and_selectable_and_named_after_the_apk(self):
+        self.assertIn('"contacts": s_script_contacts', self.TEXT)
+        start = self.TEXT.index('choices=["", "paint"')
+        self.assertIn('"contacts"', self.TEXT[start:start + 180])
+        self.assertIn("AzContacts-*) ascript=contacts", self.SHELL)
+
+    def test_the_script_uses_the_apps_ops_and_ids(self):
+        body = self.body()
+        self.assertIn('srv.op("azcontacts_load_sample"', body)
+        self.assertIn('srv.op("azcontacts_open_sheet"', body)
+        self.assertIn("#__azcontacts_contacts-jump", body)
+        self.assertIn('"AZCONTACTS_SHARED"', body)
+
+    def test_the_finger_on_the_strip_is_a_real_one_that_stays_down(self):
+        body = self.body()
+        for call in ("dev.touch_down(", "dev.touch_move(", "dev.touch_up("):
+            self.assertIn(call, body)
+        self.assertLess(body.index("dev.touch_down("), body.index("dev.touch_move("))
+        self.assertLess(body.index("dev.touch_move("), body.index("dev.touch_up("))
+
+
+class NotesShareStepTests(unittest.TestCase):
+    """AzNotes' script ends with the page leaving the app: File's ..., Export as Markdown, the system's share sheet"""
+
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_page_is_exported_through_the_files_sheet_and_the_app_says_it_was_shared(self):
+        body = self.TEXT[self.TEXT.index("def s_script_notes(s):"):self.TEXT.index("def s_script_tasks(s):")]
+        self.assertIn('".__azul-native-location-more"', body)
+        self.assertIn('"Export as Markdown"', body)
+        self.assertIn('"AZNOTES_SHARED"', body)
+        self.assertIn('srv.op("toggle_tab_content", hidden=False)', body, "a writing app's phone starts with the ribbon folded")
+
 
 class LocaleStepTests(unittest.TestCase):
     """The language step of the audit ends with a cold start back in English: the engine does not read the language while it runs, so without it every step after the

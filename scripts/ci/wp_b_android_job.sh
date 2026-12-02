@@ -2,9 +2,11 @@
 # wp_b_android_job.sh "<App> [<App> ...]": ONE runner job for the apps of WP-B on the Android emulator. The phone library and the QA variants of ALL the apps are built ONCE; then, per app:
 #   the e2e SESSION: the scenario files that run on android (scripts/ci/wp_b_device_files.py), each through the debug server - demo-out/qa-e2e/<App>/**/logs/scenario-<stem>-shot-NNN.png;
 #   the AUDIT session: the phone-fit audit with real touches, the dark mode, the keyboard and the app's own script (AzNotes: notes) - demo-out/qa-audit/<App>/;
-#   the matrix session once per SYSTEM TEXT SIZE (1.0, 1.3, 2.0: the scenario files whose path holds `text_size`) - demo-out/qa-textsize/<App>/.
+#   the matrix session once per SYSTEM TEXT SIZE (1.0, 1.3, 2.0: the scenario files whose path holds `text_size`) - demo-out/qa-textsize/<App>/;
+#   the OPEN session (AzNotes, AzContacts): WP-F's ShareLab plays another app and sends the app a file with a VIEW / SEND, while it runs and as the request that
+#   STARTS it (wp_b_android_open_proof.py: the manifest's intent filters, the open handler, the pending request) - demo-out/qa-open/<App>/.
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/wp_b_android_job.sh "AzNotes AzContacts AzTasks"' --codegen \
-#     --artifacts $'demo-out/qa-e2e/**\ndemo-out/qa-audit/**\ndemo-out/qa-textsize/**\ndemo-out/results/*\n!demo-out/**/*.mp4'
+#     --artifacts $'demo-out/qa-e2e/**\ndemo-out/qa-audit/**\ndemo-out/qa-textsize/**\ndemo-out/qa-open/**\ndemo-out/results/*\n!demo-out/**/*.mp4'
 set -uxo pipefail
 apps="${1:?the apps of the manifest, space separated, e.g. \"AzNotes AzContacts AzTasks\"}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,5 +43,10 @@ for app in $apps; do
   echo "SESSION audit $app: exit $?"
   AZ_QA_TEXT_SIZES="${AZ_QA_TEXT_SIZES:-1.0 1.3 2.0}" AZ_QA_MATRIX_ONLY=text_size timeout 3000 bash "$here/android_qa.sh" "demo-out/qa-textsize/$app" "$apk" swiftshader_indirect "$app text size" matrix
   echo "SESSION text size $app: exit $?"
+  case "$app" in
+    AzNotes|AzContacts)
+      AZ_PROBE_PY="$here/wp_b_android_open_proof.py" timeout 1500 bash "$here/android_probe.sh" "demo-out/qa-open/$app" "$apk"
+      echo "SESSION open with $app: exit $?" ;;
+  esac
 done
 exit 0

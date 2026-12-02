@@ -356,7 +356,13 @@ extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let state = &mut *guard;
-    println!("AZNOTES_OPEN_REQUEST files {} texts {} failed {}", opened.files.len(), opened.texts.len(), opened.failed.len());
+    println!(
+        "AZNOTES_OPEN_REQUEST files {} texts {} failed {} launched {}",
+        opened.files.len(),
+        opened.texts.len(),
+        opened.failed.len(),
+        u8::from(opened.launched_app)
+    );
     if state.loaded {
         open_opened(&mut info, &app, state, &opened);
     } else {

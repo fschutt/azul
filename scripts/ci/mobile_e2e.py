@@ -1312,6 +1312,28 @@ def e2e_session(args):
             dev.settle(2.0)
         device_shot(s, "notes-page-chosen")
         s.check("choosing a page closes the drawer", not tree_says("Notebooks"), "")
+        # the page leaves the app: File's "..." -> Export as Markdown writes it into the app's folder and hands it to the system's share sheet
+        mark = dev.now_mark()
+        srv.op("toggle_tab_content", hidden=False)         # a writing app's phone starts with the ribbon folded
+        dev.settle(1.0)
+        file_pill = tap_node(s, ".__azul-native-tabs-icon-pill")
+        dev.settle(1.5)
+        more = tap_node(s, ".__azul-native-location-more")
+        s.check("File, the first pill, shows the location with its ... button", bool(file_pill) and bool(more), f"pill {file_pill}, more {more}")
+        dev.settle(1.5)
+        device_shot(s, "notes-file-sheet")
+        export = find_named("Export as Markdown", role="PushButton") or find_named("Export as Markdown")
+        s.check("File's sheet has Export as Markdown", bool(export), str(export))
+        if export:
+            dev.tap(*export)
+            dev.settle(4.0)
+        device_shot(s, "notes-share-sheet")
+        focus = (dev.focus() or "").lower()
+        s.check("the system's share sheet (the chooser) is the focused window", any(w in focus for w in ("chooser", "resolver", "sharesheet")), focus[:160], required=False)
+        shared = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZNOTES_SHARED", since=mark)
+        s.check("the page was handed to the share sheet (the app prints AZNOTES_SHARED <path> shown)", any(v.endswith(" shown") for v in shared), f"printed {shared}")
+        dev.back()
+        dev.settle(1.0)
 
     def s_script_tasks(s):
         """AzTasks on a phone (WP-B): the planned month and the board for a finger. The sample is loaded by the app's op, the month is shown by the layout op (a phone's
@@ -1348,8 +1370,76 @@ def e2e_session(args):
         dev.settle(2.0)
         back = device_shot(s, "tasks-board-swiped-right")
         s.check("a real swipe to the right comes back to the first column", q.sig_diff(back, todo) < q.sig_diff(doing, todo), f"differs {q.sig_diff(back, todo):.3f} from the first, the second column differed {q.sig_diff(doing, todo):.3f}", required=False)
+        # the list leaves the app: File's "..." -> Export as iCalendar writes the file and, once it landed, hands it to the system's share sheet
+        mark = dev.now_mark()
+        file_pill = tap_node(s, ".__azul-native-tabs-icon-pill")
+        dev.settle(1.5)
+        more = tap_node(s, ".__azul-native-location-more")
+        s.check("File, the first pill, shows the location with its ... button", bool(file_pill) and bool(more), f"pill {file_pill}, more {more}")
+        dev.settle(1.5)
+        device_shot(s, "tasks-file-sheet")
+        export = find_named("Export as iCalendar", role="PushButton") or find_named("Export as iCalendar")
+        s.check("File's sheet has Export as iCalendar", bool(export), str(export))
+        if export:
+            dev.tap(*export)
+            dev.settle(5.0)
+        device_shot(s, "tasks-share-sheet")
+        focus = (dev.focus() or "").lower()
+        s.check("the system's share sheet (the chooser) is the focused window", any(w in focus for w in ("chooser", "resolver", "sharesheet")), focus[:160], required=False)
+        shared = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZTASKS_SHARED", since=mark)
+        s.check("the export was handed to the share sheet (the app prints AZTASKS_SHARED <path> shown)", any(v.endswith(" shown") for v in shared), f"printed {shared}")
+        dev.back()
+        dev.settle(1.0)
 
-    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code, "clock": s_script_clock, "calculator": s_script_calculator, "reader": s_script_reader, "notes": s_script_notes, "tasks": s_script_tasks}
+    def s_script_contacts(s):
+        """AzContacts on a phone (WP-B): the sample is loaded by the app's op; the A-Z strip is a finger wide: a REAL finger down on it, dragged along it and lifted (the
+        engine's touch events through Android's `input motionevent`) - the list follows the letter and the picture changes; a contact's sheet (the app's op stands in for the
+        long press) has a Share row, which writes the card as a .vcf file and hands it to the system's share sheet."""
+        dev.settle(8.0)
+        device_shot(s, "contacts-first-start")
+        loaded = srv.op("azcontacts_load_sample", timeout=60)
+        s.note(f"the sample op answered {json.dumps(loaded)[:160]}")
+        dev.settle(5.0)
+        first = device_shot(s, "contacts-sample")
+        s.check("the sample address book is read: its first contact is in the accessibility tree", tree_says("Amelie Becker"), "")
+        strip = srv.op("get_node_layout", selector="#__azcontacts_contacts-jump", timeout=30)
+        box = find_key(strip, "screen_rect") or find_key(strip, "rect")
+        s.check("the A-Z strip has a box a finger can touch, at least 44 dp wide", isinstance(box, dict) and box.get("width", 0) >= 44, str(box))
+        if isinstance(box, dict):
+            scale = state.get("scale") or 1.0
+            x = int((box["x"] + box["width"] / 2) * scale)
+            top, height = int(box["y"] * scale), int(box["height"] * scale)
+            y_first, y_second = top + int(height * 0.30), top + int(height * 0.60)
+            dev.touch_down(x, y_first)
+            dev.settle(1.0)
+            down = device_shot(s, "contacts-strip-finger-down")
+            dev.touch_move(x, y_second)
+            dev.settle(1.0)
+            dragged = device_shot(s, "contacts-strip-dragged")
+            dev.touch_up(x, y_second)
+            dev.settle(1.5)
+            device_shot(s, "contacts-strip-lifted")
+            s.check("a real finger down on the strip changes the picture (the letter is lit, the bubble shows)", q.sig_diff(down, first) > q.SAME_BELOW, f"differs {q.sig_diff(down, first):.3f}", required=False)
+            s.check("dragging along the strip moves the list (the picture changes again)", q.sig_diff(dragged, down) > q.SAME_BELOW, f"differs {q.sig_diff(dragged, down):.3f}", required=False)
+        mark = dev.now_mark()
+        opened = srv.op("azcontacts_open_sheet", index=0, timeout=60)
+        s.note(f"the sheet op answered {json.dumps(opened)[:160]}")
+        dev.settle(2.0)
+        device_shot(s, "contacts-sheet")
+        share = find_named("Share", role="PushButton") or find_named("Share")
+        s.check("the contact's sheet has a Share row (the platform has a share sheet)", bool(share), str(share))
+        if share:
+            dev.tap(*share)
+            dev.settle(4.0)
+        device_shot(s, "contacts-share-sheet")
+        focus = (dev.focus() or "").lower()
+        s.check("the system's share sheet (the chooser) is the focused window", any(w in focus for w in ("chooser", "resolver", "sharesheet")), focus[:160], required=False)
+        shared = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCONTACTS_SHARED", since=mark)
+        s.check("the card was handed to the share sheet (the app prints AZCONTACTS_SHARED <uid> <path> shown)", any(v.endswith(" shown") for v in shared), f"printed {shared}")
+        dev.back()
+        dev.settle(1.0)
+
+    scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code, "clock": s_script_clock, "calculator": s_script_calculator, "reader": s_script_reader, "notes": s_script_notes, "tasks": s_script_tasks, "contacts": s_script_contacts}
     if args.script and args.platform == "android":
         run.step(f"e40-script-{args.script}", f"the scripted check of the {args.script} app", scripts[args.script])
 
@@ -1780,7 +1870,7 @@ def main(argv):
     ap.add_argument("--server-timeout", type=int, default=60)
     ap.add_argument("--logical-scale", type=float, default=0.0, help="device pixels per logical pixel of the window (the touch ops take logical pixels)")
     ap.add_argument("--audit-only", action="store_true", help="the phone-fit session of any app: frames, the layout audit in both orientations, the dark mode, --script")
-    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code", "clock", "calculator", "reader", "notes", "tasks"], default="", help="the scripted check of one app (Android)")
+    ap.add_argument("--script", choices=["", "paint", "writer", "maps", "meet", "code", "clock", "calculator", "reader", "notes", "tasks", "contacts"], default="", help="the scripted check of one app (Android)")
     args = ap.parse_args(argv)
     run = e2e_session(args)
     failed = [s.name for s in run.steps if not s.ok]

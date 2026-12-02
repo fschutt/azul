@@ -1426,7 +1426,12 @@ extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if opened.is_empty() {
         return Update::DoNothing;
     }
-    println!("AZCONTACTS_OPEN_REQUEST files {} failed {}", opened.files.len(), opened.failed.len());
+    println!(
+        "AZCONTACTS_OPEN_REQUEST files {} failed {} launched {}",
+        opened.files.len(),
+        opened.failed.len(),
+        u8::from(opened.launched_app)
+    );
     with_app(&mut data, &mut info, |s, info, app| {
         if s.loaded {
             arrive_opened(s, info, app, &opened);
