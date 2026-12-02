@@ -57,6 +57,8 @@ pub(crate) struct Snapshot {
     pub merge_pairs: usize,
     /// The settings page replaces the window.
     pub settings: bool,
+    /// The batches of writes on their way to the drive (`PendingWrites::in_flight`): a scenario waits for 0 instead of a fixed time.
+    pub writes_in_flight: usize,
 }
 
 /// `text` as a JSON string, quotes included: the quote and the backslash escaped, the control
@@ -110,6 +112,7 @@ impl Snapshot {
             format!("\"import_problems\":{}", self.import_problems),
             format!("\"merge_pairs\":{}", self.merge_pairs),
             format!("\"settings\":{}", self.settings),
+            format!("\"writes_in_flight\":{}", self.writes_in_flight),
         ];
         format!("{{{}}}", parts.join(","))
     }

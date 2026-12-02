@@ -89,8 +89,9 @@ static OPS: [Op; 5] = [
         description: "Answers one JSON object: contacts, favourites, duplicates, listed, shown, group, query, sort, \
                       selected (the shown name), selected_row (the place among the list's rows, letters included), \
                       reading (card, edit, import or merge), preview, preview_open, sidebar, sheet, tab, notice, \
-                      confirm_delete, import_rows, import_problems, merge_pairs, settings, phone. A scenario reads one \
-                      with assert_response and a path such as result.reading.",
+                      confirm_delete, import_rows, import_problems, merge_pairs, settings, writes_in_flight (the batches \
+                      of writes still on their way to the drive), phone. A scenario reads one with assert_response \
+                      and a path such as result.reading.",
         args: "[]",
     },
 ];
@@ -198,6 +199,7 @@ pub(crate) fn snapshot_of(s: &ContactsApp) -> Snapshot {
             _ => 0,
         },
         settings: azul_appkit::ui::settings_open(&s.kit),
+        writes_in_flight: s.writes.in_flight(),
     }
 }
 
