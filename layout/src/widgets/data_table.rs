@@ -2145,7 +2145,7 @@ pub(crate) const TEXT_LINE_EM: f32 = 1.4;
 pub(crate) const TEXT_BOX_PAD_PX: f32 = 4.0;
 
 /// The cells' font size in px, as the table is built with it.
-pub(crate) fn font_px(t: &DataTable) -> f32 {
+pub(crate) const fn font_px(t: &DataTable) -> f32 {
     if t.font_size.is_finite() && t.font_size > 0.0 {
         t.font_size
     } else {
