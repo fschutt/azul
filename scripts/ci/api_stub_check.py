@@ -727,22 +727,56 @@ def commands(packages, targets=()):
     return plan
 
 
+def call_and_tee(argv, cwd):
+    """Runs a command, shows its output as it comes and keeps the lines: (exit code, lines)."""
+    lines = []
+    process = subprocess.Popen(argv, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    for line in process.stdout:
+        sys.stdout.write(line)
+        lines.append(line.rstrip('\n'))
+    return process.wait(), lines
+
+
+def error_digest(lines, limit=40):
+    """The distinct errors of a cargo log as `file:line: message` (the first `limit`), so that a long log is read in one screen."""
+    out = []
+    pending = None
+    for line in lines:
+        hit = re.match(r'^error(?:\[(E\d+)\])?: (.+)$', line)
+        if hit:
+            message = hit.group(2)
+            pending = None if message.startswith(('aborting due to', 'could not compile', 'warnings emitted')) else message
+            continue
+        where = re.match(r'^\s*--> (\S+)', line)
+        if where and pending:
+            entry = '%s: %s' % (where.group(1), pending)
+            if entry not in out:
+                out.append(entry)
+            pending = None
+    return out[:limit]
+
+
 def run_all(plan, cwd, runner=None):
-    """Runs every command (one failing does not stop the next: all the errors in one run); [(label, exit code)]."""
-    runner = runner or (lambda argv, cwd: subprocess.call(argv, cwd=str(cwd)))
+    """Runs every command (one failing does not stop the next: all the errors in one run); [(label, exit code, error digest)]."""
+    runner = runner or call_and_tee
     results = []
     for label, argv in plan:
         print('=== STUB %s: %s ===' % (label, ' '.join(argv)), flush=True)
         started = time.time()
-        code = runner(argv, cwd)
+        answer = runner(argv, cwd)
+        code, lines = answer if isinstance(answer, tuple) else (answer, [])
         print('=== STUB %s: exit %d (%.0fs) ===' % (label, code, time.time() - started), flush=True)
-        results.append((label, code))
+        results.append((label, code, error_digest(lines) if code else []))
     return results
 
 
 def summary(results):
-    lines = ['STUB %-40s %s' % (label, 'ok' if code == 0 else 'exit %d' % code) for label, code in results]
-    failed = [label for label, code in results if code != 0]
+    lines = ['STUB %-40s %s' % (label, 'ok' if code == 0 else 'exit %d' % code) for label, code, _ in results]
+    failed = [label for label, code, _ in results if code != 0]
+    for label, code, digest in results:
+        if digest:
+            lines.append('STUB ERRORS of %s (%d distinct, file:line: message):' % (label, len(digest)))
+            lines += ['STUB   ' + entry for entry in digest]
     lines.append('STUB RESULT %s' % ('every command passed' if not failed else '%d of %d failed: %s' % (len(failed), len(results), ', '.join(failed))))
     if failed:
         lines.append('STUB NOTE an error that names an item of the azul API which api.json lists (a method, an impl, a conversion) is a gap of the stub: add it to EXTRA_RS of scripts/ci/api_stub_check.py;')
@@ -750,7 +784,7 @@ def summary(results):
     return '\n'.join(lines)
 
 
-def main(argv=None):
+def main(argv=None, runner=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     gen = sub.add_parser('gen', help='write the stub crate for the packages to a folder (no swap, no build)')
@@ -787,9 +821,9 @@ def main(argv=None):
     text, stats, manifest, scanned = stub_for(root, names, extra_rs)
     print('stub: %(classes)d classes (%(full)d full), %(lines)d lines, from %(n)d crates that use azul' % dict(stats, n=len(scanned)), flush=True)
     swap_in_stub(root, text, manifest)
-    results = run_all(plan, root)
+    results = run_all(plan, root, runner)
     print(summary(results))
-    return 0 if all(code == 0 for _, code in results) else 1
+    return 0 if all(code == 0 for _, code, _ in results) else 1
 
 
 if __name__ == '__main__':

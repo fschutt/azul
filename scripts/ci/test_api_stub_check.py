@@ -242,7 +242,40 @@ class PlanTests(unittest.TestCase):
         text = tool.summary(results)
         self.assertIn('2 of 4 failed: A clippy, B clippy', text)
         self.assertIn('gap of the stub', text)
-        self.assertIn('every command passed', tool.summary([('A check', 0)]))
+        self.assertIn('every command passed', tool.summary([('A check', 0, [])]))
+
+    def test_a_log_is_read_as_its_distinct_errors_with_their_places(self):
+        log = [
+            'warning: unused variable: `x`',
+            ' --> src/lib.rs:3:9',
+            'error[E0599]: no method named `with_detail` found for struct `AzLocationBar` in the current scope',
+            '   --> examples/azul-notes/src/ui_location.rs:101:14',
+            'error[E0599]: no method named `with_detail` found for struct `AzLocationBar` in the current scope',
+            '   --> examples/azul-notes/src/ui_location.rs:101:14',
+            'error: this function takes 2 arguments but 3 arguments were supplied',
+            '    --> examples/azul-notes/src/ui.rs:12:5',
+            'error: aborting due to 3 previous errors',
+            'error: could not compile `AzNotes` (lib) due to 3 previous errors',
+        ]
+        digest = tool.error_digest(log)
+        self.assertEqual(digest, [
+            'examples/azul-notes/src/ui_location.rs:101:14: no method named `with_detail` found for struct `AzLocationBar` in the current scope',
+            'examples/azul-notes/src/ui.rs:12:5: this function takes 2 arguments but 3 arguments were supplied',
+        ])
+        self.assertEqual(tool.error_digest(log, limit=1), digest[:1])
+
+    def test_the_summary_prints_the_digest_of_a_failed_command_only(self):
+        text = tool.summary([('A check', 101, ['f.rs:1:1: boom']), ('B check', 0, [])])
+        self.assertIn('STUB ERRORS of A check (1 distinct', text)
+        self.assertIn('STUB   f.rs:1:1: boom', text)
+        self.assertNotIn('STUB ERRORS of B check', text)
+
+    def test_the_default_runner_shows_and_keeps_what_a_command_prints(self):
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            code, lines = tool.call_and_tee([sys.executable, '-c', 'print("one"); import sys; print("error: two", file=sys.stderr); sys.exit(3)'], '.')
+        self.assertEqual(code, 3)
+        self.assertEqual(sorted(lines), ['error: two', 'one'])
+        self.assertIn('one', shown.getvalue())
 
 
 class CommandLineTests(unittest.TestCase):
@@ -257,10 +290,10 @@ class CommandLineTests(unittest.TestCase):
             os.environ['GITHUB_ACTIONS'] = self.saved
         self.dir.cleanup()
 
-    def run_main(self, *argv):
+    def run_main(self, *argv, runner=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = tool.main(['--root', str(self.root)] + list(argv))
+            code = tool.main(['--root', str(self.root)] + list(argv), runner)
         return code, out.getvalue(), err.getvalue()
 
     def test_a_checkout_is_not_changed_outside_ci_unless_asked(self):
@@ -297,18 +330,26 @@ class CommandLineTests(unittest.TestCase):
     def test_in_ci_the_stub_is_swapped_in_and_every_command_runs_in_the_checkouts_root(self):
         os.environ['GITHUB_ACTIONS'] = 'true'
         ran = []
-        original = tool.subprocess.call
-        tool.subprocess.call = lambda argv, cwd=None: (ran.append((argv, cwd)), 0)[1]
         try:
-            code, out, _ = self.run_main('check', 'App')
+            code, out, _ = self.run_main('check', 'App', runner=lambda argv, cwd: (ran.append((argv, cwd)), 0)[1])
         finally:
-            tool.subprocess.call = original
             os.environ.pop('GITHUB_ACTIONS', None)
         self.assertEqual(code, 0, out)
         self.assertIn('pub struct AzButton', (self.root / 'dll' / 'src' / 'lib.rs').read_text())
         self.assertEqual([a[0][1] for a in ran], ['check', 'clippy'])
-        self.assertTrue(all(c == str(self.root) for _, c in ran))
+        self.assertTrue(all(c == self.root for _, c in ran))
         self.assertIn('STUB RESULT every command passed', out)
+
+    def test_a_failed_command_makes_the_run_fail_and_its_errors_are_digested(self):
+        os.environ['GITHUB_ACTIONS'] = 'true'
+        log = ['error[E0061]: this function takes 1 argument but 2 arguments were supplied', '  --> examples/app/src/lib.rs:4:5']
+        try:
+            code, out, _ = self.run_main('check', 'App', runner=lambda argv, cwd: (101, log) if argv[1] == 'check' else 0)
+        finally:
+            os.environ.pop('GITHUB_ACTIONS', None)
+        self.assertEqual(code, 1)
+        self.assertIn('STUB   examples/app/src/lib.rs:4:5: this function takes 1 argument but 2 arguments were supplied', out)
+        self.assertIn('1 of 2 failed: App check', out)
 
 
 class RepositoryTests(unittest.TestCase):
