@@ -10,8 +10,8 @@ use azul_core::{
 };
 
 use super::{
-    apply_scroll_adjustment, scroll_rect_into_view, viewport_top_on_window, visible_rect_above_the_keyboard, ScrollAdjustment,
-    ScrollIntoViewBehavior, ScrollIntoViewOptions, ScrollLogicalPosition, ScrollableAncestor,
+    apply_scroll_adjustment, find_scrollable_ancestors, scroll_rect_into_view, viewport_top_on_window, visible_rect_above_the_keyboard,
+    ScrollAdjustment, ScrollIntoViewBehavior, ScrollIntoViewOptions, ScrollLogicalPosition, ScrollableAncestor,
 };
 use crate::{
     managers::scroll_state::ScrollManager,
@@ -324,6 +324,11 @@ fn a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone() {
     register(&mut sm, INNER, area(24.0, 0.0, 300.0, 56.0), extent(1400.0, 56.0));
     scroll_by(&mut sm, INNER, 700.0, 0.0);
     assert!(close(offset_of(&sm, INNER).x, 700.0), "harness: the strip is scrolled");
+    let ancestors = find_scrollable_ancestors(DomId::ROOT_ID, NodeId::new(TARGET), &chain_window(), &sm, &no_hop);
+    assert!(
+        ancestors.iter().any(|a| a.node_id == NodeId::new(0)),
+        "harness: the viewport is one of the scroll containers the reveal walks through, else this test proves nothing"
+    );
     let adjustments = reveal(&mut sm, area(960.0, 8.0, 60.0, 40.0), ScrollLogicalPosition::Nearest, ScrollLogicalPosition::Nearest);
     assert!(adjustments.is_empty(), "{adjustments:?}");
     assert!(close(offset_of(&sm, 0).x, 0.0), "the page stays: {:?}", offset_of(&sm, 0));
