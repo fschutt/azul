@@ -48,3 +48,12 @@ pub const OPEN_ROW_PREFIX: &str = "__azsheets_open-";
 pub fn open_row(index: usize) -> AzString {
     AzString::from(format!("{OPEN_ROW_PREFIX}{index}"))
 }
+
+/// The frame of the window (azul's `AppFrame`): the sidebar, the ribbon, the grid, the status bar.
+pub const FRAME: AzString = AzString::from_const_str("__azsheets_frame");
+/// The sidebar: the open workbooks, the sheets, the names; collapsed, the rail.
+pub const SIDEBAR: AzString = AzString::from_const_str("__azsheets_sidebar");
+/// The ribbon: the tab row and the active tab's band (File shows the range and the formula).
+pub const RIBBON: AzString = AzString::from_const_str("__azsheets_ribbon");
+/// The pane that opens on demand (functions, names, find, chart, conditional formatting).
+pub const PREVIEW: AzString = AzString::from_const_str("__azsheets_pane");

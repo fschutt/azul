@@ -1,0 +1,189 @@
+//! The editor's window: azul's `AppFrame`, the one every heavy app shares, laid out by azul-appkit's
+//! `shell` (the phone rule, the pads, the tab strip's room).
+//!
+//! ```text
+//! desktop                                         phone (the rail; the drawer pushes it all aside)
+//! +----+-----------------------------------+      +--------------------------+
+//! | ●●●| ^ File | Home | Insert | Design...|      | [^][F][H][I][D][P]       |  <- in the status bar's
+//! |    +-----------------------------------+      +-+------------------------+     band, round the camera
+//! |the | thumbs | the slide     | notes    |      |r| the slide                |
+//! |side| column | on its desk   | pane (on |      |a|                          |
+//! |bar |        |               | demand)  |      |i| thumbnails (on demand)   |
+//! |    +-----------------------------------+      +-+------------------------+
+//! |    | status bar: slide n of m, views   |      | status bar               |
+//! +----+-----------------------------------+      +--------------------------+
+//! ```
+//!
+//! - The LEFT sidebar (`ui_sidebar`) lists the open decks (sync pie, collaboration icon) and the
+//!   slides of the shown one; collapsed it is the 18 px rail with the quick access at the bottom,
+//!   where the thumb is.
+//! - The tab strip is the title bar (there is no title row): File shows the location of the deck
+//!   (`ui_location`), then Home, Insert, Design, Present (`ribbon`). On a phone the strip stands IN
+//!   the status bar's band, round the camera cutout: the shell pads the frame by the insets, and
+//!   by the keyboard, so a text box in edit never ends up under it.
+//! - The body is the shown deck's view (`views`): the slide on its desk with the thumbnails beside
+//!   it (a phone: under it, on demand), the slide sorter, the outline or the notes page. The
+//!   notes pane (`ui_notes`) is no standing pane: it comes on demand beside the slide, or as the
+//!   bottom pane of a phone.
+//! - The footer is the status bar. A phone's quick-action sheet (`ui_sheet`) lies over it all.
+
+use azul::{
+    callbacks::{ButtonOnClickCallbackType, LayoutCallbackInfo, RefAny},
+    dom::Dom,
+    shells::ShellEmptyState,
+    widgets::ThumbnailStripLayout,
+};
+use azul_appkit::shell::Shell;
+
+use crate::{
+    app::{command, AppState, BackstagePage, Command, OpenDeck, PresenterMonitor, View},
+    commands::on_command,
+    ids, pane, ribbon, s, ui_notes, ui_sheet, ui_sidebar, views,
+};
+
+/// The width beside the slide in the main view, px: the column of thumbnails or the outline at its
+/// left and the pane at its right. A phone's slide has the whole width (its thumbnails stand under
+/// it, its pane is the bottom pane).
+#[must_use]
+pub(crate) fn beside(st: &AppState, main_width: f32, phone: bool) -> f32 {
+    if phone {
+        return 0.0;
+    }
+    let left = match st.view {
+        View::Normal | View::NotesPage if st.thumbs => pane::THUMBS_WIDTH,
+        View::Outline => pane::OUTLINE_WIDTH,
+        _ => 0.0,
+    };
+    let right = if st.pane_shown() { pane::pane_width(st.notes_size, main_width) } else { 0.0 };
+    left + right
+}
+
+/// Children one under the other, filling the main view.
+fn column(children: Vec<Dom>) -> Dom {
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; min-height: 0px;")
+        .with_children(children)
+}
+
+/// Children side by side, filling the main view.
+fn row(children: Vec<Dom>) -> Dom {
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; flex-grow: 1; min-width: 0px; min-height: 0px;")
+        .with_children(children)
+}
+
+/// The thumbnails as a column beside the slide (a desktop's).
+fn thumbs_column(app: &RefAny, d: &OpenDeck) -> Dom {
+    Dom::create_div()
+        .with_id(ids::THUMBS)
+        .with_css(format!(
+            "display: flex; flex-direction: column; width: {}px; flex-shrink: 0; min-height: 0px; \
+             border-right: 1px solid system:separator;",
+            pane::THUMBS_WIDTH
+        ))
+        .with_child(views::strip(app, d, ThumbnailStripLayout::Column, pane::THUMB_WIDTH).with_css("flex-grow: 1;"))
+}
+
+/// The thumbnails as a grid under the slide (a phone's, on demand).
+fn thumbs_grid(app: &RefAny, d: &OpenDeck) -> Dom {
+    Dom::create_div()
+        .with_id(ids::THUMBS)
+        .with_css(
+            "display: flex; flex-direction: column; height: 150px; flex-shrink: 0; min-height: 0px; \
+             border-top: 1px solid system:separator;",
+        )
+        .with_child(views::strip(app, d, ThumbnailStripLayout::Grid, 96.0).with_css("flex-grow: 1;"))
+}
+
+/// The outline as a column beside the slide (a desktop's).
+fn outline_column(app: &RefAny, d: &OpenDeck) -> Dom {
+    Dom::create_div()
+        .with_css(format!(
+            "display: flex; flex-direction: column; width: {}px; flex-shrink: 0; min-height: 0px; \
+             border-right: 1px solid system:separator;",
+            pane::OUTLINE_WIDTH
+        ))
+        .with_child(views::outline(app, &d.editor))
+}
+
+/// The main view of the shown deck: what the view and the form of the window ask for.
+fn main_view(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, room: pane::Room, phone: bool) -> Dom {
+    match (st.view, phone) {
+        (View::Normal, false) => {
+            let mut kids = Vec::new();
+            if st.thumbs {
+                kids.push(thumbs_column(app, d));
+            }
+            kids.push(views::canvas(app, st, d, scale, false));
+            row(kids)
+        }
+        (View::Normal, true) => {
+            let mut kids = vec![views::canvas(app, st, d, scale, true)];
+            if st.thumbs {
+                kids.push(thumbs_grid(app, d));
+            }
+            column(kids)
+        }
+        (View::Sorter, _) => Dom::create_div()
+            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; min-height: 0px; padding: 8px;")
+            .with_child(
+                views::strip(app, d, ThumbnailStripLayout::Grid, if phone { 120.0 } else { 220.0 }).with_css("flex-grow: 1;"),
+            ),
+        (View::Outline, false) => row(vec![outline_column(app, d), views::canvas(app, st, d, scale, false)]),
+        // a phone's outline is the whole view: a slide is one tap on its number away
+        (View::Outline, true) => column(vec![views::outline(app, &d.editor)]),
+        (View::NotesPage, false) => {
+            let mut kids = Vec::new();
+            if st.thumbs {
+                kids.push(thumbs_column(app, d));
+            }
+            kids.push(views::notes_page(app, d, room.width));
+            row(kids)
+        }
+        (View::NotesPage, true) => column(vec![views::notes_page(app, d, room.width)]),
+    }
+}
+
+/// What the window says while no deck is open: a way to start one.
+fn empty_state(app: &RefAny) -> Dom {
+    ShellEmptyState::create(s("azshow-empty-title"))
+        .with_icon(s("slideshow"))
+        .with_detail(s("azshow-empty-detail"))
+        .with_action_label(s("azshow-new-presentation"))
+        .with_on_action(
+            command(app, Command::OpenBackstage(BackstagePage::New)),
+            on_command as ButtonOnClickCallbackType,
+        )
+        .dom()
+}
+
+/// The editor's frame: the sidebar, the ribbon, the main view with its notes pane, the status bar.
+#[must_use]
+pub(crate) fn editor_frame(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo, phone: bool) -> Dom {
+    // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the
+    // window's controls.
+    let shell = Shell::new(info, ui_sidebar::sidebar(st, app, info), phone);
+    let monitors = PresenterMonitor::choices(&info.get_monitors());
+    let header = ribbon::ribbon(app, st, &shell.strip, &monitors);
+    let room = pane::canvas_room(
+        shell.main_width,
+        info.get_window_height(),
+        beside(st, shell.main_width, phone),
+        phone,
+    );
+    let scale = st.canvas_scale(room, phone);
+    // the zoom buttons step from the zoom that fits now
+    st.fit_percent.set(pane::percent_of(st.fit_scale(room, phone)));
+    let footer = views::status_bar(app, st, pane::percent_of(scale), phone);
+    // no keyboard room of its own: the frame itself stands on the keyboard (the shell's pads)
+    let body = match st.deck() {
+        Some(d) => main_view(app, st, d, scale, room, phone),
+        None => empty_state(app),
+    };
+    // the notes pane is the frame's: beside the body, or under it on a phone
+    shell.frame(header, body, footer, ui_notes::pane(app, st), ui_sheet::sheet(st, app, phone), ids::FRAME)
+}
+
+#[cfg(test)]
+#[path = "ui_frame_test.rs"]
+mod ui_frame_test;

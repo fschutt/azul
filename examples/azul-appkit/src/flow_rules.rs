@@ -72,10 +72,14 @@ pub enum Quick {
     Quote,
     Outdent,
     Indent,
+    /// The next ink of [`INKS`] for what is typed or selected (the automatic colour after the last).
+    FontColor,
+    /// The next marker of [`HIGHLIGHTS`] (none after the last).
+    Highlight,
 }
 
-/// Every button, in the order the tags number them.
-pub static QUICK_ALL: [Quick; 16] = [
+/// Every button, in the order the tags number them (a new button goes at the end: a tag is the position).
+pub static QUICK_ALL: [Quick; 18] = [
     Quick::Undo,
     Quick::Redo,
     Quick::Bold,
@@ -92,7 +96,36 @@ pub static QUICK_ALL: [Quick; 16] = [
     Quick::Quote,
     Quick::Outdent,
     Quick::Indent,
+    Quick::FontColor,
+    Quick::Highlight,
 ];
+
+/// The inks a tap on the font colour button goes through, as red, green, blue: `None` is the theme's own text colour. Dark enough
+/// for a white page and light enough for a dark one.
+pub static INKS: [Option<(u8, u8, u8)>; 5] = [
+    None,
+    Some((0xc0, 0x39, 0x2b)),
+    Some((0x1f, 0x6f, 0xb4)),
+    Some((0x2f, 0x7d, 0x4f)),
+    Some((0xb8, 0x6b, 0x00)),
+];
+
+/// The markers a tap on the highlight button goes through: `None` is no marker.
+pub static HIGHLIGHTS: [Option<(u8, u8, u8)>; 4] = [
+    None,
+    Some((0xff, 0xf1, 0x76)),
+    Some((0xa5, 0xd6, 0xa7)),
+    Some((0x90, 0xca, 0xf9)),
+];
+
+/// What follows `current` in `cycle`: the first when `current` is the last, or none of them (a colour the document brought along).
+#[must_use]
+pub fn next_in(cycle: &[Option<(u8, u8, u8)>], current: Option<(u8, u8, u8)>) -> Option<(u8, u8, u8)> {
+    match cycle.iter().position(|c| *c == current) {
+        Some(at) => cycle.get(at + 1).or_else(|| cycle.first()).copied().flatten(),
+        None => cycle.first().copied().flatten(),
+    }
+}
 
 impl Quick {
     /// The tag the sidebar reports for this button (below [`TAG_LIMIT`]).
@@ -127,6 +160,8 @@ impl Quick {
             Self::Quote => "format_quote",
             Self::Outdent => "format_indent_decrease",
             Self::Indent => "format_indent_increase",
+            Self::FontColor => "format_color_text",
+            Self::Highlight => "format_color_fill",
         }
     }
 
@@ -150,6 +185,8 @@ impl Quick {
             Self::Quote => "kit-flow-quote",
             Self::Outdent => "kit-flow-outdent",
             Self::Indent => "kit-flow-indent",
+            Self::FontColor => "kit-flow-font-color",
+            Self::Highlight => "kit-flow-highlight",
         }
     }
 
@@ -169,6 +206,8 @@ impl Quick {
                 | Self::Checklist
                 | Self::Heading
                 | Self::Quote
+                | Self::FontColor
+                | Self::Highlight
         )
     }
 }
@@ -327,11 +366,13 @@ impl FlowOptions {
                     clean(self.min_height)
                 )
             }
+            // A sheet is paper of a fixed size, paginated by the app on the font size it gave the page: the system's text size is for the
+            // chrome around it (the text under a plain page flows and follows it).
             FlowPaper::Sheet => format!(
                 "display: block; position: relative; flex-shrink: 0; box-sizing: border-box; width: {}px; \
                  min-height: {}px; padding: {margin}px; margin-bottom: 16px; background: system:background; \
                  color: system:text; {font} border: 1px solid system:separator; \
-                 box-shadow: 0px 1px 4px rgba(0, 0, 0, 0.25);",
+                 box-shadow: 0px 1px 4px rgba(0, 0, 0, 0.25); --azul-text-scale-max: 1;",
                 clean(self.width),
                 clean(self.min_height)
             ),

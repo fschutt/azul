@@ -19,6 +19,9 @@ pub const OVERSCAN_COLUMNS: i32 = 8;
 /// A sheet whose data has at most this many cells is fetched whole.
 pub const WHOLE_SHEET_CELLS: i64 = 20_000;
 
+/// The row spans and the column spans a window needs fetched: `(first, last)` of each, 1-based.
+pub type Spans = Vec<(i32, i32)>;
+
 /// The row and column spans (1-based, inclusive) to fetch for a window
 /// whose first scrolled row / column is `top` / `left` (1-based), showing
 /// `rows` x `columns`, below `frozen` (rows, columns) frozen ones, on a
@@ -32,7 +35,7 @@ pub fn spans_to_fetch(
     columns: i32,
     frozen: (i32, i32),
     extent: (i32, i32),
-) -> (Vec<(i32, i32)>, Vec<(i32, i32)>) {
+) -> (Spans, Spans) {
     let span = |first: i32, count: i32, over: i32, limit: i32| -> (i32, i32) {
         let lo = (first - over).max(1);
         let hi = (first + count + over).min(limit).max(lo);
