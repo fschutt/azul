@@ -59,6 +59,10 @@ pub(crate) fn location(s: &DriveState, app: &RefAny) -> Dom {
     let mut bar = LocationBar::create(AzString::from(name))
         .with_editing(s.editing_path, AzString::from(s.location_text.as_str()))
         .with_placeholder(label("azdrive-location-placeholder"))
+        // The field is where the user types where to GO, the list below narrowing as they type: it opens
+        // empty (typing would otherwise append to the folder's name), and Enter on an empty field gives
+        // the edit up.
+        .with_name_as_placeholder(true)
         // What File held (New tab, New window, Options, About, Close ...) is behind the dots.
         .with_more(true)
         .with_form(s.form)
