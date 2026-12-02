@@ -66,7 +66,7 @@ pub type GLfloat = f32;
 
 pub const GL_RESTART_INDEX: u32 = core::u32::MAX;
 
-/// Passing *const c_void is not easily possible when generating APIs, so this wrapper struct is for easier API generation
+/// Passing `*const c_void` is not easily possible when generating APIs, so this wrapper struct is for easier API generation
 #[repr(C)]
 #[derive(Debug)]
 pub struct GlVoidPtrConst {
@@ -2740,7 +2740,7 @@ impl GlContextPtr {
     pub fn push_debug_group_khr(&self, source: GLenum, id: GLuint, message: &str) {
         self.get().push_debug_group_khr(source, id, message);
     }
-    /// Pops the active KHR_debug marker group (`glPopDebugGroupKHR`).
+    /// Pops the active `KHR_debug` marker group (`glPopDebugGroupKHR`).
     pub fn pop_debug_group_khr(&self) {
         self.get().pop_debug_group_khr();
     }

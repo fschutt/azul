@@ -1288,7 +1288,7 @@ impl_option!(
 );
 
 impl HttpGetResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -1319,7 +1319,7 @@ impl_option!(
 );
 
 impl HttpBytesResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -1352,7 +1352,7 @@ impl_option!(
 );
 
 impl HttpReachableResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
