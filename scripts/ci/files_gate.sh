@@ -8,7 +8,8 @@
 #
 # Steps (FILES_ONLY names them; none named = all of them):
 #   tests      the unit tests of the work by name, in azul-core and azul-layout, with the CI's feature list
-#   clippy     the CI's clippy line of the three crates, the test targets included
+#   clippy     the CI's clippy line of the three crates, the test targets included, with the three doc lints allowed (master is red for
+#              them in code nobody of this work wrote); then the strict run: no finding of any lint on a line this work added
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the
 #              result is api.json (upload it) and api.diff (what it changed); then a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
@@ -16,6 +17,7 @@
 #   jni_check  every framework call of the Android Rust code exists in the SDK's android.jar with that descriptor (javap -s)
 #   selftest_check  AzSelfTest against the bindings of this api.json: cargo check (its lib, binary and tests)
 #   selftest_tests  the host tests of AzSelfTest, linked against the real library (a debug build of azul-dll)
+#   selftest_clippy  clippy -D warnings of AzSelfTest alone (--no-deps)
 #   contracts  the dll/tests source contracts of the work (they read the Java and Rust sources as text; cargo builds the crate first)
 #   python     scripts/test_documents_manifest.py (the filters and the plist generated from the app declarations) and the demo manifest checks
 # The workspace tests of css / core / layout / webrender in full (the gate before a push) and the Android / iOS compile checks
@@ -60,8 +62,18 @@ tests() {
 run tests tests
 
 clippy() {
-  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy.txt
-  return "${PIPESTATUS[0]}"
+  local code=0
+  # The CI line, with the three doc lints allowed: master is red for them in code nobody of this work wrote (the rewrite of the docs of
+  # every crate, being fixed crate by crate). Everything else must be green.
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings \
+    -A clippy::doc_markdown -A clippy::too_long_first_doc_paragraph -A clippy::missing_safety_doc 2>&1 | tee clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  # The strict run, every lint at its own level: no finding of any lint, those three included, may sit on a line this work added
+  # (FILES_BASE: the commit of master it was merged with; the default is master's tip).
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" --message-format=short 2>&1 | tee clippy-short.txt >/dev/null
+  git fetch -q --depth=1 origin "${FILES_BASE:-master}" && git diff -U0 FETCH_HEAD HEAD > changes.diff || { echo "no base to diff against"; code=1; }
+  python3 scripts/ci/lints_on_my_lines.py changes.diff clippy-short.txt || code=1
+  return "$code"
 }
 run clippy clippy
 
@@ -202,6 +214,17 @@ selftest_check() {
 }
 run selftest_check selftest_check
 
+selftest_clippy() {
+  # the app's own lints, the dependencies not linted (the apps' rule: clippy -D warnings with --no-deps)
+  cargo run -r -p azul-doc -- codegen all || return 1
+  local stub
+  stub="$(mktemp -d)"
+  : > "$stub/libazul.so"
+  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p AzSelfTest --all-targets --no-deps -- -D warnings 2>&1 | tee selftest-clippy.txt
+  return "${PIPESTATUS[0]}"
+}
+run selftest_clippy selftest_clippy
+
 selftest_tests() {
   # the same app's host tests (the bytes its rows write, the lines its handler logs), which link the real library
   cargo run -r -p azul-doc -- codegen all || return 1
@@ -244,7 +267,8 @@ python() {
   fi
   python3 scripts/demo_apps.py check || code=1
   # the pure parts of the two emulator / Simulator proofs (the bytes the self-test rows write, the lines the apps log)
-  python3 -I scripts/ci/test_files_proofs.py || code=1
+  python3 -B -I scripts/ci/test_files_proofs.py || code=1
+  python3 -B -I scripts/ci/test_lints_on_my_lines.py || code=1
   return "$code"
 }
 run python python
