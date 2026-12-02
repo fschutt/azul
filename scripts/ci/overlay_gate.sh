@@ -8,8 +8,8 @@
 #   tests      the tests of the work by name, in azul-core and azul-layout, with the CI's feature list
 #   teeth      the tests of the capture and override-dirt fixes must be red when the fix is taken out (a scratch copy)
 #   workspace  the CI's workspace test command of css, core, layout and webrender in full (the gate before a push)
-#   clippy     the CI's two clippy lines of the three crates, the test targets included: the lines this branch wrote held to the
-#              whole lint set, master's own findings (four lints) listed by file (scripts/ci/clippy_mine.py)
+#   clippy     the CI's two clippy lines of the three crates, the test targets included, sorted by scripts/ci/clippy_filtered.py:
+#              master's own findings (doc lints, unnecessary qualifications) fail only on a line this branch changed
 #   autofix    api.json through azul-doc: patches until there are none, normalize; a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
 #   dll_check  codegen of the bindings, cargo check of azul-dll, the srcgate tests
@@ -136,26 +136,22 @@ run workspace workspace
 clippy() {
   local code=0 kind base
   # The CI's two clippy runs of the three crates (the default features; the feature set the tests compile), the test targets
-  # included. The CI runs them with `-D warnings`; origin/master is red under that for lines this branch did not write (36
-  # `unnecessary qualification` in layout/src/window.rs, and since the documentation rewrite of 2026-12-01 about 320 `doc_markdown`
-  # / `too_long_first_doc_paragraph` / `missing_safety_doc`), and the crate WARNS `unused_qualifications` in its own source, so
-  # `-A` on the command line cannot allow it. So the runs are made without `-D warnings`, as JSON, and scripts/ci/clippy_mine.py
-  # holds the lines THIS branch wrote (`git diff -U0 <master> HEAD`) to the whole lint set and every other line to the lints
-  # master already carries: a finding on a line the branch did not write, of one of those four lints, is listed, never fatal.
+  # included, as `scripts/ci/clippy_filtered.py` sorts them: the CI runs them with `-D warnings`, and origin/master is red under that
+  # for lines this branch did not write (36 `unnecessary qualification` in layout/src/window.rs; since the documentation rewrite of
+  # 2026-12-01 about 320 `doc_markdown` / `too_long_first_doc_paragraph` / `missing_safety_doc`). A level set in a crate's lib.rs
+  # outranks `-A` on the command line, so the lints are capped to warnings and sorted: an allowed lint fails only on a line THIS
+  # branch changed (`git diff -U0 <master> HEAD`), any other lint fails wherever it fires.
   base=""
   if git fetch -q --depth=1 origin master 2>/dev/null; then base="$(git rev-parse FETCH_HEAD)"; fi
-  echo "clippy: the base is master ${base:-not fetched, so every finding counts against the branch}"
+  echo "clippy: the base is master ${base:-not fetched, so an allowed lint is ignored everywhere}"
+  local allow="doc_markdown,too_long_first_doc_paragraph,missing_safety_doc,missing_errors_doc,unused_qualifications"
   for kind in default features; do
-    if [ "$kind" = features ]; then
-      cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" --message-format=json > "clippy-$kind.json" 2> "clippy-$kind.err"
-    else
-      cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --message-format=json > "clippy-$kind.json" 2> "clippy-$kind.err"
-    fi
-    local built=$?
-    tail -3 "clippy-$kind.err"
-    [ "$built" -eq 0 ] || { echo "clippy ($kind): the build failed"; code=1; }
     echo "=== clippy ($kind) ==="
-    python3 scripts/ci/clippy_mine.py "clippy-$kind.json" "${base:-HEAD}" || code=1
+    if [ "$kind" = features ]; then
+      python3 scripts/ci/clippy_filtered.py --allow "$allow" ${base:+--base "$base"} -- -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" || code=1
+    else
+      python3 scripts/ci/clippy_filtered.py --allow "$allow" ${base:+--base "$base"} -- -p azul-core -p azul-css -p azul-layout --all-targets || code=1
+    fi
   done
   return "$code"
 }
