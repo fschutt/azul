@@ -780,9 +780,7 @@ fn gutter_dom_id<T: ParsedFontTrait>(
 ) -> Option<NodeId> {
     use azul_css::props::layout::LayoutOverflow;
     let node = tree.get(LayoutNodeId::new(node_idx))?;
-    if node.parent.is_none() {
-        return None;
-    }
+    node.parent?;
     let dom_id = node.dom_node_id?;
     let state = ctx
         .styled_dom
