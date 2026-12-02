@@ -3238,6 +3238,15 @@ impl Runner {
             // transient-input bug documented in `Runner::service`).
             CallbackChange::QueueWindowStateSequence { states } => {
                 let mut result = ProcessEventResult::DoNothing;
+                // As in the DLL's arm: a queued state sets the window's own fields only where it differs from the state before it in
+                // the sequence, so that a callback that ran between two states (a click's handler that sets the display preset) is not
+                // undone by a later state that was built before it.
+                let mut before = (
+                    self.window_state.title.clone(),
+                    self.window_state.size,
+                    self.window_state.position,
+                    self.window_state.flags,
+                );
                 for queued_state in states {
                     let mut old = self.window_state.clone();
                     // THE PRESS ROUTER for each queued state, as in
@@ -3260,11 +3269,25 @@ impl Runner {
                         let current = &mut self.window_state;
                         current.mouse_state = queued_state.mouse_state;
                         current.keyboard_state = queued_state.keyboard_state.clone();
-                        current.title = queued_state.title.clone();
-                        current.size = queued_state.size;
-                        current.position = queued_state.position;
-                        current.flags = queued_state.flags;
+                        if queued_state.title != before.0 {
+                            current.title = queued_state.title.clone();
+                        }
+                        if queued_state.size != before.1 {
+                            current.size = queued_state.size;
+                        }
+                        if queued_state.position != before.2 {
+                            current.position = queued_state.position;
+                        }
+                        if queued_state.flags != before.3 {
+                            current.flags = queued_state.flags;
+                        }
                     }
+                    before = (
+                        queued_state.title.clone(),
+                        queued_state.size,
+                        queued_state.position,
+                        queued_state.flags,
+                    );
                     // Not in the DLL's arm, which has no equivalent bookkeeping:
                     // this host caches rasterisations per size/DPI, so a queued
                     // size change has to invalidate them or the frame keeps the
