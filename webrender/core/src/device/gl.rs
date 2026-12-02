@@ -1143,6 +1143,18 @@ pub struct Experiments {
     pub txt_no_clamp: bool,
     /// The vertex stage of the sampled textures uses a texture size of 2048 x 2048 instead of `textureSize()`.
     pub txt_size_2048: bool,
+    /// The textured quad (`ps_quad_textured`) paints opaque magenta wherever it samples a texture: whether the quad is drawn at all.
+    pub txt_quad_solid: bool,
+    /// ... paints its interpolated UV (red and green, 8 repeats): where on the texture the quad would sample.
+    pub txt_quad_uv: bool,
+    /// ... paints the texel it samples at the interpolated UV (colour only, opaque): what the sampler returns.
+    pub txt_quad_texel: bool,
+    /// ... paints the alpha of the texel it samples as grey.
+    pub txt_quad_texel_alpha: bool,
+    /// The flags varying of the quads is `highp` instead of `lowp`.
+    pub txt_flags_highp: bool,
+    /// The quads do not antialias their edges.
+    pub txt_no_aa: bool,
 }
 
 impl Experiments {
@@ -1169,6 +1181,12 @@ impl Experiments {
                 }
                 "txt_no_clamp" => e.txt_no_clamp = true,
                 "txt_size_2048" => e.txt_size_2048 = true,
+                "txt_quad_solid" => e.txt_quad_solid = true,
+                "txt_quad_uv" => e.txt_quad_uv = true,
+                "txt_quad_texel" => e.txt_quad_texel = true,
+                "txt_quad_texel_alpha" => e.txt_quad_texel_alpha = true,
+                "txt_flags_highp" => e.txt_flags_highp = true,
+                "txt_no_aa" => e.txt_no_aa = true,
                 _ => {}
             }
         }
@@ -1183,11 +1201,19 @@ impl Experiments {
             || self.txt_comments
             || self.txt_no_clamp
             || self.txt_size_2048
+            || self.txt_quad_solid
+            || self.txt_quad_uv
+            || self.txt_quad_texel
+            || self.txt_quad_texel_alpha
+            || self.txt_flags_highp
+            || self.txt_no_aa
     }
 
     /// The shader source with the text switches applied.
     fn apply_to_text(&self, source: &str) -> String {
         const WORDS: [&str; 3] = ["samplerExternal", "image_external", "YUV_target"];
+        let textured_quad_fragment =
+            source.contains("// shader: ps_quad_textured") && source.contains("#define WR_FRAGMENT_SHADER");
         let mut out = String::with_capacity(source.len());
         let mut skipping_block = false;
         for line in source.lines() {
@@ -1226,6 +1252,28 @@ impl Experiments {
             }
             if self.txt_size_2048 && trimmed.starts_with("vec2 texture_size = vec2(TEX_SIZE(sColor0));") {
                 text = "    vec2 texture_size = vec2(2048.0);".to_owned();
+            }
+            if self.txt_flags_highp && trimmed.starts_with("flat varying lowp ivec4 v_flags;") {
+                text = "flat varying highp ivec4 v_flags;".to_owned();
+            }
+            if self.txt_no_aa && trimmed.starts_with("alpha = rectangle_aa_fragment(vLocalPos);") {
+                text = "        alpha = 1.0;".to_owned();
+            }
+            if textured_quad_fragment && trimmed.starts_with("oFragColor = output_color;") {
+                let debug = if self.txt_quad_solid {
+                    Some("vec4(1.0, 0.0, 1.0, 1.0)")
+                } else if self.txt_quad_uv {
+                    Some("vec4(fract(v_uv0 * 8.0), 0.5, 1.0)")
+                } else if self.txt_quad_texel {
+                    Some("vec4(texture(sColor0, v_uv0).rgb, 1.0)")
+                } else if self.txt_quad_texel_alpha {
+                    Some("vec4(vec3(texture(sColor0, v_uv0).a), 1.0)")
+                } else {
+                    None
+                };
+                if let Some(debug) = debug {
+                    text = format!("    oFragColor = (v_flags.x != 0) ? {debug} : output_color;");
+                }
             }
             out.push_str(&text);
             out.push('\n');

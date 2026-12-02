@@ -258,6 +258,14 @@ impl<'a> GpuSession<'a> {
             shader_cache_dir: None,
             text: phone_text(),
         };
+        // EXPERIMENT (the Android GPU root-cause hunt): `AZ_GL_TRACE=<level>:<file>` writes the GL calls of the session.
+        if let Ok(spec) = std::env::var("AZ_GL_TRACE") {
+            if let Some((level, path)) = spec.split_once(':') {
+                if let Ok(level) = level.trim().parse::<u8>() {
+                    gl_context_loader::trace::start(level, Some(path));
+                }
+            }
+        }
         let parts = init_webrender(&gl, &options, params, &mut FailPlan::default())
             .map_err(|e| format!("the bring-up failed at {}: {}", e.stage.name(), e.cause))?;
         let mut window = LayoutWindow::new(FcFontCache::build()).map_err(|e| format!("{e:?}"))?;
@@ -335,9 +343,12 @@ impl<'a> GpuSession<'a> {
         if probe {
             renderer.debug_set_draw_probe(true);
         }
+        gl_context_loader::trace::mark("the frame begins");
         renderer
             .render(size, 0)
             .map_err(|errors| format!("the frame did not render: {errors:?}"))?;
+        gl_context_loader::trace::mark("the frame is drawn");
+        gl_context_loader::trace::flush();
         if probe {
             for line in renderer.debug_take_draw_probe() {
                 eprintln!("[probe] {line}");

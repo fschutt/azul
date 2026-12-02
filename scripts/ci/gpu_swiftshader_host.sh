@@ -97,9 +97,11 @@ for entry in $stacks; do
     for exp in ${AZ_SW_EXPERIMENTS:-redraw bind_always nearest_targets finish_each_draw txt_no_clamp txt_size_2048 depth_off no_invalidate}; do
       echo "=== $name / page with AZ_GPU_EXPERIMENT=$exp"
       runner=""; command -v xvfb-run >/dev/null 2>&1 && runner="xvfb-run -a"
-      env -u EGL_PLATFORM AZ_REQUIRE_GLES=1 AZ_GLES_HOST_TESTS=1 AZ_GPU_EXPERIMENT="$exp" AZ_GPU_PIXELS_DIR="$PWD/$out/pixels-$name" \
+      mkdir -p "$PWD/$out/pixels-$name-$exp"
+      env -u EGL_PLATFORM AZ_REQUIRE_GLES=1 AZ_GLES_HOST_TESTS=1 AZ_GPU_DRAWS=1 AZ_GPU_EXPERIMENT="$exp" AZ_GPU_PIXELS_DIR="$PWD/$out/pixels-$name-$exp" \
         timeout 300 $runner env "${extra[@]}" LD_LIBRARY_PATH="$ld" "$bin" "desktop::shell2::common::gles_host_test::webrender_over_gles_draws_the_page_the_cpu_renderer_draws" --exact --test-threads=1 --nocapture >"$out/$name-page-$exp.log" 2>&1
       grep -E "^page:|test result|experiment" "$out/$name-page-$exp.log" | cut -c1-260 | head -n 4
+      grep -E "^\[probe\] (draw (8|9|10) |sampled gl 5)" "$out/$name-page-$exp.log" | cut -c1-230 | head -n 6
     done
   fi
 done
