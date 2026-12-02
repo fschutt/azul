@@ -254,3 +254,17 @@ fn a_week_across_two_months_stands_in_the_month_it_starts_in() {
     assert_eq!(one.crumbs[1], (String::from("December"), TAG_MONTH));
 }
 
+
+#[test]
+fn the_pen_keeps_at_most_forty_characters_and_says_when_it_cut() {
+    assert_eq!(capped_goto("24 Dec"), (String::from("24 Dec"), false));
+    assert_eq!(capped_goto(""), (String::new(), false));
+    let exact: String = "9".repeat(MAX_GOTO_CHARS);
+    assert_eq!(capped_goto(&exact), (exact.clone(), false));
+    let long = "9".repeat(MAX_GOTO_CHARS + 5);
+    assert_eq!(capped_goto(&long), (exact, true));
+    // characters, not bytes: a text of umlauts is cut between characters
+    let umlauts = "\u{e4}".repeat(MAX_GOTO_CHARS + 1);
+    let (kept, cut) = capped_goto(&umlauts);
+    assert!(cut && kept.chars().count() == MAX_GOTO_CHARS);
+}

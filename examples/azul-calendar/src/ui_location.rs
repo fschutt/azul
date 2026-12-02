@@ -116,7 +116,11 @@ extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: Locat
             s.goto_text.clear();
         }
         LocationEventKind::EditChanged => {
-            s.goto_text = event.text.as_str().to_string();
+            let (typed, cut) = nav::capped_goto(event.text.as_str());
+            if cut {
+                eprintln!("[azcalendar] the go-to field keeps its first {} characters", nav::MAX_GOTO_CHARS);
+            }
+            s.goto_text = typed;
             if let Some(day) = nav::parse_goto(&s.goto_text, s.today, s.anchor) {
                 if day != s.anchor {
                     s.set_anchor(day);
@@ -125,7 +129,7 @@ extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: Locat
         }
         LocationEventKind::EditCommitted => {
             s.goto_editing = false;
-            let typed = event.text.as_str().to_string();
+            let (typed, _) = nav::capped_goto(event.text.as_str());
             s.goto_text.clear();
             match nav::parse_goto(&typed, s.today, s.anchor) {
                 Some(day) => s.set_anchor(day),

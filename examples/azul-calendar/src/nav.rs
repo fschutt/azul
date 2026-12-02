@@ -364,6 +364,18 @@ pub(crate) fn place_of(
 
 // ---- the pen of the location: "go to a date" ----
 
+/// The longest text the pen of the location keeps: the longest day it understands ("24 September
+/// 2026") is under thirty characters; a longer text is cut, with a line in the log.
+pub(crate) const MAX_GOTO_CHARS: usize = 40;
+
+/// `text` as the pen keeps it: its first [`MAX_GOTO_CHARS`] characters, and whether it was cut.
+#[must_use]
+pub(crate) fn capped_goto(text: &str) -> (String, bool) {
+    let kept: String = text.chars().take(MAX_GOTO_CHARS).collect();
+    let cut = kept.len() < text.len();
+    (kept, cut)
+}
+
 /// The day a typed text names, for the pen of the location ("2026-12-24", "24.12.2026",
 /// "24 Dec", "today", "tomorrow", "+3" days, "-1w"): `today` is what "today" means. `None` for a
 /// text that is no day. The year defaults to the shown day's.
