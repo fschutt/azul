@@ -183,7 +183,7 @@ run manifest_tests manifest_tests
 
 # the CI's workspace line (what master's gate runs), with the zero-test guard
 workspace() {
-  cargo test -p azul-css -p azul-core -p azul-layout -p webrender --lib --tests --features "$features" --no-fail-fast 2>&1 | tee workspace.txt
+  AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-css -p azul-core -p azul-layout -p webrender -p webrender_build --lib --tests --features "$features" --no-fail-fast 2>&1 | tee workspace.txt
   local code="${PIPESTATUS[0]}"
   ./scripts/zero_test_guard.sh workspace.txt || code=1
   return "$code"
