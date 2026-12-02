@@ -87,7 +87,7 @@ only. The view types the asset file does not use (dashboard, kanban, calendar, i
 | | |
 |---|---|
 | `src/ui/` | the window: `frame` (the family), `sidebar`, `ribbon`, `location`, `preview`, `sheet`, `table`, `detail`, `form`, `panels`, `states`, `share` |
-| `src/nav.rs`, `follow.rs`, `metrics.rs` | what the sidebar, the sheet and a phone's table are made of; the top-edge selection policy; the room the table gets |
+| `src/nav.rs`, `follow.rs`, `metrics.rs` | what the sidebar, the sheet and a phone's table are made of; the top-edge selection policy; the widths a phone's columns and the charts get (the table's height is the layout's: its rows are rendered into the box the layout gives it) |
 | `src/views/` | the view-JSON interpreter and the asset views |
 | `src/app.rs` | the state without a window: navigation, forms, what a change writes |
 | `src/store.rs`, `model.rs`, `money.rs`, `depreciation.rs`, `csv_io.rs`, `reports.rs` | the data tree and the records, money in minor units, schedules, CSV, totals |
