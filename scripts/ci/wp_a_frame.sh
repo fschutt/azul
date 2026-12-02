@@ -7,8 +7,8 @@
 #
 # One app only (the other is skipped):  bash scripts/ci/wp_a_frame.sh AzCalendar
 #
-# A libazul with the debug server, the E2E scripting and the test hooks (`build-dll,test-hooks`), the apps over it, then
-# every scenario file through the engine's own executor (AZ_E2E=<file>: the app runs the file and exits):
+# A libazul with the debug server, the E2E scripting and the test hooks (`build-dll,test-hooks`), the apps over it, the apps'
+# unit tests, then every scenario file through the engine's own executor (AZ_E2E=<file>: the app runs the file and exits):
 #   - examples/<app>/e2e/*_desktop.json: the desktop's 1280 x 800 window (the sidebar, the ribbon with words, the docked Preview);
 #   - examples/<app>/e2e/*_phone.json: the phone's file. On a phone it runs as it is; here the file gets the display of a
 #     Pixel 8 (`resize` 411 x 915, `set_display_preset pixel8`) and the app is told it is a phone (AZCAL_FORM / AZMEET_FORM=phone:
@@ -28,6 +28,15 @@ cargo build -p AzCalendar -p AzMeet 2>&1 | grep -E "^(error|warning: unused)|-->
 # the binaries find the library in the folder the build was pointed at
 export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
+
+# The unit tests of both apps first, over the same libazul (build-dll holds what the tests need):
+# one library build serves them and the scenarios.
+cargo test -p AzCalendar -p AzMeet --lib --no-fail-fast > "$out/unit-tests.txt" 2>&1
+tests_code=$?
+echo "=== unit tests exit $tests_code"
+awk '/^error/ {p=1} p' "$out/unit-tests.txt" | head -200
+grep -E '^test result|FAILED|panicked|^failures:' "$out/unit-tests.txt" | head -120
+[ "$tests_code" = 0 ] || status=1
 
 # The file a phone scenario is run from on the host: the phone's steps behind the display of a Pixel 8, on any platform.
 host_copy() { # <phone scenario> <copy to write>

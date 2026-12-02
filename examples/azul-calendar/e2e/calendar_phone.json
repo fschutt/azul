@@ -164,6 +164,10 @@
     "selector": ".__azul-native-sidebar-expanded"
    },
    {
+    "op": "assert_not_exists",
+    "selector": "#__azcal_date-navigator"
+   },
+   {
     "op": "assert_exists",
     "selector": ".__azul-native-app-frame-catcher"
    },

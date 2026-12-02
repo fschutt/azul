@@ -3,7 +3,7 @@
 //! the shared task store, also as check rows. What the sidebar shows and what its tags mean is
 //! `nav.rs`; this file turns it into widgets and runs what the sidebar reports.
 //!
-//! Expanded, its header is the date navigator (the month, today ringed, the days the view shows
+//! Expanded on a desktop, its header is the date navigator (the month, today ringed, the days the view shows
 //! lit); collapsed it is the 18 px rail: Today and, nearest the thumb, New Appointment at the
 //! bottom, then the status slot (a pie for the meeting links the meeting server has registered)
 //! and the toggle. On a phone the drawer pushes the window aside; adding a calendar closes it.
@@ -30,8 +30,10 @@ use crate::{
 };
 
 /// The sidebar of the window now. `dark`: the window is in the dark mode, so a calendar's box
-/// takes the dark twin of its colour.
-pub(crate) fn sidebar(s: &CalState, app: &RefAny, dark: bool) -> Sidebar {
+/// takes the dark twin of its colour. `phone`: a phone's drawer has no date navigator (its days are
+/// 28 dp squares, far under a finger; the location's pen goes to a date and the month's cells are a
+/// tap away).
+pub(crate) fn sidebar(s: &CalState, app: &RefAny, dark: bool, phone: bool) -> Sidebar {
     let calendars: Vec<(String, Colour, bool)> = s
         .calendars
         .iter()
@@ -65,7 +67,6 @@ pub(crate) fn sidebar(s: &CalState, app: &RefAny, dark: bool) -> Sidebar {
     let mut sidebar = Sidebar::create()
         .with_sections(sections)
         .with_quick_access(quick_actions())
-        .with_header(date_navigator(s, app))
         .with_help(label("azcalendar-file-about"))
         .with_label(label("azcalendar-navigation-pane-label"))
         .with_state(s.sidebar)
@@ -75,6 +76,9 @@ pub(crate) fn sidebar(s: &CalState, app: &RefAny, dark: bool) -> Sidebar {
         .with_expanded_width(EXPANDED_WIDTH)
         .with_dom_id(ids::SIDEBAR)
         .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
+    if !phone {
+        sidebar = sidebar.with_header(date_navigator(s, app));
+    }
     for status in statuses(s) {
         sidebar = sidebar.with_status(status);
     }
