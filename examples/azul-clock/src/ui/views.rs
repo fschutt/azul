@@ -104,8 +104,9 @@ const ROW: &str = "display: flex; flex-direction: row; align-items: center; colu
 const FIGURES_FLORA: &str = "@theme(flora) { font-family: EB Garamond, Georgia, serif; \
                              font-variant-numeric: tabular-nums lining-nums; }";
 /// The time of day at the top of the Alarm and Clock pages: big, light, and smaller in a short
-/// window (a phone on its side).
-const BIG_TIME: &str = "font-size: 72px; font-weight: 300; line-height: 1.05; \
+/// window (a phone on its side). A display this size grows with the system's text size by half
+/// at most (`--azul-text-scale-max`): twice it would not fit a phone's width.
+const BIG_TIME: &str = "font-size: 72px; font-weight: 300; line-height: 1.05; --azul-text-scale-max: 1.5; \
                         @media (max-height: 520px) { font-size: 48px; } \
                         @media (max-width: 340px) { font-size: 60px; } \
                         @theme(flora) { font-family: EB Garamond, Georgia, serif; \
@@ -603,7 +604,7 @@ fn stopwatch_page(s: &ClockApp, app: &RefAny) -> Dom {
                     Dom::create_div()
                         .with_id(ids::STOPWATCH_BOX)
                         .with_css(format!(
-                            "font-size: 48px; font-weight: 300; font-family: monospace; \
+                            "font-size: 48px; font-weight: 300; font-family: monospace; --azul-text-scale-max: 1; \
                              @media (max-width: 400px) {{ font-size: 40px; }} {FIGURES_FLORA}"
                         ))
                         .with_child(
@@ -830,7 +831,7 @@ fn ring_page(s: &ClockApp, r: &Ringing, app: &RefAny, now: DateTime<Utc>) -> Dom
         .with_child(line(
             &big,
             &format!(
-                "font-size: 64px; font-weight: 300; @media (max-height: 520px) {{ font-size: 44px; }} {FIGURES_FLORA}"
+                "font-size: 64px; font-weight: 300; --azul-text-scale-max: 1.5; @media (max-height: 520px) {{ font-size: 44px; }} {FIGURES_FLORA}"
             ),
         ))
         .with_child(line(&label, "font-size: 22px;"))
