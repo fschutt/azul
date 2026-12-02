@@ -1,0 +1,338 @@
+[
+  {
+    "name": "azul_maps_text_size_1_3_phone_pixel8_host",
+    "description": "AzMaps in a Pixel 8 sized window (411 x 914) with the system's text size at 1.3: the search bar, the chips and the sheet's peek follow the text (the bar's and the peek's boxes are asserted). Pictures, in order: 1 first look, 2 the results of 'Stuttgart', 3 the place, 4 the way, 5 the settings page.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 411.0,
+        "height": 914.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_system_accessibility",
+        "text_scale": 1.3
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait",
+        "ms": 3000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_map"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_search"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_zoom-in"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azmaps_search-bar",
+        "property": "height",
+        "expected": 66.0,
+        "tolerance": 2.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azmaps_map-credits",
+        "property": "height",
+        "expected": 30.0,
+        "tolerance": 10.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_search"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Stuttgart"
+      },
+      {
+        "op": "wait",
+        "ms": 600,
+        "real": true
+      },
+      {
+        "op": "tick_ms",
+        "ms": 300
+      },
+      {
+        "op": "wait",
+        "ms": 900,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_results"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_suggestion-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_place"
+      },
+      {
+        "op": "wait",
+        "ms": 3000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azmaps_sheet",
+        "property": "y",
+        "expected": 692.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azmaps_sheet",
+        "property": "height",
+        "expected": 198.0,
+        "tolerance": 1.5
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_place-route"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_travel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_search"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_settings"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#appkit-settings"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#appkit-settings-pane",
+        "property": "width",
+        "expected": 391.0,
+        "tolerance": 6.0
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmaps_gps-source"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#appkit-settings-cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#appkit-settings"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_map"
+      },
+      {
+        "op": "set_system_accessibility",
+        "reset": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      }
+    ]
+  }
+]

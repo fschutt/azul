@@ -21,7 +21,8 @@
 //! Dragging. The GRIP at the top of the sheet (a 32 px strip with a pill) takes a finger or a
 //! mouse; the band an app names with [`BottomSheet::with_grab_height`] (a title row under the grip)
 //! does too, once the pointer has moved past the tap slop - a press and release in that band
-//! without moving reach the buttons in it as always. On release the sheet settles on the detent
+//! without moving reach the buttons in it as always. The band is never thinner than a finger's
+//! target ([`TOUCH_FLOOR`], 48 px from the sheet's top edge): the grip alone would be a 32 px target. On release the sheet settles on the detent
 //! nearest to where a short fling would land it. A tap on the grip itself steps to the next
 //! detent up (from the highest back to the lowest), and the focused grip answers the keys: Up /
 //! Down step a detent, Home / End go to the highest / lowest, Enter and Space step as a tap does.
@@ -93,6 +94,9 @@ pub const BOTTOM_SHEET_FULL_CLASS: &str = "__azul-native-bottom-sheet-full";
 
 /// The grip's height, px: a finger's strip.
 pub const GRIP_HEIGHT: f32 = 32.0;
+/// The least height of the band at the sheet's top that drags, px: a finger's target (48 dp, 44 pt), whatever the app names, so the
+/// 16 px under the grip drag as well (a tap there still belongs to what lies there).
+pub const TOUCH_FLOOR: f32 = 48.0;
 /// How far the pointer travels before a press is a drag and not a tap, px.
 pub const TAP_SLOP: f32 = 8.0;
 /// A move of less than this many px is no move: the same report twice.
@@ -183,7 +187,7 @@ pub struct BottomSheet {
     pub bottom_inset: f32,
     /// The room the content keeps at its end: the home indicator, the navigation bar.
     pub safe_bottom: f32,
-    /// The height of the band at the top that drags, px, the grip included; 0 is the grip alone.
+    /// The height of the band at the top that drags, px, the grip included; never under [`TOUCH_FLOOR`], which 0 is.
     pub grab_height: f32,
     /// Every step of a drag and every settling.
     pub on_event: OptionBottomSheetOnEvent,
@@ -511,7 +515,7 @@ impl DragState {
     /// it belongs to what is there and nothing is armed.
     fn press(&mut self, y: f32, top: f32, height: f32, container: f32, now_ms: u64) -> bool {
         let in_sheet = y - top;
-        if !in_sheet.is_finite() || in_sheet > self.grab.max(GRIP_HEIGHT) || in_sheet < 0.0 {
+        if !in_sheet.is_finite() || in_sheet > self.grab.max(TOUCH_FLOOR) || in_sheet < 0.0 {
             return false;
         }
         self.container = container;
@@ -897,7 +901,7 @@ fn build(sheet: BottomSheet) -> Dom {
     } = sheet;
     let bottom_inset = if bottom_inset.is_finite() { bottom_inset.max(0.0) } else { 0.0 };
     let safe_bottom = if safe_bottom.is_finite() { safe_bottom.max(0.0) } else { 0.0 };
-    let grab = if grab_height.is_finite() { grab_height.max(GRIP_HEIGHT) } else { GRIP_HEIGHT };
+    let grab = if grab_height.is_finite() { grab_height.max(TOUCH_FLOOR) } else { TOUCH_FLOOR };
 
     let state = RefAny::new(DragState {
         on_event,
@@ -979,7 +983,9 @@ fn build(sheet: BottomSheet) -> Dom {
             // the press must land on the sheet; everything after it is followed wherever the pointer goes
             cb(EventFilter::Hover(HoverEventFilter::MouseDown), state.clone(), on_press),
             cb(EventFilter::Hover(HoverEventFilter::TouchStart), state.clone(), on_press),
-            cb(EventFilter::Window(WindowEventFilter::MouseOver), state.clone(), on_move),
+            // `MouseMove` fires for any movement of the pointer; `MouseOver` is the ENTRY of a node (W3C), which a pointer that stays on
+            // the grip row (the sheet's edge follows it) never makes again after the first step.
+            cb(EventFilter::Window(WindowEventFilter::MouseMove), state.clone(), on_move),
             cb(EventFilter::Window(WindowEventFilter::TouchMove), state.clone(), on_move),
             cb(EventFilter::Window(WindowEventFilter::MouseUp), state.clone(), on_release),
             cb(EventFilter::Window(WindowEventFilter::TouchEnd), state.clone(), on_release),
