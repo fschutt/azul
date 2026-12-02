@@ -6305,6 +6305,25 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
+            // What the e2e op `back` asks for: the window's own BACK handling. A BACK nothing takes
+            // would make the shell leave the app (`BackOutcome::Leave`); a script never does.
+            CallbackChange::PressBack => self.press_back().1,
+
+            CallbackChange::SelectAllText { dom_id, node_id } => {
+                let target = azul_core::dom::DomNodeId {
+                    dom: *dom_id,
+                    node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(*node_id)),
+                };
+                let selected = self
+                    .get_layout_window_mut()
+                    .is_some_and(|lw| lw.select_all_text(target));
+                if selected {
+                    ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
             // === Clipboard ===
             CallbackChange::SetCopyContent { target: _, content } => {
                 // Commit `On::Copy` override directly to the OS clipboard.

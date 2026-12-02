@@ -117,6 +117,10 @@ mod tab_content_toggle_ops_tests;
 #[cfg(test)]
 mod popup_ops_tests;
 
+// A callback selects all the text of a field (`CallbackInfo::select_all_text`): typing then replaces it, through the real dispatcher.
+#[cfg(test)]
+mod select_all_ops_tests;
+
 // A callback that writes a layout property on the override channel is laid out by the pass the write asks for, on every
 // write: the touch ops (no hover to ride on) and the mouse, through the real dispatcher.
 #[cfg(test)]
