@@ -3,10 +3,10 @@
 //! (`can_share()`). The row is there only for a file on a drive on this computer: a cloud file has no path to
 //! hand over (its link is Share > Copy link, `Action::Share`), a folder is not a file.
 //!
-//! WP-F's calls are written against the names its brief gives (briefs/app_refactor_2026-11-28.md, section
-//! 1b) and are behind the cargo feature `share`, off until master has them; every such call site is marked
-//! `WP-F share`. Without the feature the platform can share nothing as far as AzDrive knows, and the sheet has
-//! no Share row.
+//! WP-F's calls (`azul::dialog::{ShareRequest, ShareStatus}`, `CallbackInfo::{can_share, share}`) are behind the
+//! cargo feature `share`, which is on by default; every such call site is marked `WP-F share`. Without the
+//! feature (`--no-default-features`) the platform can share nothing as far as AzDrive knows, and the sheet has
+//! no Share row. A desktop answers `can_share()` with false, so the row shows on a phone's share sheet only.
 
 use azul::prelude::*;
 
@@ -36,6 +36,10 @@ pub(crate) fn row_shown(can_share: bool, entry: &Entry, cloud: bool) -> bool {
 /// Hands the file `key` of the open drive to the platform's share sheet.
 #[cfg(feature = "share")]
 pub(crate) fn share_item(info: &mut CallbackInfo, s: &mut DriveState, key: &str) {
+    use azul::{
+        dialog::{ShareRequest, ShareStatus},
+        str::String as AzString,
+    };
     use azul_appkit::l10n::Phrase;
     let Some(index) = s.current_drive() else {
         return;
@@ -44,12 +48,10 @@ pub(crate) fn share_item(info: &mut CallbackInfo, s: &mut DriveState, key: &str)
         return;
     };
     // WP-F share: `ShareRequest::file(path)`, its status
-    let request = azul::share::ShareRequest::file(path.display().to_string());
+    let request = ShareRequest::file(AzString::from(path.display().to_string()));
     match info.share(request) {
-        azul::share::ShareStatus::Shown => println!("AZDRIVE_SHARED {key}"),
-        azul::share::ShareStatus::Unsupported(why)
-        | azul::share::ShareStatus::Failed(why)
-        | azul::share::ShareStatus::Refused(why) => {
+        ShareStatus::Shown => println!("AZDRIVE_SHARED {key}"),
+        ShareStatus::Unsupported(why) | ShareStatus::Failed(why) | ShareStatus::Refused(why) => {
             s.warn(Phrase::new("azdrive-share-not-shown").arg("why", why.as_str()).into());
         }
     }
