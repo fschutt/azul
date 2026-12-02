@@ -124,8 +124,8 @@ fn tab_icon(key: &str) -> &'static str {
     ];
     ICONS
         .iter()
-        .find(|(k, _)| *k == key)
-        .map_or("list", |(_, icon)| icon)
+        .find(|entry| entry.0 == key)
+        .map_or("list", |entry| entry.1)
 }
 
 /// The names of the fields the title, subtitle and status of a record are read from: the record
