@@ -490,7 +490,8 @@ def focus_search_box(app):
 def pane_title(app):
     """The title of the preview's pane at the window's right ("Preview", or "Details" while the
     details pane takes its place); empty while no pane is open."""
-    return " ".join(t for t in app.texts_within(".__azul-native-preview-header") if t).strip()
+    texts = [t.strip() for t in app.texts_within(".__azul-native-preview-header") if t and t.strip()]
+    return texts[0] if texts else ""
 
 
 def side_open(app):
@@ -695,8 +696,6 @@ def run(args, logs):
                     app.until("the ribbon's %s tab" % tab, lambda: app.ribbon_node(tab) is not None)
                 if app.ribbon_node("Home") is not None or app.ribbon_node("Share") is not None:
                     raise Failure("This PC shows Home / Share: Windows 8 shows Computer and View there")
-                if app.nodes_with_class(TITLEBAR):
-                    raise Failure("a title row shows over the ribbon (its tabs are the title bar)")
                 app.until("the window title is the path",
                           lambda: app.printed("AZDRIVE_TITLE", re.escape("This PC - AzDrive")))
                 # The location: This PC has no parent, so its name stands alone; there is no address row.

@@ -1,6 +1,6 @@
 #!/bin/sh
-# AzDrive on the sidebar family: the scenarios of the redesign (examples/azul-drive/e2e/redesign.json and
-# redesign_phone.json) in a headless AzDrive, one process per file, over a Home of its own that holds the
+# AzDrive on the sidebar family: the scenarios of the redesign (examples/azul-drive/e2e/redesign*.json: a file is one
+# process, so a test starts where the one before it in the same file left the window, and what a file needs fresh gets a file) in a headless AzDrive, one process per file, over a Home of its own that holds the
 # sample files (`--sample`). The phone's file runs with `--form phone`: a desktop window shows the phone's
 # layout (the sidebar a drawer, the preview a pane at the foot).
 #
@@ -19,7 +19,7 @@ bin=${1:-${AZDRIVE_BIN:-demo-out/apps/AzDrive-e2e-linux}}
 if [ $# -gt 0 ]; then
     files=$*
 else
-    files="redesign.json redesign_phone.json redesign_sizes.json redesign_phone_sizes.json redesign_diag.json redesign_diag_phone.json"
+    files="redesign.json redesign_quick.json redesign_phone.json redesign_sizes.json redesign_phone_sizes.json redesign_diag.json redesign_diag_phone.json"
 fi
 shots=${AZ_E2E_SHOT_DIR:-$PWD/demo-out/azdrive-shots}
 logs=${AZDRIVE_E2E_LOGS:-$PWD/demo-out/azdrive-e2e}
