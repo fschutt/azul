@@ -5499,7 +5499,7 @@ impl LayoutWindow {
         // happened to rebuild it.
         #[cfg(feature = "a11y")]
         if result.is_ok() {
-            self.update_a11y_tree();
+            self.update_a11y_tree_after_layout(window_state);
         }
 
         // Every layout pass ends here — full rebuild, pre-cascade relayout,
@@ -24170,7 +24170,23 @@ impl LayoutWindow {
             self.a11y_manager.stale = true;
             return;
         }
-        self.update_a11y_tree_now();
+        self.update_a11y_tree_now(None);
+    }
+
+    /// The pass a LAYOUT ends with ([`Self::update_a11y_tree`]), built from the window state that layout was MADE with
+    /// (`window_state`, what the layout read: the size, the density, the title), not from [`Self::current_window_state`]:
+    /// a shell syncs that copy only after the layout call returns, so at the end of a layout it still holds the state of the
+    /// pass before. The first layout of a window made with the density the system reported (2.625 on a Pixel 8) was
+    /// published at the density the window had before it (1.0): every bound of the tree in dp instead of px, until the next
+    /// layout happened to repair it (WP-E1's E16: an `AzReader` whose library screen has no second layout kept dp bounds for a
+    /// screen reader).
+    #[cfg(feature = "a11y")]
+    fn update_a11y_tree_after_layout(&mut self, window_state: &FullWindowState) {
+        if self.a11y_manager.on_demand {
+            self.a11y_manager.stale = true;
+            return;
+        }
+        self.update_a11y_tree_now(Some(window_state));
     }
 
     /// "Is an update pending" for a shell that builds the tree on demand
@@ -24206,18 +24222,20 @@ impl LayoutWindow {
     pub fn a11y_update_on_demand(&mut self, full: bool) -> accesskit::TreeUpdate {
         if self.a11y_manager.stale || self.a11y_manager.retained.nodes.is_empty() {
             self.a11y_manager.stale = false;
-            self.update_a11y_tree_now();
+            self.update_a11y_tree_now(None);
         }
         self.a11y_manager.hand_to_adapter(full)
     }
 
-    /// The accessibility pass itself ([`Self::update_a11y_tree`]).
+    /// The accessibility pass itself ([`Self::update_a11y_tree`]): the tree is read in `made_with`, the window state of the layout
+    /// it follows ([`Self::update_a11y_tree_after_layout`]), else in the window's own state.
     #[cfg(feature = "a11y")]
-    fn update_a11y_tree_now(&mut self) {
+    fn update_a11y_tree_now(&mut self, made_with: Option<&FullWindowState>) {
         let _p = crate::probe::Probe::span("a11y_update_tree");
         self.a11y_tree_updates = self.a11y_tree_updates.saturating_add(1);
         // This pass builds the bounds from the offsets as they are now.
         self.a11y_manager.scroll_fingerprint = self.scroll_manager.offsets_fingerprint();
+        let state = made_with.unwrap_or(&self.current_window_state);
         // The selection on the node a screen reader reads it on - the
         // session's editing host - in that node's text, every paragraph of it
         // (`accessible_selection`).
@@ -24283,15 +24301,10 @@ impl LayoutWindow {
         let inputs = crate::managers::a11y::A11yTreeInputs {
             layout_results: &self.layout_results,
             scroll_manager: &self.scroll_manager,
-            window_title: &self.current_window_state.title,
-            window_size: self.current_window_state.size.dimensions,
+            window_title: &state.title,
+            window_size: state.size.dimensions,
             focused_node: self.focus_manager.get_focused_node().copied(),
-            hidpi_factor: self
-                .current_window_state
-                .size
-                .get_hidpi_factor()
-                .inner
-                .get(),
+            hidpi_factor: state.size.get_hidpi_factor().inner.get(),
             dirty_text_overrides: &dirty_text_overrides,
             cursor_info: cursor_a11y_info,
             nested_dom_hosts: &nested_dom_hosts,
