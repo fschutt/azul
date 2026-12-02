@@ -1576,7 +1576,7 @@ impl EnvReaders {
 
     /// Whether no declaration takes its value from the environment.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.nodes.is_empty() && !self.beyond_nodes && !self.follows_viewport
     }
 }
@@ -1602,7 +1602,7 @@ impl CssPropertyCache {
     /// inset, the title bar area and the desktop's metrics. A custom property defined under a
     /// condition counts as a reader (its conditions are not harvested).
     #[must_use]
-    pub fn reads_the_environment(&self) -> bool {
+    pub const fn reads_the_environment(&self) -> bool {
         self.variables_depend_on_context || !self.env_readers.is_empty()
     }
 
