@@ -3215,8 +3215,8 @@ pub struct LayoutWindow {
 /// What a window keeps that can hold a clone of a node's data: its laid-out
 /// trees, the trees still leaving, the animation tracks, the timers and
 /// threads its handlers started, the frame tap a handler registered, the
-/// unmount handlers waiting to run and the nodes its views were last invoked
-/// for.
+/// unmount handlers waiting to run, the nodes its views were last invoked
+/// for and the menus it shows over its page.
 impl RefAnyHolder for LayoutWindow {
     fn for_each_refany(&mut self, visit: &mut dyn FnMut(&mut RefAny)) {
         let results = self.layout_results.values_mut();
@@ -3248,6 +3248,7 @@ impl RefAnyHolder for LayoutWindow {
             callback.for_each_refany(visit);
         }
         self.virtual_view_manager.for_each_refany(visit);
+        self.menu_overlays.for_each_refany(visit);
     }
 }
 

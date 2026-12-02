@@ -17,6 +17,7 @@ const REFILLED: &str = "a native menu's items, taken over from the window's DOM 
 const POPUP: &str = "a menu popup's own copy of the menu it shows, gone when it closes";
 const BACKEND: &str = "the backend's own surface handles, never an app's data";
 const FIXTURE: &str = "test fixture: lives for one test, never survives a rebuild";
+const MENU_ROW: &str = "a menu row's payload: the rows are made again from the window's record of the menu (`MenuOverlays`, walked) on every pass, so none outlives a merge";
 
 /// The holders the walk need not reach, and why: a path ending in `/`
 /// covers a directory, and `*` every type of its path.
@@ -62,6 +63,8 @@ const NOT_WALKED: &[(&str, &str, &str)] = &[
     ("dll/src/desktop/menu.rs", "MenuWindowData", POPUP),
     ("dll/src/desktop/menu_renderer.rs", "MenuItemCallbackData", POPUP),
     ("dll/src/desktop/menu_renderer.rs", "SubmenuCallbackData", POPUP),
+    ("layout/src/menu_overlay_dom.rs", "PickData", MENU_ROW),
+    ("layout/src/menu_overlay_dom.rs", "ToggleData", MENU_ROW),
     ("dll/src/desktop/shell2/macos/menu.rs", "MenuState", REFILLED),
     ("dll/src/desktop/shell2/windows/menu.rs", "WindowsMenuBar", REFILLED),
     (
