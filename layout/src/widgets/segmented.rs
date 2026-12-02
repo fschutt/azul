@@ -1003,15 +1003,20 @@ mod autotest_generated {
     }
 
     /// A rendered node's declarations WITHOUT the interactive-state rules
-    /// (hover, press, focus ring) the theme appends after the resting style -
-    /// what `segment_style` builds.
+    /// (hover, press, focus ring) and the platform's touch floor (48 dp on Android,
+    /// 44 pt on iOS: layout/tests/a_segmented_item_is_a_touch_target_on_a_phone.rs)
+    /// the theme appends after the resting style - what `segment_style` builds.
     fn resting_properties(node: &Dom) -> Vec<CssProperty> {
         node.root
             .style
             .iter_inline_properties()
             .filter(|(_, c)| {
                 !c.as_ref().iter().any(|s| {
-                    matches!(s, azul_css::dynamic_selector::DynamicSelector::PseudoState(_))
+                    matches!(
+                        s,
+                        azul_css::dynamic_selector::DynamicSelector::PseudoState(_)
+                            | azul_css::dynamic_selector::DynamicSelector::Os(_)
+                    )
                 })
             })
             .map(|(p, _)| p.clone())
