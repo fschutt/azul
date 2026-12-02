@@ -823,6 +823,8 @@ pub struct Renderer {
     pub renderer_errors: Vec<RendererError>,
     /// How many programs of [`shade::WARM_UP_FIRST`] `warm_up_shaders` has tried (each is tried once, whatever came of it).
     warm_up_cursor: usize,
+    /// The fence after the last program `warm_up_shaders` compiled: the next one is started when it has signalled.
+    warm_up_fence: Option<gl::GLsync>,
 
     pub async_frame_recorder: Option<AsyncScreenshotGrabber>,
     pub async_screenshots: Option<AsyncScreenshotGrabber>,
@@ -930,20 +932,41 @@ impl Renderer {
     }
 
     /// Compiles the programs the first frame of a typical page needs (`shade::WARM_UP_FIRST`) one after the other, until `budget` is spent (a program that
-    /// has been started is finished), and says whether the whole list has been tried. Called once per display tick before the first frame, it spreads the
-    /// compile of an app's start over several ticks: a GL that compiles slowly (a software renderer, a driver without a program cache) otherwise makes the
-    /// first frame as long as all of them put together, with the window empty and the main thread busy. A program that fails to compile is reported through
-    /// `render` like any other and is not tried again here.
+    /// has been started is finished), and says whether the whole list has been tried and the last program is through. Called once per display tick before the
+    /// first frame, it spreads the compile of an app's start over several ticks: a GL that compiles slowly (a software renderer, a driver without a program
+    /// cache) otherwise makes the first frame as long as all of them put together, with the window empty and the main thread busy. A program that fails to
+    /// compile is reported through `render` like any other and is not tried again here.
+    ///
+    /// After every program a fence is inserted, and the next program is started only when the fence has signalled (it is asked without waiting, so a tick
+    /// that finds it open returns at once): a GL that compiles after the link, on a queue of its own (Apple's software renderer does), would otherwise be
+    /// handed the whole list in a moment and make the main thread wait for the queue at its next synchronising call.
     pub fn warm_up_shaders(&mut self, budget: Duration) -> bool {
         let started = std::time::Instant::now();
         let _ = self.device.begin_frame();
+        if let Some(sync) = self.warm_up_fence {
+            if self.device.gl().client_wait_sync(sync, gl::SYNC_FLUSH_COMMANDS_BIT, 0) == gl::TIMEOUT_EXPIRED {
+                self.device.end_frame();
+                return false;
+            }
+            self.device.gl().delete_sync(sync);
+            self.warm_up_fence = None;
+        }
         {
             let mut shaders = self.shaders.borrow_mut();
             while self.warm_up_cursor < shade::WARM_UP_FIRST.len() {
                 let name = shade::WARM_UP_FIRST[self.warm_up_cursor];
                 self.warm_up_cursor += 1;
-                if let Err(error) = shaders.warm_up_one(name, &mut self.device, &mut self.profile) {
-                    self.renderer_errors.push(RendererError::from(error));
+                match shaders.warm_up_one(name, &mut self.device, &mut self.profile) {
+                    Ok(true) => {
+                        let sync = self.device.gl().fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
+                        self.device.gl().flush();
+                        if !sync.is_null() {
+                            self.warm_up_fence = Some(sync);
+                            break;
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => self.renderer_errors.push(RendererError::from(error)),
                 }
                 if started.elapsed() >= budget {
                     break;
@@ -951,7 +974,7 @@ impl Renderer {
             }
         }
         self.device.end_frame();
-        self.warm_up_cursor >= shade::WARM_UP_FIRST.len()
+        self.warm_up_cursor >= shade::WARM_UP_FIRST.len() && self.warm_up_fence.is_none()
     }
 
     pub fn get_graphics_api_info(&self) -> GraphicsApiInfo {
@@ -5379,6 +5402,9 @@ impl Renderer {
         //Note: this is a fake frame, only needed because texture deletion is require to happen
         // inside a frame
         self.device.begin_frame();
+        if let Some(sync) = self.warm_up_fence.take() {
+            self.device.gl().delete_sync(sync);
+        }
         // If we are using a native compositor, ensure that any remaining native
         // surfaces are freed.
         if let CompositorConfig::Native { mut compositor, .. } = self.compositor_config {

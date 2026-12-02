@@ -709,8 +709,13 @@ impl IOSWindow {
         ) else {
             return;
         };
+        let started = Instant::now();
         generate_frame(layout_window, render_api, document_id, &self.common.gl_context_ptr);
         render_api.flush_scene_builder();
+        let sent_ms = started.elapsed().as_millis();
+        if sent_ms >= 200 {
+            log_info!(LogCategory::Rendering, "[iOS GPU] sending the layout to WebRender and waiting for the scene took {} ms", sent_ms);
+        }
     }
 
     /// Submit scroll, GPU-value, and image updates as a lightweight transaction, or a full display list if dirty.
@@ -766,7 +771,12 @@ impl IOSWindow {
         let Some(renderer) = self.common.renderer.as_mut() else {
             return Err(GpuFallback::new(GpuStage::Frame, "no renderer"));
         };
+        let update_started = Instant::now();
         renderer.update();
+        let update_ms = update_started.elapsed().as_millis();
+        if update_ms >= 100 {
+            log_info!(LogCategory::Rendering, "[iOS GPU] the renderer took in what WebRender built in {} ms", update_ms);
+        }
         drawable.bind();
         let (width, height) = drawable.size();
         let size = webrender::api::units::DeviceIntSize::new(width.max(1), height.max(1));

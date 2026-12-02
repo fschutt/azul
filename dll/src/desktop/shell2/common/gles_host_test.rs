@@ -742,10 +742,11 @@ fn the_programs_compiled_ahead_leave_the_first_frame_drawing_the_page() {
     let mut session = GpuSession::new(&gles, 400.0, 200.0, 2.0).expect("a session");
     session.lay_out(page()).expect("laid out");
     let renderer = &mut session.parts.as_mut().expect("the renderer").renderer;
+    // a program is followed by a fence and the next one waits for it: a call that finds the fence open returns at once, so the calls are more than the programs
     let mut calls = 1;
     while !renderer.warm_up_shaders(Duration::ZERO) {
         calls += 1;
-        assert!(calls <= 60, "the list of the warm-up does not end");
+        assert!(calls <= 5_000_000, "the list of the warm-up does not end");
     }
     assert!(calls >= 10, "a budget of nothing compiles one program per call, and the first frame of a page needs more than {calls}");
     assert!(renderer.warm_up_shaders(Duration::ZERO), "a warm-up that is done stays done");
