@@ -356,8 +356,9 @@ def e2e_session(args):
         s.check(f"{orient}: no text is a localisation key (a missing translation)", rk["count"] == 0,
                 f"{rk['count']}: " + ", ".join(repr(e['text']) for e in rk["top"][:4] if e.get("text")), required=False)
         sw = result["sideways_scroll"]
-        s.check(f"{orient}: no scroll container is wider than the window (the page does not scroll sideways)", sw["count"] == 0,
-                f"{sw['count']} do: " + ", ".join(f"{e['node']} {e['content_w']} dp in {e['container_w']}" for e in sw["top"][:3]), required=False)
+        pages = [e for e in sw["top"] if e.get("container_h", 0.0) > la.SIDEWAYS_ROW_MAX_SHARE * float(result["window_dp"][1])]
+        s.check(f"{orient}: the page does not scroll sideways (no tall scroll container is wider than the window; {sw.get('rows', 0)} rows that scroll by design are not counted)", not pages,
+                f"{len(pages)} do: " + ", ".join(f"{e['node']} {e['content_w']} dp in {e['container_w']}" for e in pages[:3]), required=False)
         return result
 
     def write_audit_report():
@@ -386,8 +387,15 @@ def e2e_session(args):
                 r = rects[0]
                 s.note(f"{orient}: the display list's first rect is ({r.get('x')}, {r.get('y')}) {r.get('width')} x {r.get('height')} dp in a window {width:.0f} dp wide; "
                        f"{len(items)} items; widest rect of the first 40: {max(float(i['width']) for i in rects[:40]):.0f} dp")
-                s.check(f"{orient}: the display list's first rect spans the window", abs(float(r.get("width")) - width) < 2.0,
-                        f"{r.get('width')} dp against {width:.0f}", required=False)
+                # the root is inset by the bars and the cutout (landscape: a display cutout at the side takes 49 dp): the window minus its safe area counts as spanning it too
+                try:
+                    safe = find_key(srv.op("get_display_features", timeout=30), "safe_area") or {}
+                    inset = float(safe.get("left", 0.0)) + float(safe.get("right", 0.0))
+                except Exception:  # noqa: BLE001
+                    inset = 0.0
+                w_first = float(r.get("width"))
+                s.check(f"{orient}: the display list's first rect spans the window (or the window minus its side insets)", abs(w_first - width) < 2.0 or abs(w_first - (width - inset)) < 2.0,
+                        f"{r.get('width')} dp against {width:.0f} (side insets {inset:.0f})", required=False)
             before = device_shot(s, f"band-before-redraw-{orient}")
             srv.op("redraw", timeout=30)
             srv.op("wait_frame", timeout=15)
