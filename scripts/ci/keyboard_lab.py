@@ -143,7 +143,7 @@ class Lab:
     def put_field_low(self):
         """Scroll with real swipes until the field is in the low band of the screen. -> (box, how many rounds) or (None, n)."""
         w, h = self.dev.dims
-        pattern, previous = 0, None
+        pattern, previous, stuck = 0, None, 0
         for n in range(SCROLL_TRIES):
             xml = self.dump()
             box = field_box(xml, self.label)
@@ -166,6 +166,10 @@ class Lab:
             move = swipe_for(centre(box)[1], h)
             if move == 0:
                 return box, n
+            if not moved:
+                stuck += 1
+                if stuck >= 2:
+                    return box, n       # as low as the page lets it get: a field of the first screen of a page that stands at its top
             start = h * 0.30 if move > 0 else h * 0.70
             end = max(0.05 * h, min(0.95 * h, start + move))     # a swipe stays on the screen; the next round measures again
             self.dev.swipe(w * fx, start, w * fx, end, SWIPE_MS)

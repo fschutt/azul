@@ -71,9 +71,10 @@ class FakeDevice:
     """A phone with a page that scrolls under a finger: the field's centre is at `y` on the screen (it moves with a swipe), the accessibility tree
     shows it only while it is on the screen. What `Lab` calls of `q.Android`: `sh`, `swipe`, `settle`, `dims`."""
 
-    def __init__(self, y, width=1080, height=2400, dead_from_x=None):
+    def __init__(self, y, width=1080, height=2400, dead_from_x=None, max_y=None):
         self.y, self.dims, self.swipes = y, (width, height), 0
         self.dead_from_x = dead_from_x      # a swipe that starts at or right of this x moves nothing (a margin that is no scroller)
+        self.max_y = max_y                  # the page stands at its top: the field cannot go lower than this
 
     def sh(self, command, timeout=90):
         if not command.startswith("cat "):
@@ -89,6 +90,8 @@ class FakeDevice:
         if self.dead_from_x is not None and x1 >= self.dead_from_x:
             return
         self.y += y2 - y1               # the finger moves down: the page moves down with it
+        if self.max_y is not None:
+            self.y = min(self.y, self.max_y)
 
     def settle(self, seconds=2.0):
         pass
@@ -101,6 +104,13 @@ class LabTests(unittest.TestCase):
         box, rounds = kl.Lab(dev, "Full name").put_field_low()
         self.assertIsNotNone(box, "the hunt gave up although the start at 30 % of the width scrolls")
         self.assertTrue(kl.LOW_FROM * 2400 <= kl.centre(box)[1] <= kl.LOW_TO * 2400)
+
+    def test_a_field_of_the_first_screen_of_a_page_at_its_top_is_taken_where_it_is(self):
+        dev = FakeDevice(y=0.55 * 2400, max_y=0.55 * 2400)
+        box, rounds = kl.Lab(dev, "Full name").put_field_low()
+        self.assertIsNotNone(box)
+        self.assertLessEqual(rounds, 3)
+        self.assertLessEqual(dev.swipes, 3)
 
     def test_a_failed_hunt_keeps_a_record_of_what_it_saw(self):
         dev = FakeDevice(y=-100000)

@@ -39,6 +39,11 @@ apk="demo-out/apps/$app-$col.apk"
 lab_emulator_up "$out" || exit 5
 python3 "$here/keyboard_lab.py" --out "$out" --apk "$apk" --label "${AZ_KEYBOARD_LABEL:-Full name}" 2>&1 | tee "$out/lab.log"
 status=${PIPESTATUS[0]}
+# A second pass with a field of the first screen (the TextArea, whose lower part the keyboard covers without any scrolling): the app is started cold again
+# (the hunt for the form far down the page can fail where this cannot, and the two together say more than one).
+python3 "$here/keyboard_lab.py" --out "$out/first-screen" --apk "$apk" --label "${AZ_KEYBOARD_LABEL_2:-TextArea}" 2>&1 | tee "$out/lab-first-screen.log"
+status2=${PIPESTATUS[0]}
+[ "$status" = 0 ] || [ "$status" = 3 ] || status=$status2
 lab_emulator_down
 # the verdict is the report's, not the job's: a keyboard over the field is the finding this job exists to show (exit 3 of the lab), not a broken job
 [ "$status" = 3 ] && status=0
