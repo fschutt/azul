@@ -7,7 +7,9 @@
 #
 # One app only (the other is skipped):  bash scripts/ci/wp_a_frame.sh AzCalendar
 #
-# A libazul with the debug server, the E2E scripting and the test hooks (`build-dll,test-hooks`), the apps over it, the apps'
+# In order: clippy -D warnings over both apps (and the patch of what `clippy --fix` can do by itself), the engine files this work
+# touches (the shells' tests of azul-layout and the CI's two strict clippy lines over azul-core / azul-css / azul-layout), then a
+# libazul with the debug server, the E2E scripting and the test hooks (`build-dll,test-hooks`), the apps over it, the apps'
 # unit tests, then every scenario file through the engine's own executor (AZ_E2E=<file>: the app runs the file and exits):
 #   - examples/<app>/e2e/*_desktop.json: the desktop's 1280 x 800 window (the sidebar, the ribbon with words, the docked Preview);
 #   - examples/<app>/e2e/*_phone.json: the phone's file. On a phone it runs as it is; here the file gets the display of a
@@ -38,6 +40,24 @@ if [ "$clippy_code" != 0 ]; then
   git checkout -- examples/azul-meet examples/azul-calendar
 fi
 
+# E. the engine files this work touches (layout/src/widgets/shells: the CallShell's gallery cells): the shells' tests of the
+# layout crate and the CI's two strict clippy lines over the layout crates (rust.yml, job `clippy`; the feature set is the one of
+# the `test_lib` job). The findings are in target/pictures/wp-a/engine-*.txt.
+engine_features="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater"
+cargo test -p azul-layout --lib --features "$engine_features" shells > "$out/engine-shells.txt" 2>&1
+engine_tests=$?
+echo "=== engine: cargo test -p azul-layout --lib shells exit $engine_tests"
+grep -E '^test result|FAILED|panicked|^error' "$out/engine-shells.txt" | head -40
+grep -E 'call_shell' "$out/engine-shells.txt" | head -20
+cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings > "$out/engine-clippy.txt" 2>&1
+engine_clippy=$?
+echo "=== engine: clippy (default features) exit $engine_clippy ($(grep -c '^error' "$out/engine-clippy.txt") errors)"
+awk '/^(error|warning)/ {msg=$0} /^ *--> / {print msg " @ " $2}' "$out/engine-clippy.txt" | head -60
+cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$engine_features" -- -D warnings > "$out/engine-clippy-features.txt" 2>&1
+engine_clippy_features=$?
+echo "=== engine: clippy (the tests' feature set) exit $engine_clippy_features ($(grep -c '^error' "$out/engine-clippy-features.txt") errors)"
+awk '/^(error|warning)/ {msg=$0} /^ *--> / {print msg " @ " $2}' "$out/engine-clippy-features.txt" | head -60
+
 # a compile error (E....) of the apps: nothing to build or run until it is fixed
 if grep -q '^error\[E' "$out/clippy.txt"; then
   echo "=== compile errors above: the library, the tests and the scenarios are not built"
@@ -54,6 +74,9 @@ cargo build -p AzCalendar -p AzMeet 2>&1 | grep -E "^(error|warning: unused)|-->
 export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
 [ "$clippy_code" = 0 ] || status=1
+[ "$engine_tests" = 0 ] || status=1
+[ "$engine_clippy" = 0 ] || status=1
+[ "$engine_clippy_features" = 0 ] || status=1
 
 # The unit tests of both apps first, over the same libazul (build-dll holds what the tests need):
 # one library build serves them and the scenarios.
