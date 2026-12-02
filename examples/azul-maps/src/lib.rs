@@ -116,7 +116,10 @@ use azul::{
         ButtonOnClickCallbackType, TextInputOnTextInputCallbackType,
         TextInputOnVirtualKeyDownCallbackType, TimerCallbackInfo, TimerCallbackReturn,
     },
-    css::{ColorU, CssProperty, CssPropertyWithConditions, DarkLightMode, LayoutWidth, PixelValue, SystemColorRef},
+    css::{
+        ColorU, CssProperty, CssPropertyWithConditions, DarkLightMode, LayoutMaxWidth, LayoutWidth, PixelValue,
+        SystemColorRef,
+    },
     dom::{DomId, GeolocationProbeConfig, VirtualKeyCode},
     misc::{Capability, PermissionState, SettingsOpened},
     option::OptionString,
@@ -285,8 +288,8 @@ const SUGGESTION_ROW: &str = "display: flex; flex-direction: row; flex-wrap: wra
 const SOURCE_TAG: &str = "font-size: 10px; color: system:secondary-text; white-space: nowrap;";
 /// The search results' credits under the list.
 const CREDITS: &str = "font-size: 10px; color: system:secondary-text; padding: 2px 6px; white-space: normal;";
-const DISTANCE: &str = "flex-grow: 1; text-align: right; font-size: 13px; color: \
-                        system:secondary-text; white-space: nowrap;";
+/// The way's summary (the distance, the time, where it comes from): a line of its own under the modes, its words wrapping.
+const DISTANCE: &str = "font-size: 13px; color: system:secondary-text; white-space: normal; padding: 0px 2px;";
 /// The line saying where a route request goes while the routing server is asked.
 const PRIVACY_NOTE: &str = "font-size: 11px; color: system:secondary-text; white-space: normal;";
 /// The turn-by-turn steps: their own scrolling box, so the panel keeps its
@@ -1058,6 +1061,7 @@ fn travel_panel(s: &MapState, app: &RefAny) -> Dom {
                 .with_accessibility_name(label(mode.label())),
         );
     }
+    let mut distance = None;
     if let (Some(a), Some(b)) = s.travel_ends() {
         // The distance as the crow flies at once; the route worker's time
         // once it answers for these ends.
@@ -1108,7 +1112,7 @@ fn travel_panel(s: &MapState, app: &RefAny) -> Dom {
                 }
             }
         }
-        modes.add_child(
+        distance = Some(
             Dom::create_div()
                 .with_css(DISTANCE)
                 .with_id(ids::TRAVEL_DISTANCE)
@@ -1125,6 +1129,9 @@ fn travel_panel(s: &MapState, app: &RefAny) -> Dom {
         panel.add_child(suggestion_list(list, app));
     }
     panel.add_child(modes);
+    if let Some(distance) = distance {
+        panel.add_child(distance);
+    }
     if let (Some(_), Some(_)) = s.travel_ends() {
         if s.route_source() == RouteSource::Online {
             panel.add_child(
@@ -1255,7 +1262,12 @@ fn suggestion_list(list: &Suggestions, app: &RefAny) -> Dom {
                         on_suggestion as ButtonOnClickCallbackType,
                     )
                     .dom()
-                    .with_id(ids::indexed("suggestion", index)),
+                    .with_id(ids::indexed("suggestion", index))
+                    // The row's own width, not the label's: the label shrinks and wraps (a button that is no wider than the room is
+                    // all there is to the row; its list, for a saved place, goes under it when the two do not fit).
+                    .with_css_property(CssPropertyWithConditions::simple(CssProperty::max_width(LayoutMaxWidth {
+                        inner: PixelValue::percent(100.0),
+                    }))),
             ),
         );
         // A saved place names its list; the online and the own results are credited in full under the list: a tag on every row
