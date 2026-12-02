@@ -519,8 +519,13 @@ fn band_strip() -> BandStrip {
     BandStrip { window, data, marker, pills }
 }
 
-/// The left margins the marker's `AfterMount` writes on the pills of `strip` (node id, px).
-fn margins_written(strip: &BandStrip) -> Vec<(azul_core::dom::NodeId, f32)> {
+/// What `AfterMount` of the marker `marker` (a node of `window`) asks for, as the shell would apply it: the changes the
+/// callback queued, from the strip's numbers `data`.
+fn after_mount_changes(
+    window: &crate::window::LayoutWindow,
+    data: &StripScrollData,
+    marker: azul_core::dom::NodeId,
+) -> Vec<crate::callbacks::CallbackChange> {
     use std::{collections::BTreeMap, sync::{Arc, Mutex}};
 
     use azul_core::{
@@ -547,7 +552,7 @@ fn margins_written(strip: &BandStrip) -> Vec<(azul_core::dom::NodeId, f32)> {
     let window_handle = RawWindowHandle::Unsupported;
     let system_callbacks = ExternalSystemCallbacks::rust_internal();
     let ref_data = CallbackInfoRefData {
-        layout_window: &strip.window,
+        layout_window: window,
         renderer_resources: &renderer_resources,
         previous_window_state: &previous_window_state,
         current_window_state: &current_window_state,
@@ -567,17 +572,22 @@ fn margins_written(strip: &BandStrip) -> Vec<(azul_core::dom::NodeId, f32)> {
         &changes,
         DomNodeId {
             dom: DomId::ROOT_ID,
-            node: NodeHierarchyItemId::from_crate_internal(Some(strip.marker)),
+            node: NodeHierarchyItemId::from_crate_internal(Some(marker)),
         },
         OptionLogicalPosition::None,
         OptionLogicalPosition::None,
     );
-    let _ = on_selected_pill_mounted(RefAny::new(strip.data.clone()), info);
+    let _ = on_selected_pill_mounted(RefAny::new(data.clone()), info);
     let written = changes.lock().expect("the changes").clone();
     written
+}
+
+/// The left margins the marker's `AfterMount` writes on the pills of `strip` (node id, px).
+fn margins_written(strip: &BandStrip) -> Vec<(azul_core::dom::NodeId, f32)> {
+    after_mount_changes(&strip.window, &strip.data, strip.marker)
         .into_iter()
         .filter_map(|change| match change {
-            CallbackChange::ChangeNodeCssProperties { node_id, properties, .. } => {
+            crate::callbacks::CallbackChange::ChangeNodeCssProperties { node_id, properties, .. } => {
                 properties.as_ref().iter().find_map(|p| match p {
                     azul_css::props::property::CssProperty::MarginLeft(v) => {
                         v.get_property().map(|m| (node_id, m.inner.to_pixels_internal(0.0, 0.0, 0.0)))
@@ -670,4 +680,160 @@ fn a_ribbons_row_in_the_same_band_mounts_its_own_marker_not_the_tab_bars() {
     );
     assert_ne!(selected_marker(header.clone(), 0).root.get_key(), selected_marker(ribbon, 0).root.get_key());
     assert_eq!(selected_marker(header.clone(), 0).root.get_key(), selected_marker(header, 0).root.get_key());
+}
+
+// ---- a ribbon in the band: the pills keep their boxes through a rebuild that moves the selection ----
+
+/// A body with a ribbon of six tabs in a Pixel 8's status bar band, `active` selected: what the showcase's
+/// "Ribbon in the band" shows.
+fn ribbon_in_the_band(active: usize) -> Dom {
+    use crate::widgets::ribbon::{Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, RibbonTabVec};
+
+    let size = LogicalSize { width: 411.0, height: 800.0 };
+    let band = band_of(DisplayPreset::Pixel8, size.width, size.height);
+    let tabs: Vec<RibbonTab> = ["Home", "Insert", "Draw", "Design", "Layout", "Review"]
+        .iter()
+        .map(|name| {
+            RibbonTab::new(AzString::from(*name)).with_group(
+                RibbonGroup::new(AzString::from("Clipboard")).with_item(RibbonItem::LargeButton(
+                    RibbonButton::new(AzString::from("content_paste"), AzString::from("Paste")),
+                )),
+            )
+        })
+        .collect();
+    let ribbon = Ribbon::new(RibbonTabVec::from_vec(tabs))
+        .with_active_tab(active)
+        .with_tab_style(TabStyle::TouchPills)
+        .with_theme(UiTheme::Flora)
+        .with_status_bar(band)
+        .dom_desktop();
+    Dom::create_body().with_css("margin: 0px;").with_child(ribbon)
+}
+
+/// The nodes of `window` that carry `class`, in document order.
+fn nodes_with(window: &crate::window::LayoutWindow, class: &str) -> Vec<azul_core::dom::NodeId> {
+    let styled = &window.layout_results[&azul_core::dom::DomId::ROOT_ID].styled_dom;
+    (0..styled.node_data.as_ref().len())
+        .map(azul_core::dom::NodeId::new)
+        .filter(|n| {
+            styled.node_data.as_container()[*n]
+                .get_ids_and_classes()
+                .iter()
+                .any(|c| matches!(c.as_class(), Some(s) if s == class))
+        })
+        .collect()
+}
+
+/// The laid-out boxes (x, width, height) of the pills of the ribbon in `window`: the tabs, in order.
+fn pill_boxes(window: &crate::window::LayoutWindow) -> Vec<Option<(f32, f32, f32)>> {
+    use azul_core::{dom::{DomId, DomNodeId}, styled_dom::NodeHierarchyItemId};
+
+    nodes_with(window, "__azul-native-ribbon-tab")
+        .into_iter()
+        .map(|node| {
+            window
+                .get_node_layout_rect(DomNodeId {
+                    dom: DomId::ROOT_ID,
+                    node: NodeHierarchyItemId::from_crate_internal(Some(node)),
+                })
+                .map(|r| (r.origin.x, r.size.width, r.size.height))
+        })
+        .collect()
+}
+
+#[test]
+fn the_pills_of_a_ribbon_in_the_band_keep_their_boxes_when_the_selection_moves() {
+    use azul_core::{dom::DomId, resources::RendererResources, task::Instant};
+    use rust_fontconfig::FcFontCache;
+
+    use crate::{callbacks::ExternalSystemCallbacks, window::LayoutWindow, window_state::FullWindowState};
+
+    let size = LogicalSize { width: 411.0, height: 800.0 };
+    let band = band_of(DisplayPreset::Pixel8, size.width, size.height);
+    let mut state = FullWindowState::default();
+    state.size.dimensions = size;
+    let mut window = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+    window.current_window_state = state.clone();
+    let first = window.style_user_dom(ribbon_in_the_band(0));
+    window
+        .layout_and_generate_display_list(
+            first,
+            &state,
+            &RendererResources::default(),
+            &ExternalSystemCallbacks::rust_internal(),
+            &mut None,
+        )
+        .expect("the ribbon lays out");
+
+    let boxed = |stage: &str, window: &LayoutWindow| {
+        let boxes = pill_boxes(window);
+        assert_eq!(boxes.len(), 6, "{stage}: the six tabs are in the tree");
+        for (i, b) in boxes.iter().enumerate() {
+            let (x, w, h) = b.unwrap_or_else(|| panic!("{stage}: tab {i} has no laid-out box"));
+            assert!(
+                x.is_finite() && w > 0.0 && h > 0.0 && x < 4000.0,
+                "{stage}: tab {i} stands at x {x} with a box of {w} x {h}: {boxes:?}"
+            );
+        }
+        boxes
+    };
+    let mounted = |window: &mut LayoutWindow| {
+        // The marker of the selected pill mounts: the room around the camera is written as the pills' margins and
+        // the window lays out again, as the shells do.
+        let marker = nodes_with(window, SELECTED_MARKER_CLASS).first().copied().expect("the selected pill's marker");
+        let data = StripScrollData::for_band(
+            Some(&band),
+            vec!["__azul-native-ribbon-tab".to_string(), "__azul-native-ribbon-appbutton".to_string()],
+        );
+        for change in after_mount_changes(window, &data, marker) {
+            if let crate::callbacks::CallbackChange::ChangeNodeCssProperties { dom_id, node_id, properties } = change {
+                let _ = window.apply_content_change_for_host(crate::overlay::ContentChange::NodeCss {
+                    dom_id,
+                    node_id,
+                    props: properties.as_ref().to_vec(),
+                    override_only: false,
+                });
+            }
+        }
+        let styled = window
+            .layout_results
+            .remove(&DomId::ROOT_ID)
+            .map(|result| result.styled_dom)
+            .expect("laid out");
+        window
+            .layout_and_generate_display_list(
+                styled,
+                &state,
+                &RendererResources::default(),
+                &ExternalSystemCallbacks::rust_internal(),
+                &mut None,
+            )
+            .expect("the ribbon lays out again");
+    };
+
+    boxed("at first", &window);
+    mounted(&mut window);
+    boxed("after the first mount", &window);
+
+    // The app rebuilds with the second tab selected, as the shells install a rebuild.
+    let mut next = window.style_user_dom(ribbon_in_the_band(1));
+    let pending = window.begin_reconciliation(DomId::ROOT_ID, &mut next, Instant::now());
+    window
+        .layout_new_generation(
+            next,
+            &state,
+            &RendererResources::default(),
+            &ExternalSystemCallbacks::rust_internal(),
+            &mut None,
+        )
+        .expect("the next ribbon lays out");
+    window.finish_reconciliation(DomId::ROOT_ID, &pending);
+    boxed("right after the rebuild", &window);
+    for _ in 0..40 {
+        let _ = window.tick_animations(1.0 / 60.0);
+        let _ = window.serve_animation_frame_work();
+    }
+    boxed("after the fades", &window);
+    mounted(&mut window);
+    boxed("after the second mount", &window);
 }
