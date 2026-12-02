@@ -83,6 +83,13 @@ pub fn scaled_px(font_px: u32, percent: u32) -> u32 {
     u32::try_from(scaled).unwrap_or(u32::MAX).max(1)
 }
 
+/// Whether a page may be shown as its picture (drawn ahead on a worker, so that a turn is quick): not while a screen reader runs. The picture holds
+/// the words as pixels, which a screen reader cannot read; the live page is text it reads. `drawn` is that the pictures fit the window as it is now.
+#[must_use]
+pub const fn page_as_picture(screen_reader: bool, drawn: bool) -> bool {
+    drawn && !screen_reader
+}
+
 /// The lowest and the highest zoom the text sizes allow, in percent.
 #[must_use]
 pub fn zoom_range() -> (u32, u32) {
