@@ -364,7 +364,8 @@ pub(crate) fn every_input_section(data: &RefAny, demo: &FormDemo, theme: UiTheme
                 .with_accessibility_name("Full name")
                 .with_on_text_input(data.clone(), on_full_name)
                 .with_theme(theme)
-                .dom(),
+                .dom()
+                .with_id("form-full-name"),
         ),
         field(
             "Password",
