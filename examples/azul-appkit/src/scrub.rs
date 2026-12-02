@@ -57,8 +57,11 @@ pub enum Pointer {
     Down,
     /// The finger or the pointer moved over the strip (it counts while the finger is down).
     Move,
-    /// The finger lifted, the button went up, or the pointer left the strip.
+    /// The finger lifted or the button went up.
     Up,
+    /// The pointer left a node of the strip (every event bubbles: a letter's leave reaches the strip too): it ends the touch only where the
+    /// pointer is outside the strip then, not where it only went from one letter to the next.
+    Leave,
     /// A key stepped the strip: -1 to the stop above, +1 to the one below.
     Step(i32),
 }
@@ -158,18 +161,32 @@ pub fn is_written(i: usize, count: usize, every: usize) -> bool {
 
 // ---- the events -----------------------------------------------------------------------------------------------------------------------------
 
+/// The finger is off the strip: the bubble goes (`Released` where it was down).
+fn lift(scrub: &mut Scrub) -> Picked {
+    let was_down = scrub.down;
+    scrub.down = false;
+    scrub.at = None;
+    if was_down {
+        Picked::Released
+    } else {
+        Picked::Nothing
+    }
+}
+
 /// Reads an event of the strip: where the finger is over the strip, which stop that leads to (`enabled`: the stops that lead anywhere), and
 /// whether that is a new one. Down and Move put the finger on the strip (Move counts only while it is down), Up lifts it.
 pub fn pointer(scrub: &mut Scrub, kind: Pointer, info: &CallbackInfo, enabled: &[bool]) -> Picked {
     match kind {
-        Pointer::Up => {
-            let was_down = scrub.down;
-            scrub.down = false;
-            scrub.at = None;
-            if was_down {
-                Picked::Released
-            } else {
+        Pointer::Up => lift(scrub),
+        Pointer::Leave => {
+            let inside = match (info.get_cursor_relative_to_node().into_option(), info.get_hit_node_rect().into_option()) {
+                (Some(at), Some(rect)) => at.x >= 0.0 && at.y >= 0.0 && at.x < rect.size.width && at.y < rect.size.height,
+                _ => false,
+            };
+            if inside {
                 Picked::Nothing
+            } else {
+                lift(scrub)
             }
         }
         Pointer::Step(delta) => match step(enabled, scrub.at, delta) {
@@ -309,7 +326,7 @@ pub fn strip(id: &str, name: &str, stops: &[Stop], touch: bool, scrub: &Scrub, a
         (HoverEventFilter::TouchMove, Pointer::Move),
         (HoverEventFilter::MouseUp, Pointer::Up),
         (HoverEventFilter::TouchEnd, Pointer::Up),
-        (HoverEventFilter::MouseLeave, Pointer::Up),
+        (HoverEventFilter::MouseLeave, Pointer::Leave),
     ] {
         column.add_callback(EventFilter::Hover(filter), event_ref(app, handler, kind), on_event);
     }
