@@ -8493,11 +8493,15 @@ fn extend_chains_to_cover(
         let FontChainKeyOrRef::Chain(key) = key else {
             continue;
         };
-        let uncovered: std::collections::BTreeSet<char> = wanted
-            .iter()
-            .copied()
-            .filter(|c| covering_font(chain, *c).is_none())
-            .collect();
+        // Apart from the lookup's own spans (`faces_covering`): the question of each wanted character to each face of the chain.
+        let uncovered: std::collections::BTreeSet<char> = {
+            let _span = crate::probe::Probe::span("font_chain_extend_uncovered");
+            wanted
+                .iter()
+                .copied()
+                .filter(|c| covering_font(chain, *c).is_none())
+                .collect()
+        };
         if uncovered.is_empty() {
             continue;
         }
