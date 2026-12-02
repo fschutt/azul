@@ -558,6 +558,15 @@ layout is built again only when the width crosses `px`, not on every pixel of a 
 560 to 600 dp as the phone's edge (AzMaps' sidebar becomes a sheet over the map, AzPaint's menu commands become keys
 under the canvas, AzWriter's ribbon becomes a format bar) and keep the desktop layout for a landscape phone.
 
+The engine builds `layout()` again for a resize only when something `layout()` asked can have changed. `window_width_less_than`,
+`window_height_less_than` and the other threshold questions are recorded with their answers: a resize that flips none of
+them (and crosses no `@media` breakpoint, and does not turn the window on its side) only re-flows the DOM you have. Reading the
+exact size with `info.get_window_width()` or `info.get_window_height()` is recorded too, as a dependency on every size:
+`layout()` is built again for each step of a resize drag, which is what a layout needs that computes with the size (a drawer's
+width in px, the height of a sheet) and what a layout that only decides between a phone's window and a desktop's does not need.
+Ask the threshold question for that decision, and read the exact size only in the layout that needs it (AzCode reads it in its
+phone window only, so its desktop window is re-flowed while it is dragged).
+
 ## Cutouts and system bars
 
 The safe-area insets are one number per side: the clock, the battery, the navigation bar and the camera on top

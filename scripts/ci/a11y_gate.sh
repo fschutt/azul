@@ -12,6 +12,7 @@
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the
 #              result is api.json (upload it) and api.diff (what it changed); then a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
+#   no_std     the CI's no_std check: azul-css and azul-core without `std` for aarch64-unknown-none (`f32::round` and `f32::mul_add` are std's, not core's)
 #   widgets_check  the AzWidgets example type-checks over the C ABI (after the autofix step's api.json)
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests
 #   doc_tests  the CI's azul-doc tests (release, `--bins`: the e2e ops' classification, the guide link lint, the module map)
@@ -65,6 +66,19 @@ workspace() {
   return "$code"
 }
 run workspace workspace
+
+# The CI's `no_std check (azul-css, azul-core)`: both crates without their `std` feature for a bare-metal target. A method of f32 that lives in
+# std (`round`, `mul_add`, `floor`, `powi`, ...) is no method of core: `libm` has them, and a `cargo check` of the default features never shows
+# the difference (master was red in this job after the accessibility conditions of 508911570d, 2026-12-02). Both checks run: the first
+# failure must not hide the second.
+no_std() {
+  local code=0
+  rustup target add aarch64-unknown-none || return 1
+  cargo check -p azul-css --no-default-features --target aarch64-unknown-none || code=1
+  cargo check -p azul-core --no-default-features --target aarch64-unknown-none || code=1
+  return "$code"
+}
+run no_std no_std
 
 # The CI's two clippy steps over the three crates, STRICT (`-D warnings`, no lint allowed): the default features, and the feature set the tests compile.
 # Master is clippy-green again (2026-12-02, WP-CLIPPY): a finding is on a line of this branch.
