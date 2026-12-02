@@ -90,12 +90,14 @@ fn declared(node: &Dom) -> Vec<CssProperty> {
     crate::widgets::theme_probe::unconditional(node)
 }
 
+/// The height the node declares, or the one it declares at the least (a band that grows with its groups).
 fn height_of(node: &Dom) -> Option<isize> {
     declared(node).iter().rev().find_map(|p| match p {
         CssProperty::Height(v) => v.get_property().and_then(|h| match h {
             LayoutHeight::Px(px) => Some(px.number.get() as isize),
             _ => None,
         }),
+        CssProperty::MinHeight(v) => v.get_property().map(|h| h.inner.number.get() as isize),
         _ => None,
     })
 }

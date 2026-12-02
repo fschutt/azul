@@ -81,33 +81,53 @@ fn every_backend_reacts_to_a_runtime_theme_change() {
          mode sees no change until restart: {missing:?}",
     );
 
-    // The other half of the key above: routing through the shared helper is
-    // only as good as what the helper does. If this ever fails, every backend
-    // in the list that delegates has silently stopped tagging its rebuild.
+    // The other half of the key above: routing through the shared helpers is
+    // only as good as what they do. Every change of the system's style (a theme
+    // flip, an accessibility setting, the language) enters through
+    // `adopt_system_style`, which lays the environment's pins and the window's
+    // override over the reported style and hands the result to
+    // `adopt_effective_style`; that one installs it and decides between the
+    // restyle and the rebuild, and the rebuild is the one tagged ModeChange.
+    // If either half fails, every backend in the list that delegates has
+    // silently stopped tagging its rebuild.
     let policy =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/desktop/shell2/common/event.rs");
     let policy_src = std::fs::read_to_string(&policy)
         .unwrap_or_else(|e| panic!("read {}: {e}", policy.display()));
-    let adopt = policy_src
-        .split_once("fn adopt_system_style(")
-        .map(|(_, rest)| rest)
-        .unwrap_or_else(|| {
-            panic!(
-                "PlatformWindow::adopt_system_style is gone from {}; the backends that delegate \
-                 to it are no longer covered by the scan above",
-                policy.display()
-            )
-        });
-    // Bounded to the helper's own body — the next `fn` at the same nesting
-    // starts the following method.
-    let body = adopt.split("\n    fn ").next().unwrap_or(adopt);
+    let funnel = method_body(&policy_src, "fn adopt_system_style(").unwrap_or_else(|| {
+        panic!(
+            "PlatformWindow::adopt_system_style is gone from {}; the backends that delegate \
+             to it are no longer covered by the scan above",
+            policy.display()
+        )
+    });
     assert!(
-        body.contains("RelayoutReason::ModeChange"),
-        "PlatformWindow::adopt_system_style no longer requests a ModeChange regeneration, so \
+        funnel.contains("adopt_effective_style("),
+        "PlatformWindow::adopt_system_style no longer hands the style to adopt_effective_style, \
+         so a theme or accessibility change no longer reaches the code that rebuilds the layout \
+         under ModeChange (or restyles it)",
+    );
+    let adopt = method_body(&policy_src, "fn adopt_effective_style(").unwrap_or_else(|| {
+        panic!(
+            "PlatformWindow::adopt_effective_style is gone from {}; the rebuild that every \
+             adoption of a system style ends in is no longer covered by this scan",
+            policy.display()
+        )
+    });
+    assert!(
+        adopt.contains("RelayoutReason::ModeChange"),
+        "PlatformWindow::adopt_effective_style no longer requests a ModeChange regeneration, so \
          every backend that delegates its theme switch to it now rebuilds under some other reason \
          (or not at all) — and LayoutCallbackInfo::relayout_reason() stops telling callbacks to \
          re-read system colours",
     );
+}
+
+/// The text of the trait method that starts with `signature`: from there to the next method at
+/// the same nesting (`\n    fn `), or `None` when the signature is not in `source`.
+fn method_body<'a>(source: &'a str, signature: &str) -> Option<&'a str> {
+    let (_, rest) = source.split_once(signature)?;
+    Some(rest.split("\n    fn ").next().unwrap_or(rest))
 }
 
 /// Each backend must reference its OS theme-change notification symbol in source,

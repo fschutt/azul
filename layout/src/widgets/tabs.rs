@@ -2561,7 +2561,7 @@ pub(crate) fn lane_fades_sized(
     use crate::widgets::themes::decl;
 
     #[allow(clippy::cast_precision_loss)] // 2px
-    let height = (row - PILL_RULE as f32).max(0.0);
+    let foot = (PILL_RULE as f32).min(row.max(0.0));
     let fade = |left_side: bool, at: Option<f32>| {
         let (light, dark) = (ColorU::rgb(0xF4, 0xF0, 0xE8), ColorU::rgb(0x3A, 0x32, 0x2C));
         let clear = |c: ColorU| ColorU::new(c.r, c.g, c.b, 0);
@@ -2580,7 +2580,7 @@ pub(crate) fn lane_fades_sized(
         };
         let mut node = Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(layers.to_vec()));
         node.root.set_css(&format!(
-            "position: absolute; top: 0px; width: {fade_px}px; height: {height}px; {place}"
+            "position: absolute; top: 0px; bottom: {foot}px; width: {fade_px}px; {place}"
         ));
         node
     };
@@ -2789,7 +2789,7 @@ impl TabHeader {
             .with_ids_and_classes(IdOrClassVec::from_const_slice(TOUCH_STRIP_CLASSES))
             .with_css(&format!(
                 "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
-                 width: 100%; height: {row}px; overflow-x: {overflow_x}; overflow-y: hidden; \
+                 width: 100%; min-height: {row}px; overflow-x: {overflow_x}; overflow-y: hidden; \
                  scrollbar-width: none; column-gap: {gap_px}px;"
             ))
             // The tab list its tabs belong to: the tabs are its direct children.
@@ -2804,7 +2804,7 @@ impl TabHeader {
         }
 
         let mut header_css = format!(
-            "position: relative; box-sizing: border-box; width: 100%; height: {row}px; \
+            "position: relative; box-sizing: border-box; width: 100%; min-height: {row}px; \
              flex-shrink: 0; overflow: hidden; {TEXT_SCALE_CAP_CSS}"
         );
         if band.is_some() {
@@ -3005,8 +3005,8 @@ pub(crate) fn touch_header(
     children.extend(crate::widgets::tab_strip::cover_rects(band).iter().map(gap_cover));
     Dom::create_div()
         .with_css(&format!(
-            "position: relative; box-sizing: border-box; width: 100%; height: {row}px; \
-             flex-shrink: 0; overflow: hidden; background: system:window-background;"
+            "position: relative; box-sizing: border-box; width: 100%; min-height: {row}px; \
+             flex-shrink: 0; overflow: hidden; background: system:window-background; {TEXT_SCALE_CAP_CSS}"
         ))
         .with_children(DomVec::from_vec(children))
 }
@@ -3629,7 +3629,8 @@ pub(crate) fn pill_sized(
     // its content box and starts it at the top of a column (`align-self:
     // start`); here it is centred in the row.
     v.push(P::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)));
-    v.push(P::simple(CssProperty::const_height(LayoutHeight::const_px(metrics.height))));
+    // The least the button is tall: its label is a text and grows with the user's text size (a fixed box clipped it).
+    v.push(P::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(metrics.height))));
     v.push(P::simple(CssProperty::align_self(LayoutAlignSelf::Center)));
     // One line as tall as the content box (the border box less its 1px
     // border), so the label is centred in either box model.
@@ -3684,6 +3685,9 @@ pub(crate) fn touch_pill(
 /// icon-only pills of a strip by.
 pub const ICON_PILL_CLASS: &str = "__azul-native-tabs-icon-pill";
 
+/// The class of the icon inside an icon pill: what a test finds its box by.
+pub const ICON_PILL_GLYPH_CLASS: &str = "__azul-native-tabs-icon-pill-glyph";
+
 /// The size of an icon pill's icon, in px: the glyph of a 32 px pill.
 const ICON_PILL_GLYPH: isize = 20;
 
@@ -3692,9 +3696,11 @@ const ICON_PILL_GLYPH: isize = 20;
 #[must_use]
 pub(crate) fn icon_pill_body(icon: &str) -> Dom {
     crate::widgets::widget_p_chrome().with_child(
-        Dom::create_icon(AzString::from(icon)).with_css(&format!(
-            "font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;"
-        )),
+        Dom::create_icon(AzString::from(icon))
+            .with_class(AzString::from_const_str(ICON_PILL_GLYPH_CLASS))
+            .with_css(&format!(
+                "font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;"
+            )),
     )
 }
 

@@ -12,10 +12,12 @@
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the
 #              result is api.json (upload it) and api.diff (what it changed); then a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
+#   no_std     the CI's no_std check: azul-css and azul-core without `std` for aarch64-unknown-none (`f32::round` and `f32::mul_add` are std's, not core's)
 #   widgets_check  the AzWidgets example type-checks over the C ABI (after the autofix step's api.json)
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests
 #   doc_tests  the CI's azul-doc tests (release, `--bins`: the e2e ops' classification, the guide link lint, the module map)
-#   dll_default_tests  the CI's `cd dll && cargo test` (default features)
+#   dll_contracts  the dll's source-scanning contract tests (dll/tests/ files that use only std) with plain rustc: seconds, no codegen
+#   dll_default_tests  the CI's `cd dll && cargo test` (default features), --no-fail-fast: the whole target, every red at once
 #   dll_tests  the dll's headless window tests of the work (localization_headless, android_language_contract, touch floor)
 #   apps_tests the CI's AzWidgets lib tests (against libazul.so) and azul-appkit's two test runs (source sweeps over every example)
 #   srcgate    the srcgate tests alone (the env gate, the speech gate, ...): no bindings needed, a few minutes
@@ -64,6 +66,19 @@ workspace() {
   return "$code"
 }
 run workspace workspace
+
+# The CI's `no_std check (azul-css, azul-core)`: both crates without their `std` feature for a bare-metal target. A method of f32 that lives in
+# std (`round`, `mul_add`, `floor`, `powi`, ...) is no method of core: `libm` has them, and a `cargo check` of the default features never shows
+# the difference (master was red in this job after the accessibility conditions of 508911570d, 2026-12-02). Both checks run: the first
+# failure must not hide the second.
+no_std() {
+  local code=0
+  rustup target add aarch64-unknown-none || return 1
+  cargo check -p azul-css --no-default-features --target aarch64-unknown-none || code=1
+  cargo check -p azul-core --no-default-features --target aarch64-unknown-none || code=1
+  return "$code"
+}
+run no_std no_std
 
 # The CI's two clippy steps over the three crates, STRICT (`-D warnings`, no lint allowed): the default features, and the feature set the tests compile.
 # Master is clippy-green again (2026-12-02, WP-CLIPPY): a finding is on a line of this branch.
@@ -176,11 +191,17 @@ doc_tests() {
 }
 run doc_tests doc_tests
 
-# the CI's "Run DLL tests": every test of the dll with its default features
+# the dll's source-scanning contract tests (the files of dll/tests/ that use only std), compiled one by one with plain rustc: the shells'
+# sources and the shared window code are restructured by every work package, and a test that names a method by its text goes red
+# in the CI's whole-target run, which a subset of test targets never shows (the funnel split of the system style, 2026-12-02)
+run dll_contracts bash scripts/ci/dll_contracts.sh
+
+# the CI's "Run DLL tests": every test of the dll with its default features, every test binary to its end (--no-fail-fast: the first red
+# binary must not hide the ones after it)
 dll_default_tests() {
   local code
   cargo run -r -p azul-doc -- codegen all || return 1
-  (cd dll && cargo test 2>&1) | tee dll-default-tests.txt
+  (cd dll && cargo test --no-fail-fast 2>&1) | tee dll-default-tests.txt
   code=${PIPESTATUS[0]}
   ./scripts/zero_test_guard.sh dll-default-tests.txt || code=1
   return "$code"
@@ -197,6 +218,15 @@ dll_tests() {
   return "${PIPESTATUS[0]}"
 }
 run dll_tests dll_tests
+
+# (BEFORE apps_tests on purpose: apps_tests builds libazul.so into target/debug, and azul-dll's build script refuses to build a link-dynamic
+# crate into a directory that holds the real libazul.so - the 2026-12-02 job that ran the two in the other order failed here, with apps_tests green)
+# AzWidgets over the C ABI: the page of this work type-checks against the bindings of the api.json as it stands
+widgets_check() {
+  cargo run -r -p azul-doc -- codegen all || return 1
+  cargo check -p AzWidgets --lib --tests
+}
+run widgets_check widgets_check
 
 # the CI's tests of the example apps that this work touches: libazul.so (the C ABI the link-dynamic example lib tests run against), then
 # `cargo test -p AzWidgets --lib` against it, and azul-appkit's two runs (the shipped branch and `test-hooks`): the appkit holds the
@@ -218,13 +248,6 @@ apps_tests() {
   return "$code"
 }
 run apps_tests apps_tests
-
-# AzWidgets over the C ABI: the page of this work type-checks against the bindings of the api.json as it stands
-widgets_check() {
-  cargo run -r -p azul-doc -- codegen all || return 1
-  cargo check -p AzWidgets --lib --tests
-}
-run widgets_check widgets_check
 
 echo
 bad=0
