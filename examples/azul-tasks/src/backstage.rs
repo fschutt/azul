@@ -666,7 +666,7 @@ extern "C" fn on_import(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 /// Export: the list shown into the data tree, through the write queue (`chrome::export_list`).
 extern "C" fn on_export(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    crate::with_tasks(&mut data, &mut info, |info, app, s| crate::chrome::export_list(info, app, s))
+    crate::with_tasks(&mut data, &mut info, crate::chrome::export_list)
 }
 
 extern "C" fn on_sample(mut data: RefAny, mut info: CallbackInfo) -> Update {

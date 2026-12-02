@@ -438,7 +438,7 @@ impl Tasks {
         let tasks: Vec<&Task> = self
             .tasks
             .iter()
-            .filter(|t| list.as_ref().map_or(true, |l| t.list == l.id))
+            .filter(|t| list.as_ref().is_none_or(|l| t.list == l.id))
             .collect();
         let count = tasks.len();
         let text = crate::vtodo::write(&tasks, name, to_utc(now), to_utc);

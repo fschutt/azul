@@ -480,7 +480,7 @@ pub fn with_state(
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    f(&mut *guard, info, &app)
+    f(&mut guard, info, &app)
 }
 
 #[cfg(test)]

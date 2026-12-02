@@ -10,9 +10,9 @@ fn day(y: i32, m: u32, d: u32) -> NaiveDate {
 #[test]
 fn every_repeat_preset_reads_back_as_itself() {
     let due = day(2026, 10, 1);
-    for index in 1..REPEATS.len() - 1 {
+    for (index, name) in REPEATS.iter().enumerate().take(REPEATS.len() - 1).skip(1) {
         let rule = preset_repeat(index, due);
-        assert_eq!(repeat_preset(rule.as_ref()), index, "{}", REPEATS[index]);
+        assert_eq!(repeat_preset(rule.as_ref()), index, "{name}");
     }
     assert_eq!(repeat_preset(None), 0);
     assert_eq!(preset_repeat(0, due), None);

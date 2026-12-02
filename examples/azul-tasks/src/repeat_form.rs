@@ -124,15 +124,10 @@ mod tests {
     #[test]
     fn every_preset_comes_back_from_the_editor_as_itself() {
         let due = d(2026, 10, 14);
-        for index in 0..REPEATS.len() - 1 {
+        for (index, name) in REPEATS.iter().enumerate().take(REPEATS.len() - 1) {
             let preset = preset_repeat(index, due);
             let rule = rule_of(preset.as_ref(), due);
-            assert_eq!(
-                repeat_of(&rule, preset.as_ref(), due),
-                preset,
-                "{}",
-                REPEATS[index]
-            );
+            assert_eq!(repeat_of(&rule, preset.as_ref(), due), preset, "{name}");
         }
     }
 

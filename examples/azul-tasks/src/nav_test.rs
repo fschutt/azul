@@ -119,12 +119,10 @@ fn a_place_past_the_limit_is_held_to_the_last_tag_of_its_range() {
     assert_eq!(tag_of(NavTarget::Smart(99)), tag_of(NavTarget::Smart(SMART_COUNT - 1)));
 }
 
-#[test]
-fn the_ranges_of_the_tags_do_not_overlap() {
-    assert!(SMART_BASE + SMART_COUNT <= LIST_BASE);
-    assert!(LIST_BASE + MAX_LISTS <= GROUP_BASE);
-    assert!(GROUP_BASE + MAX_GROUPS <= TAG_BASE);
-}
+// the ranges of the tags do not overlap (constants: checked when this is compiled)
+const _: () = assert!(SMART_BASE + SMART_COUNT <= LIST_BASE);
+const _: () = assert!(LIST_BASE + MAX_LISTS <= GROUP_BASE);
+const _: () = assert!(GROUP_BASE + MAX_GROUPS <= TAG_BASE);
 
 #[test]
 fn the_crumb_of_the_location_shows_all_and_all_is_the_fifth_smart_list() {

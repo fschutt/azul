@@ -1133,7 +1133,7 @@ mod tests {
         let longest = "n".repeat(MAX_NOTEBOOK_NAME_CHARS);
         assert_eq!(clean_notebook_path(&longest), Ok(longest.clone()));
         assert_eq!(clean_notebook_path(&format!("{longest}n")), Err("aznotes-notebook-too-long"));
-        let deepest = vec!["d"; MAX_NOTEBOOK_DEPTH].join("/");
+        let deepest = ["d"; MAX_NOTEBOOK_DEPTH].join("/");
         assert_eq!(clean_notebook_path(&deepest), Ok(deepest.clone()));
         assert_eq!(clean_notebook_path(&format!("{deepest}/d")), Err("aznotes-notebook-too-deep"));
         // characters are counted, not bytes
