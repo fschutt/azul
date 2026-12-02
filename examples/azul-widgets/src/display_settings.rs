@@ -223,9 +223,9 @@ fn chip(word: &str, glyph: &str, fill: &str, ink: &str, edge_when_colourless: &s
 fn status_chips() -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;")
-        .with_child(chip("Saved", "\u{2713}", "#2e7d4f", "#ffffff", "solid"))
-        .with_child(chip("Failed", "\u{2715}", "#b3261e", "#ffffff", "dashed"))
-        .with_child(chip("Pending", "\u{2026}", "#f2b134", "#1a1a1a", "dotted"))
+        .with_child(chip("Saved", "\u{2713}", "system:success", "system:success-text", "solid"))
+        .with_child(chip("Failed", "\u{2715}", "system:danger", "system:danger-text", "dashed"))
+        .with_child(chip("Pending", "\u{2026}", "system:warning", "system:warning-text", "dotted"))
 }
 
 /// The section's card.
