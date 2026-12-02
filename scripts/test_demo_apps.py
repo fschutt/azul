@@ -371,7 +371,8 @@ class E2eVariantTest(unittest.TestCase):
         # the phone apps whose QA variant the layout audit and the scripted checks of the phone QA drive
         # (sorted, one per line: an app that joins the audit is one line more, whoever adds it)
         self.assertEqual(sorted(a["package"] for a in self.m["app"] if a.get("e2e")),
-                         ["AzCalendar",
+                         ["AzCalculator",
+                          "AzCalendar",
                           "AzClock",
                           "AzCode",
                           "AzCompanion",
@@ -1872,7 +1873,8 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         libs = sorted(e["variant"] for e in plan["libs_android"] if e["leg"] == "android-x86_64")
         self.assertEqual(libs, ["mobile", "mobile-e2e", "mobile-e2e-iroh", "mobile-iroh"])
         builds = {e["variant"]: sorted(e["apps"].split()) for e in plan["apps_android"] if e["leg"] == "android-x86_64"}
-        self.assertEqual(builds[""], ["AzCalendar",
+        self.assertEqual(builds[""], ["AzCalculator",
+                                      "AzCalendar",
                                       "AzClock",
                                       "AzCode",
                                       "AzCompanion",
@@ -1882,7 +1884,8 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzPaint",
                                       "AzWidgets",
                                       "AzWriter"])
-        self.assertEqual(builds["mobile-e2e"], ["AzCalendar",
+        self.assertEqual(builds["mobile-e2e"], ["AzCalculator",
+                                                "AzCalendar",
                                                 "AzClock",
                                                 "AzCode",
                                                 "AzMail",

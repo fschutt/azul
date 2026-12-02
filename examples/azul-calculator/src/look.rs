@@ -306,7 +306,7 @@ pub const BASE_ROW_SELECTED: &str = themed!(
 
 /// A bit of the bit field.
 pub const BIT: &str = themed!(
-    "width: 13px; text-align: center; cursor: pointer; font-size: 12px; \
+    "min-width: 13px; text-align: center; cursor: pointer; font-size: 12px; \
      font-variant-numeric: tabular-nums lining-nums; border-radius: 2px;",
     "color: #858C97; :hover { background: #FDE9A9; color: #1E1E1E; }",
     "color: #7D7D7D; :hover { background: #524526; color: #F2F2F2; }",
@@ -328,7 +328,7 @@ pub const BIT_OUT: &str = "opacity: 0.3; cursor: default;";
 
 /// The bit field's position labels (63, 47, ...).
 pub const BIT_LABEL: &str = themed!(
-    "width: 22px; font-size: 10px; flex-shrink: 0;",
+    "min-width: 22px; font-size: 10px; flex-shrink: 0;",
     "color: #A0A7B2;",
     "color: #6E6E6E;",
     "color: #9C9890;",
@@ -444,7 +444,7 @@ pub const FUNCTION_NAME: &str = themed!(
 
 /// The small remove button of a function row.
 pub const FUNCTION_REMOVE: &str = themed!(
-    "width: 22px; height: 22px; flex-shrink: 0; display: flex; align-items: center; \
+    "min-width: 22px; min-height: 22px; flex-shrink: 0; display: flex; align-items: center; \
      justify-content: center; border-radius: 3px; cursor: pointer; font-size: 14px; \
      border: 1px solid transparent;",
     "color: #858C97; :hover { background: #FDE9A9; border-color: #E5C365; color: #1E1E1E; }",

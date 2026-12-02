@@ -312,7 +312,7 @@ impl Tok {
 /// cannot give them a value).
 #[must_use]
 pub fn contains_var(tokens: &[Tok]) -> bool {
-    tokens.iter().any(|t| *t == Tok::Var)
+    tokens.contains(&Tok::Var)
 }
 
 /// What the numbers are.

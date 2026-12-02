@@ -147,7 +147,7 @@ pub fn nice_step(scale: f64, px_per_step: f64) -> f64 {
 /// The multiples of `step` inside `lo..=hi` (at most 400 of them).
 #[must_use]
 pub fn ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
-    if !(step > 0.0) || !lo.is_finite() || !hi.is_finite() || hi < lo {
+    if step.is_nan() || step <= 0.0 || !lo.is_finite() || !hi.is_finite() || hi < lo {
         return Vec::new();
     }
     let first = (lo / step).ceil() as i64;
