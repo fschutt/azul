@@ -56,8 +56,10 @@ pub struct OpenedItem {
     /// A file: the MIME type the system or the file's name says ("application/pdf"), `application/octet-stream` when neither
     /// knows; empty for a link and a text.
     pub mime: AzString,
-    /// A file: where it came from, opaque (a `content://` URI on Android, a file URL on iOS), what a write-back or a "reveal in" needs;
-    /// empty when the copy is all there is (a file the app was handed inside its own folder).
+    /// A file: where it came from, opaque (a `content://` URI on Android, a file URL on iOS).
+    ///
+    /// It is what a write-back or a "reveal in" needs; empty when the copy is all there is (a file the app was handed inside its own
+    /// folder).
     pub uri: AzString,
     /// A link: the URL. A text: the text. A file: empty.
     pub text: AzString,

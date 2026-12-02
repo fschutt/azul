@@ -147,9 +147,11 @@ pub fn classify(info: &IntentInfo) -> Option<OpenPlan> {
     })
 }
 
-/// What a picker answered (the result intent of `ACTION_OPEN_DOCUMENT`: one URI in the data, several in the clip data): the files to
-/// take, in order, without repeats, at most [`MAX_ITEMS_PER_REQUEST`] (`truncated` counts the rest). `None` when the intent holds
-/// no file (a result the picker cancelled). A URI of another scheme is not a file the person picked and is left out.
+/// What a picker answered (the result intent of `ACTION_OPEN_DOCUMENT`: one URI in the data, several in the clip data).
+///
+/// These are the files to take, in order, without repeats, at most [`MAX_ITEMS_PER_REQUEST`] (`truncated` counts the rest). `None`
+/// when the intent holds no file (a result the picker cancelled). A URI of another scheme is not a file the person picked and is
+/// left out.
 #[must_use]
 pub fn classify_pick(info: &IntentInfo) -> Option<OpenPlan> {
     let mut files: Vec<String> = Vec::new();

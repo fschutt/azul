@@ -17309,8 +17309,10 @@
                                 "anchor": {
                                     "type": "OptionLogicalRect",
                                     "doc": [
-                                        "Where the sheet is anchored on a screen that needs one (a tablet's popover): the rect of the button the user",
-                                        "pressed, in window coordinates; `None` = the middle of the window. A phone's sheet ignores it."
+                                        "Where the sheet is anchored on a screen that needs one (a tablet's popover): the rect of the button the user pressed, in window",
+                                        "coordinates; `None` = the middle of the window.",
+                                        "",
+                                        "A phone's sheet ignores it."
                                     ]
                                 },
                                 "open_with": {
@@ -17557,8 +17559,10 @@
                                 "uri": {
                                     "type": "String",
                                     "doc": [
-                                        "A file: where it came from, opaque (a `content://` URI on Android, a file URL on iOS), what a write-back or a \"reveal in\" needs;",
-                                        "empty when the copy is all there is (a file the app was handed inside its own folder)."
+                                        "A file: where it came from, opaque (a `content://` URI on Android, a file URL on iOS).",
+                                        "",
+                                        "It is what a write-back or a \"reveal in\" needs; empty when the copy is all there is (a file the app was handed inside its own",
+                                        "folder)."
                                     ]
                                 },
                                 "text": {

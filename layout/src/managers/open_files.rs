@@ -36,8 +36,9 @@ struct Inner {
     was_active: bool,
 }
 
-/// The open requests of one app: the held ones, the app's handler and the request whose delivery runs right now. The windows of
-/// the app share one (`AppServices::open`); a clone is another handle on the same queue, handler and slot.
+/// The open requests of one app: the held ones, the app's handler and the request whose delivery runs right now.
+///
+/// The windows of the app share one (`AppServices::open`); a clone is another handle on the same queue, handler and slot.
 #[derive(Debug, Clone)]
 pub struct OpenQueue {
     inner: Arc<Mutex<Inner>>,
@@ -77,9 +78,11 @@ impl OpenQueue {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queue a request from a platform thread. Never blocks for long and never panics (it runs inside a JNI call or an Objective-C
-    /// delegate method, where unwinding would abort the process). A request with no item is not a request: `false`. Beyond
-    /// [`MAX_HELD_REQUESTS`] the oldest is dropped (counted in [`OpenQueue::dropped`]).
+    /// Queue a request from a platform thread.
+    ///
+    /// Never blocks for long and never panics (it runs inside a JNI call or an Objective-C delegate method, where unwinding would abort
+    /// the process). A request with no item is not a request: `false`. Beyond [`MAX_HELD_REQUESTS`] the oldest is dropped (counted in
+    /// [`OpenQueue::dropped`]).
     #[must_use]
     pub fn push(&self, request: OpenRequest) -> bool {
         if request.items.as_ref().is_empty() {

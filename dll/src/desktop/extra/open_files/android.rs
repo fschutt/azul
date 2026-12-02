@@ -60,8 +60,10 @@ fn to_text(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Option<String> {
     string_of(env, object, "toString")
 }
 
-/// A JNI result as an option: a failure clears the exception the call left pending, because the next JNI call on this thread must
-/// not run with one pending (and the native method must not return to Java with one: it would be thrown at the caller).
+/// A JNI result as an option: a failure clears the exception the call left pending.
+///
+/// The next JNI call on this thread must not run with one pending, and the native method must not return to Java with one: it would
+/// be thrown at the caller.
 fn tame<T>(env: &mut JNIEnv<'_>, result: Result<T, jni::errors::Error>) -> Option<T> {
     match result {
         Ok(value) => Some(value),
@@ -167,8 +169,9 @@ fn open_intent_limit() -> i32 {
     i32::try_from(azul_core::open_files::MAX_ITEMS * 2).unwrap_or(128)
 }
 
-/// `AzulOpenIntent.nativeOnIntent(activity, intent, launchedApp)`: an intent reached the activity. UI thread: read, classify, ask
-/// for the persistable grants, hand the copying to a worker. Never throws into Java.
+/// `AzulOpenIntent.nativeOnIntent(activity, intent, launchedApp)`: an intent reached the activity.
+///
+/// UI thread: read, classify, ask for the persistable grants, hand the copying to a worker. Never throws into Java.
 ///
 /// # Safety
 ///
@@ -276,11 +279,13 @@ fn prepare(env: &mut JNIEnv<'_>, activity: &JObject<'_>, plan: OpenPlan, flags: 
     })
 }
 
-/// A picker's answer (`ACTION_OPEN_DOCUMENT`) imported the way a file the system opens the app with is: the persistable grants asked
-/// where the picker offered them, the files copied into the inbox (`<files>/azul-inbox/<token>/<name>`, with the same limits and the
-/// same reasons for an item that could not be copied) on a worker thread, and `done` called there with the request that holds one
-/// item per file. The one thing `done` must not do is wait for the UI thread. `Err` when the worker could not be started or the
-/// content resolver could not be reached (nothing was started; `done` is not called).
+/// Imports a picker's answer (`ACTION_OPEN_DOCUMENT`) the way a file the system opens the app with is imported.
+///
+/// The persistable grants are asked where the picker offered them, the files are copied into the inbox
+/// (`<files>/azul-inbox/<token>/<name>`, with the same limits and the same reasons for an item that could not be copied) on a worker
+/// thread, and `done` is called there with the request that holds one item per file. The one thing `done` must not do is wait for the
+/// UI thread. `Err` when the worker could not be started or the content resolver could not be reached (nothing was started; `done`
+/// is not called).
 ///
 /// # Errors
 ///

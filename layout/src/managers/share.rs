@@ -57,9 +57,11 @@ impl Default for ShareLimits {
     }
 }
 
-/// A file name another app may be shown and a folder may hold: no path separator, no control or direction-changing
-/// character, none of `: * ? " < > |`, no leading dot (a hidden file), no surrounding space or trailing dot, at most
-/// `max_bytes` bytes of UTF-8 (cut at a character, the extension kept), and never empty (`file`).
+/// Makes `name` a file name another app may be shown and a folder may hold.
+///
+/// It has no path separator, no control or direction-changing character, none of `: * ? " < > |`, no leading dot (a hidden file),
+/// no surrounding space or trailing dot, at most `max_bytes` bytes of UTF-8 (cut at a character, the extension kept), and is never
+/// empty (`file`).
 #[must_use]
 pub fn sanitize_display_name(name: &str, max_bytes: usize) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -74,8 +76,10 @@ pub fn sanitize_display_name(name: &str, max_bytes: usize) -> String {
     cut_keeping_extension(cleaned, max_bytes.max(8))
 }
 
-/// A character that is replaced in a shown file name: controls, the reserved punctuation of the strictest file systems
-/// and the invisible characters that change how a name reads (the right-to-left override of "photo\u{202e}gpj.exe").
+/// A character that is replaced in a shown file name.
+///
+/// These are controls, the reserved punctuation of the strictest file systems and the invisible characters that change how a name
+/// reads (the right-to-left override of "photo\u{202e}gpj.exe").
 fn is_unsafe_in_a_name(c: char) -> bool {
     c.is_control()
         || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')
@@ -99,8 +103,10 @@ fn cut_keeping_extension(name: &str, max_bytes: usize) -> String {
     format!("{}{extension}", &stem[..end])
 }
 
-/// `names` made unique, in order: the second `a.pdf` becomes `a (2).pdf`, the third `a (3).pdf`; a name that already
-/// looks like a numbered one is not confused with it. Comparison ignores case (a receiver may be case-insensitive).
+/// `names` made unique, in order: the second `a.pdf` becomes `a (2).pdf`, the third `a (3).pdf`; a name that already looks like a
+/// numbered one is not confused with it.
+///
+/// Comparison ignores case (a receiver may be case-insensitive).
 #[must_use]
 pub fn unique_names(names: Vec<String>) -> Vec<String> {
     let mut taken: Vec<String> = Vec::with_capacity(names.len());
@@ -193,8 +199,10 @@ impl SharePlan {
     }
 }
 
-/// The check of a request against `limits`: the plan, or the status to answer (`Refused` for a request that is not one,
-/// `Failed` for a file that cannot be read). Reads the size of each file (one `stat`), nothing else.
+/// The check of a request against `limits`: the plan, or the status to answer (`Refused` for a request that is not one, `Failed` for
+/// a file that cannot be read).
+///
+/// Reads the size of each file (one `stat`), nothing else.
 ///
 /// # Errors
 ///

@@ -19,15 +19,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How many requests may wait at once: a person has one picker on the screen. Over the limit a request is refused and handed back
-/// to the caller, who answers it with the reason (never a silent drop, never a crash).
+/// How many requests may wait at once: a person has one picker on the screen.
+///
+/// Over the limit a request is refused and handed back to the caller, who answers it with the reason (never a silent drop, never a
+/// crash).
 pub const MAX_PENDING: usize = 16;
 
 /// How long a request may wait before the shell may take it for lost (an activity that was destroyed never answers).
 pub const LOST_AFTER: Duration = Duration::from_secs(60 * 60);
 
-/// The largest id: an id travels as the low 16 bits of an Android request code (`startActivityForResult`), so the ids count up to this
-/// and then start again at 1, skipping every id that still waits (at most [`MAX_PENDING`] do).
+/// The largest id.
+///
+/// An id travels as the low 16 bits of an Android request code (`startActivityForResult`), so the ids count up to this and then
+/// start again at 1, skipping every id that still waits (at most [`MAX_PENDING`] do).
 pub const MAX_ID: u64 = 0xFFFF;
 
 struct Entry {
@@ -102,8 +106,10 @@ impl RequestRegistry {
         Ok(id)
     }
 
-    /// Take the request `id` back, as the type it was parked as. `None` for an id nobody parked (an answer that comes twice, an
-    /// answer for a request that was taken for lost) and for another type: that request stays parked.
+    /// Take the request `id` back, as the type it was parked as.
+    ///
+    /// `None` for an id nobody parked (an answer that comes twice, an answer for a request that was taken for lost) and for another type:
+    /// that request stays parked.
     #[must_use]
     pub fn take<T: Any + Send>(&self, id: u64) -> Option<T> {
         let mut inner = self.lock();

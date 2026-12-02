@@ -126,8 +126,10 @@ pub fn cap_listing(entries: &mut Vec<DocumentEntry>) -> bool {
 /// refused with the reason instead of reading gigabytes to throw them away.
 pub const MAX_SKIP: u64 = 256 * 1024 * 1024;
 
-/// Up to `len` bytes of `stream` from `offset` (fewer at its end, none past it). It seeks where the stream can; where it cannot (a
-/// pipe) it reads and drops what comes before, up to [`MAX_SKIP`]. `locator` names the document in the failure.
+/// Up to `len` bytes of `stream` from `offset` (fewer at its end, none past it).
+///
+/// It seeks where the stream can; where it cannot (a pipe) it reads and drops what comes before, up to [`MAX_SKIP`]. `locator` names
+/// the document in the failure.
 ///
 /// # Errors
 ///
@@ -408,11 +410,12 @@ const FINISHED: u8 = 1;
 const ABANDONED: u8 = 2;
 
 /// Runs the calls of a backend that cannot be cancelled (a binder call into another app's provider, a network share) on a worker
-/// with a deadline: the caller gets the answer, or [`DocumentError::TimedOut`] when the deadline passes first, and goes on. The
-/// call itself cannot be stopped; its late answer is dropped (what it opened is closed with it), and while calls that outlived
-/// their deadline are still inside the provider they are counted, so that a provider that never answers is refused
-/// ([`MAX_STUCK_CALLS`]) instead of collecting a thread per retry. The count belongs to the guard (to its backend), not to the
-/// process.
+/// with a deadline.
+///
+/// The caller gets the answer, or [`DocumentError::TimedOut`] when the deadline passes first, and goes on. The call itself cannot
+/// be stopped; its late answer is dropped (what it opened is closed with it), and while calls that outlived their deadline are still
+/// inside the provider they are counted, so that a provider that never answers is refused ([`MAX_STUCK_CALLS`]) instead of
+/// collecting a thread per retry. The count belongs to the guard (to its backend), not to the process.
 #[derive(Debug, Clone)]
 pub struct CallGuard {
     stuck: Arc<AtomicUsize>,
@@ -565,8 +568,10 @@ fn well_known_folders() -> Vec<(String, PathBuf)> {
     .collect()
 }
 
-/// A build without the `dirs` crate has no folders of its own to list: the shell installs the places it knows
-/// ([`LocalDocuments::with_places`]), and the process environment is read in one place only (`dll/src/env.rs`).
+/// A build without the `dirs` crate has no folders of its own to list.
+///
+/// The shell installs the places it knows ([`LocalDocuments::with_places`]), and the process environment is read in one place only
+/// (`dll/src/env.rs`).
 #[cfg(not(all(feature = "std", feature = "extra")))]
 const fn well_known_folders() -> Vec<(String, PathBuf)> {
     Vec::new()

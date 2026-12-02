@@ -121,8 +121,10 @@ pub struct ShareRequest {
     pub items: ShareItemVec,
     /// The title of the sheet / the subject of a mail the receiver makes of it; empty = the system's.
     pub title: AzString,
-    /// Where the sheet is anchored on a screen that needs one (a tablet's popover): the rect of the button the user
-    /// pressed, in window coordinates; `None` = the middle of the window. A phone's sheet ignores it.
+    /// Where the sheet is anchored on a screen that needs one (a tablet's popover): the rect of the button the user pressed, in window
+    /// coordinates; `None` = the middle of the window.
+    ///
+    /// A phone's sheet ignores it.
     pub anchor: OptionLogicalRect,
     /// "Open with...": the one file is offered only to the apps that can open it (a viewer or editor), not to every app that can
     /// receive a share. Needs exactly one file; anything else is refused.

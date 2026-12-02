@@ -170,8 +170,9 @@ pub fn base_type(mime: &str) -> String {
     mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
 }
 
-/// Whether `text` is a MIME type of the form `type/subtype` that a platform accepts in a share intent or a manifest: two
-/// tokens of letters, digits and `!#$&-^_.+`, one slash, nothing else (a wildcard `*/*` and `image/*` are accepted: the
+/// Whether `text` is a MIME type of the form `type/subtype` that a platform accepts in a share intent or a manifest.
+///
+/// It is two tokens of letters, digits and `!#$&-^_.+`, one slash, nothing else (a wildcard `*/*` and `image/*` are accepted: the
 /// filters of an intent use them).
 #[must_use]
 pub fn is_valid(text: &str) -> bool {
@@ -188,9 +189,10 @@ pub fn is_valid(text: &str) -> bool {
     token(kind) && token(subtype) && !(kind == "*" && subtype != "*")
 }
 
-/// The one type that describes all of `types`, the way a share intent of several files needs it: the same type when they
-/// agree (`image/png`), the family when only the subtype differs (`image/*`), `*/*` when the families differ or the list is
-/// empty. An invalid entry counts as [`OCTET_STREAM`].
+/// The one type that describes all of `types`, the way a share intent of several files needs it.
+///
+/// It is the same type when they agree (`image/png`), the family when only the subtype differs (`image/*`), `*/*` when the
+/// families differ or the list is empty. An invalid entry counts as [`OCTET_STREAM`].
 #[must_use]
 pub fn common_type(types: &[&str]) -> String {
     let mut common: Option<String> = None;

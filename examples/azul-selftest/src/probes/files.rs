@@ -5,7 +5,7 @@
 //!   unattended run.
 //! * `files.share_one`, `files.share_many`, `files.open_with`: the app writes known files into its own folder and shows the system's
 //!   chooser for them (one file, two files of one name, "open with" of one file). A person (a harness, in the emulator proof:
-//!   `scripts/ci/android_files_proof.py`, which picks ShareLab, a second app that reads what it is given the way a mail app does)
+//!   `scripts/ci/android_files_proof.py`, which picks `ShareLab`, a second app that reads what it is given the way a mail app does)
 //!   chooses the receiver; what the receiver read is checked there, byte for byte. Here the verdict is that the sheet was shown.
 //! * `files.open_in`: another app shares a file to this one, or opens it with this one; the app's open handler
 //!   (`CallbackInfo::set_open_handler`) heard it. The handler logs one line `AZ_SELFTEST_OPEN {json}` per request (the harness reads it)
@@ -185,8 +185,10 @@ fn write(sub: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// The verdict of a share: the sheet was shown, or the platform's reason (a platform with no sheet is unavailable, not a failure;
-/// a platform that has one and could not show it, or a request it refused, is).
+/// The verdict of a share: the sheet was shown, or the platform's reason.
+///
+/// A platform with no sheet is unavailable, not a failure; a platform that has one and could not show it, or a request it refused,
+/// is a failure.
 fn verdict_of(status: &ShareStatus, what: &str) -> Verdict {
     match status {
         ShareStatus::Shown => Verdict::Pass(format!("the system's sheet for {what} was shown (what a person does in it is not reported)")),

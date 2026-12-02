@@ -151,9 +151,11 @@ impl InboxRequest {
         self.total
     }
 
-    /// Copy what `reader` yields into a new file called (about) `wanted` and answer where it is, or why not: too large (before a
-    /// byte is read when the size is known, else when the cap is crossed: the partial file is removed), the request's budget
-    /// is used up, the reader failed, the file could not be written. A name is made safe and unique inside this request.
+    /// Copies what `reader` yields into a new file called (about) `wanted` and answers where it is, or why not.
+    ///
+    /// The reasons are: too large (before a byte is read when the size is known, else when the cap is crossed: the partial file is
+    /// removed), the request's budget is used up, the reader failed, the file could not be written. A name is made safe and unique
+    /// inside this request.
     ///
     /// # Errors
     ///
@@ -223,8 +225,10 @@ pub struct Origin {
     pub writable: bool,
 }
 
-/// The file that records the origin of the working copy `copy`: `<folder>/.<name>.origin`. A name that starts with a dot is never made
-/// by [`InboxRequest::copy_in`] (it strips them), so the record cannot be mistaken for a copy.
+/// The file that records the origin of the working copy `copy`: `<folder>/.<name>.origin`.
+///
+/// A name that starts with a dot is never made by [`InboxRequest::copy_in`] (it strips them), so the record cannot be mistaken for a
+/// copy.
 #[must_use]
 pub fn origin_file(copy: &Path) -> Option<PathBuf> {
     let name = copy.file_name()?.to_str()?;

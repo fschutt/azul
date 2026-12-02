@@ -1,5 +1,7 @@
-//! iOS: `application:openURL:options:`, the entry of everything another app or the system opens this one with: a file from the
-//! Files app, Mail, Safari or the share sheet ("Open in ..."), and a link of a scheme the app declared (`CFBundleURLTypes`).
+//! iOS: `application:openURL:options:`, the entry of everything another app or the system opens this one with.
+//!
+//! That is a file from the Files app, Mail, Safari or the share sheet ("Open in ..."), and a link of a scheme the app declared
+//! (`CFBundleURLTypes`).
 //!
 //! The delegate method (declared in `shell2/ios/mod.rs` on the app's delegate class, one line) calls [`did_open_url`] on the main
 //! thread. A link is queued as it is. A file is copied by a worker thread into the app's own inbox
@@ -162,8 +164,9 @@ fn file_request(url: &Retained<AnyObject>, in_place: bool, launched_app: bool) -
     }
 }
 
-/// Where the app's own files live: the home of the account is the app's container on iOS (asked of the platform facade of
-/// `azul_layout::file`: the process environment is read in one place only, `dll/src/env.rs`).
+/// Where the app's own files live: the home of the account is the app's container on iOS.
+///
+/// It is asked of the platform facade of `azul_layout::file`: the process environment is read in one place only (`dll/src/env.rs`).
 fn container() -> Option<PathBuf> {
     azul_layout::file::FilePath::get_home_dir().map(|dir| PathBuf::from(dir.inner.as_str()))
 }

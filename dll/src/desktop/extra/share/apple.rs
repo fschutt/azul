@@ -1,10 +1,12 @@
-//! iOS: the system's activity view (and the open-in menu) for `CallbackInfo::share`, written with `objc2` like the other
-//! runtime-looked-up UIKit backends (`auth_session/apple.rs`): classes by name at run time, plain `msg_send!`.
+//! iOS: the system's activity view (and the open-in menu) for `CallbackInfo::share`.
+//!
+//! It is written with `objc2` like the other runtime-looked-up UIKit backends (`auth_session/apple.rs`): classes by name at run
+//! time, plain `msg_send!`.
 //!
 //! * The files of the plan are copied into `<tmp>/azul-share/<token>/` ([`ShareArea::stage`]) under the names the app gave
 //!   them and handed over as file URLs, so the receiver (an extension in another process) is given exactly those files, with
 //!   those names, never the app's own folder. A text goes as an `NSString`, a link as an `NSURL`.
-//! * `UIActivityViewController` is presented over the topmost view controller of the key window. On an iPad it must be
+//! * `UIActivityViewController` is presented over the topmost view controller of the key window. On a tablet it must be
 //!   anchored (its popover presentation controller has no source and the app is terminated with an exception when it is
 //!   presented without one): the request's anchor rect, else the middle of the window, without an arrow.
 //! * "Open with" is `UIDocumentInteractionController`'s open-in menu for the one file; the controller must outlive the menu,

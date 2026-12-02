@@ -28,8 +28,9 @@ use objc::{
     sel, sel_impl,
 };
 
-/// Where the app's own files live: the home of the account is the app's container on iOS (asked of the platform facade of
-/// `azul_layout::file`: the process environment is read in one place only, `dll/src/env.rs`).
+/// Where the app's own files live: the home of the account is the app's container on iOS.
+///
+/// It is asked of the platform facade of `azul_layout::file`: the process environment is read in one place only (`dll/src/env.rs`).
 fn container() -> Option<PathBuf> {
     azul_layout::file::FilePath::get_home_dir().map(|dir| PathBuf::from(dir.inner.as_str()))
 }
@@ -124,8 +125,10 @@ unsafe fn resolve(bookmark: &[u8]) -> Option<Resolved> {
     Some(Resolved { path, refreshed })
 }
 
-/// Keep the folder the person just granted (a security-scoped URL from the document picker, without a copy): its bookmark goes into the
-/// store, so that the folder is in `places()` after a restart. A failure is logged: the folder still works until the process ends.
+/// Keep the folder the person just granted (a security-scoped URL from the document picker, without a copy): its bookmark goes into
+/// the store, so that the folder is in `places()` after a restart.
+///
+/// A failure is logged: the folder still works until the process ends.
 ///
 /// # Safety
 ///
@@ -165,7 +168,7 @@ struct Granted {
     granted_ms: u64,
 }
 
-/// `Documents` of an iPhone: paths by the desktop's backend, the granted folders from the bookmarks.
+/// `Documents` of an iOS phone: paths by the desktop's backend, the granted folders from the bookmarks.
 #[derive(Debug)]
 pub(super) struct IosDocuments {
     local: LocalDocuments,

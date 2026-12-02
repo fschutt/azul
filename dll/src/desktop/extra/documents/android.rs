@@ -785,8 +785,10 @@ impl AndroidDocuments {
         }
     }
 
-    /// Run `call` for the document `locator` on a worker with the guard's deadline: attached to the VM, with the activity, the
-    /// locator and the name the person knows it by; a failure of the framework becomes the error the app is told.
+    /// Runs `call` for the document `locator` on a worker with the guard's deadline.
+    ///
+    /// The call is attached to the VM and gets the activity, the locator and the name the person knows it by; a failure of the
+    /// framework becomes the error the app is told.
     fn java<T: Send + 'static>(
         &self,
         locator: &str,

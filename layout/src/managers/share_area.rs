@@ -30,9 +30,10 @@ pub const TOKEN_LEN: usize = 32;
 /// How long a staged share is kept: the receiver may read late (a mail draft that is sent an hour later), so not at once.
 pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The file of a staged share that records the MIME type of each file (`name<TAB>type` per line): the provider answers
-/// `getType` from it, so the type the app (or the table) decided is the type the receiver is told. It starts with a dot, so
-/// no shown name can be it.
+/// The file of a staged share that records the MIME type of each file (`name<TAB>type` per line).
+///
+/// The provider answers `getType` from it, so the type the app (or the table) decided is the type the receiver is told. It starts
+/// with a dot, so no shown name can be it.
 pub const TYPES_FILE: &str = ".types";
 
 /// The most files the area keeps at once across all shares before it removes the oldest, whatever their age: a loop that
@@ -80,8 +81,9 @@ pub struct ShareArea {
     root: PathBuf,
 }
 
-/// A fresh token: 128 bits from the standard library's randomly keyed hasher, as 32 lower-case hexadecimal characters. It
-/// only has to be unique and unguessable to a process that was not given the URI (the provider is not exported: another app
+/// A fresh token: 128 bits from the standard library's randomly keyed hasher, as 32 lower-case hexadecimal characters.
+///
+/// It only has to be unique and unguessable to a process that was not given the URI (the provider is not exported: another app
 /// reaches it only through a grant of the URI it was handed).
 #[must_use]
 pub fn new_token() -> String {
@@ -221,9 +223,11 @@ impl ShareArea {
             .collect()
     }
 
-    /// The file a provider URI path (`/<token>/<name>`, as `Uri.getPath()` gives it: decoded) names, if it names one of a
-    /// share of this area: a token of the right shape, a name that is one path segment (not `.`, `..`, hidden, with a
-    /// separator or a NUL), a regular file, and a canonical path that stays inside the canonical area. Anything else is `None`.
+    /// The file a provider URI path (`/<token>/<name>`, as `Uri.getPath()` gives it: decoded) names, if it names one of a share of
+    /// this area.
+    ///
+    /// It needs a token of the right shape, a name that is one path segment (not `.`, `..`, hidden, with a separator or a NUL), a
+    /// regular file, and a canonical path that stays inside the canonical area. Anything else is `None`.
     #[must_use]
     pub fn resolve(&self, uri_path: &str) -> Option<PathBuf> {
         let (token, name) = split_uri_path(uri_path)?;
@@ -253,9 +257,10 @@ impl ShareArea {
     }
 }
 
-/// The URI a receiver is given for `name` of the share `token`: `content://<authority>/<token>/<name>`, the name percent-encoded
-/// (every byte but the unreserved characters of RFC 3986: letters, digits, `-`, `.`, `_`, `~`), so that the segment
-/// is one segment whatever the name holds and `Uri.getPath()` decodes it back to the name.
+/// The URI a receiver is given for `name` of the share `token`: `content://<authority>/<token>/<name>`.
+///
+/// The name is percent-encoded (every byte but the unreserved characters of RFC 3986: letters, digits, `-`, `.`, `_`, `~`), so that
+/// the segment is one segment whatever the name holds and `Uri.getPath()` decodes it back to the name.
 #[must_use]
 pub fn content_uri(authority: &str, token: &str, name: &str) -> String {
     format!("content://{authority}/{token}/{}", percent_encode(name))

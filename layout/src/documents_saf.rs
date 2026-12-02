@@ -25,8 +25,10 @@ use azul_css::{AzString, OptionU64};
 
 use crate::{managers::share_area::percent_decode, mime};
 
-/// The flag bits of `DocumentsContract.Document.COLUMN_FLAGS` the engine reads, as the framework defines them
-/// (`FLAG_SUPPORTS_WRITE`, `FLAG_SUPPORTS_DELETE`, `FLAG_DIR_SUPPORTS_CREATE`, `FLAG_SUPPORTS_RENAME`).
+/// The flag bits of `DocumentsContract.Document.COLUMN_FLAGS` the engine reads.
+///
+/// They are as the framework defines them: `FLAG_SUPPORTS_WRITE`, `FLAG_SUPPORTS_DELETE`, `FLAG_DIR_SUPPORTS_CREATE`,
+/// `FLAG_SUPPORTS_RENAME`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlagBits {
     /// `FLAG_SUPPORTS_WRITE`: the content of a file can be replaced.
@@ -62,7 +64,9 @@ fn name_from_id(id: &str) -> &str {
 }
 
 /// `text` percent-encoded the way `android.net.Uri.encode` does it: letters, digits and `_-!.~'()*` stay, every other byte of the
-/// UTF-8 is `%XX` in upper case. The locators of the engine are the strings `DocumentsContract` builds, so this is that function.
+/// UTF-8 is `%XX` in upper case.
+///
+/// The locators of the engine are the strings `DocumentsContract` builds, so this is that function.
 #[must_use]
 pub fn android_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -189,8 +193,9 @@ impl Locator {
     }
 }
 
-/// The document URI of the shared storage's folder at `path` (`/storage/emulated/0/Documents/Notes`), in the form the system's picker
-/// takes as `EXTRA_INITIAL_URI` (where it opens): `content://com.android.externalstorage.documents/document/primary%3ADocuments%2FNotes`.
+/// The document URI of the shared storage's folder at `path` (`/storage/emulated/0/Documents/Notes`), in the form the picker takes.
+///
+/// The picker takes it as `EXTRA_INITIAL_URI` (where it opens): `content://com.android.externalstorage.documents/document/primary%3ADocuments%2FNotes`.
 /// A `content://` URI that is a document is passed as it is; anything else (a path that is not under the shared storage, a text that
 /// is neither) is `None` and the picker opens where it opened last.
 #[must_use]
