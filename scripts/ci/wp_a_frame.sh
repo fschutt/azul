@@ -95,13 +95,24 @@ grep -E '^test result|FAILED|panicked|^failures:' "$out/unit-tests.txt" | head -
 # The file a phone scenario is run from on the host: the phone's steps behind the display of a Pixel 8, on any platform.
 host_copy() { # <phone scenario> <copy to write>
   python3 - "$1" "$2" <<'PY'
-import json, sys
+import json, os, sys
 tests = json.load(open(sys.argv[1]))
 if isinstance(tests, dict):
     tests = [tests]
+
+def fill(value):
+    # `${REPO}` in a step is the repository root of this run: a file the scenario opens is named from it
+    if isinstance(value, str):
+        return value.replace("${REPO}", os.getcwd())
+    if isinstance(value, list):
+        return [fill(v) for v in value]
+    if isinstance(value, dict):
+        return {k: fill(v) for k, v in value.items()}
+    return value
+
 for test in tests:
     test["only_on"] = ["linux", "macos", "windows"]
-    test["steps"] = [{"op": "resize", "width": 411, "height": 915}, {"op": "set_display_preset", "preset": "pixel8"}] + test["steps"]
+    test["steps"] = [{"op": "resize", "width": 411, "height": 915}, {"op": "set_display_preset", "preset": "pixel8"}] + fill(test["steps"])
 json.dump(tests, open(sys.argv[2], "w"), indent=1)
 PY
 }

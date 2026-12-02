@@ -39,7 +39,7 @@
    {
     "op": "simulate_open",
     "files": [
-     "examples/azul-calendar/e2e/fixtures/invitation.ics"
+     "${REPO}/examples/azul-calendar/e2e/fixtures/invitation.ics"
     ]
    },
    {
