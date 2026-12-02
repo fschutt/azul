@@ -160255,7 +160255,7 @@
                                 "grab_height": {
                                     "type": "f32",
                                     "doc": [
-                                        "The height of the band at the top that drags, px, the grip included; never under [`TOUCH_FLOOR`], which 0 is."
+                                        "The height of the band at the top that drags, px, the grip included; 0 is the grip alone."
                                     ]
                                 },
                                 "on_event": {
@@ -164069,6 +164069,26 @@
                                         "What the rail's button says under the pointer and on a long press; empty: the label."
                                     ]
                                 },
+                                "status_icon": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A glyph at the row's end that says the row's own state (a cloud drive's: syncing, locked,",
+                                        "connected; a Material name); empty for none."
+                                    ]
+                                },
+                                "status_tip": {
+                                    "type": "String",
+                                    "doc": [
+                                        "What the status glyph says: its accessible name."
+                                    ]
+                                },
+                                "dom_id": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The DOM id of the row's node (of its rail button while the sidebar is the rail): what a",
+                                        "scenario or a test addresses the row by (`#id`); empty for none."
+                                    ]
+                                },
                                 "tag": {
                                     "type": "usize",
                                     "doc": [
@@ -164134,6 +164154,13 @@
                                     "type": "bool",
                                     "doc": [
                                         "Whether the row is a button of the rail (a row with an icon is by default)."
+                                    ]
+                                },
+                                "accepts_drops": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether items dragged from elsewhere in the window can be dropped on the row: it accepts",
+                                        "the drag and reports [`SidebarEventKind::RowDropped`]."
                                     ]
                                 }
                             }
@@ -164569,6 +164596,106 @@
                                     "type": "SidebarRow"
                                 },
                                 "fn_body": "object.with_tooltip(tooltip)"
+                            },
+                            "set_accepts_drops": {
+                                "doc": [
+                                    "Whether items dragged over the row can be dropped on it."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "accepts": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_accepts_drops(accepts)"
+                            },
+                            "set_dom_id": {
+                                "doc": [
+                                    "The DOM id of the row's node (of its rail button while the sidebar is the rail): what a",
+                                    "scenario or a test addresses the row by."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "dom_id": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_dom_id(dom_id)"
+                            },
+                            "set_status": {
+                                "doc": [
+                                    "A glyph at the row's end that says its state, with what it says."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "icon": "String"
+                                    },
+                                    {
+                                        "tip": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_status(icon, tip)"
+                            },
+                            "with_accepts_drops": {
+                                "doc": [
+                                    "[`Self::set_accepts_drops`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "accepts": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarRow"
+                                },
+                                "fn_body": "object.with_accepts_drops(accepts)"
+                            },
+                            "with_dom_id": {
+                                "doc": [
+                                    "[`Self::set_dom_id`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "dom_id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarRow"
+                                },
+                                "fn_body": "object.with_dom_id(dom_id)"
+                            },
+                            "with_status": {
+                                "doc": [
+                                    "[`Self::set_status`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "icon": "String"
+                                    },
+                                    {
+                                        "tip": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarRow"
+                                },
+                                "fn_body": "object.with_status(icon, tip)"
                             }
                         },
                         "repr": "C"
@@ -166200,6 +166327,18 @@
                                     "doc": [
                                         "A quick-access button of the rail: `index` is its place in the list the app gave, `tag` its",
                                         "tag, `expand` says whether a toggle should be on now (a plain button: false)."
+                                    ]
+                                },
+                                "RowMenuRequested": {
+                                    "doc": [
+                                        "A right click on a row (or its rail button): the app opens the row's menu there",
+                                        "(`CallbackInfo::open_menu_for_hit_node`)."
+                                    ]
+                                },
+                                "RowDropped": {
+                                    "doc": [
+                                        "Items dragged in the window were dropped on a row that accepts drops",
+                                        "([`SidebarRow::accepts_drops`]); `CallbackInfo::get_key_modifiers` says copy or move."
                                     ]
                                 }
                             }

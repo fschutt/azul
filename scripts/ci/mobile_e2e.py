@@ -837,7 +837,7 @@ def e2e_session(args):
         log = dev.adb("logcat", "-d", "-v", "threadtime", timeout=60)
         scrolled, moved = q.marker_values(log, "AZCODE_SCROLLED", since=mark), q.marker_values(log, "AZCODE_CARET", since=mark)
         device_shot(s, "code-swiped")
-        s.check("a swipe over the code scrolls it (AZCODE_SCROLLED)", bool(scrolled), f"printed {scrolled}", required=False)
+        s.check("a swipe over the code scrolls it (AZCODE_SCROLLED)", bool(scrolled), f"printed {scrolled}")
         s.check("a swipe over the code selects nothing and leaves the caret (no AZCODE_CARET)", not moved, f"printed {moved}")
         # the input method types into the editor
         # the keys `adb shell input text` injects reach the engine as IME commits (a letter at a time)
@@ -873,7 +873,7 @@ def e2e_session(args):
         s.check("the status bar's Problems opens the panel at Problems (AZCODE_PANEL_TAB problems)", bool(problems) and "problems" in panel, f"at {problems}, printed {panel}")
 
         # the system BACK closes the topmost thing, ONE per press and never the app while something is open (the phone UI of the app, 2 Dec 2026: palette, drawer, sheet, find / go-to bars).
-        # Not required until a run on the phone UI has shown it: the nodes are named by the app's ids, `#__azcode_sheet` (the panel on a phone) and `#__azcode_drawer`.
+        # Required since the first run on the phone UI showed it (46953070151 on 06052fe90a, 2 Dec 2026: one press each): the nodes are named by the app's ids, `#__azcode_sheet` (the panel on a phone) and `#__azcode_drawer`.
         def node_present(selector):
             try:
                 answer = srv.op("get_node_layout", selector=selector, timeout=30)
@@ -886,7 +886,7 @@ def e2e_session(args):
         dev.settle(1.5)
         device_shot(s, "code-after-back-sheet")
         s.check("the system BACK closes the sheet: one press, its node is gone, the app is still in front", sheet_up and not node_present("#__azcode_sheet") and dev.alive(),
-                f"the sheet stood: {sheet_up}", required=False)
+                f"the sheet stood: {sheet_up}")
         tap_node(s, "#__azcode_drawer-button")
         dev.settle(2.0)
         drawer_up = node_present("#__azcode_drawer")
@@ -894,7 +894,7 @@ def e2e_session(args):
         dev.settle(1.5)
         device_shot(s, "code-after-back-drawer")
         s.check("the system BACK closes the drawer: one press, its node is gone, the app is still in front", drawer_up and not node_present("#__azcode_drawer") and dev.alive(),
-                f"the drawer stood: {drawer_up}", required=False)
+                f"the drawer stood: {drawer_up}")
 
     scripts = {"paint": s_script_paint, "writer": s_script_writer, "maps": s_script_maps, "meet": s_script_meet, "code": s_script_code}
     if args.script and args.platform == "android":
