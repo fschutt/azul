@@ -1,25 +1,7 @@
-//! Lua (`LuaJIT` FFI): the `azul` module (`target/codegen/azul.lua`, generated
-//! by `doc/src/codegen/v2/lang_lua`).
+//! LuaJIT FFI CSS and DOM code generator targeting `azul.lua` (`doc/src/codegen/v2/lang_lua`).
 //!
-//! The generated code drives the raw C library the module exports as
-//! `azul.C` (`C.AzCssProperty_textColor(..)`, variant constructors
-//! `C.AzLayoutWidth_px(..)`, enum constants `C.AzLayoutDisplay_Flex`), builds
-//! structs and unions with `ffi.new` table initialisers
-//! (`ffi.new('AzColorU', { r = 255, .. })`,
-//! `ffi.new('AzLayoutWidthValue', { Exact = { tag = 6, payload = .. } })`),
-//! a Vec from a C array (`C.AzXxxVec_copyFromPtr(ffi.new('AzXxx[2]', { a, b }), 2)`)
-//! and strings with the unarmed `azul._az_string` (the C call consumes it).
-//!
-//! A DOM goes through the wrapper layer instead (`lang_lua/wrappers.rs`):
-//! static factories under the api `snake_case` name (`azul.Dom.create_div()`,
-//! `azul.SmallAriaInfo.label(..)`), by-value `self` methods called with `:`
-//! that consume the receiver and return a new `AzDom` (`:with_child(..)`,
-//! chained one link per line), Lua string arguments (the wrappers convert
-//! them) and `..` for a joined text. A DOM module needs neither `ffi` nor
-//! `C`. An app is `azul.WindowCreateOptions.create(layout)` with a layout
-//! function, the title through `:with({ window_state = { title = .. } })`,
-//! and `azul.App.create(app_data, azul.AppConfig.create())` +
-//! `app:run(window)`.
+//! CSS values emit raw `azul.C` calls (`ffi.new` struct/union initializers and `azul._az_string`),
+//! while DOM and app code target the `azul.*` wrapper methods (`:` self-chaining).
 
 use alloc::{
     format,

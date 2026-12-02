@@ -1,15 +1,9 @@
-//! When the accessibility snapshot is rebuilt after frames that changed no layout.
+//! Debounces accessibility snapshot rebuilds after repaint-only frames (e.g., scrolling) that
+//! move on-screen node bounds without running layout.
 //!
-//! TalkBack and `uiautomator` read the bounds of every node from the snapshot the loop published after the last
-//! LAYOUT. A scroll moves every node under a scroll container without a layout (the shell only repaints), so the
-//! published bounds stayed those of the unscrolled page: a dump after a scroll listed a key at y 2116 that was drawn 96
-//! px higher (the demo pipeline's AzCompanion run 45787048273: `ui-after-tap.xml` byte-identical to the dump before), and
-//! a user who explores by touch was told the wrong thing about what is under the finger.
-//!
-//! Rebuilding the snapshot at every repaint frame would walk the whole tree 60 times a second during a scroll. This
-//! decides when a rebuild is worth it: once the repaints have been quiet for [`QUIET_MS`] (a flick has ended, a finger has
-//! lifted), and in any case every [`MAX_STALE_MS`] while they go on, so a dump taken in the middle of a long flick is
-//! behind by a bounded amount. Time is a plain millisecond count of the caller's clock: nothing in here reads one.
+//! Avoids walking the accessibility tree at 60 Hz during active flings by rebuilding once
+//! repaints go quiet for [`QUIET_MS`] or at least every [`MAX_STALE_MS`] during continuous scrolls.
+//! Callers pass monotonic millisecond timestamps directly.
 
 /// How long the repaints must have stopped before the snapshot is rebuilt.
 pub const QUIET_MS: u64 = 120;

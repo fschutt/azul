@@ -12,10 +12,9 @@ static LENGTHS: [i32; 24] = [
     2560, 3120, 3200,
 ];
 
-/// A window of any size at any density has a frame of exactly its size: no pixel more, which the
-/// compositor would resample over the surface (soft text, no overlay).
+/// Round-tripping logical dimensions yields exact physical frame pixel sizes to prevent compositor resampling.
 ///
-/// Mutation: the plain division `px / factor` (63 of 440 pairs came out a pixel too large).
+/// Mutation: plain `px / factor` division (63 of 440 pairs round up by 1 px).
 #[test]
 fn the_frame_of_a_window_is_exactly_the_size_of_the_window() {
     for density in DENSITIES {
@@ -79,8 +78,7 @@ fn an_absurd_density_is_capped_not_computed_with() {
     assert!(MAX_DENSITY >= 2 * 640, "the densest phone class must pass uncapped");
 }
 
-/// For the standard densities the one factor IS `density / 160`, so nothing a phone with a standard
-/// density did changes.
+/// Standard density buckets yield an exact `density / 160` scale factor.
 #[test]
 fn for_a_standard_density_the_factor_is_density_over_160() {
     for density in [120, 160, 240, 320, 400, 420, 440, 480, 560, 640] {

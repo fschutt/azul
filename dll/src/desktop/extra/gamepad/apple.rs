@@ -1,27 +1,11 @@
-//! iOS gamepad backend — Game Controller framework (`GCController`).
+//! iOS/tvOS gamepad backend using Apple's Game Controller framework (`GCController`; macOS uses gilrs).
 //!
-//! Written against the raw objc runtime rather than waiting for
-//! `objc2-game-controller`: the iOS shell already talks to UIKit this way, the
-//! surface needed here is a dozen properties, and a whole crate dependency to
-//! read them would be a worse trade than the `msg_send!` calls below.
+//! Uses raw `objc::msg_send!` for scalar properties, and `objc2::msg_send!` for `GCMotion`
+//! 24-byte vector struct returns (`GCAcceleration`/`GCRotationRate`) so arm64 (HFA in registers)
+//! and x86_64 simulator (`objc_msgSend_stret`) both select the right ABI.
 //!
-//! macOS is NOT this backend — gilrs covers it — so everything here is
-//! iOS/tvOS only.
-//!
-//! # The pad's own IMU and touch surface (8f-i-a)
-//!
-//! `GCMotion` and `touchpadPrimary` are the two things gilrs cannot see at
-//! all, and the Game Controller framework hands both over directly. Two traps
-//! made this more than a property read:
-//!
-//! - **THE SENSORS ARE OFF UNTIL ASKED.** A DualSense reports `sensorsRequireManualActivation`, and
-//!   until `sensorsActive` is set every read returns zeroes forever — which is indistinguishable
-//!   from a pad with no gyro.
-//! - **The vectors are STRUCT RETURNS**, and a 24-byte struct of three doubles comes back in
-//!   registers on arm64 (an HFA) but through a hidden pointer on x86_64 (`objc_msgSend_stret`). The
-//!   device target is arm64 and the SIMULATOR is x86_64, so both paths are live here. That is why
-//!   those two reads go through `objc2`, which picks the right variant from the type's encoding,
-//!   while the rest of the file stays on the `objc` 0.2 calls around it.
+//! Note: DualSense controllers report `sensorsRequireManualActivation` and return zeroed IMU
+//! readings until `sensorsActive` is enabled.
 
 use core::ptr;
 
@@ -31,11 +15,7 @@ use objc::{msg_send, runtime::Object, sel, sel_impl};
 
 use super::{apply_axial_deadzone, apply_radial_deadzone};
 
-/// `GCAcceleration` and `GCRotationRate` are the same shape: three C doubles.
-///
-/// Declared here rather than pulled from a crate because the whole surface
-/// this file needs from GameController is a dozen properties - the same trade
-/// the module docs make for `msg_send!` over `objc2-game-controller`.
+/// Three-double C struct matching `GCAcceleration` and `GCRotationRate`.
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
 struct GcVector3 {
@@ -64,12 +44,7 @@ const G_TO_MS2: f32 = 9.806_65;
 /// `GCTouchStateUp` - no finger on the surface.
 const GC_TOUCH_STATE_UP: i64 = 0;
 
-/// Begin observing controller connect/disconnect.
-///
-/// `startWirelessControllerDiscovery` is what makes an unpaired MFi or
-/// DualSense controller show up at all — `controllers()` lists only what is
-/// already connected, so without this a pad paired at the OS level appears but
-/// one being paired now never does.
+/// Starts wireless controller discovery so controllers currently pairing (not yet in `controllers()`) are detected.
 pub fn start() {
     let Some(cls) = game_controller_class() else {
         return;
@@ -79,10 +54,7 @@ pub fn start() {
     }
 }
 
-/// The `GCController` class, with GameController.framework loaded first. The framework is not one the app links (the
-/// iOS link list has no GameController): `class!(GCController)` is a PANIC when nothing has loaded it, and a panic in
-/// a phone app is an abort. After the `dlopen` (which is what `game_controller` does) a missing class is a plain
-/// `None`: no pad, and the poll answers nothing.
+/// Loads `GameController.framework` via `dlopen` (it is not link-time linked) and returns `GCController` if present.
 fn game_controller_class() -> Option<&'static objc::runtime::Class> {
     game_controller()?;
     objc::runtime::Class::get("GCController")
@@ -150,10 +122,7 @@ pub fn poll(states: &GamepadStates) {
                 }
             };
 
-            // Face buttons are POSITIONAL on both sides: GCExtendedGamepad's
-            // buttonA is the bottom face button, and so is
-            // GamepadButton::South. Mapping by label instead would mirror
-            // every Nintendo-layout pad.
+            // Map face buttons positionally (`buttonA` = bottom = South) rather than by label.
             set(GamepadButton::South, pressed(msg_send![pad, buttonA]));
             set(GamepadButton::East, pressed(msg_send![pad, buttonB]));
             set(GamepadButton::North, pressed(msg_send![pad, buttonX]));
@@ -175,10 +144,7 @@ pub fn poll(states: &GamepadStates) {
                 pressed(msg_send![pad, rightTrigger]),
             );
 
-            // Menu / Options / Home are iOS 13+. respondsToSelector rather
-            // than a version check, because the selector's presence is the
-            // thing that actually matters and a tvOS build reports a
-            // different version number for the same API.
+            // Probe optional iOS 13+ selectors via `respondsToSelector:` rather than OS version checks (tvOS versions differ).
             let responds =
                 |s: objc::runtime::Sel| -> bool { msg_send![pad, respondsToSelector: s] };
             if responds(sel!(buttonMenu)) {
@@ -221,23 +187,10 @@ pub fn poll(states: &GamepadStates) {
             let (rx, ry) =
                 apply_radial_deadzone(axis(rstick, sel!(xAxis)), axis(rstick, sel!(yAxis)));
 
-            // playerIndex is -1 until the OS assigns one, which it does not
-            // do for a single controller — so it cannot be the id. The
-            // controller's address is stable for its lifetime and unique
-            // across pads, which is what the id needs to be.
+            // `playerIndex` can remain -1 for single controllers; derive a stable ID from the object address.
             let id = (controller as usize as u64 >> 4) as u32;
 
-            // Battery, via `GCDeviceBattery` (macOS 11 / iOS 14+). Probed with
-            // `respondsToSelector:` like every other optional control above,
-            // rather than by a version check: the selector is the thing that
-            // has to exist, and an older SDK simply answers false.
-            //
-            // `batteryLevel` is already 0..1, which is the field's own range,
-            // so no conversion. `batteryState` is consulted only to
-            // distinguish a pad that HAS no battery: state 1 (charging) and 2
-            // (full) both carry a real level, while a wired pad with no cell
-            // reports `unknown` (-1), and reporting that as 0.0 would draw an
-            // empty battery icon for a controller that has none.
+            // Battery via `GCDeviceBattery` (macOS 11 / iOS 14+); return -1.0 when `batteryState` is `unknown` (-1) for wired pads.
             const BATTERY_STATE_UNKNOWN: i64 = -1;
             let battery = if msg_send![controller, respondsToSelector: sel!(battery)] {
                 let battery_obj: *mut Object = msg_send![controller, battery];
@@ -256,11 +209,7 @@ pub fn poll(states: &GamepadStates) {
                 -1.0
             };
 
-            // --- The pad's own IMU (8f-i-a) ---
-            //
-            // `motion` is nil on a pad with no sensors, which is most of them:
-            // an Xbox controller has none, a DualShock 4 / DualSense / Switch
-            // Pro does.
+            // Pad IMU (`motion` is nil on controllers without sensors such as Xbox pads).
             let mut gyro = GcVector3::default();
             let mut accel = GcVector3::default();
             let motion: *mut Object = msg_send![controller, motion];
@@ -268,11 +217,7 @@ pub fn poll(states: &GamepadStates) {
                 let motion_responds =
                     |s: objc::runtime::Sel| -> bool { msg_send![motion, respondsToSelector: s] };
 
-                // THE ONE THAT MATTERS. A DualSense keeps its sensors powered
-                // down until an app asks, so without this every read returns
-                // zeroes for the life of the process - which looks exactly
-                // like a pad that has no gyro. iOS 14 / macOS 11, hence the
-                // selector probe rather than a version check.
+                // DualSense keeps IMU sensors powered down until `sensorsActive` is enabled.
                 if motion_responds(sel!(sensorsRequireManualActivation)) {
                     let manual: bool = msg_send![motion, sensorsRequireManualActivation];
                     let active: bool = msg_send![motion, sensorsActive];
@@ -289,8 +234,7 @@ pub fn poll(states: &GamepadStates) {
                     v
                 };
                 if has_rate {
-                    // RADIANS PER SECOND already, per GCMotion.h - the one
-                    // vector here that needs no conversion.
+                    // `rotationRate` is already in rad/s per `GCMotion.h`.
                     gyro = objc2::msg_send![motion as *mut objc2::runtime::AnyObject, rotationRate];
                 }
 
@@ -318,16 +262,11 @@ pub fn poll(states: &GamepadStates) {
                 }
             }
 
-            // --- The pad's touch surface (8f-i-a) ---
-            //
-            // `touchpadPrimary` exists only on the DualShock and DualSense
-            // profiles, so the selector probe is also the "does this pad have
-            // a touchpad" test.
+            // Touch surface (`touchpadPrimary` exists only on DualShock/DualSense profiles).
             let mut touchpad_x = 0.0f32;
             let mut touchpad_y = 0.0f32;
             let mut touchpad_active = false;
-            // The second finger (8f-i-a-ii-a): `touchpadSecondary`, declared
-            // beside `touchpadPrimary` on both PlayStation profiles.
+            // Secondary touch finger (`touchpadSecondary` on PlayStation profiles).
             let mut touchpad2_x = 0.0f32;
             let mut touchpad2_y = 0.0f32;
             let mut touchpad2_active = false;
@@ -357,12 +296,8 @@ pub fn poll(states: &GamepadStates) {
                     touchpad_x = (tx + 1.0) * 0.5;
                     touchpad_y = (ty + 1.0) * 0.5;
 
-                    // `touchState` is the honest answer and lives on
-                    // `GCControllerTouchpad`; the property is DECLARED as the
-                    // plain `GCControllerDirectionPad` superclass, so whether
-                    // the object actually carries it is a runtime question.
-                    // The fallback cannot tell "no finger" from "a finger
-                    // exactly at the centre", which is why it is a fallback.
+                    // `touchState` lives on `GCControllerTouchpad`, though `touchpadPrimary` is typed as
+                    // `GCControllerDirectionPad`; fall back to non-zero coordinates (cannot distinguish center touch).
                     let has_state: bool = msg_send![tp, respondsToSelector: sel!(touchState)];
                     touchpad_active = if has_state {
                         let st: i64 = msg_send![tp, touchState];
@@ -401,36 +336,12 @@ pub fn poll(states: &GamepadStates) {
     }
 }
 
-// ─── Rumble through CoreHaptics (9g-i-d-a-i) ───────────────────────────
+// CoreHaptics rumble (`GCController.haptics`, iOS 14+).
 //
-// A controller's motors are reached through `GCController.haptics`, a
-// `GCDeviceHaptics` (iOS 14+) that hands out a CoreHaptics ENGINE per
-// locality (`createEngineWithLocality:`) - not a fire-and-forget call like
-// every other backend on this path. Playing one buzz is: a
-// `CHHapticEventParameter` for intensity and one for sharpness, a
-// `CHHapticEvent` of type `CHHapticEventTypeHapticContinuous` over them, a
-// `CHHapticPattern` over the event, `createPlayerWithPattern:error:` on the
-// engine, and `startAtTime:error:` on the player. Five classes with error
-// out-parameters, which is why this is its own section with its own cache.
-//
-// THE ENGINE IS CACHED PER PAD AND LOCALITY: `startAndReturnError:` is the
-// expensive part, and starting an engine per request would stutter every
-// pulse. THE PLAYER IS STOPPED BEFORE THE NEXT ONE STARTS on the same
-// engine, for the reason the gilrs backend gives - two overlapping patterns
-// sum in the driver, so a repeated tap climbs to full amplitude and stays.
-//
-// CoreHaptics is DLOPEN'D, not linked: it is a separate framework from
-// GameController, and a device without it (tvOS 13, the simulator's older
-// runtimes) must fail the probe rather than the dynamic link. Its `NSString
-// * const` event-type and parameter-id constants are exported symbols whose
-// string values are not documented, so each is read through `dlsym` the way
-// `media_keys/apple.rs` reads MediaPlayer's keys. The `GCHapticsLocality*`
-// constants come from GameController the same way.
-//
-// Everything here is proven COMPILED on the three iOS targets and nothing
-// more: there is no controller on this machine. The locality choice (left
-// grip = strong motor) is the one assumption a device would settle in a
-// minute - see 9g-i-d-a-i-a.
+// Engines are cached per `(pad, locality)` because `startAndReturnError:` is expensive, and the
+// active player is stopped before starting a new pattern so overlapping buzzes do not sum.
+// CoreHaptics is loaded via `dlopen` (absent on older tvOS/simulators) and its `NSString * const`
+// identifiers are resolved via `dlsym`.
 
 use super::{rumble_plan, RumbleLocality, RumblePlan};
 
@@ -478,12 +389,7 @@ fn game_controller() -> Option<&'static libloading::Library> {
 /// An exported `NSString * const`: `dlsym` gives the address of the variable,
 /// the variable holds the object.
 unsafe fn string_constant(lib: &libloading::Library, symbol: &[u8]) -> Option<*mut Object> {
-    // `Symbol<T>` derefs to the symbol's ADDRESS typed as `T`, so for a
-    // variable holding an `NSString *` that is `*mut *mut Object`, and the
-    // object is one more dereference away - libloading's own
-    // `**awesome_variable` example. `Symbol<*mut Object>` + one `*` would
-    // hand the framework the address of the variable as if it were the
-    // string.
+    // `Symbol<T>` derefs to the symbol address; for `NSString * const` that yields `*mut *mut Object`.
     let sym: libloading::Symbol<'_, *mut *mut Object> = lib.get(symbol).ok()?;
     let slot: *mut *mut Object = *sym;
     if slot.is_null() {
@@ -519,11 +425,9 @@ unsafe fn controller_for_pad(pad: u32) -> Option<*mut Object> {
         .find(|c| !c.is_null() && (*c as usize as u64 >> 4) as u32 == pad)
 }
 
-/// The engine for `(pad, locality)`, created and STARTED on first use. A pad
-/// whose `haptics` is nil (no actuator - a Siri Remote, an MFi pad from
-/// before iOS 14) yields `None`, as does a locality the pad does not report
-/// in `supportedLocalities` - the caller then retries with `Default`, which
-/// the framework guarantees.
+/// Returns the started `CHHapticEngine` for `(pad, locality)`, creating and caching it on first use.
+///
+/// Returns `None` if `haptics` is nil or `locality` is unsupported (callers fall back to `Default`).
 unsafe fn engine_for(pad: u32, locality: RumbleLocality) -> Option<*mut Object> {
     if let Ok(cache) = ENGINES.lock() {
         if let Some(e) = cache
@@ -674,11 +578,8 @@ unsafe fn play_on(engine: *mut Object, plan: RumblePlan) -> bool {
     started
 }
 
-/// Rumble `pad` - the id `poll` reports on `GamepadState` - with the given
-/// intensity for `duration_ms` (already resolved, see `rumble_duration_ms`),
-/// on the strong (left grip) or weak (right grip) actuator. Returns whether a
-/// player actually started. A locality the pad does not have falls back to
-/// `GCHapticsLocalityDefault`, which every haptics-capable pad reports.
+/// Rumbles `pad` at `intensity` for `duration_ms` on the strong (left) or weak (right) actuator,
+/// falling back to `GCHapticsLocalityDefault`.
 pub fn rumble(pad: u32, intensity: f32, duration_ms: u32, strong: bool) -> bool {
     let Some(plan) = rumble_plan(intensity, duration_ms, strong) else {
         // Not playing is also "stop what was playing": intensity 0 is the
@@ -711,10 +612,7 @@ fn stop_pad(pad: u32) {
     }
 }
 
-/// Stop every player on every pad. Run at termination for the reason the
-/// gilrs backend runs its twin: the process exits without destructors, and a
-/// motor that was mid-pattern keeps going until the pattern ends on its own -
-/// which for a long rumble is after the app is gone.
+/// Stops all active haptic players across all pads at process termination so motors do not keep running after exit.
 pub fn stop_all_rumble() {
     let engines: Vec<*mut Object> = ENGINES
         .lock()

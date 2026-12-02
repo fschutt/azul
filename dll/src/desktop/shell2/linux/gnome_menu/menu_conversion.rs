@@ -1,9 +1,5 @@
-//! Menu Conversion - Azul Menu → DBus Format
-//!
-//! Converts Azul's hierarchical `Menu` tree into the flat `DbusMenuGroup` /
-//! `DbusAction` lists expected by GNOME Shell's application menu protocol.
-//! Walks the tree recursively, emitting one `DbusMenuGroup` per level and
-//! threading freshly assigned group IDs to each submenu.
+//! Converts Azul's hierarchical `Menu` tree into flat `DbusMenuGroup` and `DbusAction` lists for
+//! GNOME Shell's application menu D-Bus protocol, assigning fresh group IDs per submenu level.
 
 use std::sync::Arc;
 
@@ -13,11 +9,8 @@ use super::{
     GnomeMenuError, MenuTrace,
 };
 
-/// Converts an Azul `Menu` tree into flat `DbusMenuGroup` and `DbusAction`
-/// lists for the GNOME Shell application menu DBus protocol.
-///
-/// This is a unit struct used as a namespace for the conversion functions
-/// [`convert_menu`](Self::convert_menu) and [`extract_actions`](Self::extract_actions).
+/// Namespace struct for converting an Azul `Menu` tree into GNOME Shell D-Bus menu groups and
+/// actions ([`convert_menu`](Self::convert_menu), [`extract_actions`](Self::extract_actions)).
 #[derive(Copy, Clone)]
 pub struct MenuConversion;
 
@@ -62,11 +55,8 @@ impl MenuConversion {
         Ok(actions)
     }
 
-    /// Recursively convert a level of menu items and their submenus into flat groups.
-    ///
-    /// Each level becomes a `DbusMenuGroup` with `current_group_id`. Submenu items
-    /// get assigned fresh group IDs, then those submenus are recursively processed
-    /// with the correct IDs.
+    /// Recursively flattens menu items into `DbusMenuGroup` entries, assigning fresh group IDs to
+    /// each submenu before recursing into its children.
     fn convert_menu_recursive(
         items: &azul_core::menu::MenuItemVec,
         groups: &mut Vec<DbusMenuGroup>,

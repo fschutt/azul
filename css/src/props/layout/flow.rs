@@ -98,13 +98,7 @@ impl PrintAsCssValue for RegionFragment {
 }
 
 // --- wrap-flow ---
-/// CSS `wrap-flow` property: makes an absolutely positioned box an
-/// exclusion box (CSS Exclusions 1, 3.1).
-///
-/// The value says on which of its sides the lines around it flow. Azul
-/// applies exclusion boxes to the lines laid
-/// out in the regions of named flows in the box's containing block; lines
-/// in the normal flow run under them.
+/// CSS `wrap-flow` property turning an absolutely positioned box into an exclusion box (CSS Exclusions Module Level 1 Section 3.1) for lines laid out in named-flow regions of its containing block (normal-flow lines flow underneath).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum WrapFlow {
@@ -229,7 +223,7 @@ impl crate::codegen::format::FormatAsRustCode for WrapThrough {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 pub mod parser {

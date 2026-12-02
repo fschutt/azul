@@ -1,30 +1,9 @@
-//! Safety + behaviour tests for the host-language callback invoker plumbing.
+//! Safety and behavior tests for the C-ABI host-language callback invoker plumbing.
 //!
-//! These cover the C-ABI surface managed-FFI bindings hit at runtime:
-//!
-//! 1. `host_handle_to_refany(id)` round-trips back to `Some(id)` via `refany_to_host_handle`, and
-//!    tags the RefAny with the `AZ_HOST_HANDLE_RTTI_ID` so the destructor can identify its own
-//!    payload.
-//! 2. The destructor stamped into host-handle RefAnys forwards the id to the releaser registered
-//!    via `AzApp_setHostHandleReleaser` exactly once, when the *last* clone drops.
-//! 3. `refany_to_host_handle` returns `None` for unrelated RefAnys (so a user-data RefAny
-//!    accidentally fed into a callback's ctx slot can't be misidentified as a host handle and free
-//!    a foreign id).
-//! 4. The macro-generated thunks short-circuit safely when no invoker has been registered yet — the
-//!    `cb` returned by `LayoutCallback::create_from_host_handle` is callable and returns the kind's
-//!    default rather than transmuting `0` into a fn pointer.
-//!
-//! The end-to-end "thunk fires invoker with the right by-value args" path
-//! is exercised through the Lua / Ruby / etc. integration tests in
-//! `examples/<lang>/hello-world.*` once the bindings adopt the new path.
-//! Standing up a full `LayoutCallbackInfo` here would require a fontconfig
-//! cache, image cache, and system style — heavy fixtures that don't
-//! actually buy more safety than checking the macro expansion's branches
-//! (releaser slot, RTTI tagging, default-on-empty-invoker) directly.
-//!
-//! All tests touch the *process-global* invoker slots, so they share a
-//! `Mutex` to serialize. Real bindings register once at module load and
-//! never set again, so this isn't a concern in production.
+//! Covers handle round-trips and `AZ_HOST_HANDLE_RTTI_ID` tagging, single-release on last
+//! clone drop via `AzApp_setHostHandleReleaser`, rejection of non-handle `RefAny` values, and
+//! default fallback when no invoker is registered. Tests serialize on a shared `Mutex` because
+//! invoker slots are process-global.
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -46,7 +25,7 @@ fn invoker_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-// ── Releaser observer ───────────────────────────────────────────────────
+// Releaser observer
 
 static RELEASER_LAST_ID: AtomicU64 = AtomicU64::new(0);
 static RELEASER_FIRED_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -56,7 +35,7 @@ extern "C" fn test_releaser(id: u64) {
     RELEASER_FIRED_COUNT.fetch_add(1, Ordering::SeqCst);
 }
 
-// ── Tests ───────────────────────────────────────────────────────────────
+// Tests
 
 #[test]
 fn host_handle_roundtrips_id_and_destructor_fires_on_drop() {
@@ -123,7 +102,7 @@ fn host_handle_clone_keeps_releaser_quiet_until_last_drop() {
 
 #[test]
 fn refany_to_host_handle_rejects_unrelated_refanys() {
-    // A user-data RefAny built via the regular `RefAny::new` API must NOT
+    // A user-data RefAny built via the regular `RefAny::new` API must not
     // be misidentified as a host handle — otherwise the destructor would
     // call `releaser(garbage_id)` on user data.
     #[derive(Clone)]
@@ -154,7 +133,7 @@ fn create_from_host_handle_produces_callable_with_host_handle_ctx() {
     };
     assert_eq!(refany_to_host_handle(&ctx_refany), Some(0xABCD_1234));
 
-    // The cb pointer is the macro-generated static thunk, NOT the no-op
+    // The cb pointer is the macro-generated static thunk, not the no-op
     // default_layout_callback. We assert the address differs from the
     // default to confirm the macro wired itself in correctly.
     let default_cb = LayoutCallback::default();
@@ -167,14 +146,10 @@ fn create_from_host_handle_produces_callable_with_host_handle_ctx() {
     );
 }
 
-// Note: actually firing `cb.cb(data, info)` requires constructing a real
-// `LayoutCallbackInfo` with all its lifetime-bound `LayoutCallbackInfoRefData`
-// references (image cache, fontconfig, system style…). That's heavy fixture
-// work that doesn't add safety beyond checking the macro's branches above
-// — the integration path is exercised through `examples/lua/hello-world.lua`
-// once the binding adopts `_createFromHostHandle`.
+// End-to-end thunk invocation requires full `LayoutCallbackInfo` fixtures (caches, style)
+// and is covered by host-language integration tests (e.g. `examples/lua/hello-world.lua`).
 
-// ── Generic-invoker fallback ────────────────────────────────────────────
+// Generic-invoker fallback
 
 use std::sync::atomic::AtomicUsize;
 

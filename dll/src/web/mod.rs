@@ -1,21 +1,8 @@
 //! Web backend for Azul (`AZ_BACKEND=web://ip:port`).
 //!
-//! When enabled, Azul runs as an HTTP server instead of opening a native
-//! window. The layout callback executes natively and the resulting DOM is
-//! rendered to HTML with a CSS stylesheet (per-node-ID rules).
-//!
-//! # Architecture
-//!
-//! ```text
-//! AZ_BACKEND=web://127.0.0.1:8080
-//!   → AzBackend::Web(addr)
-//!   → run_web(app_data, config, fc_cache, font_registry, root_window, addr)
-//!     → Phase A: classify API functions (stubbed)
-//!     → Phase B: generate azul-mini.wasm (stubbed)
-//!     → Phase C: discover + transpile callbacks (discovery functional, transpile stubbed)
-//!     → Phase D: pre-render ALL routes → HTML with stylesheet
-//!     → Phase E: start HTTP server, serve pages + /az/img/ + /az/font/
-//! ```
+//! Runs Azul as an HTTP server instead of opening a native window, executing layout callbacks
+//! natively, rendering routes to HTML + `#az_N` CSS rules, and lifting callbacks/eventloop
+//! code into WASM modules (`azul-mini.wasm`, `/az/cb/`, `/az/layout/`, `/az/fn/`).
 
 pub mod classify;
 pub mod config;
@@ -36,33 +23,16 @@ pub mod transpiler;
 #[cfg(feature = "web-transpiler")]
 pub mod transpiler_remill;
 
-/// Whether M10-D per-fn WASM sharding is active. Always `false` when the
-/// transpiler (and thus `symbol_table`) isn't compiled in — keeps the non-
-/// transpiler `web` build working without sprinkling `#[cfg]` at every call.
+/// Returns `true` when per-function WASM sharding is active (requires `web-transpiler` feature).
 #[inline]
 fn shards_enabled(settings: &lift_settings::WebLiftSettings) -> bool {
     cfg!(feature = "web-transpiler") && settings.shards
 }
 
-/// Framework-internal eventloop symbols lifted from libazul at server
-/// startup, linked into `azul-mini.wasm`. Hand-written in
-/// [`eventloop`]; not in `api.json`, so language bindings never see
-/// them. `run_web` iterates this list, `dlsym`s each, lifts via
-/// [`transpiler_remill::RemillTranspiler::lift_function`], then links
-/// the resulting `.o` files into one WASM module via `wasm-ld`.
+/// Internal eventloop symbols lifted into `azul-mini.wasm` (synced with `eventloop` exports).
 ///
-/// Keep in sync with the `#[no_mangle] pub extern "C"` exports in
-/// [`eventloop`]. Wired into the lift loop in M8.2.
-///
-/// One macro generates BOTH the name list and
-/// [`eventloop_symbol_addr`], the static-link-safe address resolver:
-/// `dlsym_self` needs a PE export table, but a host exe that links
-/// azul-dll statically (azul-writer's `link-static`) exports nothing,
-/// so every `dlsym(AzStartup_*)` returned null and the mini fell back
-/// to the 8-byte stub — the whole eventloop surface vanished while
-/// the layout-callback modules (registered by address at runtime)
-/// lifted fine. These functions are in THIS crate, so `fn as usize`
-/// is exact in every link mode; no export table, no dlsym, no PDB.
+/// Generates both `EVENTLOOP_SYMBOLS` and [`eventloop_symbol_addr`], using direct `fn as usize`
+/// resolution so statically linked binaries without export tables still resolve symbols.
 macro_rules! eventloop_symbols {
     ($($name:ident),* $(,)?) => {
         pub const EVENTLOOP_SYMBOLS: &[&str] = &[$(stringify!($name)),*];
@@ -111,11 +81,7 @@ eventloop_symbols![
     // M9-6: wasm-resident dispatch state setters.
     AzStartup_setModelPtr,
     AzStartup_setDisplayNode,
-    // M11 Sprint 1: StyledDom hydrate — runs the cascade
-    // (`StyledDom::create(&mut dom, Css::empty())`) wasm-side via
-    // the S1.A transitive lift pipeline. `getStyledDomNodeCount`
-    // returns the StyledDom's node count for cross-checking
-    // against `getDomNodeCount` (the raw AzDom walker).
+    // StyledDom hydration and cascade walk helpers.
     AzStartup_hydrateStyledDom,
     AzStartup_isStyledDomHydrated,
     AzStartup_getDomNodeCount,
@@ -176,27 +142,15 @@ pub(crate) fn fnv1a64_hex(data: &[u8]) -> String {
     format!("{:016x}", hash)
 }
 
-/// A lifted layout-callback WASM module. One per unique
-/// `LayoutCallback` fn-pointer across the configured routes.
+/// Lifted layout-callback WASM module (one per unique `LayoutCallback` pointer across routes).
 ///
-/// **M8.3 wrapper status**: today the bytes are lifted under the
-/// canonical Callback wrapper shape, which seeds X0/X1/X2 from the
-/// JS-side `(refany_lo, refany_hi, info_ptr)` args but does NOT
-/// seed X8 (AArch64 hidden return-buffer pointer for >16B
-/// aggregate returns like `AzStyledDom`). Calling the lifted
-/// module from JS would write `AzStyledDom` to address 0 → trap.
-/// M8.5 introduces a `Pcs::HiddenPtrReturn` variant + a heap-allocated
-/// return-buffer wrapper (per Q1 user direction: serialized-bytes
-/// return path).
-///
-/// For M8.3 the bytes still exist + the route serves them, so the
-/// `<link rel="preload">` infrastructure in `html_render` warms the
-/// browser cache. loader.js doesn't call the layout module yet.
+/// Note: currently wrapped with the standard callback PCS without seeding the AArch64 `X8`
+/// aggregate return pointer for `AzStyledDom`, so `loader.js` preloads but does not invoke it yet.
 #[derive(Debug, Clone)]
 pub struct LayoutWasm {
     /// Resolved symbol name (or `cb_{addr:x}` fallback).
     pub name: String,
-    /// FNV-1a 64-bit hash of `name` — the `{hash}` in the served URL.
+    /// FNV-1a 64-bit hash of `name`, used as `{hash}` in the served URL.
     pub content_hash: String,
     /// dladdr-resolved symbol address.
     pub fn_addr: usize,
@@ -211,21 +165,13 @@ pub struct LayoutWasm {
     pub used_boundaries: Vec<usize>,
 }
 
-/// M10-D — one per-fn wasm shard. The sharded build factors every
-/// `api.json::Framework` symbol out of the cb / layout / mini bundles
-/// into its own wasm. Each cb / layout / mini wasm imports
-/// `env.sub_<canonical_synth_hex>` for every boundary it touches; the
-/// boundary shard's wasm exports the matching `sub_<canonical_synth_hex>`
-/// body. loader.js wires the imports at instantiate-time via the
-/// manifest.
+/// Per-function WASM shard for a factored-out `api.json::Framework` symbol.
+/// Dependent modules import `env.sub_<canonical_synth_hex>`, wired at instantiate time via manifest.
 #[derive(Debug, Clone)]
 pub struct BoundaryWasm {
-    /// Canonical (PLT-chased) address — the dedup key used to union
-    /// `used_boundaries` sets across all lift outputs.
+    /// Canonical (PLT-chased) address used to deduplicate `used_boundaries` across lifts.
     pub canonical_addr: usize,
-    /// Canonical C-API name (`AzRefAny_clone`, `AzDom_addChild`, …).
-    /// Surfaces in the served URL `/az/fn/<name>.<hash>.wasm` for
-    /// debugging.
+    /// Canonical C-API name (`AzRefAny_clone`, `AzDom_addChild`, etc.) shown in `/az/fn/<name>.<hash>.wasm`.
     pub canonical_name: String,
     /// The wasm-export name JS resolves: always
     /// `sub_<canonical_synth_hex>`. Matches the env-import wasm-ld
@@ -235,9 +181,7 @@ pub struct BoundaryWasm {
     pub content_hash: String,
     /// The shard's wasm bytes.
     pub wasm_bytes: Vec<u8>,
-    /// Canonical addresses of every OTHER boundary the shard's BFS
-    /// transitively references. Used by the orchestrator to ensure
-    /// every reachable boundary gets its own shard.
+    /// Canonical addresses of other boundary functions transitively referenced by this shard.
     pub transitive_boundaries: Vec<usize>,
 }
 
@@ -248,24 +192,16 @@ pub struct CallbackWasm {
     pub name: String,
     /// Content hash for cache-busting (FNV-1a 64-bit of `name`).
     pub content_hash: String,
-    /// Symbol address — what the lift pipeline reads bytes from. Equal
-    /// to `dli_saddr` when dladdr resolved, otherwise the raw stored
-    /// fn-ptr. Surfaced from [`DiscoveredCallback::fn_addr`] verbatim.
+    /// Symbol start address (`dli_saddr` if resolved, otherwise raw fn pointer) read by the lifter.
     pub fn_addr: usize,
-    /// Byte window the lift pipeline reads starting at `fn_addr`.
-    /// Fixed-size today (see [`LIFT_READ_WINDOW`]); a future revision
-    /// could read DWARF / nm to bound it precisely per-symbol.
+    /// Byte window read starting at `fn_addr` (currently fixed to [`LIFT_READ_WINDOW`]).
     pub fn_size: usize,
     /// WASM bytes. Empty until the remill-based transpiler is wired up.
     pub wasm_bytes: Vec<u8>,
     /// Whether this callback can run client-side (transpiled to WASM)
     /// or must fall back to server-side execution.
     pub is_client_side: bool,
-    /// M10-D: canonical addresses of every BoundaryImport surfaced
-    /// during this cb's transitive lift. Empty in legacy bundled
-    /// mode. The orchestrator unions this across every cb / layout /
-    /// mini lift, lifts each boundary into its own shard, and serves
-    /// the result at `/az/fn/<name>.<hash>.wasm`.
+    /// Canonical addresses of boundary imports surfaced during this callback's lift (empty when bundled).
     pub used_boundaries: Vec<usize>,
 }
 
@@ -282,26 +218,14 @@ pub struct DiscoveredCallback {
     /// The underlying callback (carries the fn-pointer usize plus the
     /// optional ctx for managed-FFI hosts).
     pub callback: CoreCallback,
-    /// dladdr-resolved symbol address (start of the function in .text).
-    /// Equals `callback.cb` when dladdr returned the same value, but
-    /// `dli_saddr` may align downward to a symbol boundary when the
-    /// stored pointer was already authenticated / offset.
+    /// Symbol start address (`dli_saddr` when aligned down from an authenticated/offset pointer).
     pub fn_addr: usize,
     /// Conservative byte window the lift pipeline reads from `fn_addr`.
     /// Fixed-size today (see [`LIFT_READ_WINDOW`]).
     pub fn_size: usize,
 }
 
-/// Symbol metadata returned by [`resolve_fn_ptr`]. `name` is the
-/// dladdr-resolved symbol or a `cb_{addr:x}` fallback; `addr` is the
-/// canonical start address of the function (from `dli_saddr` when
-/// dladdr succeeded, otherwise the input pointer as-is); `size` is a
-/// conservative read window the lift pipeline can pass to remill —
-/// remill stops at the first `ret` it sees, so the window only needs
-/// to be big enough to span the longest plausible function prologue +
-/// body. The fixed `LIFT_READ_WINDOW` covers ~30 instructions on
-/// arm64, which is comfortably more than any leaf callback in azul's
-/// own surface.
+/// Symbol metadata returned by [`resolve_fn_ptr`] (`name`, canonical start `addr`, and read window `size`).
 #[derive(Debug, Clone)]
 pub struct FnPtrSymbol {
     pub name: String,
@@ -309,37 +233,14 @@ pub struct FnPtrSymbol {
     pub size: usize,
 }
 
-/// Fallback byte window used when the SymbolTable doesn't have an
-/// exact size for an address. Survives the M8.8 refactor as a
-/// safety-net constant; the M8.8 verification checks that lift logs
-/// never see a `cb_<hex>` fallback, which is what would surface a
-/// missed table entry.
-///
-/// arm64 instructions are 4 bytes each, so 4 KiB = 1024 instructions —
-/// comfortable headroom for the longest libazul functions. remill
-/// stops at the first `ret` so over-reading is harmless.
+/// Fallback byte window (4 KiB = 1024 AArch64 instructions) when `SymbolTable` lacks an exact size;
+/// remill stops at the first `ret`.
 const LIFT_READ_WINDOW: usize = 4096;
 
-// `resolve_macos_arm64_stub` deleted in M8.8 Stage 1. The PLT-stub
-// chain is now precomputed in `symbol_table::SymbolTable::chain` at
-// server startup by parsing LC_DYSYMTAB.indirectsymoff against
-// __TEXT.__stubs.reserved1 — see `symbol_table::ingest_macho_stubs`.
-// `resolve_fn_ptr` consumes the chain transparently via
-// `SymbolTable::resolve`.
+// PLT stub chains are precomputed in `SymbolTable::chain` at startup and resolved via `SymbolTable::resolve`.
 
-/// Resolve a function pointer to its `(name, addr, size)` triple.
-///
-/// **M8.8 Stage 1**: when the `SymbolTable` is installed (the normal
-/// case after `run_web`'s startup phase), this delegates to it and
-/// `resolve()` chases the precomputed PLT-stub chain. Sizes are
-/// exact — derived from `(next_symbol_addr - this_addr)` at table
-/// build — instead of the legacy flat-4 KiB window.
-///
-/// Fallback: when the table isn't installed (e.g. during the table
-/// build itself, or when the SymbolTable build errored out), the
-/// pre-M8.8 dladdr path is preserved. The fallback also runs when
-/// the table doesn't know about an address — log loudly so the user
-/// can add the missing image to the table's image set.
+/// Resolves a function pointer to `(name, addr, size)` using `SymbolTable` (with exact sizes and
+/// precomputed PLT-stub chasing), falling back to `dladdr` if unavailable or missing.
 pub(crate) fn resolve_fn_ptr(fn_ptr: usize) -> FnPtrSymbol {
     #[cfg(feature = "web-transpiler")]
     if let Some(table) = symbol_table::get() {
@@ -354,17 +255,8 @@ pub(crate) fn resolve_fn_ptr(fn_ptr: usize) -> FnPtrSymbol {
                 },
             };
         }
-        // Windows incremental-link thunk (ILT) chase. MSVC's
-        // /INCREMENTAL linker (default with /DEBUG) routes every
-        // function reference through a 5-byte `E9 rel32` jump island in
-        // an early `.text` band; these islands carry NO symbol, so the
-        // captured callback fn-ptr lands on the island, not the real
-        // function. Lifting the island fails silently: its `jmp <far>`
-        // lifts to `__remill_missing_block` (a no-op) because the
-        // target is outside the per-fn read window, so the callback
-        // body NEVER runs. Chase the island to its target and resolve
-        // THAT (which IS a PDB symbol with an exact size). This is the
-        // PE analogue of the macOS `__TEXT.__stubs` PLT chase.
+        // Chase MSVC `/INCREMENTAL` 5-byte `E9 rel32` ILT jump islands to their real PDB symbol target
+        // so remill lifts the function body rather than an out-of-window stub jump.
         if let Some(target) = chase_ilt_thunk(fn_ptr) {
             if let Some(entry) = table.resolve(target) {
                 return FnPtrSymbol {
@@ -383,11 +275,8 @@ pub(crate) fn resolve_fn_ptr(fn_ptr: usize) -> FnPtrSymbol {
     resolve_fn_ptr_dladdr(fn_ptr)
 }
 
-/// If `addr` points at an MSVC incremental-link jump island
-/// (`E9 rel32` → near jump, or `FF 25 disp32` → indirect jump through
-/// the IAT), return the island's target address; otherwise `None`.
-/// Single-hop: one island never targets another. Only compiled on
-/// Windows, where these islands exist.
+/// Follows a single MSVC incremental-link jump island (`E9 rel32` or `FF 25 disp32` IAT jump)
+/// to its target address on Windows, returning `None` otherwise.
 #[cfg(all(feature = "web-transpiler", target_os = "windows"))]
 fn chase_ilt_thunk(addr: usize) -> Option<usize> {
     if addr == 0 {
@@ -417,11 +306,7 @@ fn chase_ilt_thunk(_addr: usize) -> Option<usize> {
     None
 }
 
-/// dladdr-only resolver used as the fallback when the SymbolTable
-/// either isn't installed or doesn't have an entry for an address.
-/// Returns `cb_<hex>` if dladdr can't name the address — the M8.8
-/// verification checks that this fallback NEVER fires in the lift
-/// logs (any cb_<hex> indicates a missed symbol classification).
+/// Fallback `dladdr` resolver returning `cb_<hex>` when a symbol cannot be resolved.
 fn resolve_fn_ptr_dladdr(fn_ptr: usize) -> FnPtrSymbol {
     #[cfg(any(
         target_os = "linux",
@@ -468,24 +353,13 @@ fn resolve_fn_ptr_dladdr(fn_ptr: usize) -> FnPtrSymbol {
     }
 }
 
-/// Back-compat shim — still used by html_render for `<link rel="preload">`
-/// URL generation. New code should call `resolve_fn_ptr` for full metadata.
+/// Returns only the resolved symbol name for `fn_ptr` (prefer [`resolve_fn_ptr`] for new code).
 pub(crate) fn resolve_fn_ptr_name(fn_ptr: usize) -> String {
     resolve_fn_ptr(fn_ptr).name
 }
 
-/// Resolve a symbol name to its address in the current process.
-///
-/// Uses `dlsym(RTLD_DEFAULT, name)` on unix-like platforms. Returns
-/// `None` if the symbol is undefined or `dlsym` returns null
-/// (architecturally the same as "symbol not found" for our use case
-/// — we never expose `dlerror()` because the only consumer
-/// (`run_web`'s eventloop-lift loop) treats any failure as
-/// "fall back to a stub eventloop").
-///
-/// Used by M8.2 to recover the address of every `AzStartup_*` symbol
-/// listed in [`EVENTLOOP_SYMBOLS`] so the remill lift pipeline can
-/// read function bytes from `.text`.
+/// Resolves an exported symbol name in the current process (`dlsym(RTLD_DEFAULT, ...)` on Unix,
+/// module scan on Windows), returning `None` if missing.
 pub(crate) fn dlsym_self(name: &str) -> Option<usize> {
     #[cfg(any(
         target_os = "linux",
@@ -494,12 +368,7 @@ pub(crate) fn dlsym_self(name: &str) -> Option<usize> {
         target_os = "android"
     ))]
     unsafe {
-        // RTLD_DEFAULT: look up the symbol in the global scope of the
-        // running process (matches the running dylib's exported
-        // surface). macOS: -2 cast to handle; Linux: 0 cast to handle.
-        // Using `core::ptr::null_mut()` works on both because the
-        // dlopen handle is opaque pointer-sized and dlsym checks for
-        // sentinel values internally on macOS.
+        // Use `RTLD_DEFAULT` (-2 on macOS, null on Linux) to search the global process symbol scope.
         #[cfg(target_os = "macos")]
         const RTLD_DEFAULT: *mut core::ffi::c_void = (-2_isize) as *mut core::ffi::c_void;
         #[cfg(not(target_os = "macos"))]
@@ -521,12 +390,7 @@ pub(crate) fn dlsym_self(name: &str) -> Option<usize> {
     }
     #[cfg(target_os = "windows")]
     unsafe {
-        // RTLD_DEFAULT equivalent: GetProcAddress over every loaded
-        // non-system module. The AzStartup_* eventloop symbols are
-        // plain C exports of azul.dll, and user callbacks may live in
-        // the host exe, so both are probed. System DLLs are skipped
-        // for parity with the dyld shared-cache filter (and to avoid
-        // accidentally resolving a same-named ucrt export).
+        // Scan non-system loaded modules via `GetProcAddress` (skipping Windows system DLLs).
         type Hmodule = *mut core::ffi::c_void;
         #[link(name = "kernel32")]
         extern "system" {
@@ -592,33 +456,17 @@ pub(crate) fn dlsym_self(name: &str) -> Option<usize> {
     }
 }
 
-/// Aggregate `DiscoveredCallback`s from every rendered route into a
-/// deduplicated `Vec<CallbackWasm>` keyed by function pointer.
-///
-/// Each unique fn-ptr becomes one `CallbackWasm` entry whose `wasm_bytes`
-/// stays empty — the remill lift that fills them in is the final, untouched
-/// step of Phase C. The output drives the server's `/az/cb/{name}.wasm`
-/// route and (via the same `name` + `content_hash`) the per-page
-/// `<link rel="preload">` hints emitted by `html_render`.
+/// Deduplicates `DiscoveredCallback`s across routes by resolved function address and lifts each
+/// into a [`CallbackWasm`] (falling back to a no-op stub on failure).
 pub fn discover_and_transpile_callbacks(
     discovered_per_route: &BTreeMap<String, Vec<DiscoveredCallback>>,
     settings: &WebLiftSettings,
 ) -> Vec<CallbackWasm> {
-    // Dedup by the *resolved* symbol address — two callbacks that
-    // ended up at the same function (e.g. the same `on_click` reused
-    // across nodes) should produce one WASM module. `callback.cb` and
-    // `fn_addr` may differ when dladdr aligned the stored pointer
-    // downward to a symbol boundary; the symbol address is the right
-    // key for cache + dispatch.
+    // Deduplicate by resolved `fn_addr` so shared callbacks produce a single WASM module.
     let mut seen: BTreeMap<usize, ()> = BTreeMap::new();
     let mut out = Vec::new();
 
-    // M5: get a transpiler instance. With `web-transpiler` feature
-    // OFF: `StubTranspiler` whose `lift_function` always errors —
-    // we fall back to the M3 no-op WASM. With it ON + remill-lift-17
-    // discoverable: `RemillTranspiler` runs the real subprocess
-    // pipeline (`remill-lift-17 → llc → wasm-ld`) and we ship the
-    // lifted module.
+    // Construct the active transpiler (`RemillTranspiler` when `web-transpiler` is enabled, else stub).
     let transpiler = transpiler::default_transpiler(settings);
     let transpiler_available = transpiler.is_available();
     eprintln!(
@@ -636,12 +484,7 @@ pub fn discover_and_transpile_callbacks(
                     &d.name,
                     d.fn_addr,
                     d.fn_size,
-                    // Widget callbacks (button on_click, etc.) all share
-                    // the canonical `Callback` shape: `fn(AzRefAny,
-                    // AzCallbackInfo) -> AzUpdate`. M9-1+ can extend
-                    // `DiscoveredCallback` with a per-attachment-site
-                    // typedef tag (CheckBoxOnToggleCallback, …) once
-                    // the discovery side carries one through.
+                    // Widget callbacks use the canonical `Callback` signature: `fn(AzRefAny, AzCallbackInfo) -> AzUpdate`.
                     "Callback",
                 );
                 out.push(CallbackWasm {
@@ -659,19 +502,8 @@ pub fn discover_and_transpile_callbacks(
     out
 }
 
-/// Try the real lift; on any failure return the M3 no-op WASM. The
-/// `is_client_side` flag tracks whether the bytes are a real lift
-/// (true) or a no-op fallback (false) so M5 debugging can distinguish
-/// the two in logs / DevTools.
-///
-/// Lift failures we tolerate (and silently no-op):
-///   - transpiler not available (web-transpiler feature off, or remill-lift-17 / llc / wasm-ld
-///     binaries missing on the host).
-///   - lift errored at one of the pipeline stages (remill, llc, or wasm-ld — see
-///     `TranspileError.reason` for the per-stage cause).
-/// Either way the no-op fallback keeps the browser-side dispatch
-/// functional (the callback is a no-op but the JS path still works);
-/// user direction is `complex callbacks broken-for-now is acceptable`.
+/// Attempts to lift a function to WASM, returning a no-op stub with `is_client_side = false` if
+/// the transpiler is unavailable or fails.
 fn lift_or_noop(
     transpiler: &dyn transpiler::Transpiler,
     transpiler_available: bool,
@@ -707,37 +539,14 @@ fn lift_or_noop(
     }
 }
 
-/// Export name for every per-callback WASM module. loader.js calls
-/// `instance.exports[WASM_CALLBACK_EXPORT]` regardless of the underlying
-/// C symbol name (which is in the URL path for cache addressability,
-/// not for runtime lookup). Stays stable across M3 (no-op) → M5
-/// (real lift) → M7 (intercept-pass real callback) so the JS side
-/// doesn't have to track per-callback export names.
+/// Canonical export name invoked by `loader.js` on every lifted per-callback WASM module.
 pub const WASM_CALLBACK_EXPORT: &str = "callback";
 
-/// Emit a hand-rolled minimum-viable WASM module exporting a single
-/// `(i32, i32) -> i32` function whose body is `i32.const 0`. ~43 bytes
-/// for the canonical export name. Sufficient for M3-M4 to validate
-/// that per-callback WASM URLs are served correctly and that
-/// `WebAssembly.instantiateStreaming` succeeds on the browser side.
-///
-/// The signature `(i32, i32) -> i32` is a placeholder — loader.js
-/// calls it with `(0, 0)` until the real arg-marshalling lands in
-/// M7+. The return `0` encodes `Update::DoNothing` so the browser's
-/// follow-up POST/render path treats the click as a no-op (per the
-/// user direction `no server fallback by default` the POST isn't
-/// fired anyway; this is just a defensive return value).
+/// Emits a minimal (~43-byte) WASM module exporting `(i32, i32) -> i32` returning `0` (`Update::DoNothing`)
+/// as a fallback when a callback cannot be lifted.
 fn emit_noop_callback_wasm() -> Vec<u8> {
-    // WASM binary format reference: https://webassembly.github.io/spec/core/binary
-    // Sections we need:
-    //   - Magic + version (8 bytes)
-    //   - Type section   (1) — one signature  (i32, i32) -> i32
-    //   - Function section (3) — one function using type 0
-    //   - Export section (7) — one export of function 0 under WASM_CALLBACK_EXPORT
-    //   - Code section   (10) — function body: i32.const 0 ; end
-    //
-    // Sizes use LEB128 unsigned; for all values we emit here the
-    // single-byte form is sufficient (every length < 128).
+    // Minimal WASM binary layout (single-byte LEB128 sizes, all lengths < 128):
+    // magic+version, type `(i32, i32) -> i32`, func 0, export `WASM_CALLBACK_EXPORT`, body `i32.const 0`.
     const I32: u8 = 0x7F;
     let export_name = WASM_CALLBACK_EXPORT.as_bytes();
 
@@ -785,27 +594,13 @@ const WASM_HEADER: [u8; 8] = [
     0x01, 0x00, 0x00, 0x00, // version 1
 ];
 
-/// 8-byte minimum-viable stub. Used as the azul-mini.wasm fallback
-/// when the lift pipeline isn't available (web-transpiler feature off,
-/// remill not installed, dlsym misses, lift errors). Sufficient for
-/// `WebAssembly.instantiate(bytes)` to succeed; exports nothing, so
-/// loader.js's AzStartup_* calls will throw — desktop debug only.
+/// Returns an 8-byte valid empty WASM stub when `azul-mini.wasm` cannot be lifted.
 fn generate_mini_wasm_stub() -> Vec<u8> {
     WASM_HEADER.to_vec()
 }
 
-/// M10-D — union every `used_boundaries` set from the cb / layout
-/// lifts plus any provided initial set (typically from mini.wasm),
-/// then run [`transpiler_remill::RemillTranspiler::lift_boundary_to_wasm`]
-/// once per unique boundary canonical address. The BFS inside
-/// `lift_boundary_to_wasm` may itself surface new boundary references
-/// (boundaries that depend on other boundaries) — we follow the
-/// chain via a work-queue until the set stabilizes.
-///
-/// Returns one [`BoundaryWasm`] per unique boundary, sorted by
-/// canonical address for deterministic ordering. Empty if the
-/// transpiler isn't the real RemillTranspiler (e.g. StubTranspiler
-/// in tests) — the stub can't lift anything anyway.
+/// Lifts every unique boundary address (plus transitive dependencies via BFS) into sorted [`BoundaryWasm`] shards.
+/// Returns an empty vector when sharding is disabled or the transpiler is unavailable.
 #[cfg(feature = "web-transpiler")]
 pub fn lift_boundary_shards(
     initial_boundaries: &[usize],
@@ -816,8 +611,7 @@ pub fn lift_boundary_shards(
     use transpiler::Transpiler;
 
     if !settings.shards {
-        // Legacy bundled mode: framework symbols ship inline in the
-        // cb / layout / mini wasms. No boundary shards needed.
+        // Legacy bundled mode embeds framework symbols inline.
         return Vec::new();
     }
 
@@ -877,7 +671,7 @@ pub fn lift_boundary_shards(
     shards
 }
 
-/// Stub for non-web-transpiler builds — returns an empty Vec.
+/// No-op stub for builds without `web-transpiler`.
 #[cfg(not(feature = "web-transpiler"))]
 pub fn lift_boundary_shards(
     _initial_boundaries: &[usize],
@@ -886,12 +680,7 @@ pub fn lift_boundary_shards(
     Vec::new()
 }
 
-/// M8.3: lift every unique layout callback fn-ptr referenced by the
-/// configured routes. Dedupes by fn-addr so two routes sharing the
-/// same layout function produce one `LayoutWasm` entry. Each lift
-/// runs through the same M5-M7 pipeline as widget callbacks; failure
-/// falls back to the [`emit_noop_callback_wasm`] stub with
-/// `is_client_side = false` (matching the per-callback fallback path).
+/// Lifts each unique `LayoutCallback` pointer into a [`LayoutWasm`] module, falling back to a no-op stub on failure.
 pub fn lift_layout_callbacks(
     layout_callbacks: &[LayoutCallback],
     settings: &WebLiftSettings,
@@ -912,11 +701,7 @@ pub fn lift_layout_callbacks(
             &sym.name,
             sym.addr,
             sym.size,
-            // LayoutCallback returns AzDom (>16B aggregate), so the
-            // wrapper takes an extra `out_ptr: i32` arg and seeds the
-            // hidden X8 destination register before invoking the body.
-            // See `signature_for_callback_kind("LayoutCallback")` +
-            // `Pcs::HiddenPtrReturn` in transpiler_remill.rs.
+            // `LayoutCallback` returns an >16B `AzDom` aggregate, so the wrapper expects an `out_ptr` for `X8` (`Pcs::HiddenPtrReturn`).
             "LayoutCallback",
         );
         eprintln!(
@@ -939,12 +724,7 @@ pub fn lift_layout_callbacks(
     out
 }
 
-/// M8.2: lift the EVENTLOOP_SYMBOLS into a real azul-mini.wasm.
-///
-/// dlsym each AzStartup_* name in the running libazul, feed
-/// `(name, addr, size)` tuples to `transpiler.lift_and_link_eventloop`.
-/// On any failure log + fall back to the 8-byte stub so the rest of
-/// run_web can proceed (per the M0-M7 "fail soft" discipline).
+/// Lifts `EVENTLOOP_SYMBOLS` and `extra_roots` into `azul-mini.wasm`, falling back to the 8-byte stub on failure.
 fn lift_eventloop_mini_wasm(
     extra_roots: &[(String, usize, usize)],
     settings: &WebLiftSettings,
@@ -959,10 +739,7 @@ fn lift_eventloop_mini_wasm(
     }
     let mut targets: Vec<(String, usize, usize)> = Vec::with_capacity(EVENTLOOP_SYMBOLS.len());
     for sym_name in EVENTLOOP_SYMBOLS {
-        // Direct same-crate `fn as usize` first (works for statically
-        // linked host exes, which have no export table); dlsym only as
-        // a belt-and-suspenders fallback for names not in the macro
-        // list (there are none today).
+        // Prefer direct `fn as usize` (required for static-linked executables) before falling back to `dlsym`.
         let Some(addr) = eventloop_symbol_addr(sym_name).or_else(|| dlsym_self(sym_name)) else {
             eprintln!(
                 "[azul-web] azul-mini: could not resolve {} (direct + dlsym) — falling back to \
@@ -974,10 +751,7 @@ fn lift_eventloop_mini_wasm(
         let sym = resolve_fn_ptr(addr);
         targets.push((sym_name.to_string(), sym.addr, sym.size));
     }
-    // Extra roots reachable ONLY through a function pointer — the byte-scan
-    // walk can never discover them. Today: the app's JSON state
-    // deserializer, which AzStartup_hydrateJson calls through the address
-    // the server ships (doc/web-json-hydrate-plan.md).
+    // Include function-pointer roots unreachable from direct calls (such as state deserializers).
     for (name, addr, size) in extra_roots {
         if targets.iter().any(|(_, a, _)| a == addr) {
             continue;
@@ -1008,10 +782,7 @@ fn lift_eventloop_mini_wasm(
     }
 }
 
-/// Run the web backend — called from `run()` when `AzBackend::Web(cfg)`.
-///
-/// This function blocks (like `run_headless`) serving HTTP requests until
-/// the process is terminated.
+/// Starts the blocking HTTP web backend (`AzBackend::Web`), lifting modules and serving routes.
 pub fn run_web(
     app_data: RefAny,
     config: AppConfig,
@@ -1022,19 +793,10 @@ pub fn run_web(
 ) -> Result<(), WindowError> {
     eprintln!("[azul-web] Starting web backend...");
 
-    // The environment of the lift (the transpiler's tool paths, caches and tracers, the audit's
-    // strictness, the sharding), read ONCE here and handed to everything that lifts.
+    // Read web-lift toolchain, cache, and audit environment settings once.
     let lift_settings = WebLiftSettings::from_process();
 
-    // M8.7a: validate the App can be hydrated on the wasm client.
-    // RefAny needs a registered JSON serializer (AZ_REFLECT_JSON);
-    // layout cb should be dladdr-resolvable (warning only). FATAL
-    // failures abort here, before any HTTP serving.
-    //
-    // Pre-validate via a temporary RefAny-only check — we don't
-    // have the StyledDom yet (that's Phase D's output) so we can't
-    // build a full HeadlessApp until later. But the RefAny JSON
-    // check is the gating one for the web demo to work.
+    // Pre-validate that the root `RefAny` has a JSON serializer registered via `AZ_REFLECT_JSON`.
     {
         let pre_check = azul_layout::json::refany_serialize_to_json(&app_data);
         match pre_check {
@@ -1064,14 +826,7 @@ pub fn run_web(
         classification.excluded_count(),
     );
 
-    // M8.8 Stage 1: build the SymbolTable from the loaded image. This
-    // is the canonical source of truth for "what address → what name →
-    // what bytes" — every lift consumer reads from it instead of
-    // computing the same metadata locally with different conventions.
-    //
-    // Failure mode: log and continue without a table. The lift
-    // pipeline degrades to the pre-M8.8 dladdr+LIFT_READ_WINDOW path
-    // (preserved as fallback) so the server still starts.
+    // Build and install the process `SymbolTable` for exact symbol sizes and PLT chains (falls back to `dladdr` on failure).
     #[cfg(feature = "web-transpiler")]
     {
         match symbol_table::SymbolTable::build_from_loaded_image(
@@ -1094,13 +849,9 @@ pub fn run_web(
         }
     }
 
-    // Phase B (M8.2): lift the EVENTLOOP_SYMBOLS into azul-mini.wasm.
-    // Falls back to an 8-byte WASM_HEADER stub when the transpiler
-    // or dlsym path can't satisfy the request — keeps Phase D/E
-    // unblocked even if the eventloop lift fails.
+    // Phase B: lift `EVENTLOOP_SYMBOLS` into `azul-mini.wasm` (falls back to an 8-byte stub).
     let _ = &classification; // M8.9 will use this to wire framework-call routing.
-                             // The app's state deserializer is invoked through a stored fn-pointer,
-                             // so nothing in the call-graph walk points at it — seed it explicitly.
+                             // Explicitly seed the state deserializer fn pointer, which is invoked indirectly.
     let mut mini_extra_roots: Vec<(String, usize, usize)> = Vec::new();
     {
         let deser = app_data.get_deserialize_fn();
@@ -1232,9 +983,7 @@ pub fn run_web(
         }
     }
 
-    // Phase C: feed every discovered callback into the (still-stubbed) lift
-    // pipeline. Discovery is functional (DOM walk + dladdr); `wasm_bytes`
-    // stays empty until the remill / LLVM-IR / wasm-link pass is wired up.
+    // Phase C: lift discovered widget callbacks.
     let mut cb_wasms = discover_and_transpile_callbacks(&discovered_per_route, &lift_settings);
     eprintln!(
         "[azul-web] Discovered {} unique callbacks across {} route(s); transpile lift is stubbed",
@@ -1248,11 +997,7 @@ pub fn run_web(
         );
     }
 
-    // Phase C-layout (M8.3): lift the unique layout callbacks referenced
-    // by the rendered routes. Each lift goes through the same M5-M7
-    // pipeline as widget callbacks but is currently wrapped under the
-    // canonical Callback PCS — the X8 hidden-return for AzStyledDom is
-    // M8.5 work. Bytes serve via `/az/layout/<name>.<hash>.wasm`.
+    // Phase C-layout: lift unique layout callbacks served at `/az/layout/<name>.<hash>.wasm`.
     let unique_layout_callbacks: Vec<LayoutCallback> = {
         let mut seen: BTreeMap<usize, ()> = BTreeMap::new();
         let mut v: Vec<LayoutCallback> = Vec::new();
@@ -1281,12 +1026,7 @@ pub fn run_web(
         layout_wasms.len(),
     );
 
-    // Phase F (M10-D): union every cb / layout used_boundaries set
-    // and run the boundary-lift pass. Each unique boundary produces
-    // one wasm shard served at `/az/fn/<name>.<hash>.wasm`. Empty
-    // in legacy bundled mode (when AZ_ENABLE_SHARDS isn't set or
-    // AZ_BUNDLED_LEGACY=1) — the cb / layout wasms still embed
-    // their framework deps inline.
+    // Phase F: lift deduplicated boundary shards served at `/az/fn/<name>.<hash>.wasm` when sharding is enabled.
     let mut initial_boundaries: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for cb in &cb_wasms {
         for &addr in &cb.used_boundaries {
@@ -1318,16 +1058,8 @@ pub fn run_web(
         shards_enabled(&lift_settings),
     );
 
-    // Phase D-cache : turn the cb/layout wasm URL hashes into REAL
-    // content hashes. The HTML is pre-rendered BEFORE the lifts, so the URLs are
-    // emitted with `fnv1a64(name)` placeholders — which are CONSTANT across
-    // builds. Served with `Cache-Control: immutable, max-age=1yr`, a browser
-    // would keep the FIRST layout.wasm it ever saw and pair it with each new
-    // build's mini.wasm (mini IS content-hashed) → call_indirect signature
-    // mismatch in AzStartup_initLayoutCache after any rebuild. Rewrite every
-    // route's HTML (preload hints + data-az-wasm attrs) with the lifted bytes'
-    // hash; the /az/cb/ and /az/layout/ route handlers match by NAME and treat
-    // the hash purely as a cache key, so no handler change is needed.
+    // Phase D-cache: rewrite pre-rendered HTML wasm URLs from name-hash placeholders to content hashes
+    // so immutable browser caching matches the current `azul-mini.wasm` build.
     {
         let mut url_rewrites: Vec<(String, String)> = Vec::new();
         for cb in &mut cb_wasms {
@@ -1376,10 +1108,7 @@ pub fn run_web(
     #[cfg(feature = "web-transpiler")]
     transpiler_remill::preflight_report(&lift_settings);
 
-    // Startup lift-audit (always on): refuse to serve a build that will
-    // crash at runtime — stub mini, remill-crash stubs, env imports the
-    // loader can't provide, untranslated native pointers, unreviewed
-    // __remill_error functions. AZ_LIFT_STRICT=0 downgrades to warnings.
+    // Run startup lift audit; aborts on fatal findings unless `AZ_LIFT_STRICT=0`.
     #[cfg(feature = "web-transpiler")]
     {
         let mut artifacts: Vec<(&str, &[u8])> = vec![("mini", mini_wasm.as_slice())];
@@ -1435,11 +1164,7 @@ pub fn run_web(
     let bind_addr = web_config.bind;
     eprintln!("[azul-web] Listening on http://{}", bind_addr);
 
-    // Pre-compress the (immutable) mini module once, up front, at a high
-    // quality — it's served brotli on the wire to every client that accepts
-    // it (WEB_WASM_DIET_PLAN §2.2). q is size-aware: q=11 is worth the extra
-    // startup seconds for a normal (post-wasm-opt) module, but if the module
-    // is still huge (opt fell back) drop to q=9 so startup doesn't stall.
+    // Pre-compress `mini.wasm` with brotli (quality 11 normally, or 9 if >8 MiB to keep startup fast).
     let mini_wasm_br = {
         let q = if mini_wasm.len() <= 8 * 1024 * 1024 {
             11
@@ -1481,14 +1206,7 @@ pub fn run_web(
         .map_err(|e| WindowError::PlatformError(format!("Web server error: {}", e)))
 }
 
-/// Build the `az_N → CoreCallback` map used by the `/az/exec/{node_id}`
-/// dispatch handler.
-///
-/// When the same node ID carries multiple callbacks (e.g. one for `MouseUp`
-/// and one for `MouseDown`), the first one wins. Phase 0 dispatches a single
-/// callback per node — the event filter is already captured in
-/// `data-az-ev` on the emitted HTML, so the client only targets the right
-/// kind of event.
+/// Builds the `az_N` -> `CoreCallback` lookup map for `/az/exec/{node_id}` (first callback per node wins).
 fn build_callback_index(discovered: &[DiscoveredCallback]) -> HashMap<u32, CoreCallback> {
     let mut idx: HashMap<u32, CoreCallback> = HashMap::new();
     for d in discovered {

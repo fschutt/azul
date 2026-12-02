@@ -13,7 +13,7 @@ fn a_new_config_has_local_discovery_off_and_the_setter_switches_it() {
     assert!(on.local_discovery);
     assert!(!on.clone().with_local_discovery(false).local_discovery);
 
-    // the setter changes that field and nothing else
+    // setter updates only `local_discovery`
     assert_eq!(
         IrohConfig {
             local_discovery: false,

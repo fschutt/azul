@@ -1,11 +1,8 @@
-//! Minimal ALSA PCM playback (Linux), loaded at runtime via `libloading`.
+//! Minimal ALSA PCM playback and capture backend (Linux), loaded via `libloading`.
 //!
-//! `libasound.so.2` is loaded lazily + dispatched through fn pointers (no
-//! build-time link, so it cross-compiles + degrades gracefully when ALSA isn't
-//! installed) - the dlopen rule, same as `forks/libudev-sys`. Only the handful
-//! of PCM functions `AudioSink` needs are bound; ALSA's playback API is
-//! opaque-pointer + scalar-arg (via `snd_pcm_set_params`), so there are no
-//! fragile structs to transcribe.
+//! `libasound.so.2` is resolved lazily via `dlopen` so cross-compilation requires no
+//! link-time dependency and systems without ALSA degrade gracefully. Only opaque-handle
+//! PCM functions needed by `AudioSink` and `AlsaCapture` are bound.
 
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::sync::OnceLock;
@@ -68,10 +65,8 @@ pub struct AlsaPcm {
 unsafe impl Send for AlsaPcm {}
 unsafe impl Sync for AlsaPcm {}
 
-/// Open the `default` PCM in `stream` direction (playback or capture) for
-/// `rate` Hz x `channels`, interleaved f32, or a readable reason why not:
-/// ALSA not installed, no device, or the device refused the format. The one
-/// open behind both [`AlsaPcm`] and [`AlsaCapture`].
+/// Open the `default` ALSA PCM device in `stream` direction for `rate` Hz x `channels`
+/// (interleaved `f32`), returning a descriptive error if ALSA or the format is unavailable.
 fn open_pcm(rate: u32, channels: u32, stream: c_int) -> Result<*mut c_void, String> {
     let what = if stream == SND_PCM_STREAM_PLAYBACK {
         "output"
@@ -127,9 +122,8 @@ impl AlsaPcm {
 }
 
 impl super::OutputDevice for AlsaPcm {
-    /// Write interleaved f32 `samples` (blocking), recovering once from an
-    /// underrun. Taken when ALSA accepted frames; a partial/short write is
-    /// acceptable for realtime audio.
+    /// Write interleaved `f32` `samples` (blocking), recovering once from an underrun.
+    /// Returns `true` if any frames were accepted; short writes are valid for realtime audio.
     fn play(&self, samples: &[f32]) -> bool {
         let f = match alsa() {
             Some(f) => f,
@@ -205,9 +199,8 @@ unsafe impl Send for AlsaCapture {}
 unsafe impl Sync for AlsaCapture {}
 
 impl AlsaCapture {
-    /// Open the default capture device for `rate` Hz x `channels`, interleaved
-    /// f32. `None` (and one warning with the reason) if ALSA isn't loadable /
-    /// no device / params rejected (see `open_pcm`).
+    /// Open the default capture device for `rate` Hz x `channels` (interleaved `f32`),
+    /// logging a warning and returning `None` if unavailable (see `open_pcm`).
     fn open(rate: u32, channels: u32) -> Option<AlsaCapture> {
         match open_pcm(rate, channels, SND_PCM_STREAM_CAPTURE) {
             Ok(pcm) => Some(AlsaCapture { pcm, channels }),

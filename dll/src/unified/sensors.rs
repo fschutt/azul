@@ -1,12 +1,6 @@
-//! Unified device-state readings: `PowerState`, `BatteryState`, `ThermalState`,
-//! `NetworkState` and `NetworkKind`. See
-//! [`crate::unified`] and `crate::desktop::extra::sensors` (the per-platform readings, beside
-//! the motion sensors). api.json's `sensor` module names these paths
-//! (`azul_dll::unified::sensors::<Type>`).
-//!
-//! What they read, and that nothing of it leaves the device: the privacy section of
-//! `crate::desktop::extra::sensors`. No identifier (a network's name, an address, a carrier, a
-//! serial number) is read at all.
+//! Unified device-state readings (`PowerState`, `BatteryState`, `ThermalState`,
+//! `NetworkState`, `NetworkKind`), re-exported from `desktop::extra::sensors`.
+//! No identifying metadata (network names, addresses, carriers, or serials) is read.
 
 #[cfg(az_desktop)]
 pub use crate::desktop::extra::sensors::{
@@ -15,7 +9,7 @@ pub use crate::desktop::extra::sensors::{
     power::PowerState,
 };
 
-/// wasm stub of the desktop `ThermalState` - IDENTICAL `#[repr(C)]` layout.
+/// wasm stub of the desktop `ThermalState` with identical `#[repr(C)]` layout.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,9 +21,9 @@ pub enum ThermalState {
     Unknown,
 }
 
-/// wasm stub of the desktop `BatteryState` - IDENTICAL `#[repr(C)]` layout. A browser's Battery
-/// Status API answers a promise (and is gone from Firefox and Safari), and a page has no
-/// thermal or power-saver reading, so every query answers [`BatteryState::UNKNOWN`].
+/// wasm stub of the desktop `BatteryState` with identical `#[repr(C)]` layout.
+/// Always returns [`BatteryState::UNKNOWN`] because web APIs do not provide synchronous
+/// battery/thermal readings across browsers.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,9 +72,8 @@ impl BatteryState {
     }
 }
 
-/// wasm stub of the desktop `PowerState` - IDENTICAL `#[repr(C)]` layout. A browser offers no
-/// synchronous reading (the Battery Status API is a promise, idleness a permission prompt), so
-/// every query answers the cautious [`PowerState::UNKNOWN`]: background work waits.
+/// wasm stub of the desktop `PowerState` with identical `#[repr(C)]` layout.
+/// Always returns [`PowerState::UNKNOWN`] because browsers lack synchronous power/idle APIs.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,7 +109,7 @@ impl PowerState {
     }
 }
 
-/// wasm stub of the desktop `NetworkKind` - IDENTICAL `#[repr(C)]` layout.
+/// wasm stub of the desktop `NetworkKind` with identical `#[repr(C)]` layout.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -128,10 +121,9 @@ pub enum NetworkKind {
     Other,
 }
 
-/// wasm stub of the desktop `NetworkState` - IDENTICAL `#[repr(C)]` layout. A browser's Network
-/// Information API (`navigator.connection`: `saveData`, `type`) is missing from several browsers
-/// and is not reached from here, so every query answers [`NetworkState::UNKNOWN`]: connected and
-/// free.
+/// wasm stub of the desktop `NetworkState` with identical `#[repr(C)]` layout.
+/// Always returns [`NetworkState::UNKNOWN`] because `navigator.connection` is unavailable
+/// in several browsers and not wired here.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -1,18 +1,11 @@
 //! iOS backend.
 //!
-//! Structurally mirrors `shell2/android/mod.rs`: an `IOSWindow` carries the
-//! cross-platform [`CommonWindowState`] + a [`CpuBackend`], plus the native
-//! `UIWindow` / `UIViewController` / `UIView` handles. The render path is
-//! identical in spirit to Android — CPU rendering to an `AzulPixmap`, blitted
-//! to the layer via `CGImage` + `CALayer.contents` (Sprint C wires the blit;
-//! this module currently lands the type surface + entry point so the iOS
-//! target compiles end-to-end).
+//! Mirrors `shell2/android/mod.rs`: `IOSWindow` holds [`CommonWindowState`], [`CpuBackend`], and
+//! native `UIWindow` / `UIViewController` / `UIView` handles, blitting CPU-rendered `AzulPixmap`
+//! frames via `CGImage` + `CALayer.contents`.
 //!
-//! No iOS SDK is required to *type-check* this file — every UIKit/Foundation
-//! symbol is referenced through the `objc` crate's `class!` / `msg_send!` /
-//! `sel!` macros (which compile-check against the `objc` crate, not the
-//! UIKit SDK). The SDK is only needed at link time, which lives in
-//! `dll/build.rs::configure_ios`.
+//! Type-checks without the iOS SDK (`objc` macros check against the `objc` crate); linking
+//! against UIKit/Foundation happens in `dll/build.rs::configure_ios`.
 
 use std::{
     cell::RefCell,
@@ -68,8 +61,8 @@ mod gpu;
 mod locale;
 /// `Url::open`: the iOS hook of the core crate's opener (`UIApplication openURL:options:completionHandler:`).
 mod open_url;
-/// SystemConfiguration's macOS-only half, answered "nothing is configured" (E63): the symbols the iroh dependencies reference and
-/// the iOS SDK marks unavailable. Not for Mac Catalyst, which has the real functions.
+/// Stubs for macOS-only `SystemConfiguration` symbols referenced by `iroh` dependencies that are
+/// unavailable on iOS (excluded on Mac Catalyst, which provides the real framework).
 #[cfg(not(target_abi = "macabi"))]
 mod system_configuration;
 /// The system UI font (San Francisco): CoreText's AvailableFonts, which the font scan reads, does not hold it.
@@ -89,8 +82,7 @@ use crate::{
     log_debug, log_error, log_info,
 };
 
-// ─── Core Graphics geometry types (FFI-safe; `Encode` impls let them
-//     traverse `msg_send!` without depending on `core_graphics_sys`) ────
+// Core Graphics geometry types (FFI-safe; `Encode` impls allow `msg_send!` without `core_graphics_sys`).
 
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -113,11 +105,7 @@ pub struct CGRect {
     pub size: CGSize,
 }
 
-// Objective-C type encodings for the Core Graphics geometry structs.
-// `{CGPoint=dd}` etc. matches the encoding `[UIScreen mainScreen].bounds`
-// returns, which `msg_send!` walks to lay out the call. objc 0.2's
-// `Encode` trait uses `fn encode() -> Encoding`, not the `const ENCODING`
-// surface from objc2.
+// Objective-C type encodings for Core Graphics structs (objc 0.2 uses `fn encode()`).
 unsafe impl Encode for CGPoint {
     fn encode() -> Encoding {
         unsafe { Encoding::from_str("{CGPoint=dd}") }
@@ -134,7 +122,7 @@ unsafe impl Encode for CGRect {
     }
 }
 
-// ─── FFI bindings ─────────────────────────────────────────────────────
+// FFI bindings
 
 #[link(name = "Foundation", kind = "framework")]
 extern "C" {
@@ -194,20 +182,14 @@ const K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST: u32 = 1;
 const K_CG_BITMAP_BYTE_ORDER_DEFAULT: u32 = 0;
 const K_CG_RENDERING_INTENT_DEFAULT: u32 = 0;
 
-/// `CGDataProviderReleaseDataCallback` for the per-frame pixel copy handed to
+/// `CGDataProviderReleaseDataCallback` for frame pixel buffers passed to
 /// `CGDataProviderCreateWithData` in [`display_layer`].
 ///
-/// Core Graphics does NOT copy the bytes: the provider references them for the
-/// lifetime of every `CGImage` built on it, and the layer retains that image
-/// until the NEXT contents assignment — QuartzCore reads the bytes
-/// asynchronously at the Core Animation commit at the end of the run-loop
-/// turn. So the buffer must be owned by the provider and freed here, when CG
-/// says it is done, not when the creating stack frame unwinds.
+/// Core Graphics retains the provider until the next layer contents commit (asynchronous at
+/// run-loop end), so the buffer is released here rather than when `display_layer` returns.
 #[cfg(feature = "cpurender")]
 extern "C" fn release_frame_pixels(_info: *mut c_void, data: *const u8, size: usize) {
-    // Reconstitute the Box<[u8]> leaked in display_layer. It is not freed:
-    // it is the buffer of a later frame's copy (A10-11; the pool frees what
-    // it does not keep).
+    // Reconstitute the `Box<[u8]>` leaked in `display_layer` and return it to `FRAME_COPIES`.
     // SAFETY: `data`/`size` are exactly the pointer + length of the boxed
     // slice passed to CGDataProviderCreateWithData below; CG invokes this
     // callback exactly once, when the last retain on the provider is gone.
@@ -223,9 +205,7 @@ extern "C" fn release_frame_pixels(_info: *mut c_void, data: *const u8, size: us
     }
 }
 
-/// The buffers of the frame copies handed to Core Graphics (A10-11): a
-/// present used to allocate one of the frame's size and free the one before
-/// (22 MB on a 2732 x 2048 screen, every present).
+/// Reusable frame pixel buffers handed to Core Graphics to avoid per-frame allocations.
 #[cfg(feature = "cpurender")]
 static FRAME_COPIES: std::sync::Mutex<azul_layout::window::FrameBufferPool> =
     std::sync::Mutex::new(azul_layout::window::FrameBufferPool::new());
@@ -236,12 +216,8 @@ static FRAME_COPIES: std::sync::Mutex<azul_layout::window::FrameBufferPool> =
 static FRAMES_AT_LAST_PRESENT: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
-// ─── Global window pointer ────────────────────────────────────────────
-//
-// `extern "C"` Objective-C callbacks are static functions, so they reach
-// back into Rust state via this singleton. Set in
-// `application:didFinishLaunchingWithOptions:`, cleared by
-// `applicationWillTerminate:` (TODO once we wire lifecycle methods).
+// Global window pointer for static `extern "C"` Objective-C callbacks.
+// Set in `application:didFinishLaunchingWithOptions:` and cleared in `applicationWillTerminate:` (TODO).
 
 static mut AZUL_IOS_WINDOW: *mut IOSWindow = ptr::null_mut();
 
@@ -251,12 +227,8 @@ unsafe fn azul_ios_window<'a>() -> Option<&'a mut IOSWindow> {
     AZUL_IOS_WINDOW.as_mut()
 }
 
-/// The `CADisplayLink` driving [`display_tick`]. Stored (retained) so the
-/// lifecycle hooks can pause it: a display link is NOT auto-paused when the
-/// app leaves the foreground — the process merely gets SUSPENDED a few
-/// seconds after `applicationDidEnterBackground:`, and until then the tick
-/// keeps rendering + committing frames nobody can see. Main-thread only,
-/// like every UIKit object here.
+/// Retained `CADisplayLink` driving [`display_tick`] (main-thread only).
+/// Stored so background lifecycle hooks can pause it before the app is suspended.
 static mut AZUL_IOS_DISPLAY_LINK: *mut Object = ptr::null_mut();
 
 /// Pause / resume the render tick. No-op before `install_display_link`.
@@ -267,13 +239,9 @@ unsafe fn set_display_link_paused(paused: bool) {
     }
 }
 
-/// Ask Core Animation for a frame: `displayLayer:` runs at the next display pass.
+/// Requests a Core Animation `displayLayer:` pass on `view`'s layer.
 ///
-/// The request goes to the view's LAYER, the object `displayLayer:` is a delegate method of. It used to be
-/// `-[UIView setNeedsDisplay]` sent to the view: UIKit documents that call for a view that draws in `drawRect:`, and
-/// this view implements `displayLayer:` instead (a view without `drawRect:` is given no backing store to draw into),
-/// so the request did not reliably reach it - the first launch on the Simulator never laid out nor drew anything
-/// (a black window). The display tick no longer waits for this call either: see [`present_pending_frame`].
+/// Targets the `CALayer` directly because this view implements `displayLayer:` instead of `drawRect:`.
 unsafe fn request_display(view: *mut Object) {
     if view.is_null() {
         return;
@@ -284,23 +252,11 @@ unsafe fn request_display(view: *mut Object) {
     }
 }
 
-// ─── AzulView (UIView subclass) ───────────────────────────────────────
+// AzulView (UIView subclass)
 
 extern "C" fn display_layer(_this: &Object, _cmd: Sel, layer: *mut Object) {
-    // Sprint C iOS blit. Mirrors the Android render_frame() path:
-    // regenerate layout if needed -> read cpu_backend.last_frame -> wrap
-    // the AzulPixmap bytes in a CGImage -> assign to `layer.contents`.
-    //
-    // This is the `displayLayer:` CALayerDelegate override, NOT `drawRect:`.
-    // UIView is its layer's delegate; because AzulView implements
-    // `displayLayer:`, Core Animation calls it instead of allocating a
-    // CGContext backing store — which is the ONLY arrangement under which a
-    // manual `layer.contents` assignment sticks. The previous implementation
-    // assigned `contents` inside `drawRect:`, and the view machinery replaces
-    // `contents` with its (empty, never-drawn-into) backing store as soon as
-    // `drawRect:` returns — so not one blitted frame ever reached the screen.
-    // `setNeedsDisplay` still schedules this exactly like it scheduled
-    // `drawRect:` (mark layer -> CA display pass -> delegate displayLayer:).
+    // `CALayerDelegate::displayLayer:` entry point (instead of `drawRect:`, which would allocate a
+    // backing store and overwrite manual `layer.contents` assignments on return).
     let window = match unsafe { azul_ios_window() } {
         Some(w) => w,
         None => return,
@@ -313,24 +269,15 @@ extern "C" fn display_layer(_this: &Object, _cmd: Sel, layer: *mut Object) {
     present_pending_frame(window, layer);
 }
 
-/// Produce the frame the window owes, and hand it to `layer`: run the layout the pending regeneration asks for (or
-/// only repaint), rasterise, and give the pixels to Core Animation as the layer's contents.
-///
-/// The body of `displayLayer:`, and called by the display tick as well: the tick runs at the screen's refresh
-/// rate while a frame is owed, so the first layout and every later frame come from the one thing that certainly
-/// runs, not from Core Animation's decision to ask. Assigning `layer.contents` outside `displayLayer:` is a plain
-/// main-thread property write; the commit is the run loop's.
+/// Renders or repaints any pending frame for `window` and assigns the resulting `CGImage` to `layer.contents`.
+/// Invoked from both `displayLayer:` and the `CADisplayLink` tick on the main thread.
 fn present_pending_frame(window: &mut IOSWindow, layer: *mut Object) {
     // `<webview>`s first: their reports (a delegate asked for this pass) may
     // ask for a rebuild or a repaint, which this pass then makes.
     window.pump_webviews_if_any();
 
-    // Relayout-only, checked FIRST - the order macOS, Wayland and Android use. An incremental
-    // relayout (a restyle, a runtime text edit) has already re-run layout and rebuilt the display
-    // list on the existing StyledDom; `regenerate_layout` on top would discard it and re-invoke
-    // the app's `layout()`, rebuilding the DOM from a model that has not caught up (a committed
-    // IME string was laid out again from the app's unchanged state and vanished). The input
-    // arms raise BOTH flags, so this is tested before the plain regeneration request.
+    // Check relayout-only before full regeneration (matches macOS/Wayland/Android) so incremental
+    // edits are not overwritten by a full `layout()` rebuild when both flags are raised.
     if window.common.take_relayout_only() {
         window.needs_rerender = true;
         let epoch = window.common.regen_epoch();
@@ -356,14 +303,8 @@ fn present_pending_frame(window: &mut IOSWindow, layer: *mut Object) {
 
     #[cfg(feature = "cpurender")]
     {
-        // #27 native backbuffer: iOS stays LEGACY by design. The present
-        // hands QuartzCore a copy precisely because CA reads the provider
-        // bytes at the ASYNC commit (see the use-after-free note below) —
-        // rendering the next frame directly into a buffer the compositor may
-        // still be reading is the same hazard with fewer copies. Going
-        // native here would need a CA-release-fenced buffer pool (Wayland
-        // slot model with CG data-provider release callbacks as the busy
-        // flags); design when an iOS device run exists to verify it.
+        // Hands QuartzCore an owned buffer copy because Core Animation reads provider bytes
+        // asynchronously on commit while the next `render_frame` may overwrite `last_frame`.
         let pixmap = match window.cpu_backend.last_frame.as_ref() {
             Some(p) => p,
             None => return,
@@ -372,10 +313,7 @@ fn present_pending_frame(window: &mut IOSWindow, layer: *mut Object) {
         if pw == 0 || ph == 0 {
             return;
         }
-        // A10-11: the layer keeps the image it was given. When that image is
-        // still this frame (nothing was rendered since, or one frame was and
-        // it changed nothing: a tick of the display link over an idle UI)
-        // there is nothing to copy and nothing to hand over.
+        // Skip copying and blitting if no new frame was rendered since the last present.
         let frames_now = window
             .common
             .layout_window
@@ -397,26 +335,15 @@ fn present_pending_frame(window: &mut IOSWindow, layer: *mut Object) {
                 window.cpu_backend.last_present_damage.is_none(),
             )
         {
-            // What the layer shows is the frame as of NOW: the next idle
-            // tick is again "one frame since, nothing changed".
+            // Record presented frame count so subsequent idle ticks skip redundant blits.
             FRAMES_AT_LAST_PRESENT.store(
                 frames_now.saturating_add(1),
                 core::sync::atomic::Ordering::Relaxed,
             );
             return;
         }
-        // Hand the provider its OWN copy of the frame. The old code passed a
-        // pointer into `cpu_backend.last_frame` with `release: None` ("pixmap
-        // outlives this call") — but the CGImage outlives the call: the layer
-        // retains it until the next contents assignment, and QuartzCore reads
-        // the provider bytes at the async CA commit. The very next
-        // `render_frame` may reallocate or drop that buffer first (it takes
-        // and replaces `last_frame` every pass), which is a use-after-free at
-        // commit time (ERROR_CGDataProvider_BufferIsNotReadable / torn
-        // frames). The copy is freed in `release_frame_pixels` when CG drops
-        // its last reference.
-        // The copy goes into a buffer an earlier frame's copy gave back
-        // (A10-11), not into a fresh allocation.
+        // Lease a copy buffer from `FRAME_COPIES` so the `CGDataProvider` owns its bytes until
+        // `release_frame_pixels` runs after the async Core Animation commit.
         let len = pixmap.data().len();
         let mut owned: Box<[u8]> = match FRAME_COPIES.lock() {
             Ok(mut pool) => pool.take(len),
@@ -425,10 +352,7 @@ fn present_pending_frame(window: &mut IOSWindow, layer: *mut Object) {
         owned.copy_from_slice(pixmap.data());
         let data_ptr = Box::into_raw(owned) as *mut u8;
         unsafe {
-            // sRGB, which is what the CPU renderer's pixels (CSS colours) are in. A DEVICE colour
-            // space is interpreted in the display's own gamut - Display P3 on every phone of the
-            // last years - so every colour came out more saturated than the author set it.
-            // ("Device color spaces are not recommended when color preservation is important.")
+            // Use sRGB (matching CPU renderer output) rather than a device color space (e.g., Display P3).
             let cs = {
                 let srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
                 if srgb.is_null() {
@@ -444,7 +368,7 @@ fn present_pending_frame(window: &mut IOSWindow, layer: *mut Object) {
                 Some(release_frame_pixels),
             );
             if provider.is_null() {
-                // CG never took ownership — reclaim the copy ourselves.
+                // CG never took ownership -- reclaim the copy ourselves.
                 drop(Box::from_raw(core::ptr::slice_from_raw_parts_mut(
                     data_ptr, len,
                 )));
@@ -515,12 +439,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         None => return,
     };
 
-    // Walk every UITouch in the NSSet. iOS sends multi-finger / Pencil
-    // events bundled together; the previous implementation called
-    // `[touches anyObject]` and dropped fingers 2+ — multi-touch widgets
-    // (paint canvases, pinch-to-zoom, two-finger rotations) saw only the
-    // first finger. While walking we also extract Apple Pencil state on
-    // any touch whose `type == .pencil` (UITouchTypePencil = 2).
+    // Iterate every `UITouch` in the `NSSet` (supporting multi-touch and Apple Pencil state).
     struct PencilSample {
         position: LogicalPosition,
         pressure: f32,
@@ -531,10 +450,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         barrel_roll_rad: f32,
     }
     let mut points: Vec<TouchPoint> = Vec::new();
-    // Coalesced = the samples between the last frame and this one; predicted =
-    // where UIKit thinks the finger is going. Both are asked for per UITouch
-    // and both need the UIEvent, which is why they are gathered alongside the
-    // main walk rather than in a second pass.
+    // Gather per-touch coalesced (in-between) and predicted samples alongside the main walk.
     let mut coalesced: Vec<TouchPoint> = Vec::new();
     let mut predicted: Vec<TouchPoint> = Vec::new();
     let mut pencil: Option<PencilSample> = None;
@@ -544,7 +460,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
     let this_ptr = this as *const Object as *mut Object;
 
     unsafe {
-        // [touches allObjects] → NSArray; iterate by index. NSSet has no
+        // [touches allObjects] -> NSArray; iterate by index. NSSet has no
         // stable ordering but the order is deterministic *within* a
         // single call, which is what the consumer expects.
         let arr: *mut Object = msg_send![touches, allObjects];
@@ -560,19 +476,12 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                 let p: CGPoint = msg_send![touch, locationInView: this_ptr];
                 let touch_pos = LogicalPosition::new(p.x as f32, p.y as f32);
 
-                // Apple guarantees the UITouch pointer identity is stable
-                // for the lifetime of a single touch sequence (began →
-                // moved* → ended/cancelled). Cast to u64 for the
-                // TouchPoint.id slot.
+                // `UITouch` pointer address is stable across a touch sequence (began -> moved -> ended/cancelled).
                 let id_u64 = touch as usize as u64;
                 let touch_type: i64 = msg_send![touch, type];
                 touch_types.push((id_u64, touch_type));
 
-                // Pressure: `force` is 0 on devices without 3D Touch /
-                // Pencil. `maximumPossibleForce` returns 0 on those
-                // devices, so the divisor guard falls back to the
-                // TouchPoint sentinel (0.5) — matches the existing
-                // android/headless behaviour.
+                // Normalize pressure; devices without 3D Touch / Pencil report `maximumPossibleForce == 0` -> fallback 0.5.
                 let force: f64 = msg_send![touch, force];
                 let max_force: f64 = msg_send![touch, maximumPossibleForce];
                 let normalized = if max_force > 0.0 {
@@ -593,16 +502,8 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                     tool_type: azul_core::window::TouchToolType::Unknown,
                 });
 
-                // Coalesced and predicted samples for THIS touch.
-                //
-                // Both are UIEvent methods rather than UITouch ones, and both
-                // return nil when unavailable — an old iOS, a simulator, or a
-                // touch that has not moved — so the null check is not
-                // defensive padding.
-                //
-                // UIKit INCLUDES the current touch as the last coalesced
-                // entry, so drawing the coalesced list and then the main point
-                // repeats the newest sample; the last one is dropped here.
+                // Coalesced/predicted arrays are UIEvent methods (nil on older iOS/simulator/unmoved touch);
+                // drop the final coalesced sample since UIKit includes the current touch itself.
                 if !event.is_null() {
                     let mut gather =
                         |sel_result: *mut Object, out: &mut Vec<TouchPoint>, drop_last: bool| {
@@ -641,7 +542,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                     gather(pr, &mut predicted, false);
                 }
 
-                // Pencil sample — first stylus wins (Apple Pencil is
+                // Pencil sample -- first stylus wins (Apple Pencil is
                 // single-instance; you can't pair two of them).
                 if pencil.is_none() {
                     if touch_type == 2 {
@@ -679,16 +580,11 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         }
     }
 
-    // WHICH FINGER IS THE MOUSE (U2-a-iii, the iOS half). The mouse pipe
-    // follows the PRIMARY touch by `UITouch` identity: born on the began
-    // phase that starts a group, never inherited by a later finger, released
-    // when it lifts whatever else stays down. `pos` - what the cursor and the
-    // hit test use - is the primary's position when this phase carries it,
-    // and nothing otherwise: other fingers' moves do not move the mouse.
+    // Emulated mouse follows the primary touch by `UITouch` identity (born on `Began`,
+    // never inherited by later fingers, released when it lifts). `pos` is `None` for non-primary moves.
     let position_of = |id: u64| points.iter().find(|p| p.id == id).map(|p| p.position);
     if phase == 0 {
-        // `ios_logic::primary_after_began`: only the first finger of a group is primary (the
-        // fingers down BEFORE this event are the count the touch state still holds).
+        // Only the first finger of a group becomes primary (`ios_logic::primary_after_began`).
         let fingers_before = window.common.touch_state_mut().num_touches;
         let landed: Vec<u64> = points.iter().map(|p| p.id).collect();
         window.primary_touch_id = crate::desktop::shell2::common::ios_logic::primary_after_began(
@@ -702,14 +598,10 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         .is_some_and(|id| position_of(id).is_some());
     let pos: Option<LogicalPosition> = window.primary_touch_id.and_then(position_of);
 
-    // THE TOUCH SLOP (`android_core::slop`, the rule the Android shell follows) and the mouse's part of this phase
-    // (`ios_logic::mouse_plan`). A finger that went down is a TAP CANDIDATE until it has moved more than the slop from
-    // where it landed: it scrolls nothing, the pointer stays where it landed and a lift inside the slop is a click
-    // THERE (a real finger jitters by a few points: the page scrolled by the jitter and the click was lost whenever
-    // the node under the finger changed). The move that crosses the slop makes it a pan for good, and the lift of a
-    // pan is no click. `touchesCancelled:` ("clean up any state": the system took the gesture over) releases the
-    // button over NOTHING; it was an ended touch, which is a click on whatever the finger was over. A pencil and a
-    // pointer have no slop.
+    // Touch slop (`android_core::slop`) and mouse plan (`ios_logic::mouse_plan`):
+    // a finger acts as a tap candidate (holding pointer position without scrolling) until it moves
+    // past the slop threshold; crossing it transitions to a pan. Cancelled touches release without
+    // clicking; Apple Pencil and pointer events bypass slop.
     let primary_pos = pos.map(|p| (p.x, p.y));
     let touch_phase = match phase {
         0 => TouchPhase::Began,
@@ -738,8 +630,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         }
     }
     let plan = mouse_plan(touch_phase, primary_in_set, slop_move, slop_lift);
-    // `touchesCancelled:`: the system took the touch (an alert, Control Center, a call): the engine's recognisers (a drag, a
-    // selection, a long press waiting, the press targets, scroll input still queued) let go of it, so that nothing fires from it
+    // Release active engine gesture/drag/scroll state when UIKit cancels the touch.
     if touch_phase == TouchPhase::Cancelled {
         if let Some(lw) = window.common.layout_window.as_mut() {
             lw.cancel_touch_gestures();
@@ -750,16 +641,13 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
     window.snapshot_window_state_baseline("ios.handle_touch");
 
     {
-        // Refresh TouchState FIRST — the mouse-button emulation below needs
-        // to know how many fingers REMAIN after this phase. On ended /
-        // cancelled UIKit hands us only the touches that ended in this phase
-        // — the rest are still active. Filter the existing list against the
-        // IDs UIKit just reported as ended, rather than clobbering it.
+        // Update `TouchState` first so mouse emulation sees the remaining finger count;
+        // `touchesEnded:`/`touchesCancelled:` report only the ending touches, not active ones.
         let remaining = {
             let ts = window.common.touch_state_mut();
             match phase {
                 0 | 1 => {
-                    // Began / moved → merge by ID. Replace existing entries
+                    // Began / moved -> merge by ID. Replace existing entries
                     // with the new sample; append new IDs.
                     let mut existing: Vec<TouchPoint> =
                         ts.touch_points.clone().into_library_owned_vec();
@@ -771,15 +659,12 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                         }
                     }
                     ts.touch_points = TouchPointVec::from_vec(existing);
-                    // Coalesced and predicted samples are per-frame: they
-                    // describe the motion INTO this frame and the guess out
-                    // of it, so last frame's are meaningless now. Replaced
-                    // wholesale rather than appended.
+                    // Coalesced and predicted samples are per-frame; replace rather than append.
                     ts.coalesced_points = TouchPointVec::from_vec(coalesced.clone());
                     ts.predicted_points = TouchPointVec::from_vec(predicted.clone());
                 }
                 2 | 3 => {
-                    // Ended / cancelled → drop the reported IDs.
+                    // Ended / cancelled -> drop the reported IDs.
                     let drop_ids: Vec<u64> = points.iter().map(|p| p.id).collect();
                     let mut existing: Vec<TouchPoint> =
                         ts.touch_points.clone().into_library_owned_vec();
@@ -804,7 +689,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                     ms.cursor_position = CursorPosition::InWindow(p);
                 }
             }
-            // Where a tap LANDED, whatever the finger's jitter before it lifted.
+            // Hold pointer at tap landing coordinates regardless of sub-slop jitter.
             CursorPlan::At((x, y)) => {
                 ms.cursor_position = CursorPosition::InWindow(LogicalPosition::new(x, y));
             }
@@ -816,11 +701,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
             }
             CursorPlan::Stay => {}
         }
-        // Only the began phase that BIRTHS the primary presses; a second finger's began is nothing to the mouse. The
-        // PRIMARY lifting releases, whatever remains; a secondary lifting is nothing to the mouse. UIKit reports
-        // each ended finger in its own touchesEnded:/touchesCancelled: set, so this is decided by identity, not by
-        // count: "only the last finger releases" left the button down after the primary had gone, and the next
-        // finger's moves then drove a phantom drag.
+        // Only the primary touch's `Began`/`Ended` toggles `left_down` (secondary fingers are ignored).
         if let Some(down) = plan.left_down {
             ms.left_down = down;
         }
@@ -839,8 +720,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                 window.update_hit_test_at(p);
             }
         }
-        // The pointer left: no node is under it and the hover chain is cleared, as a mouse leaving the window does
-        // on every desktop shell, so the button that comes up clicks nothing.
+        // Clear hover chain when the pointer leaves (prevents release from clicking a stale node).
         HitPlan::Nowhere => {
             if let Some(lw) = window.common.layout_window.as_mut() {
                 lw.hover_manager.push_hit_test(
@@ -852,14 +732,8 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         HitPlan::Keep => {}
     }
 
-    // TOUCH SCROLLING. iOS produced NO scroll input of any kind: a finger drag
-    // set the emulated mouse position and nothing else, so no scroll container
-    // on iOS could ever move. Android has had this producer; iOS never did,
-    // which is why a grep for `scroll_manager` under `ios/` returned zero.
-    //
-    // Runs AFTER `update_hit_test_at` on purpose: `record_scroll_from_hit_test`
-    // resolves which container to scroll through the hover manager, so it needs
-    // this touch's hit test, not the previous one's.
+    // Touch scrolling (runs after `update_hit_test_at` so `record_scroll_from_hit_test` resolves the
+    // target container from the current hit test).
     {
         use azul_core::task::Instant;
         use azul_layout::managers::{
@@ -887,21 +761,16 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
             1 => {
                 let cur = window.pan_touch_id.and_then(position_of);
                 match (slop_move, cur) {
-                    // Inside the touch slop nothing scrolls and `touch_pan_last` stays where the finger landed.
+                    // Inside touch slop: suppress scrolling and keep `touch_pan_last` at landing.
                     (Some(SlopMove::Hold), Some(_)) => (None, ScrollInputSource::TrackpadContinuous),
-                    // The move that crossed it: the pan starts with the displacement BEYOND the slop, so the
-                    // page does not jump by the slop (`UIScrollView` starts its pan the same way).
+                    // Slop threshold crossed: start pan with displacement beyond slop (matches `UIScrollView`).
                     (Some(SlopMove::Start { delta }), Some(cur)) => {
                         window.touch_pan_last = Some(cur);
                         (Some(delta), ScrollInputSource::TrackpadContinuous)
                     }
                     _ => {
                         let d = match (window.touch_pan_last, cur) {
-                            // Finger delta, NOT its inverse: `record_scroll_input`
-                            // already applies the natural-scroll sign centrally, so
-                            // inverting here as well cancels out. Android measured
-                            // that on device - `last - current` drove the offset
-                            // negative and rubber-banded against the top edge.
+                            // Finger delta (do not negate; `record_scroll_input` applies natural-scroll sign).
                             (Some(last), Some(cur)) => Some((cur.x - last.x, cur.y - last.y)),
                             _ => None,
                         };
@@ -912,11 +781,7 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
                     }
                 }
             }
-            // Ended or cancelled. The delta is zero, but the END phase still
-            // matters: it is what releases a rubber-banded axis back to its
-            // bounds. Only the LAST finger ends the pan - otherwise lifting
-            // one finger of a two-finger gesture snaps the content back
-            // mid-scroll.
+            // End pan only when the last finger lifts so rubber-band snap-back awaits full release.
             2 | 3 if fingers_left == 0 => {
                 window.pan_touch_id = None;
                 window.touch_pan_last = None;
@@ -964,16 +829,8 @@ fn handle_touch(this: &Object, touches: *mut Object, event: *mut Object, phase: 
         }
     }
 
-    // The pen's state is written BEFORE the pass that dispatches this touch's callbacks (macOS
-    // writes it in the tablet handler, ahead of the mouse event): written after it, as it was, a
-    // callback reading pressure or tilt got the PREVIOUS sample's. (Snapshot -> mutate -> pass.)
-    //
-    // Pencil events route through the same gesture manager that pen
-    // tablets do on desktop. Apple Pencil has no eraser tip and no
-    // barrel button at the UITouch level (Pencil 2 squeeze fires
-    // `UIPencilInteraction` instead, a P2.3 follow-up), so both flags
-    // stay `false` here; pressure, tilt, and barrel roll (Pencil Pro,
-    // iOS 17.5+) are populated.
+    // Record Pencil state before dispatching callbacks so handlers see the current pressure, tilt,
+    // and barrel roll (iOS 17.5+); Apple Pencil `UITouch` lacks eraser/barrel-button flags.
     if let Some(sample) = pencil.as_ref() {
         if let Some(lw) = window.common.layout_window.as_mut() {
             let in_contact = matches!(phase, 0 | 1);
@@ -1048,20 +905,12 @@ extern "C" fn touches_cancelled(
     handle_touch(this, touches, event, 3);
 }
 
-/// UIKit calls `layoutSubviews` whenever the view's bounds change —
-/// orientation rotation, split-view resize on iPad, `safeAreaInsets`
-/// shift, etc. We re-read `[this bounds]`, refresh
-/// `current_window_state.size.dimensions`, and flag a relayout. The
-/// CADisplayLink will pick up the pending regeneration on its next
-/// tick and call `present()` → `displayLayer:` → `regenerate_layout`.
+/// UIKit `layoutSubviews` callback: refreshes `current_window_state.size.dimensions` on bounds
+/// changes (rotation, split-view resize, safe-area shifts) and requests relayout for the next tick.
 extern "C" fn layout_subviews(this: &Object, _cmd: Sel) {
     use objc::sel;
-    // Call super so UIView's own layout (autoresizing masks, constraints) still runs: "the
-    // default implementation uses any constraints you have set to determine the size and
-    // position of any subviews", and the `<webview>` containers are subviews of this view. The
-    // superclass is UIView itself (a constant), not `[self superclass]`, which names the
-    // superclass of the DYNAMIC class: a KVO subclass of this view would send `super` back into
-    // this very override.
+    // Call `UIView.layoutSubviews` directly (not `[self superclass]`, which would recurse under KVO
+    // dynamic subclasses) so subview constraints and `<webview>` frames update.
     let this_mut = this as *const Object as *mut Object;
     let _: () = unsafe { msg_send![super(this_mut, class!(UIView)), layoutSubviews] };
     unsafe { request_display(this as *const Object as *mut Object) };
@@ -1086,13 +935,8 @@ extern "C" fn layout_subviews(this: &Object, _cmd: Sel) {
                         ws.size.dimensions.width = w;
                         ws.size.dimensions.height = h;
                     });
-                // `Resize` is the tag every desktop backend gives geometry
-                // changes — the variant responsive layout callbacks branch
-                // on; `RefreshDom` hid every rotation / split-view resize
-                // from them. Preserve a still-pending `Initial` for the
-                // launch pass (the first layoutSubviews can legitimately
-                // differ from the UIScreen bounds used at construction,
-                // e.g. iPad multitasking).
+                // Report `RelayoutReason::Resize` (matching desktop backends) while preserving an
+                // unconsumed `Initial` reason on the first `layoutSubviews` pass.
                 let reason = if window.common.regeneration_pending()
                     && window.common.regeneration_reason() == RelayoutReason::Initial
                 {
@@ -1122,9 +966,7 @@ extern "C" fn layout_subviews(this: &Object, _cmd: Sel) {
             lw.safe_area_insets = after;
             changed
         });
-        // The shapes the insets are made of (the cutout, the corners, the bars, the fingerprint sensor): a table of the
-        // display class, with what UIKit measures (the orientation, the status bar's frame). A change of them is a
-        // change of layout like one of the insets (a tab strip that goes around the island).
+        // Recompute display cutout / corner / system-bar features; changes require relayout.
         let features_changed = {
             let options = window.common.current_window_state().flags.system_bars;
             let (features, display) = unsafe {
@@ -1137,9 +979,7 @@ extern "C" fn layout_subviews(this: &Object, _cmd: Sel) {
                     &options,
                 )
             };
-            // Where the system takes the swipes of its own gestures (Notification / Control Center from the top, the home
-            // swipe from the bottom): derived from the same display, approximate like the cutouts, told to the engine
-            // beside them (`CallbackInfo::get_system_gesture_insets`). Nothing relays out for it.
+            // Update system gesture inset zones (no relayout required).
             let zones = crate::desktop::shell2::common::ios_display::gesture_zones(&display);
             let gesture_insets = azul_layout::managers::gesture::SystemGestureInsets {
                 normal: azul_layout::managers::gesture::EdgeInsetsPx {
@@ -1163,12 +1003,8 @@ extern "C" fn layout_subviews(this: &Object, _cmd: Sel) {
                 lw.report_display_features(features)
             })
         };
-        // A change of the insets alone IS a change of layout: landscape-left and landscape-right
-        // have the same bounds and the notch on opposite sides, so the size check above never
-        // sees a turn from one to the other, and a window whose status bar or home indicator came
-        // or went kept laying itself out around the old insets. (The first pass of a launch runs
-        // before the window is registered and returns early above; its insets arrive with the
-        // next one.)
+        // Inset or feature changes alone (e.g., landscape-left vs. landscape-right with identical
+        // bounds, or status bar toggle) still require a relayout.
         if (inset_changed || features_changed) && !window.common.regeneration_pending() {
             window
                 .common
@@ -1178,9 +1014,7 @@ extern "C" fn layout_subviews(this: &Object, _cmd: Sel) {
     let _ = sel!(layoutSubviews);
 }
 
-/// `UIEdgeInsets` { top, left, bottom, right } (CGFloat) — for the struct-return
-/// `msg_send![view, safeAreaInsets]`, mirroring the CoreLocation coordinate
-/// pattern in geolocation/macos.rs (no UIKit-sys dependency).
+/// `UIEdgeInsets` `{ top, left, bottom, right }` (`CGFloat`) for `msg_send![view, safeAreaInsets]` without `UIKit-sys`.
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
 struct UIEdgeInsets {
@@ -1195,29 +1029,15 @@ unsafe impl objc::Encode for UIEdgeInsets {
     }
 }
 
-// ─── UIKit gesture-recognizer handlers (Sprint M iOS side) ───────────
-//
-// Each handler is attached as the `action:` selector of a
-// `UI*GestureRecognizer` instance constructed in `IOSWindow::new`. UIKit
-// fires the action with `(sender: UIGestureRecognizer*)`; we read the
-// recognizer's `state` to decide whether to inject. For tap/long-press
-// we only inject on `UIGestureRecognizerStateRecognized` (== 3) /
-// `Began` (== 1); for continuous recognizers (pinch / rotation) we'd
-// inject on `Changed` (== 2). Action-selector signatures: the Rust
-// function takes `(target: &Object, _cmd: Sel, sender: *mut Object)`.
+// UIKit gesture-recognizer action handlers `(target: &Object, _cmd: Sel, sender: *mut Object)`.
+// Discrete recognizers inject on `Recognized` (3) / `Began` (1); continuous ones on `Changed` (2).
 
 const UI_GESTURE_RECOGNIZER_STATE_RECOGNIZED: i64 = 3;
 const UI_GESTURE_RECOGNIZER_STATE_BEGAN: i64 = 1;
 const UI_GESTURE_RECOGNIZER_STATE_CHANGED: i64 = 2;
 
-/// Latch a recognized native gesture and run the event pass that turns it into callbacks.
-///
-/// The latch only becomes a `SyntheticEvent` INSIDE a pass (`determine_all_events` consults the
-/// gesture manager), and the pass that consumes it clears it; macOS injects, snapshots and runs
-/// that pass at once (`swipe`, `rotate`, `magnify`). This asked for a rebuild of the DOM instead and
-/// waited for "some later pass" - which for a touch device is the next unrelated finger, whose end
-/// clears the latch unread: the double-tap, long-press, swipe, pinch and rotation callbacks of an
-/// iOS app never ran (or ran a touch late). A rebuild of the DOM was never what a gesture needs.
+/// Latches a recognized native gesture and runs the event pass immediately so gesture callbacks
+/// fire without waiting for an unrelated touch or DOM rebuild.
 fn inject(window: &mut IOSWindow, gesture: azul_layout::managers::gesture::NativeGestureEvent) {
     if let Some(lw) = window.common.layout_window.as_mut() {
         lw.gesture_drag_manager.inject_native_gesture(gesture);
@@ -1295,8 +1115,7 @@ extern "C" fn on_pinch(_this: &Object, _cmd: Sel, sender: *mut Object) {
     use azul_core::geom::LogicalPosition;
     use azul_layout::managers::gesture::{DetectedPinch, NativeGestureEvent};
     let state: i64 = unsafe { msg_send![sender, state] };
-    // `scale` is the recognizer's scale since the gesture began (cumulative,
-    // as `DetectedPinch` is defined); the BEGAN update opens the gesture.
+    // `scale` is cumulative from gesture start (matching `DetectedPinch`); `Began` starts the gesture.
     let began = state == UI_GESTURE_RECOGNIZER_STATE_BEGAN;
     if !began && state != UI_GESTURE_RECOGNIZER_STATE_CHANGED {
         return;
@@ -1349,14 +1168,8 @@ extern "C" fn on_rotation(_this: &Object, _cmd: Sel, sender: *mut Object) {
 /// How many names [`declare_class`] tries (`Name`, `Name_1`, ... ) before it gives up.
 const CLASS_NAME_ATTEMPTS: u32 = 16;
 
-/// Declare an Objective-C class, taking the next free name when the runtime already has the one
-/// asked for.
-///
-/// `ClassDecl::new` is `None` for a name that is taken - a second copy of this library in the
-/// process (a static libazul and a plug-in linking its own) - and every class of this shell was
-/// declared with `.unwrap()`: in a phone app a panic is an abort at launch, with no window and
-/// nothing on screen. A copy that finds its name taken registers `Name_1` instead and reaches
-/// only the classes it made itself (its own `static` pointers hold them).
+/// Declares an Objective-C class, appending a numeric suffix if `name` is already registered
+/// (e.g., when multiple copies of this library coexist in one process) instead of panicking.
 pub(crate) fn declare_class(name: &str, superclass: &Class) -> Option<ClassDecl> {
     use crate::desktop::shell2::common::ios_logic::class_name_attempt;
     for attempt in 0..CLASS_NAME_ATTEMPTS {
@@ -1373,15 +1186,8 @@ pub(crate) fn declare_class(name: &str, superclass: &Class) -> Option<ClassDecl>
     None
 }
 
-/// A protocol UIKit declares, found by name - and, when the runtime does not know the name,
-/// through a class that adopts it (`adopters`, searched with the protocols they incorporate).
-///
-/// `objc_getProtocol` only finds a protocol that some loaded image has REGISTERED, and a protocol
-/// nothing in the process adopts has no registered object: UIKit adopts `UIKeyInput` and
-/// `UITextInput` itself (`UITextField`, `UITextView`) but not `UIApplicationDelegate`, which only
-/// apps adopt. The shell's `Protocol::get("UIApplicationDelegate").unwrap()` was `None` on the
-/// iOS 26.2 simulator and aborted the process at launch (SIGABRT right after `main`: the app
-/// "launched and exited"). A lookup that fails is an answer - the caller degrades - never a panic.
+/// Looks up a UIKit protocol by name or via classes that adopt it (`adopters`).
+/// Falls back to `adopters` because `objc_getProtocol` omits protocols not adopted by loaded frameworks.
 fn find_protocol(name: &str, adopters: &[&str]) -> Option<&'static Protocol> {
     fn within(
         protocol: &'static Protocol,
@@ -1413,15 +1219,8 @@ fn find_protocol(name: &str, adopters: &[&str]) -> Option<&'static Protocol> {
     })
 }
 
-/// A protocol by name, REGISTERED by this shell when the runtime has no object for it at all.
-///
-/// The last resort of the protocols the keyboard hangs on (`UIKeyInput`, `UITextInput`): if the
-/// name lookup and the search through the classes that adopt them both come back empty (as the
-/// delegate protocol's did on the iOS 26.2 simulator), a class that skipped them would never raise
-/// the keyboard. The runtime compares protocol conformance BY NAME, so an empty protocol of the
-/// right name makes `conformsToProtocol:` true and UIKit then sends the selectors the class
-/// implements. `objc_allocateProtocol` answers nil for a name that is taken: then there is
-/// nothing to register and nothing to lose.
+/// Registers an empty Objective-C protocol by `name` as a fallback when UIKit lookup fails
+/// (runtime protocol conformance checks compare by name; returns `None` if already registered).
 fn register_protocol_by_name(name: &str) -> Option<&'static Protocol> {
     let mut decl = objc::declare::ProtocolDecl::new(name)?;
     if let Some(root) = Protocol::get("NSObject") {
@@ -1488,63 +1287,27 @@ fn get_or_create_gesture_target_class() -> Option<&'static Class> {
 }
 
 extern "C" fn display_tick(_this: &Object, _cmd: Sel, _link: *mut Object) {
-    // Cheap rate limit: only ask for a redraw when the layout has changed since
-    // the last frame.
-    //
-    // The comment here used to claim "touch / timer / async-thread results all
-    // flip it". That was false for two of the three: process_timers_and_threads
-    // had NO call site anywhere in ios/mod.rs, so no Timer ever fired, no
-    // background Thread writeback was ever collected, and no animation advanced
-    // on iOS. Only touch flipped the flag. The CADisplayLink tick is the natural
-    // place to drive it — it fires every screen refresh — so it now does, and the
-    // comment is true.
+    // Rate limit redraws; also pump timers/threads each display tick (60/120 Hz).
     if let Some(window) = unsafe { azul_ios_window() } {
-        // The answer is "something needs a REPAINT", not "the DOM changed": the pass has already
-        // asked for a regeneration itself wherever one is owed (a timer or a writeback that
-        // returned `Update::RefreshDom`). Forcing `RefreshDom` here overrode that on every tick -
-        // the scroll physics timer fires at the frame rate, so the app's `layout()` ran 60 times a
-        // second for the whole of a scroll, on stale application data (Android fixed the same
-        // line: `window.needs_rerender = true`).
+        // Repaint only (`needs_rerender`) rather than forcing `RefreshDom`; callbacks that modify
+        // the DOM already request regeneration explicitly.
         if window.process_timers_and_threads() {
             window.needs_rerender = true;
         }
-        // What the app asks of the system's chrome (`WindowFlags::system_bars`): a callback of any kind (a click, a
-        // timer, a thread's writeback) may have changed it, and this shell has no other place that pushes the window
-        // state. A tick that finds it unchanged does nothing.
+        // Sync `WindowFlags::system_bars` with the view controller when changed.
         window.sync_window_state();
-        // Accessibility actions arrive off-loop (VoiceOver invokes
-        // `accessibilityActivate` and friends whenever the user gestures) and
-        // are queued, not applied, so that UIKit is never re-entered
-        // mid-traversal. The display tick is where they get applied — the same
-        // per-frame slot `run.rs` gives the four desktop backends.
+        // Apply queued VoiceOver accessibility actions on the display tick to avoid UIKit re-entrancy.
         #[cfg(feature = "a11y")]
         window.process_accessibility_actions();
-        // Native notifications: queued posts out to UNUserNotificationCenter,
-        // taps / buttons / dismissals (queued by the UN delegate on its own
-        // queue) routed to their callbacks - or to the app-level handler for
-        // the tap that launched the app - and run against this window. The
-        // display tick is iOS's only per-frame slot, so it is the pump; UN
-        // needs no wake-up here, unlike the parked macOS loop.
+        // Flush queued local notifications and deliver tapped/dismissed callbacks on the display tick.
         let deliveries = crate::desktop::notifications::pump_notifications();
         if !deliveries.is_empty()
             && crate::desktop::notifications::invoke_deliveries(window, deliveries)
         {
             window.request_redraw();
         }
-        // The APP's explicit soft-keyboard request. `CallbackInfo::
-        // request_soft_keyboard()` -> `CallbackChange::RequestSoftKeyboard` ->
-        // `TextEditManager::pending_soft_keyboard` was drained on Android only,
-        // so on iOS the public API did nothing.
-        //
-        // Distinct from the focus-driven raise in `common/event.rs`: this is
-        // the app saying "show it now" (a compose button, dismissing after
-        // submit), which the engine deliberately does NOT infer from focus.
-        //
-        // The request is TAKEN first and acted on after the borrow of the layout window is gone:
-        // `becomeFirstResponder` / `resignFirstResponder` call back into the view SYNCHRONOUSLY
-        // (`canBecomeFirstResponder`, then the `UITextInput` queries, which read the window through
-        // `azul_ios_window()`), and doing that inside `if let Some(lw) = ...as_mut()` aliased the
-        // `&mut LayoutWindow` the tick still held.
+        // Drain explicit `request_soft_keyboard()` requests after releasing any `LayoutWindow` borrow,
+        // because `becomeFirstResponder`/`resignFirstResponder` query `UITextInput` synchronously via `azul_ios_window()`.
         let keyboard_request = window
             .common
             .layout_window
@@ -1559,11 +1322,7 @@ extern "C" fn display_tick(_this: &Object, _cmd: Sel, _link: *mut Object) {
             set_soft_keyboard_visible(visible);
         }
 
-        // The device light/dark setting. iOS built its window from
-        // SystemStyle::default() and never read the real one, so an app launched
-        // on a dark-mode device rendered light and stayed light. Polled here
-        // because UITraitCollection is main-thread-only and this tick is the
-        // main thread.
+        // Poll `UITraitCollection.userInterfaceStyle` on the main thread each display tick.
         #[cfg(target_os = "ios")]
         let view = (&*window.ui_view as *const Object) as *mut Object;
         #[cfg(target_os = "ios")]
@@ -1577,37 +1336,18 @@ extern "C" fn display_tick(_this: &Object, _cmd: Sel, _link: *mut Object) {
             // the GPU window's frame: what is owed is laid out, sent and drawn here, in the tick
             window.gpu_tick();
         } else if window.common.regeneration_pending() || window.needs_rerender {
-            // A frame is owed (a layout the window was born owing, a regeneration a callback asked for, a repaint): produce
-            // it HERE, at the screen's refresh rate, instead of asking Core Animation to call `displayLayer:` and waiting
-            // for it. The first launch on the Simulator ran this tick (the debug server's timer ticked) and never laid out
-            // nor drew anything: the request for the frame was the only thing between a pending layout and the screen, and
-            // it did not arrive. `present()` stays the way every OTHER path (a touch, a gesture, a webview report) asks for
-            // a frame.
+            // Present owed frames directly from the display tick rather than waiting for Core Animation
+            // to invoke `displayLayer:`.
             let layer: *mut Object = unsafe { msg_send![view, layer] };
             present_pending_frame(window, layer);
         }
     }
 }
 
-/// The device's light/dark setting, as a [`DarkLightMode`].
+/// Returns the device's `UIUserInterfaceStyle` as a [`DarkLightMode`] (`None` when unspecified).
 ///
-/// `view.traitCollection.userInterfaceStyle`:
-/// 0 = unspecified, 1 = light, 2 = dark (`UIUserInterfaceStyle`). Unspecified
-/// yields `None` — it means UIKit is not expressing a preference, so whatever
-/// the window already carries is the better answer.
-///
-/// The VIEW's trait collection, not `UITraitCollection.currentTraitCollection`: UIKit sets
-/// `current` (a thread-local) only around `drawRect:`, `layoutSubviews`, `tintColorDidChange`,
-/// `traitCollectionDidChange:` and their view-controller twins, and documents that "outside these
-/// methods, you're responsible for ensuring the `current` property has a valid trait collection.
-/// Otherwise, the contents of the collection are undefined." The display tick is none of those,
-/// so the probe read an undefined collection; the view's own `traitCollection` is the documented
-/// answer at any time.
-///
-/// MAIN THREAD ONLY, like all of UIKit. That is why this is polled from the
-/// display tick rather than from a watcher thread, which is the opposite of the
-/// Linux backends: there the probe is a blocking D-Bus round trip and MUST be
-/// threaded, here it is one message send and must NOT be.
+/// Queries `view.traitCollection` (not `UITraitCollection.currentTraitCollection`, which is only
+/// defined inside UIKit trait/draw callbacks) on the main thread from the display tick.
 #[cfg(target_os = "ios")]
 unsafe fn probe_user_interface_style(
     view: *mut Object,
@@ -1627,14 +1367,7 @@ unsafe fn probe_user_interface_style(
     }
 }
 
-/// Adopt the device appearance into `common`, returning whether it changed.
-///
-/// iOS did not read the setting AT ALL — the window is built with
-/// `SystemStyle::default()`, so an app launched on a dark-mode device rendered
-/// light and stayed light. This is therefore the initial read as much as the
-/// change notification; the display tick runs it every frame and it returns
-/// `false` whenever the theme already matches, so a steady state costs one
-/// message send.
+/// Adopts the device appearance into `common`, returning `true` if the effective theme changed.
 #[cfg(target_os = "ios")]
 unsafe fn adopt_device_appearance(
     common: &mut crate::desktop::shell2::common::event::CommonWindowState,
@@ -1643,9 +1376,7 @@ unsafe fn adopt_device_appearance(
     let Some(desktop) = probe_user_interface_style(view) else {
         return false;
     };
-    // The DEVICE's appearance: the window takes it only while the app follows
-    // it (`AppConfig::mode` / `CallbackInfo::set_mode` pin it otherwise);
-    // either way the device's is remembered.
+    // Remember device appearance even when the app pins its mode via `AppConfig`/`CallbackInfo`.
     let Some(theme) = common.adopt_desktop_theme(desktop) else {
         return false;
     };
@@ -1660,7 +1391,7 @@ unsafe fn adopt_device_appearance(
 /// AzulGestureTarget every screen refresh and add it to the main run loop.
 unsafe fn install_display_link(_view: *mut Object) {
     use objc::sel;
-    // The gesture target class also carries the display tick selector —
+    // The gesture target class also carries the display tick selector --
     // one extra method, same shared NSObject instance (constructed in
     // install_gesture_recognizers ahead of this call).
     let Some(target_class) = get_or_create_gesture_target_class() else {
@@ -1679,24 +1410,20 @@ unsafe fn install_display_link(_view: *mut Object) {
                       selector: sel!(displayTick:)
     ];
     let main_loop: *mut Object = msg_send![class!(NSRunLoop), mainRunLoop];
-    // The COMMON modes, as the sample on the `CADisplayLink` page does (`forMode:
-    // NSRunLoopCommonModes`): in the default mode alone the tick stops whenever UIKit runs the
-    // run loop in `UITrackingRunLoopMode` - a `<webview>` or a scroll view being scrolled, a menu,
-    // a keyboard drag - and with it every timer, animation, writeback and the web views' pump.
-    // The constant is the exported one, not a string rebuilt from its guessed value.
+    // Register on `NSRunLoopCommonModes` so the display link keeps ticking during scroll/drag tracking
+    // (`UITrackingRunLoopMode`), rather than pausing timers and webview pumps.
     let mode: *mut Object = NSRunLoopCommonModes;
     let _: () = msg_send![link, addToRunLoop: main_loop forMode: mode];
 
     // Keep a (retained) handle so the background/foreground lifecycle hooks
-    // can pause the tick — `displayLinkWithTarget:` returns an autoreleased
+    // can pause the tick -- `displayLinkWithTarget:` returns an autoreleased
     // object that only the run loop keeps alive otherwise.
     let _: *mut Object = msg_send![link, retain];
     AZUL_IOS_DISPLAY_LINK = link;
 }
 
-/// Attach UITap / UILongPress / UISwipe(×4) / UIPinch / UIRotation
-/// recognizers to `view`. The shared `target` object is leaked — its
-/// lifetime is tied to the application.
+/// Attaches UITap / UILongPress / UISwipe (x4) / UIPinch / UIRotation recognizers to `view`.
+/// The shared `target` object is leaked for the lifetime of the application.
 unsafe fn install_gesture_recognizers(view: *mut Object) {
     use objc::sel;
     let Some(target_class) = get_or_create_gesture_target_class() else {
@@ -1709,20 +1436,8 @@ unsafe fn install_gesture_recognizers(view: *mut Object) {
     let target_alloc: *mut Object = msg_send![target_class, alloc];
     let target: *mut Object = msg_send![target_alloc, init];
 
-    // Helper closure to alloc + init + addGestureRecognizer:
-    //
-    // EVERY recognizer here only OBSERVES: the view's own `touches...` stream is the engine's
-    // input (clicks, drags, scrolling), and the recognizers add the native gestures on top of it.
-    // UIKit's defaults make a recognizer an owner of the touches instead:
-    //  - `cancelsTouchesInView = YES`: once a recognizer recognizes its gesture the view gets
-    //    `touchesCancelled:` and no more moves. A scrolling flick IS a swipe, so the first fifty
-    //    points of every quick scroll ended it (phase 3: the pan was released, no momentum), and a
-    //    pinch or a long press cancelled the drawing under it.
-    //  - `delaysTouchesEnded = YES`: while a recognizer may still succeed, `touchesEnded:` is held
-    //    back. The double-tap recognizer is "possible" until its interval (about 0.35 s) runs out,
-    //    so EVERY single tap on every button reached the view a third of a second late.
-    // (UIGestureRecognizer.cancelsTouchesInView / delaysTouchesEnded: "set this property to false
-    // to prevent UIKit from ...".)
+    // Configure every recognizer to observe only (`cancelsTouchesInView = NO`, `delaysTouchesEnded = NO`)
+    // so native gestures do not cancel active touch pans/draws or delay taps by the double-tap timeout (~0.35s).
     let observe_only = |recognizer: *mut Object| {
         let _: () = msg_send![recognizer, setCancelsTouchesInView: false];
         let _: () = msg_send![recognizer, setDelaysTouchesEnded: false];
@@ -1772,14 +1487,8 @@ fn get_or_create_view_class() -> Option<&'static Class> {
             return;
         };
 
-        // `displayLayer:` (CALayerDelegate), deliberately NOT `drawRect:`.
-        // A view that implements `drawRect:` gets a CGContext backing store,
-        // and the view machinery assigns THAT to `layer.contents` right after
-        // `drawRect:` returns — clobbering any contents set manually inside
-        // it, which is exactly what the first version of this backend did
-        // (the screen stayed empty). Implementing `displayLayer:` instead
-        // makes Core Animation hand the display pass to us, no backing store
-        // is created, and the `layer.contents = CGImage` assignment sticks.
+        // Override `CALayerDelegate::displayLayer:` (not `drawRect:`) so UIView does not allocate a
+        // backing store that overwrites `layer.contents` assignments.
         decl.add_method(
             sel!(displayLayer:),
             display_layer as extern "C" fn(&Object, Sel, *mut Object),
@@ -1800,17 +1509,12 @@ fn get_or_create_view_class() -> Option<&'static Class> {
             sel!(touchesCancelled:withEvent:),
             touches_cancelled as extern "C" fn(&Object, Sel, *mut Object, *mut Object),
         );
-        // Text input. UIKit will not deliver text to a view that does not
-        // declare it wants it, and `canBecomeFirstResponder` returning false
-        // (the default) means it is never even asked — which is why the shell
-        // could not type despite having a full touch path.
+        // Declare first-responder eligibility so UIKit routes text input to this view.
         decl.add_method(
             sel!(canBecomeFirstResponder),
             ui_can_become_first_responder as extern "C" fn(&Object, Sel) -> bool,
         );
-        // The keyboard's own geometry. Registered on the VIEW because the
-        // handler has to convert the keyboard frame into this view's
-        // coordinate space, which needs the view as `self`.
+        // Registered on the view so the handler can convert keyboard frames into view coordinates.
         #[cfg(target_os = "ios")]
         decl.add_method(
             sel!(azulKeyboardFrameChanged:),
@@ -1828,7 +1532,7 @@ fn get_or_create_view_class() -> Option<&'static Class> {
             sel!(deleteBackward),
             ui_delete_backward as extern "C" fn(&Object, Sel),
         );
-        // Hardware keys and TV-remote buttons — a separate stream from both
+        // Hardware keys and TV-remote buttons -- a separate stream from both
         // touches and UIKeyInput.
         decl.add_method(
             sel!(pressesBegan:withEvent:),
@@ -1847,22 +1551,11 @@ fn get_or_create_view_class() -> Option<&'static Class> {
             layout_subviews as extern "C" fn(&Object, Sel),
         );
 
-        // UIAccessibilityContainer conformance. `UIAccessibilityContainer` is
-        // an INFORMAL protocol (an NSObject category), so it must NOT go
-        // through `add_protocol` — `Protocol::get` returns None for it and the
-        // unwrap would abort at launch. Adding the four methods IS the
-        // conformance. Without them, VoiceOver sees one opaque view: every
-        // button, link and text node azul draws is invisible to it, which is
-        // the state iOS shipped in.
+        // `UIAccessibilityContainer` is an informal protocol (NSObject category): implement its methods without `add_protocol`.
         #[cfg(feature = "a11y")]
         accessibility::install_container_methods(&mut decl);
 
-        // UIKeyInput conformance. Unlike UIAccessibilityContainer this IS a
-        // formal protocol, but it is declared by UIKit and only present once
-        // UIKit has loaded — so the lookup is checked rather than unwrapped,
-        // the way the note above warns about. The three methods are already
-        // added; declaring conformance is what makes UIKit ASK for them and
-        // raise the keyboard.
+        // Declare `UIKeyInput` conformance (checked/registered at runtime) so UIKit shows the keyboard.
         match find_protocol("UIKeyInput", TEXT_INPUT_ADOPTERS)
             .or_else(|| register_protocol_by_name("UIKeyInput"))
         {
@@ -1873,11 +1566,7 @@ fn get_or_create_view_class() -> Option<&'static Class> {
             ),
         }
 
-        // UITextInput: marked text (the IME preedit), the edit menu,
-        // dictation and the selection handles. Its 27 members are added
-        // FIRST and the conformance declared only after, so a class that is
-        // missing a method can never be advertised as conforming - UIKit
-        // probes for the protocol and then calls straight into it.
+        // Register all 27 `UITextInput` methods before adding protocol conformance so UIKit never sees a partial implementation.
         text_input::register(&mut decl);
         if let Some(p) = find_protocol("UITextInput", TEXT_INPUT_ADOPTERS)
             .or_else(|| register_protocol_by_name("UITextInput"))
@@ -1885,11 +1574,7 @@ fn get_or_create_view_class() -> Option<&'static Class> {
             decl.add_protocol(p);
         }
 
-        // Apple Pencil barrel gestures. Both handler functions have existed
-        // since 5b and were NEVER REFERENCED - not registered as methods and
-        // with no interaction object to deliver to them - so `PenSqueeze` and
-        // `PenDoubleTap` had no producer on any platform despite looking
-        // implemented.
+        // Register Apple Pencil barrel tap and squeeze delegate selectors.
         decl.add_method(
             sel!(pencilInteractionDidTap:),
             pencil_did_tap as extern "C" fn(&Object, Sel, *mut Object),
@@ -1915,7 +1600,7 @@ fn get_or_create_view_class() -> Option<&'static Class> {
     unsafe { AZUL_VIEW_CLASS.as_ref() }
 }
 
-// ─── AppDelegate ──────────────────────────────────────────────────────
+// AppDelegate
 
 extern "C" fn did_finish_launching(
     _this: &Object,
@@ -1949,11 +1634,8 @@ extern "C" fn did_finish_launching(
         // The app's startup timeline (AZ_STARTUP=1; free when off): the first mark of the app's own code on the phone.
         app_shared.startup().mark("ios:application_did_finish_launching");
 
-        // The UNUserNotificationCenter delegate, BEFORE this method returns:
-        // a tap on a notification of an app that was not running launches it,
-        // and UN delivers that response only to a delegate set while launching.
-        // Also reads the stored authorization for
-        // `get_permission_status(Capability::Notifications)`.
+        // Install `UNUserNotificationCenter` delegate before returning so cold-launch notification taps
+        // are delivered, and read initial `Capability::Notifications` authorization status.
         crate::desktop::notifications::install_launch_hooks();
 
         #[cfg_attr(
@@ -1979,9 +1661,7 @@ extern "C" fn did_finish_launching(
             }
         };
         window.common.app.startup().mark("ios:window_created");
-        // The debug/E2E channel `run()` stashed: the timer that drains it is driven by the same
-        // display tick that drives every other timer. Dropped on the floor before, so the e2e
-        // runner of a phone queued its scenarios and waited for a receiver nobody read.
+        // Drain the debug/E2E channel via the display-tick timer.
         #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
         if let Some((rx, cm)) = debug_channel {
             crate::desktop::shell2::common::debug_server::register_debug_timer(&mut window, rx, cm);
@@ -2000,21 +1680,11 @@ extern "C" fn did_finish_launching(
     true
 }
 
-// ─── Lifecycle selectors ──────────────────────────────────────────────
-//
-// UIApplicationDelegate's four foreground/background hooks. They give
-// Azul a chance to pause timers / save state when the app heads to the
-// background, and to resume / refresh when it returns. For now each is
-// a logged stub; concrete pause/resume goes into Sprint M-iOS-life. The
-// existence of the methods means the AppDelegate conforms to the full
-// protocol — the runtime won't post warnings about missing optional
-// methods.
+// Lifecycle selectors (`UIApplicationDelegate` foreground/background hooks).
 
 extern "C" fn app_did_become_active(_this: &Object, _cmd: Sel, _app: *mut Object) {
     log_info!(LogCategory::EventLoop, "[iOS] applicationDidBecomeActive:");
-    // Notifications: a response from now on is a tap on a running app (the
-    // one that cold-launched it arrived before this), and the permission the
-    // user may have changed in Settings meanwhile is re-read.
+    // Re-read notification authorization and route active-state notification taps.
     crate::desktop::notifications::app_became_active();
     // Covers the resume path that skips willEnterForeground (first launch
     // does both; unpausing twice is a harmless idempotent setter).
@@ -2037,22 +1707,14 @@ extern "C" fn app_did_become_active(_this: &Object, _cmd: Sel, _app: *mut Object
 
 extern "C" fn app_will_resign_active(_this: &Object, _cmd: Sel, _app: *mut Object) {
     log_info!(LogCategory::EventLoop, "[iOS] applicationWillResignActive:");
-    // A key held down when the app goes inactive never reports its release (UIKit sends
-    // `pressesCancelled:` for the sequence it interrupts, and nothing for a key that was already
-    // down): the pressed set is emptied here, with the pass that delivers the releases, or an
-    // arrow or a Cmd stays "down" in every callback until the same key is pressed again.
+    // Clear pressed virtual keys on deactivation (`pressesCancelled:` omits keys pressed prior to interruption).
     if let Some(window) = unsafe { azul_ios_window() } {
         release_pressed_keys(window);
-        // A GPU window follows Apple's rule for OpenGL ES: "your app should stop its animation timer,
-        // place itself into a known good state, and then call the glFinish function" here, because the
-        // system can take the GPU from an app the moment it is no longer in front, and a command flushed
-        // after that ends the process. (The frame on screen stays; a CPU window is not touched.)
+        // Flush and pause GPU rendering before entering background so no GL commands run after GPU ownership is revoked.
         window.gpu_event(gpu_lifecycle::Event::Paused);
     }
-    // Deliberately does NOT pause the display link of a CPU window: resign-active also fires
-    // for transient overlays (control center, incoming-call banner, app
-    // switcher) where the app remains visible and animations should keep
-    // running. The pause happens in applicationDidEnterBackground:.
+    // Keep the CPU display link running during transient overlays (control center, app switcher);
+    // it is paused in `applicationDidEnterBackground:`.
 }
 
 extern "C" fn app_did_enter_background(_this: &Object, _cmd: Sel, _app: *mut Object) {
@@ -2060,25 +1722,17 @@ extern "C" fn app_did_enter_background(_this: &Object, _cmd: Sel, _app: *mut Obj
         LogCategory::EventLoop,
         "[iOS] applicationDidEnterBackground:"
     );
-    // Stop the render tick. CADisplayLink is NOT auto-paused in the
-    // background — the process is merely suspended a few seconds from now,
-    // and until then every vsync would run layout/CPU-render/CA-commit for
-    // an invisible app (the earlier comment claiming the link "already stops
-    // firing when the app is inactive" was wrong on both counts).
-    // iOS gives ~5 s of background time. Sprint M-iOS-life will use it
-    // to checkpoint app_data / hand off to BGTaskScheduler.
+    // Pause `CADisplayLink` on background entry (`CADisplayLink` does not auto-pause until process suspension).
     unsafe { set_display_link_paused(true) };
     // A GPU window: the last GL command the app may issue is in this handler (what was owed to the system,
     // then glFinish); after it every GL path of the shell asks the lifecycle machine first.
     if let Some(window) = unsafe { azul_ios_window() } {
         window.gpu_event(gpu_lifecycle::Event::Backgrounded);
-        // The motion sensors and the proximity monitoring cost battery for nothing in the background (and the
-        // proximity monitoring blanks the screen): stopped here, started again by the pump when the app reads them.
+        // Pause motion sensors and proximity monitoring in the background to save battery and avoid screen blanking.
         if let Some(lw) = window.common.layout_window.as_ref() {
             crate::desktop::extra::sensors::pause(&lw.app_services.sensors);
         }
-        // The app hears of it before this returns: iOS may suspend the process right after, and what a person would
-        // lose (the document, the drawing) is written in the handler, not afterwards.
+        // Dispatch `LifecycleEvent::Paused` synchronously before iOS suspends the process.
         raise_lifecycle(window, azul_core::lifecycle::LifecycleEvent::Paused);
     }
 }
@@ -2101,15 +1755,8 @@ extern "C" fn app_will_enter_foreground(_this: &Object, _cmd: Sel, _app: *mut Ob
     }
 }
 
-/// `applicationDidReceiveMemoryWarning:` - the system is short of memory. Apple: "It is strongly
-/// recommended that you implement this method. If your app does not release enough memory during
-/// low-memory conditions, the system may terminate it outright."
-///
-/// What the shell owns that can go at once: the pool of frame copies it keeps for Core Graphics
-/// (up to three full frames, about 38 MB on a 3x phone) is replaced by an empty one; a copy still
-/// in the compositor's hands comes back to the new pool when Core Graphics is done with it. The
-/// engine's own caches (fonts, images, renderer resources) need a trim entry point in the layout
-/// crate: OPEN in the ledger.
+/// Handles `applicationDidReceiveMemoryWarning:` by clearing the cached frame buffer pool
+/// (releasing up to ~38 MB of Core Graphics copy buffers; compositor-held buffers drain into the new pool).
 extern "C" fn app_did_receive_memory_warning(_this: &Object, _cmd: Sel, _app: *mut Object) {
     log_info!(
         LogCategory::EventLoop,
@@ -2157,11 +1804,7 @@ fn get_or_create_app_delegate_class() -> Option<&'static Class> {
             return;
         };
 
-        // The protocol is a courtesy, not a requirement: UIKit sends the delegate its selectors
-        // whether or not the class declares `UIApplicationDelegate`. It is OPTIONAL here because
-        // the runtime cannot always find it by name (nothing in a process adopts it but the app,
-        // see `find_protocol`), and `Protocol::get("UIApplicationDelegate").unwrap()` aborted
-        // EVERY launch on the iOS 26.2 simulator, before `UIApplicationMain` ran.
+        // `UIApplicationDelegate` conformance is optional (only apps adopt it, so `Protocol::get` may return `None`).
         if let Some(p) = find_protocol("UIApplicationDelegate", &[]) {
             decl.add_protocol(p);
         }
@@ -2171,7 +1814,7 @@ fn get_or_create_app_delegate_class() -> Option<&'static Class> {
             did_finish_launching as extern "C" fn(&Object, Sel, *mut Object, *mut Object) -> bool,
         );
 
-        // Lifecycle hooks — see comments on each function.
+        // Lifecycle hooks -- see comments on each function.
         decl.add_method(
             sel!(applicationDidBecomeActive:),
             app_did_become_active as extern "C" fn(&Object, Sel, *mut Object),
@@ -2203,14 +1846,8 @@ fn get_or_create_app_delegate_class() -> Option<&'static Class> {
     unsafe { APP_DELEGATE_CLASS.as_ref() }
 }
 
-/// Write one message to the system log, where `simctl spawn <device> log stream`, Console.app and
-/// `idevicesyslog` read it.
-///
-/// An iOS app's `stderr` goes nowhere unless a debugger or `simctl launch --console` is attached:
-/// a panic, a `log_error!` and every `eprintln!` of the engine vanish, which is why "the app
-/// launched and exited" had no cause anywhere in the log. `NSLog` goes to the unified log
-/// (and to stderr as well where something is listening). The text goes as an ARGUMENT of
-/// `%@` - never as the format - and in pieces that fit the log's message limit.
+/// Writes `message` via `NSLog("%@", ...)` in size-bounded chunks to the iOS unified log
+/// (visible in Console.app, `simctl ... log stream`, and `idevicesyslog` when stderr is detached).
 pub fn system_log(message: &str) {
     use crate::desktop::shell2::common::ios_logic::{log_pieces, SYSTEM_LOG_PIECE_BYTES};
 
@@ -2253,9 +1890,7 @@ pub unsafe fn launch_app() {
         std::process::exit(1);
     };
 
-    // NSString*: the principal class + delegate class names UIApplicationMain
-    // uses to instantiate the application + delegate. The delegate's name is the one the class was
-    // declared under (`declare_class` may have taken a free one).
+    // Pass `UIApplication` and the dynamically registered `delegate_class.name()` to `UIApplicationMain`.
     let principal_cstr = b"UIApplication\0".as_ptr() as *const i8;
     let delegate_cstr = match std::ffi::CString::new(delegate_class.name()) {
         Ok(name) => name,
@@ -2274,7 +1909,7 @@ pub unsafe fn launch_app() {
     objc_autoreleasePoolPop(pool);
 }
 
-// ─── IOSWindow ────────────────────────────────────────────────────────
+// IOSWindow
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderBackend {
@@ -2294,17 +1929,8 @@ pub struct IOSWindow {
     pub common: CommonWindowState,
     /// CPU rendering backend (replaces WebRender).
     pub cpu_backend: CpuBackend,
-    /// A frame must be re-rastered and presented, but the layout is UNCHANGED.
-    ///
-    /// iOS's `request_redraw()` equivalent, which it did not have - the exact
-    /// gap Android grew `needs_rerender` to close (see `android/mod.rs`, "the
-    /// only route to a presented frame was `regeneration_pending()`, so every
-    /// input that changed a pixel had to claim it had changed the DOM").
-    /// `displayLayer:` re-renders ONLY when a regeneration is pending and
-    /// otherwise blits the previous `cpu_backend.last_frame`, so the one caller
-    /// that asked for a repaint without claiming a DOM change - the
-    /// accessibility drain, whose Android twin calls `request_regeneration`
-    /// instead - showed a stale frame after every VoiceOver Focus/Blur/Scroll.
+    /// Marks that a frame must be re-rastered and presented without re-running layout
+    /// (used for repaints like VoiceOver focus changes where the DOM is unchanged).
     needs_rerender: bool,
     /// Native UIWindow.
     ui_window: Id<Object>,
@@ -2321,38 +1947,22 @@ pub struct IOSWindow {
     present_log: gpu::PresentLog,
     /// `false` after `applicationWillTerminate:`.
     pub is_open: bool,
-    /// Shared icon provider — needed by `regenerate_layout()`.
+    /// Shared icon provider -- needed by `regenerate_layout()`.
     pub icon_provider: SharedIconProvider,
     /// Optional shared font registry for async font discovery.
     pub font_registry: Option<Arc<FcFontRegistry>>,
-    /// UIKit accessibility bridge: owns the `UIAccessibilityElement` list
-    /// VoiceOver navigates and the queue the actions it invokes land in.
-    /// Named to match the four desktop backends' field of the same name; the
-    /// difference is that this one is hand-written, because `accesskit` has no
-    /// UIKit adapter.
+    /// Hand-written UIKit accessibility bridge owning the `UIAccessibilityElement` list and queued actions (`accesskit` lacks a UIKit backend).
     pub accessibility_adapter: accessibility::IOSAccessibilityAdapter,
-    /// Where the panning finger was last seen, for touch scrolling.
-    ///
-    /// The same anchor Android keeps. A touch stream reports POSITIONS; the
-    /// scroll manager consumes DELTAS, so something has to remember the
-    /// previous point, and it has to be per-window rather than a global
-    /// because two windows can be panned on an iPad at once.
+    /// Per-window anchor of the previous panning touch position (used to compute scroll deltas).
     pub touch_pan_last: Option<azul_core::geom::LogicalPosition>,
-    /// The `UITouch` identity of the PRIMARY finger (U2-a-iii): the one the
-    /// emulated mouse follows. `touches` is an NSSet, whose order is arbitrary
-    /// between calls, so "the first touch" alternated between two moving
-    /// fingers and the cursor jumped finger to finger. The W3C pointer rule
-    /// instead: the first finger of a group is primary, no later finger
-    /// inherits that, its lift is a mouse release even while others stay
-    /// down, and the next primary is born only once every finger has lifted.
+    /// `UITouch` identity of the primary touch followed by emulated mouse events (W3C pointer rules:
+    /// assigned to the first touch in a group, never inherited, released when it lifts).
     pub primary_touch_id: Option<u64>,
     /// The touch slop of the primary finger (`android_core::slop`): a tap candidate until it has moved more than
     /// `UIKIT_GESTURES.pan_threshold_points`, then a pan for good.
     pub tap: TapSlop,
-    /// The finger driving the one-finger PAN, which unlike the mouse pipe
-    /// transfers to a remaining finger when it lifts (`UIScrollView` keeps
-    /// panning with the finger that is left). Re-seeded on hand-over so the
-    /// transfer is not read as a jump.
+    /// `UITouch` identity driving one-finger panning; transfers to a remaining finger on lift
+    /// (re-seeded to avoid position jumps, matching `UIScrollView`).
     pub pan_touch_id: Option<u64>,
     /// The window's `<webview>`s (`webview::IosWebViews`), made at the
     /// first one: an app without a web view never loads WebKit.
@@ -2362,12 +1972,9 @@ pub struct IOSWindow {
     text_interaction: *mut Object,
     /// Whether [`Self::text_interaction`] is added to the view right now.
     text_interaction_attached: bool,
-    /// `WindowCreateOptions::create_callback`, kept until `application:didFinishLaunching:` fires it
-    /// ([`Self::fire_create_callback`]): this shell used to take the options' window state and colours and
-    /// DROP the callback, so an app that starts a timer or a worker there was dead on an iPhone.
+    /// Deferred `WindowCreateOptions::create_callback`, invoked once in `application:didFinishLaunching:` via [`Self::fire_create_callback`].
     create_callback: azul_layout::callbacks::OptionCallback,
-    /// What the view controller was last told about the system's chrome (`WindowFlags::system_bars`), so that
-    /// `sync_window_state` pushes a change and nothing else.
+    /// Last system-bar configuration sent to the view controller so `sync_window_state` only pushes diffs.
     applied_system_ui: crate::desktop::shell2::common::ios_display::IosSystemUi,
     /// Whether the device has Touch ID, asked once at creation (`canEvaluatePolicy` + `biometryType`, never a sheet): a
     /// fingerprint sensor of the display features.
@@ -2455,11 +2062,7 @@ impl IOSWindow {
         let (ui_window, ui_view_controller, ui_view) = unsafe {
             let screen: *mut Object = msg_send![class!(UIScreen), mainScreen];
             let bounds: CGRect = msg_send![screen, bounds];
-            // `[screen scale]` is 1 / 2 / 3 (pixels per point). azul-layout
-            // uses 96 dpi as its 1× baseline, so dpi = scale × 96 maps
-            // 2× retina → 192, 3× retina → 288, both yielding the right
-            // `regenerate_layout` dpi_factor. bounds.size is already in
-            // points (logical units), so we feed it straight in.
+            // Convert `[screen scale]` (1/2/3 px/pt) to `azul-layout`'s 96 DPI baseline; `bounds.size` is in points.
             let scale: f64 = msg_send![screen, scale];
             let dpi = (scale * 96.0).round() as u32;
             full_window_state.size.dpi = dpi.max(1);
@@ -2496,23 +2099,11 @@ impl IOSWindow {
             let _: () = msg_send![window, setRootViewController: vc];
             let _: () = msg_send![window, makeKeyAndVisible];
 
-            // Attach UIKit gesture recognizers (Sprint M iOS side).
-            // Each recognizer forwards to AZUL_IOS_WINDOW.common
-            //  .layout_window.gesture_drag_manager.inject_native_gesture
-            // so CallbackInfo::get_swipe_direction etc. observe a result.
+            // Attach UIKit gesture recognizers forwarding to `gesture_drag_manager.inject_native_gesture`.
             install_gesture_recognizers(view);
 
-            // Attach a `UIPencilInteraction`. The delegate methods are on the
-            // view class, but UIKit delivers barrel gestures ONLY through an
-            // interaction object that something has to create and add - and
-            // nothing did, so a Pencil 2 double-tap and a Pencil Pro squeeze
-            // reached nothing at all.
-            //
-            // Gated on the CLASS existing rather than on a version number:
-            // `UIPencilInteraction` is iOS 12.1+, and `Class::get` returning
-            // None is exactly the right answer on anything older. The squeeze
-            // selector needs no separate gate - registering a method the OS
-            // never calls is harmless.
+            // Attach `UIPencilInteraction` (iOS 12.1+; probed via `Class::get` rather than version-checked)
+            // so Apple Pencil 2 double-tap and Pencil Pro squeeze reach the view delegate selectors.
             if let Some(pencil_cls) = Class::get("UIPencilInteraction") {
                 let interaction: *mut Object = msg_send![pencil_cls, alloc];
                 let interaction: *mut Object = msg_send![interaction, init];
@@ -2526,28 +2117,9 @@ impl IOSWindow {
                 }
             }
 
-            // THE PLATFORM'S OWN SELECTION UI (U2-a). Contrary to the note U2
-            // left in the ledger, iOS DOES hand a custom `UITextInput` view
-            // its handles: `UITextInteraction` (iOS 13+) is exactly that - the
-            // grab handles, the loupe and the tap/long-press gestures that
-            // place a caret and select a word - and it drives them through the
-            // same `UITextInput` seams 10b-i wired (`closestPositionToPoint:`,
-            // `setSelectedTextRange:`, `firstRectForRange:`). Without an
-            // interaction object nothing ever asked for them, so a range made
-            // by `select:` had no handles to drag. The engine therefore does
-            // NOT paint its own here (`selection_handles` stays false): two
-            // sets of handles for one selection is worse than none.
-            //
-            // `UITextInteractionModeEditable` is 0. Gated on the class
-            // existing, like the pencil interaction above.
-            //
-            // CREATED here, ATTACHED only while an editable node has the focus
-            // (`set_soft_keyboard_visible`): an editable interaction brings its own tap,
-            // double-tap and long-press recognizers (not the observe-only ones above), and on a
-            // view that fills the window they would make a tap on a plain button a request to
-            // become first responder (the keyboard) and to place a system caret. UIKit's
-            // `UITextInteraction` page: with editable and non-editable content, "add the
-            // interaction that matches the state of text to the view while removing the other".
+            // Create `UITextInteraction` (editable mode, iOS 13+) for native caret/loupe/selection handles
+            // (so `selection_handles` stays false). Attached only while an editable node has focus
+            // (`set_soft_keyboard_visible`) so its recognizers do not intercept non-editable taps.
             if let Some(interaction_cls) = Class::get("UITextInteraction") {
                 let mode_editable: isize = 0;
                 let interaction: *mut Object =
@@ -2560,11 +2132,7 @@ impl IOSWindow {
                 }
             }
 
-            // Subscribe to the keyboard's frame changes. Nothing on iOS wrote
-            // `SafeAreaInsets::keyboard` before this: the field existed and
-            // `get_keyboard_inset()` read it, but on iOS it was permanently
-            // `None`, so an app could not tell that the keyboard it just
-            // raised was covering the field.
+            // Subscribe to keyboard frame changes to update `SafeAreaInsets::keyboard`.
             {
                 let center: *mut Object = msg_send![class!(NSNotificationCenter), defaultCenter];
                 let name: *mut Object = UIKeyboardWillChangeFrameNotification;
@@ -2577,11 +2145,7 @@ impl IOSWindow {
                 ];
             }
 
-            // Install a CADisplayLink so the view redraws at the screen
-            // refresh rate (60 / 120 Hz). Without this, frames only tick
-            // on touch / timer events — fine for forms, wrong for any
-            // animation. The display link target is the same shared
-            // AzulGestureTarget NSObject; selector goes to `display_tick:`.
+            // Attach `CADisplayLink` (`display_tick:` on `AzulGestureTarget`) for 60/120 Hz animation ticks.
             install_display_link(view);
 
             // `Id::from_ptr` retains the object; balanced by Drop.
@@ -2595,15 +2159,7 @@ impl IOSWindow {
             options.background_color_light,
             options.background_color_dark,
             fc_cache,
-            // The style AppConfig detected at startup, not `SystemStyle::default()`.
-            // `default()` carries `Platform::Unknown`, which
-            // `OsCondition::from_system_platform` maps to `Any` — and `Any`
-            // matches no `@os(...)` arm at all, so EVERY OS-conditional UA rule
-            // silently took the fallback branch: classic always-visible
-            // scrollbars instead of overlay, `scrollbar-width: auto` instead of
-            // thin, the wrong fade timings, and the Material palette replaced by
-            // generic defaults. AppConfig's doc comment already promised this is
-            // "passed to all windows"; the desktop backends did, mobile did not.
+            // Pass `config.system_style` (not `SystemStyle::default()`, whose `Platform::Unknown` misses `@os(...)` rules).
             Arc::new(config.system_style.clone()),
             Arc::new(RefCell::new(app_data)),
             undo_manager,
@@ -2648,10 +2204,9 @@ impl IOSWindow {
         self.is_open
     }
     pub fn close(&mut self) {
-        // A GPU window comes down in the order the lifecycle machine says (surface, renderer, context; in
-        // the background nothing is released at all).
+        // Shut down GPU resources in lifecycle order (surface, renderer, context; no-op when backgrounded).
         self.gpu_event(gpu_lifecycle::Event::Shutdown);
-        // WebRender's Renderer must be deinit()'d, not dropped — texture
+        // WebRender's Renderer must be deinit()'d, not dropped -- texture
         // deletion has to happen inside a frame. Never doing so crashed debug
         // builds on close and leaked GPU resources in release.
         self.common.deinit_renderer();
@@ -2672,20 +2227,12 @@ impl IOSWindow {
         unsafe { request_display(view) };
         Ok(())
     }
-    /// Re-raster the CURRENT layout into `cpu_backend.last_frame` without
-    /// re-running the app's layout callback.
-    ///
-    /// Verbatim twin of `AndroidWindow::rerender_cpu`, and identical to the
-    /// block `regenerate_layout_inner` already runs on this host - a repaint
-    /// that is not a relayout has to have somewhere to go, or `displayLayer:`
-    /// blits the previous frame.
+    /// Re-rasters the current layout into `cpu_backend.last_frame` without re-running the app's
+    /// `layout()` callback (mirrors `AndroidWindow::rerender_cpu`).
     pub fn rerender_cpu(&mut self) {
         #[cfg(feature = "cpurender")]
         {
-            // VirtualViews whose content arrives later (the map's tiles, delivered by a background writeback that asked for a re-render) are
-            // re-invoked HERE, as on every other shell: the GPU path does it inside `generate_frame`, the CPU path has none, and without this the
-            // queue was never drained: AzMaps showed no tile on the CPU renderer of both phones (the controls and the attribution drew, the map did
-            // not). It also rebuilds the CPU hit tester when a view's content changed.
+            // Drain queued VirtualView updates (e.g., async map tiles) and rebuild the CPU hit tester.
             self.common.drain_virtual_view_updates();
             let ws = self.common.current_window_state();
             let width = ws.size.dimensions.width;
@@ -2721,11 +2268,7 @@ impl IOSWindow {
         let _ = self.present();
     }
 
-    /// Fire the app's `WindowCreateOptions::create_callback`, ONCE per window lifetime, as the desktop shells and
-    /// Android do (`common::create_callback::invoke_create_callback`): the window exists, its size and scale are the
-    /// screen's, and nothing is laid out yet (the first layout runs from the display link, which only starts to
-    /// tick when `application:didFinishLaunching:` returns). An app starts its timers, workers, locale and requests
-    /// here. The pass that follows applies what the callback put in the window state.
+    /// Invokes `WindowCreateOptions::create_callback` once after window creation (before initial layout).
     pub(crate) fn fire_create_callback(&mut self) {
         let callback = core::mem::replace(
             &mut self.create_callback,
@@ -2746,19 +2289,15 @@ impl IOSWindow {
         self.apply_event_result(result);
     }
 
-    /// Do what a pass of `process_window_events` left owing, at the weight the pass classified
-    /// it (`ios_logic::frame_step`): a repaint repaints, an incremental relayout is PERFORMED on
-    /// the existing `StyledDom` (and declared relayout-only, so the frame skips
-    /// `regenerate_layout`), and only a result that asks for a new DOM re-runs the app's
-    /// `layout()`. The same ladder the other shells follow; this one rebuilt the DOM for every
-    /// result but `DoNothing`.
+    /// Applies the `ProcessEventResult` returned by `process_window_events` at the matching step
+    /// granularity (`ios_logic::frame_step`: repaint, incremental relayout, or full DOM regeneration).
     pub(crate) fn apply_event_result(&mut self, result: azul_core::events::ProcessEventResult) {
         use crate::desktop::shell2::common::ios_logic::{frame_step, FrameStep};
         match frame_step(result) {
             FrameStep::Nothing => {}
             FrameStep::Repaint => self.needs_rerender = true,
             FrameStep::IncrementalRelayout => {
-                // The pass CLASSIFIED this as incremental; it did not perform it.
+                // Run the incremental relayout classified by `frame_step`.
                 let mut debug_messages = None;
                 if let Err(e) = self.incremental_relayout_dispatching(
                     event::IncrementalRelayout::Restyle,
@@ -2776,10 +2315,7 @@ impl IOSWindow {
         }
     }
 
-    /// One turn of the window's `<webview>`s (`common::webview::pump`): what
-    /// WebKit reported (its delegate asked for this display pass) runs the
-    /// views' callbacks, and the queued ops reach WebKit. Only while a web
-    /// view exists or is owed something.
+    /// Pumps active `<webview>` delegates and queued operations when any webview is present.
     pub(crate) fn pump_webviews_if_any(&mut self) {
         let busy = self.common.layout_window.as_ref().is_some_and(|lw| {
             !lw.webviews.views().is_empty() || lw.webviews.has_pending_work()
@@ -2792,19 +2328,8 @@ impl IOSWindow {
         }
     }
 
-    /// Drain the accessibility actions UIKit queued and apply them.
-    ///
-    /// Mirrors `Win32Window::process_accessibility_actions` /
-    /// `X11Window::process_accessibility_actions`: poll the adapter, route each
-    /// action through `LayoutWindow::process_accessibility_action`, dispatch the
-    /// callbacks it maps to, honour the `Update` they return. iOS had NO such
-    /// method, so `accessibilityActivate` had nowhere to go even once the
-    /// container existed.
-    ///
-    /// Called from the `CADisplayLink` tick rather than from the UIKit callback
-    /// itself: applying an action inline would re-enter the layout window while
-    /// UIKit is mid-traversal on the main thread, and could run a user callback
-    /// that mutates the very tree UIKit is walking.
+    /// Drains queued UIKit VoiceOver actions and dispatches their callbacks (`LayoutWindow::process_accessibility_action`).
+    /// Executed on the `CADisplayLink` tick rather than inline in UIKit callbacks to avoid mutating the tree mid-traversal.
     #[cfg(feature = "a11y")]
     pub fn process_accessibility_actions(&mut self) {
         let mut actions = Vec::new();
@@ -2821,22 +2346,13 @@ impl IOSWindow {
         self.request_redraw();
     }
 
-    /// Rebuild the UIKit element list from the current layout.
-    ///
-    /// `accesskit` has no UIKit backend, so this is iOS's equivalent of the
-    /// desktop backends' `adapter.update_tree(tree_update)`.
+    /// Rebuilds the UIKit `UIAccessibilityElement` list from the current layout (`accesskit` lacks a UIKit backend).
     #[cfg(feature = "a11y")]
     fn refresh_accessibility_tree(&mut self) {
         let Some(lw) = self.common.layout_window.as_ref() else {
             return;
         };
-        // The layout tail's accessibility pass (`LayoutWindow::update_a11y_tree`)
-        // diffs the tree against what was published and publishes NOTHING
-        // when nothing a screen reader can see changed: then the element
-        // list built from the last snapshot is still right, and rebuilding
-        // the whole snapshot after every regenerate was a full walk for
-        // nothing (A11YPATCH8 left 3). The first pass publishes the whole
-        // tree; an explicit `a11y_dirty` still rebuilds.
+        // Skip rebuilding the UIKit element list when `update_a11y_tree` published no visible changes and `a11y_dirty` is unset.
         if !lw.a11y_manager.last_pass.published && !self.common.a11y_dirty {
             return;
         }
@@ -2846,23 +2362,14 @@ impl IOSWindow {
         self.common.a11y_dirty = false;
     }
 
-    /// Run a full layout regeneration pass and CPU-render the resulting
-    /// display list. Mirrors `AndroidWindow::regenerate_layout()`. Called
-    /// from the `displayLayer:` handler when a regeneration is pending
-    /// (Sprint C-iOS wires that).
+    /// Runs a full layout regeneration and CPU render pass (mirrors `AndroidWindow::regenerate_layout()`).
     pub fn regenerate_layout_inner(
         &mut self,
     ) -> Result<crate::desktop::shell2::common::layout::LayoutRegenerateResult, String> {
-        // Captured BEFORE the pass: `regenerate_layout` (the trait wrapper that
-        // calls this) drains lifecycle callbacks between passes, and one of
-        // those returning `Update::RefreshDom` raises a NEW request. Retiring
-        // by epoch at the end means this pass only retires the request it
-        // actually saw.
+        // Capture epoch before the pass so any `Update::RefreshDom` raised by lifecycle callbacks during the pass stays pending.
         let regen_epoch_seen = self.common.regen_epoch();
 
-        // Consume the reason tag BEFORE borrowing the layout window: this is
-        // the regeneration this window asked for, and the tag travels with
-        // the request (see CommonWindowState::request_regeneration).
+        // Take the relayout reason before borrowing `layout_window`.
         let relayout_reason = self.common.take_relayout_reason();
 
         let borrows = self.common.layout_borrows();
@@ -2913,14 +2420,7 @@ impl IOSWindow {
                 .rebuild_from_layout_with_gpu(&lw.layout_results, Some(&lw.gpu_state_manager));
         }
 
-        // Also rebuild the SHARED hit-tester that the common event-dispatch path
-        // reads (perform_hit_test -> update_hit_test_at). The rebuild above only
-        // feeds the render path; POINTER EVENTS resolve their target node
-        // through `common.cpu_hit_tester`, which was constructed empty and never
-        // repopulated here — so every tap hit-tested to nothing and no widget
-        // callback ever fired. The UI rendered perfectly and was completely
-        // inert. `headless/mod.rs` already carries this exact fix and the same
-        // explanation; both mobile backends were missing the one line.
+        // Repopulate `common.cpu_hit_tester` so pointer events resolve targets against the new layout.
         self.common.rebuild_cpu_hit_tester();
 
         // A GPU window sends the display list to WebRender here; the next display tick draws it.
@@ -2928,24 +2428,18 @@ impl IOSWindow {
             self.gpu_send_frame();
         }
 
-        // CPU-render the frame — populates `self.cpu_backend.last_frame`,
+        // CPU-render the frame -- populates `self.cpu_backend.last_frame`,
         // ready for `displayLayer:` to blit into the layer (Sprint C-iOS).
         #[cfg(feature = "cpurender")]
         if self.backend == RenderBackend::Cpu {
-            // VirtualViews whose content arrives later (the map's tiles, delivered by a background writeback that asked for a re-render) are
-            // re-invoked HERE, as on every other shell: the GPU path does it inside `generate_frame`, the CPU path has none, and without this the
-            // queue was never drained: AzMaps showed no tile on the CPU renderer of both phones (the controls and the attribution drew, the map did
-            // not). It also rebuilds the CPU hit tester when a view's content changed.
+            // Drain queued VirtualView updates (e.g., async map tiles) and rebuild the CPU hit tester.
             self.common.drain_virtual_view_updates();
             let ws = self.common.current_window_state();
             let width = ws.size.dimensions.width;
             let height = ws.size.dimensions.height;
             // THE factor of the window's frame (A10-17), not get_hidpi_factor().
             let dpi = azul_layout::window::present_geometry::frame_dpi_factor(ws.size.dpi);
-            // Shared per-frame content preparation (journal clock, image
-            // callbacks through the content chokepoint, scrollbar cache).
-            // Before this, image callbacks were NEVER invoked on this host —
-            // every callback image rendered as the announced grey placeholder.
+            // Run per-frame content preparation (journal clock, image callbacks, scrollbar cache).
             if let Some(lw) = self.common.layout_window.as_mut() {
                 lw.prepare_frame_cpu();
             }
@@ -2964,10 +2458,7 @@ impl IOSWindow {
             }
         }
 
-        // Republish the accessibility tree. Bounds, labels and the focused
-        // element all just changed; VoiceOver reads a cached element list, so
-        // without this it would keep highlighting where things USED to be.
-        // Same slot the desktop backends push their `TreeUpdate` from.
+        // Refresh cached VoiceOver element list after layout/bounds updates.
         #[cfg(feature = "a11y")]
         self.refresh_accessibility_tree();
 
@@ -3018,10 +2509,7 @@ impl PlatformWindow for IOSWindow {
     }
 
     fn prepare_callback_invocation(&mut self) -> event::InvokeSingleCallbackBorrows<'_> {
-        // The window's REAL handle, as macOS passes its own: every `CallbackInfo` of an iOS
-        // window carried an all-null one, so what needs the UIWindow (the web-authentication
-        // anchor, the document picker, a share sheet) fell back to the deprecated
-        // `[UIApplication keyWindow]`.
+        // Pass the real `UIWindow` handle into `CallbackInfo` (needed by web-auth, document picker, and share sheets).
         let window_handle = self.get_raw_window_handle();
         let borrows = self.common.layout_borrows();
         event::InvokeSingleCallbackBorrows {
@@ -3074,7 +2562,7 @@ impl PlatformWindow for IOSWindow {
     }
 
     fn queue_window_create(&mut self, _options: WindowCreateOptions) {
-        // No popup windows on iOS — sub-windows would require a
+        // No popup windows on iOS -- sub-windows would require a
         // separate UIWindow or modal UIViewController.
     }
 
@@ -3090,9 +2578,7 @@ impl PlatformWindow for IOSWindow {
 
     fn hide_tooltip_from_callback(&mut self) {}
 
-    /// UIKit owns the window geometry outright, so there is no OS-sync baseline to diff (`os_synced_state` stays
-    /// `None`); the one thing pushed is what the app asks of the system's chrome (`WindowFlags::system_bars`: the status
-    /// bar, the home indicator, the icon style), when it changed.
+    /// Syncs `WindowFlags::system_bars` with the view controller on change (UIKit owns window geometry).
     fn sync_window_state(&mut self) {
         let wanted = system_ui::ui_of_options(&self.common.current_window_state().flags.system_bars);
         if wanted != self.applied_system_ui {
@@ -3104,25 +2590,12 @@ impl PlatformWindow for IOSWindow {
     }
 }
 
-// ===== Text input and hardware keys =====
+// Text input and hardware keys
 //
-// UIKit will not send a view text unless the view says it wants it. Two
-// protocols do that, at very different costs:
-//
-// - `UIKeyInput` is three methods (`hasText`, `insertText:`, `deleteBackward`) and is enough to
-//   make the soft keyboard appear and deliver typed characters, including from an IME's candidate
-//   bar once committed.
-// - `UITextInput` is ~25 methods over `UITextPosition` / `UITextRange` object graphs, and buys
-//   marked-text (live preedit), the edit menu, and dictation.
-//
-// This implements `UIKeyInput`, which closes "the shell cannot type at all",
-// and leaves the full protocol as a follow-up. That order matters: a partial
-// `UITextInput` conformance is worse than none, because UIKit probes for the
-// protocol and then calls methods that would have to return real
-// `UITextPosition` objects — returning nil from those crashes rather than
-// degrades.
+// Implements `UIKeyInput` (`hasText`, `insertText:`, `deleteBackward`) rather than `UITextInput`
+// until full marked-text/preedit support is wired (partial `UITextInput` conformance crashes UIKit).
 
-/// `UIKeyInput.hasText` — whether there is anything to delete.
+/// `UIKeyInput.hasText` -- whether there is text to delete.
 extern "C" fn ui_has_text(_this: &Object, _cmd: Sel) -> bool {
     let Some(window) = (unsafe { azul_ios_window() }) else {
         return false;
@@ -3134,7 +2607,7 @@ extern "C" fn ui_has_text(_this: &Object, _cmd: Sel) -> bool {
         .is_some_and(|lw| lw.text_edit_manager.get_editing_node_id().is_some())
 }
 
-/// `UIKeyInput.insertText:` — committed text from the keyboard or an IME.
+/// `UIKeyInput.insertText:` -- committed text from the keyboard or IME.
 extern "C" fn ui_insert_text(_this: &Object, _cmd: Sel, text: *mut Object) {
     let Some(window) = (unsafe { azul_ios_window() }) else {
         return;
@@ -3144,10 +2617,7 @@ extern "C" fn ui_insert_text(_this: &Object, _cmd: Sel, text: *mut Object) {
         return;
     }
     if let Some(lw) = window.common.layout_window.as_mut() {
-        // Commit rather than a bare insert, so CompositionEnd carries the
-        // string on iOS exactly as it does on the desktop shells. An IME's
-        // candidate bar arrives here already committed — UIKeyInput has no
-        // marked-text concept, which is precisely what UITextInput would add.
+        // Use `commit_composition` so `CompositionEnd` carries the string (`UIKeyInput` lacks marked text).
         lw.text_edit_manager.commit_composition(s.clone());
         let _ = lw.record_text_input(&s);
     }
@@ -3155,21 +2625,14 @@ extern "C" fn ui_insert_text(_this: &Object, _cmd: Sel, text: *mut Object) {
     settle(window, result);
 }
 
-/// `UIKeyInput.deleteBackward` — backspace.
-///
-/// Separate from `insertText:` because UIKit models it that way: a backspace
-/// is never delivered as a key event to a `UIKeyInput` responder, so without
-/// this method the key does nothing at all.
+/// `UIKeyInput.deleteBackward` -- backspace (UIKit does not deliver backspace via key events).
 extern "C" fn ui_delete_backward(_this: &Object, _cmd: Sel) {
     let Some(window) = (unsafe { azul_ios_window() }) else {
         return;
     };
     if let Some(lw) = window.common.layout_window.as_mut() {
         if let Some(focused) = lw.focus_manager.get_focused_node().copied() {
-            // `delete_selection`'s flag is `forward`: `false` is Backspace (the C-API
-            // `DeleteBackward` passes `false`). This passed `true` - the Delete key - so the soft
-            // keyboard's Backspace did nothing at the end of a field and ate the character AFTER
-            // the caret anywhere else.
+            // `forward = false` deletes backward before the caret.
             lw.delete_selection(focused, false);
         }
     }
@@ -3177,37 +2640,15 @@ extern "C" fn ui_delete_backward(_this: &Object, _cmd: Sel) {
     settle(window, result);
 }
 
-/// Play one haptic request through `UIFeedbackGenerator`.
+/// Plays a haptic request via `UIFeedbackGenerator` (main-thread only).
 ///
-/// iOS maps onto azul's vocabulary more directly than any other platform:
-/// `UIImpactFeedbackGenerator` has all five impact weights, notification has
-/// success/warning/error, and selection is its own generator. So unlike macOS
-/// (three patterns for nineteen) almost nothing has to be folded.
-///
-/// # Why the generators are cached
-///
-/// A `UIFeedbackGenerator` is a long-lived object, not a message. Allocating
-/// one per tap is the documented way to get the WORST latency, because the
-/// Taptic Engine spins up per instance. Seven are cached here - one per impact
-/// style plus notification and selection - so a repeated tap reuses a warm
-/// object.
-///
-/// `prepare()` is deliberately NOT called. It buys a few ms on the first tap
-/// by powering the engine ahead of time, but it only helps if called ahead of
-/// an ANTICIPATED event, and this drain runs at the moment the app has already
-/// asked to play. Calling it here would power the actuator for every request
-/// with no latency benefit at all - the note in 9g-i-b treated it as a
-/// precondition, which it is not.
-///
-/// Main-thread only, which the caller (the drain at the end of a pass) is.
+/// Reuses seven cached generators (five impact styles plus notification and selection) to avoid
+/// Taptic Engine spin-up latency; omits `prepare()` since requests play immediately on arrival.
 #[cfg(target_os = "ios")]
 pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
     use azul_core::haptics::{HapticPattern, HapticTarget};
 
-    // A GAMEPAD is a different device entirely (9g-i-d-a-i): its motors are
-    // reached through `GCController.haptics` and CoreHaptics, and the phone
-    // body is not a stand-in for them. `wants_strong_motor` picks the grip;
-    // `rumble_duration_ms` resolves the 0 = "natural" default.
+    // Route gamepad haptics to `GCController.haptics` (CoreHaptics), using motor locality and resolved duration.
     if let HapticTarget::Gamepad(pad) = request.target {
         crate::desktop::extra::gamepad::apple::rumble(
             pad,
@@ -3289,10 +2730,7 @@ pub fn play_haptic(request: &azul_core::haptics::HapticRequest) {
         if generator.is_null() {
             return;
         }
-        // `impactOccurred(intensity:)` is iOS 13+; the no-argument form is
-        // 10+. Probed rather than version-checked, the same way the pencil
-        // and battery paths do it - and this is the ONE platform where
-        // `HapticRequest::intensity` can be honoured at all.
+        // Probe `impactOccurredWithIntensity:` (iOS 13+) before falling back to intensity-less impact.
         if msg_send![generator, respondsToSelector: sel!(impactOccurredWithIntensity:)] {
             let intensity = f64::from(request.intensity_clamped());
             let _: () = msg_send![generator, impactOccurredWithIntensity: intensity];
@@ -3355,21 +2793,10 @@ unsafe fn selection_generator() -> *mut Object {
 #[cfg(not(target_os = "ios"))]
 pub fn play_haptic(_request: &azul_core::haptics::HapticRequest) {}
 
-/// `UIKeyboardWillChangeFrameNotification` — the keyboard moved, appeared or
-/// went away.
+/// `UIKeyboardWillChangeFrameNotification` handler updating `SafeAreaInsets::keyboard`.
 ///
-/// Writes `SafeAreaInsets::keyboard`, which had NO producer on iOS: the field
-/// existed, `CallbackInfo::get_keyboard_inset()` read it, and Android filled it
-/// from `WindowInsets.Type.ime()`, but on iOS it was permanently `None`. That
-/// matters now that the keyboard can actually be RAISED (10b-ii): a keyboard
-/// that appears over the field it was raised for, with the app unable to learn
-/// that it did, is worse than no keyboard.
-///
-/// `WillChangeFrame` rather than `WillShow`/`WillHide` because it is the one
-/// notification that covers all three transitions plus the ones neither of the
-/// others report: a hardware keyboard attaching (shrinking the software one to
-/// the shortcut bar), the floating iPad keyboard being dragged, and a height
-/// change on language switch.
+/// Observes `WillChangeFrame` (rather than `WillShow`/`WillHide`) to cover hardware-keyboard attach,
+/// floating iPad keyboards, and language-bar height changes.
 #[cfg(target_os = "ios")]
 extern "C" fn ui_keyboard_frame_changed(this: &Object, _cmd: Sel, notification: *mut Object) {
     let Some(window) = (unsafe { azul_ios_window() }) else {
@@ -3387,9 +2814,7 @@ extern "C" fn ui_keyboard_frame_changed(this: &Object, _cmd: Sel, notification: 
         if value.is_null() {
             return;
         }
-        // iPad multitasking notifies EVERY visible app when any app's keyboard comes or goes;
-        // `UIKeyboardIsLocalUserInfoKey` is true only for the app that raised it. Another app's
-        // keyboard must not inset this app's layout.
+        // Ignore notifications from other apps' keyboards during iPad split-view multitasking.
         let local_key: *mut Object = UIKeyboardIsLocalUserInfoKey;
         let local_value: *mut Object = msg_send![info, objectForKey: local_key];
         let is_local: Option<bool> = if local_value.is_null() {
@@ -3403,19 +2828,8 @@ extern "C" fn ui_keyboard_frame_changed(this: &Object, _cmd: Sel, notification: 
         }
         let frame_screen: CGRect = msg_send![value, CGRectValue];
 
-        // The raw frame is in SCREEN coordinates and can be wider or taller
-        // than this view - an iPad split view gives the app a fraction of the
-        // screen, and the keyboard belongs to the whole of it. Converting and
-        // intersecting is the only way to learn how much of THIS view is
-        // actually covered; using the raw height over-insets a split-view app
-        // by however much of the keyboard lies outside it.
-        //
-        // Two steps, as UIKit documents them: `UIKeyboardFrameEndUserInfoKey` is in SCREEN
-        // coordinates, `-[UIWindow convertRect:fromWindow:]` with a nil window converts FROM THE
-        // SCREEN into the window's, and `-[UIView convertRect:fromView:]` with a nil view converts
-        // from the window into the view's. `fromView:nil` alone took a screen rect for a window
-        // one, which is the same only while the window fills the screen (not in a split view,
-        // Slide Over or Stage Manager).
+        // Convert keyboard end frame from screen coordinates -> window -> view coordinates
+        // (`fromWindow:nil` then `fromView:nil`) so split-view / Slide Over bounds compute accurately.
         let nil_object = ptr::null_mut::<Object>();
         let window_object: *mut Object = msg_send![view, window];
         let frame_in_window: CGRect = if window_object.is_null() {
@@ -3427,9 +2841,7 @@ extern "C" fn ui_keyboard_frame_changed(this: &Object, _cmd: Sel, notification: 
             msg_send![view, convertRect: frame_in_window fromView: nil_object];
         let bounds: CGRect = msg_send![view, bounds];
 
-        // Zero when the keyboard is fully off-screen (the dismissed case: UIKit reports it as a
-        // frame BELOW the view rather than as a zero-height one), and never more than the view
-        // is high; never NaN (`f64::clamp` panics on a NaN bound).
+        // Clamp overlap height to `[0, bounds.size.height]` (dismissed keyboards sit below the view).
         crate::desktop::shell2::common::ios_logic::keyboard_cover(
             bounds.origin.y + bounds.size.height,
             frame_local.origin.y,
@@ -3439,9 +2851,7 @@ extern "C" fn ui_keyboard_frame_changed(this: &Object, _cmd: Sel, notification: 
 
     if let Some(lw) = window.common.layout_window.as_mut() {
         let previous = lw.safe_area_insets.keyboard;
-        // `None`, not `Some(0)`, for a keyboard that covers nothing: the field's own docs
-        // distinguish "no keyboard" from "a keyboard covering nothing", and an app that lays out
-        // around a zero inset would reserve a row for a keyboard that is not there.
+        // Store `None` (not `Some(0)`) when uncovered so callers can distinguish absent keyboards.
         lw.safe_area_insets.keyboard =
             crate::desktop::shell2::common::ios_logic::keyboard_inset(covered);
         if previous == lw.safe_area_insets.keyboard {
@@ -3459,23 +2869,13 @@ extern "C" fn ui_keyboard_frame_changed(this: &Object, _cmd: Sel, notification: 
         .request_regeneration(RelayoutReason::ModeChange);
 }
 
-/// `canBecomeFirstResponder` — required, or UIKit never asks for text.
+/// `canBecomeFirstResponder` -- required for UIKit text input.
 extern "C" fn ui_can_become_first_responder(_this: &Object, _cmd: Sel) -> bool {
     true
 }
 
-/// Raise or dismiss the on-screen keyboard.
-///
-/// On iOS the keyboard is not a thing you show - it is a CONSEQUENCE of a view
-/// becoming first responder while conforming to `UIKeyInput`. The view has
-/// conformed and answered `canBecomeFirstResponder = true` since 10b, but
-/// nothing ever ASKED it to become one, so the conformance sat there unused
-/// and no keyboard could ever appear. That is the whole gap: not a missing
-/// capability, a missing call.
-///
-/// Main-thread only, which is where both callers already are: the shared
-/// focus-driven raise runs during event processing, and the explicit-request
-/// drain runs on the `CADisplayLink` tick.
+/// Shows or hides the software keyboard by requesting or resigning first responder (main-thread only).
+/// Called from focus-driven input handling and the `CADisplayLink` explicit-request drain.
 #[cfg(target_os = "ios")]
 pub fn set_soft_keyboard_visible(visible: bool) {
     let Some(window) = (unsafe { azul_ios_window() }) else {
@@ -3483,9 +2883,7 @@ pub fn set_soft_keyboard_visible(visible: bool) {
     };
     let view = (&*window.ui_view as *const Object) as *mut Object;
     unsafe {
-        // The editable text interaction (grab handles, loupe, caret placement) belongs to the
-        // view only while text is being edited: added BEFORE the view becomes first responder,
-        // removed after it resigns.
+        // Attach editable `UITextInteraction` only while an editable node has focus.
         let interaction = window.text_interaction;
         if visible && !interaction.is_null() && !window.text_interaction_attached {
             let _: () = msg_send![view, addInteraction: interaction];
@@ -3495,10 +2893,7 @@ pub fn set_soft_keyboard_visible(visible: bool) {
                 "[iOS] UITextInteraction attached (selection handles + loupe)"
             );
         }
-        // Both return BOOL: the responder chain can REFUSE, e.g. while a
-        // system alert holds first responder. Nothing to do about it here -
-        // the request is advisory, exactly as on Android - but the value is
-        // bound rather than discarded so the msg_send is typed.
+        // Advisory request (responder chain may decline, e.g., during a system alert); bind bool for typed `msg_send!`.
         let accepted: bool = if visible {
             msg_send![view, becomeFirstResponder]
         } else {
@@ -3523,13 +2918,7 @@ pub fn set_soft_keyboard_visible(visible: bool) {
 #[cfg(not(target_os = "ios"))]
 pub fn set_soft_keyboard_visible(_visible: bool) {}
 
-/// `pressesBegan:withEvent:` — hardware keyboard and TV-remote buttons.
-///
-/// `UIPress` is a separate stream from touches and from `UIKeyInput`: an
-/// external keyboard's arrow keys, Escape and function keys arrive here and
-/// nowhere else, and on tvOS this is the ONLY input path a remote has. Without
-/// it an iPad with a Magic Keyboard could type letters (via `insertText:`) but
-/// could not move the caret.
+/// `pressesBegan:withEvent:` -- hardware keyboard (arrows, Escape, function keys) and tvOS remote input.
 extern "C" fn ui_presses_began(this: &Object, _cmd: Sel, presses: *mut Object, event: *mut Object) {
     handle_presses(this, presses, true);
     // Still call super: UIKit routes unhandled presses up the responder chain
@@ -3542,11 +2931,7 @@ extern "C" fn ui_presses_ended(this: &Object, _cmd: Sel, presses: *mut Object, e
     unsafe { forward_presses_to_super(this, PressPhase::Ended, presses, event) };
 }
 
-/// `pressesCancelled:withEvent:` - the system interrupted the press sequence (the app went
-/// inactive, the view left its window). UIKit's words: "Your implementation of this method should
-/// clean up any state associated with handling the press sequence. Failure to handle
-/// cancellation is likely to lead to incorrect behavior or crashes." Without it the key stayed in
-/// the pressed set (a stuck arrow, a stuck Cmd) after an app switch: the release never came.
+/// `pressesCancelled:withEvent:` -- clears pressed key state when UIKit interrupts an active press sequence.
 extern "C" fn ui_presses_cancelled(
     this: &Object,
     _cmd: Sel,
@@ -3557,12 +2942,7 @@ extern "C" fn ui_presses_cancelled(
     unsafe { forward_presses_to_super(this, PressPhase::Cancelled, presses, event) };
 }
 
-/// Copy an `NSString` into a Rust `String`.
-///
-/// `UTF8String` returns a pointer into an autoreleased buffer, so it must be
-/// copied before returning — holding it past the current autorelease pool is
-/// a use-after-free, and this is called from inside UIKit callbacks that pop
-/// theirs on return.
+/// Copies an `NSString` into an owned `String` (UIKit `UTF8String` pointers expire with the autorelease pool).
 unsafe fn ns_string_to_rust(s: *mut Object) -> String {
     if s.is_null() {
         return String::new();
@@ -3576,11 +2956,7 @@ unsafe fn ns_string_to_rust(s: *mut Object) -> String {
         .into_owned()
 }
 
-/// Map a `UIPress.key.keyCode` (a USB HID usage) onto a `VirtualKeyCode`.
-///
-/// UIKit reports HID usage codes rather than any Apple-specific numbering,
-/// which is convenient: these are the same values a USB keyboard puts on the
-/// wire, so the table is the HID spec's, not iOS's.
+/// Maps a USB HID usage code (`UIPress.key.keyCode`) to `VirtualKeyCode`.
 fn ios_hid_keycode_to_virtual(code: i64) -> Option<azul_core::window::VirtualKeyCode> {
     use azul_core::window::VirtualKeyCode as V;
     Some(match code {
@@ -3617,10 +2993,7 @@ fn ios_hid_keycode_to_virtual(code: i64) -> Option<azul_core::window::VirtualKey
     })
 }
 
-/// Fold a `UIPress` set into the keyboard state.
-/// `UIKeyModifierAlphaShift` - caps lock. UIKit's modifier bits start at 1<<16
-/// (`UIKeyModifierAlphaShift`), then Shift, Control, Alternate, Command,
-/// NumericPad.
+/// `UIKeyModifierAlphaShift` (Caps Lock; UIKit modifier flags start at `1 << 16`, followed by Shift/Control/Alternate/Command/NumericPad).
 const UI_KEY_MODIFIER_ALPHA_SHIFT: u64 = 1 << 16;
 
 fn handle_presses(_this: &Object, presses: *mut Object, is_down: bool) {
@@ -3636,19 +3009,12 @@ fn handle_presses(_this: &Object, presses: *mut Object, is_down: bool) {
             if press.is_null() {
                 break;
             }
-            // `key` is nil for a press that is not a keyboard key — a remote's
-            // Select or Menu button — so this must be checked rather than
-            // assumed.
+            // `key` is nil for non-keyboard presses (e.g., remote Select or Menu buttons).
             let key: *mut Object = msg_send![press, key];
             if key.is_null() {
                 continue;
             }
-            // `modifierFlags` is read from the KEY, not accumulated from
-            // presses. UIKit does deliver modifier-only presses, but it also
-            // reports the live modifier state on every key press, and taking
-            // it from there is the only way to be right after a press that
-            // arrived while the app was backgrounded - the same reason macOS
-            // reads `NSEventModifierFlags` rather than tracking Cmd itself.
+            // Read live `modifierFlags` from `key` (covers modifiers changed while backgrounded).
             let flags: u64 = msg_send![key, modifierFlags];
 
             let code: i64 = msg_send![key, keyCode];
@@ -3658,11 +3024,7 @@ fn handle_presses(_this: &Object, presses: *mut Object, is_down: bool) {
             let ks = window.common.keyboard_state_mut();
             if is_down {
                 ks.current_virtual_keycode = OptionVirtualKeyCode::Some(vk);
-                // The PRESSED SET, which iOS never maintained at all: it set
-                // only `current_virtual_keycode`. `modifiers` is derived from
-                // this set by `sync_modifiers()`, so with the set permanently
-                // empty every modifier read as up and no Cmd- or Shift-
-                // shortcut could ever match, however the key was pressed.
+                // Maintain `pressed_virtual_keycodes` so `sync_modifiers()` updates modifier flags for shortcuts.
                 let mut v = ks.pressed_virtual_keycodes.clone().into_library_owned_vec();
                 if !v.iter().any(|c| *c == vk) {
                     v.push(vk);
@@ -3687,11 +3049,7 @@ fn handle_presses(_this: &Object, presses: *mut Object, is_down: bool) {
     settle(window, result);
 }
 
-/// Do what a pass of `process_window_events` left owing, at the weight the pass classified it
-/// ([`IOSWindow::apply_event_result`]).
-///
-/// The iOS shell has no `handle_process_event_result`; this is the one tail every input site
-/// shares (touch, keys, IME, edit actions, pen, native gestures).
+/// Applies the `ProcessEventResult` returned by input handlers via [`IOSWindow::apply_event_result`].
 fn settle(window: &mut IOSWindow, result: azul_core::events::ProcessEventResult) {
     window.apply_event_result(result);
 }
@@ -3717,10 +3075,7 @@ fn release_pressed_keys(window: &mut IOSWindow) {
     settle(window, result);
 }
 
-/// Pass a press set on to `super`, so unhandled keys still reach the system.
-///
-/// Without this the responder chain stops here and the Apple TV remote's Menu
-/// button — which UIKit expects to bubble up to the system — does nothing.
+/// Forwards unhandled key presses up the responder chain to `super` (preserving tvOS Menu button navigation).
 unsafe fn forward_presses_to_super(
     this: &Object,
     phase: PressPhase,
@@ -3756,24 +3111,14 @@ enum PressPhase {
     Cancelled,
 }
 
-// ===== Apple Pencil interactions =====
-//
-// Squeeze and double-tap do NOT arrive through `touchesBegan:` — they are not
-// touches at all. The pencil reports them over its own Bluetooth channel and
-// UIKit surfaces them through `UIPencilInteraction`, an interaction object
-// attached to a view. Without one, `EventType::PenSqueeze` and `PenDoubleTap`
-// have no producer on any platform, which is the state 5b left them in.
+// Apple Pencil interactions (squeeze and double-tap arrive via `UIPencilInteraction`, not touches)
 
-/// `UIPencilInteractionDelegate.pencilInteractionDidTap:` — Pencil 2 and
-/// later, a double-tap on the barrel.
+/// `UIPencilInteractionDelegate.pencilInteractionDidTap:` -- Pencil 2+ barrel double-tap.
 extern "C" fn pencil_did_tap(_this: &Object, _cmd: Sel, _interaction: *mut Object) {
     inject_pen_gesture(false);
 }
 
-/// `UIPencilInteractionDelegate.pencilInteraction:didReceiveTap:` - the iOS 17.5+ spelling of
-/// the tap, which replaces the deprecated `pencilInteractionDidTap:` (Apple: "Use
-/// pencilInteraction(_:didReceiveTap:) instead"). Both are registered: the old one serves
-/// iOS 16 and 17.0-17.4, and a delegate that implements the new one is sent that.
+/// `UIPencilInteractionDelegate.pencilInteraction:didReceiveTap:` -- iOS 17.5+ replacement for `pencilInteractionDidTap:`.
 extern "C" fn pencil_did_receive_tap(
     _this: &Object,
     _cmd: Sel,
@@ -3783,12 +3128,7 @@ extern "C" fn pencil_did_receive_tap(
     inject_pen_gesture(false);
 }
 
-/// `UIPencilInteractionDelegate.pencilInteraction:didReceiveSqueeze:` —
-/// Pencil Pro only.
-///
-/// Fires for every phase of the squeeze (began / changed / ended), and only
-/// the END is a completed gesture — acting on `began` would fire the moment
-/// the user touched the barrel, before they had committed to anything.
+/// `UIPencilInteractionDelegate.pencilInteraction:didReceiveSqueeze:` -- Pencil Pro squeeze (acts only on `Ended`).
 extern "C" fn pencil_did_squeeze(
     _this: &Object,
     _cmd: Sel,
@@ -3804,12 +3144,7 @@ extern "C" fn pencil_did_squeeze(
     inject_pen_gesture(true);
 }
 
-/// Feed a pen barrel gesture into the engine.
-///
-/// Both go through the pen state rather than the gesture manager's native
-/// injection, because they belong to the PEN — an app reads them from the same
-/// place it reads pressure and tilt, and a squeeze while no pen is in
-/// proximity is not a thing that can happen.
+/// Dispatches an Apple Pencil barrel gesture through the pen input state.
 fn inject_pen_gesture(is_squeeze: bool) {
     let Some(window) = (unsafe { azul_ios_window() }) else {
         return;

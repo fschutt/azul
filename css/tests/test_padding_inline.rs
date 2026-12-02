@@ -1,4 +1,4 @@
-//! Test für padding-inline-start und padding-inline-end Properties
+//! Tests for `padding-inline-start` and `padding-inline-end` properties.
 
 use azul_css::{
     css::CssPropertyValue,

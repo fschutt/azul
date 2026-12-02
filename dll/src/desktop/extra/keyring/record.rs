@@ -1,16 +1,11 @@
-//! The pure pieces the platform backends build their protected items from: the record that says
-//! an item's level without a user check, the name of an item's Windows Hello key, and what the
-//! numbers Windows Hello answers with mean. Compiled and tested on every host, so a runner without
-//! Windows Hello still runs what can be run.
+//! Pure credential metadata, Windows Hello key naming/status mapping, and Linux gate-check logic (tested cross-platform without OS backends).
 
 use azul_core::{
     biometric::BiometricResult,
     keyring::{KeyringProtection, KeyringResult},
 };
 
-/// What a Windows credential's comment starts with when the item is protected: the format
-/// version and the level's number ([`KeyringProtection::code`]). A credential with no such
-/// comment (one made before the levels, or by another program) is `DeviceUnlocked`.
+/// Comment prefix for protected Windows credentials (`version` + [`KeyringProtection::code`]); credentials without it default to `DeviceUnlocked`.
 pub(crate) const COMMENT_PREFIX: &str = "azul-keyring:v1;p=";
 
 /// The comment of an item guarded as `protection`; `None` for the unprotected one, which has no
@@ -26,10 +21,7 @@ pub(crate) fn comment_of(protection: KeyringProtection) -> Option<String> {
 /// record of azul, one this version may not be able to read.
 const COMMENT_FAMILY: &str = "azul-keyring:";
 
-/// The level a credential's comment records: `DeviceUnlocked` for none or for a comment of
-/// another program. A record of ours that this version cannot read (a level or a version a newer
-/// azul wrote) is never read as a weaker level than any it knows: it is the strongest, so a read
-/// without the user answers `WouldPrompt`, not the secret.
+/// Parses [`KeyringProtection`] from a Windows credential comment; unknown Azul record formats default to `Biometric` so reads require user verification.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))] // only keyring/windows.rs and the tests use it
 pub(crate) fn protection_of_comment(comment: Option<&str>) -> KeyringProtection {
     let Some(text) = comment else {
@@ -47,15 +39,11 @@ pub(crate) fn protection_of_comment(comment: Option<&str>) -> KeyringProtection 
     }
 }
 
-/// The fixed data the Windows Hello key signs: the signature (RSA PKCS#1 v1.5, which is
-/// deterministic: the same key and data give the same bytes) is the entropy the secret is sealed
-/// with, so it can be opened again only after the user's Hello gesture has produced it.
+/// Fixed challenge signed deterministically via RSA PKCS#1 v1.5 to derive the sealing key after a Windows Hello gesture.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))] // only keyring/windows.rs and the tests use it
 pub(crate) const HELLO_CHALLENGE: &[u8] = b"azul-keyring-hello-challenge-v1";
 
-/// The name of the Hello key of the item `key` in `service`. Hello keys are named by an account
-/// id of limited length, so the name is a hash of both; two items sharing a name would share a
-/// Hello key, which is harmless: the key only asks for the user's gesture.
+/// Hashes `service` and `key` into a bounded-length Windows Hello key account name.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))] // only keyring/windows.rs and the tests use it
 pub(crate) fn hello_account(service: &str, key: &str) -> String {
     // 64-bit FNV-1a over `service NUL key`: a name, not a secret.
@@ -100,11 +88,9 @@ pub(crate) const fn hello_status(code: i32) -> HelloStatus {
 }
 
 
-// ───────── The user check of the library gate (Linux; macOS builds that cannot bind) ──────────
+// Library-gated user verification (Linux and non-binding macOS builds)
 
-/// The suffix of the key of an item's record: the record is a sibling item (a secret of its own,
-/// readable without a user check) where the platform's store has no room for it beside the
-/// secret. The unit separator is in no name an app picks.
+/// Key suffix for sibling metadata items storing protection levels where the platform store lacks inline metadata (uses ASCII unit separator).
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))] // only keyring/linux.rs and the tests use it
 pub(crate) const META_SUFFIX: &str = "\u{1f}azul-meta";
 
@@ -213,11 +199,7 @@ pub(crate) trait UserCheck {
     fn authorize(&self, reason: &str) -> Authorization;
 }
 
-/// The library gate's decision before a protected item is read: `Ok` when the user's check
-/// passed, else the keyring's answer. `UserPresence` goes through the desktop's authorisation
-/// dialog (a password, or a fingerprint where the system's PAM takes one); `Biometric` through
-/// the fingerprint reader, and the fingers enrolled must still be the ones the item was stored
-/// under (`record.enrolled`), else it is `Invalidated`.
+/// Evaluates the user check required before reading a protected item (`UserPresence` via desktop authorization dialog; `Biometric` via fingerprint reader matching `record.enrolled`, returning `Invalidated` on mismatch).
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))] // only keyring/linux.rs and the tests use it
 pub(crate) fn run_check(
     record: &GateRecord,

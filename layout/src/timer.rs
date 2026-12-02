@@ -31,6 +31,15 @@ use crate::{
 const DEFAULT_TIMER_TICK_MS: u64 = 10;
 
 /// Callback type for timers
+///
+/// # Arguments
+///
+/// * Caller-owned timer state wrapped in a `RefAny` (for example `RefAny::new(AnimationState { frame: 0 })`).
+/// * Timer tick context (`TimerCallbackInfo`) with elapsed time, current timestamp, and termination helpers.
+///
+/// # Returns
+///
+/// `TimerCallbackReturn` indicating whether to keep firing or stop the timer (for example `TimerCallbackReturn::continue_and_update()` or `TimerCallbackReturn::terminate_unchanged()`).
 pub type TimerCallbackType = extern "C" fn(
     /* timer internal refany */ RefAny,
     TimerCallbackInfo,
@@ -39,6 +48,7 @@ pub type TimerCallbackType = extern "C" fn(
 /// Callback that runs on every frame on the main thread
 #[repr(C)]
 pub struct TimerCallback {
+    /// C function pointer invoked on each timer tick.
     pub cb: TimerCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     /// Native Rust code sets this to None
@@ -130,14 +140,23 @@ impl core::hash::Hash for TimerCallback {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct Timer {
+    /// Erased user state passed into `callback` on each timer tick.
     pub refany: RefAny,
+    /// Optional DOM node ID this timer is scoped to, or `None` for a global timer.
     pub node_id: OptionDomNodeId,
+    /// Monotonic timestamp recorded when the timer was created.
     pub created: Instant,
+    /// Monotonic timestamp of the previous invocation, or `None` before the first tick.
     pub last_run: OptionInstant,
+    /// Number of times this timer has invoked its callback.
     pub run_count: usize,
+    /// Optional initial delay elapsed after `created` before the first invocation.
     pub delay: OptionDuration,
+    /// Optional minimum duration between successive timer invocations.
     pub interval: OptionDuration,
+    /// Optional total lifetime after which the timer automatically terminates.
     pub timeout: OptionDuration,
+    /// Callback executed whenever the timer fires.
     pub callback: TimerCallback,
 }
 
@@ -150,6 +169,17 @@ impl azul_core::refany::RefAnyHolder for Timer {
 }
 
 impl Timer {
+    /// Creates a new `Timer` holding `refany`, invoked via `callback`, using `get_system_time_fn` to stamp `created`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TimerCallback` invoked by `Timer::create` (`TimerCallback` callback wrapper).
+    /// * `get_system_time_fn` - Callback of type `GetSystemTimeCallback` invoked by `Timer::create` (`GetSystemTimeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Timer` instance ready for configuration or use.
     pub fn create<C: Into<TimerCallback>>(
         refany: RefAny,
         callback: C,
@@ -168,14 +198,14 @@ impl Timer {
         }
     }
 
-    /// How often, in REAL milliseconds, the platform layer should wake to service
-    /// this timer.
+    /// Returns the platform wake interval in real milliseconds required to service this timer.
     ///
-    /// A `Duration::Tick` interval is a FRAME count, so it is converted at the
-    /// nominal frame rate rather than passed through. Passing it through treated
-    /// one tick as one millisecond, so a `5t` interval asked the OS to wake ~16x
-    /// more often than the timer could possibly fire — a measurable idle burn for
-    /// a timer that flips at most every 5 frames.
+    /// Converts `Duration::Tick` frame-count intervals using the nominal frame rate rather than
+    /// treating ticks as 1 ms, avoiding excess idle wakeups.
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     #[must_use]
     pub const fn tick_millis(&self) -> u64 {
         match self.interval.as_ref() {
@@ -184,6 +214,15 @@ impl Timer {
         }
     }
 
+    /// Returns `true` if `instant_now` has reached or exceeded `created + timeout`.
+    ///
+    /// # Arguments
+    ///
+    /// * `instant_now` - Instant now parameter (`Instant`, passed as `Instant`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_about_to_finish(&self, instant_now: &Instant) -> bool {
         match self.timeout {
@@ -194,6 +233,11 @@ impl Timer {
         }
     }
 
+    /// Computes the next scheduled execution timestamp from `created`/`last_run`, `delay`, and `interval`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Instant` value from `Timer::instant_of_next_run`.
     #[must_use]
     pub fn instant_of_next_run(&self) -> Instant {
         let last_run = self.last_run.as_ref().map_or(&self.created, |s| s);
@@ -204,6 +248,15 @@ impl Timer {
             .add_optional_duration(self.interval.as_ref())
     }
 
+    /// Sets the initial wait duration before the first tick and returns the updated `Timer`.
+    ///
+    /// # Arguments
+    ///
+    /// * `delay` - Initial wait duration before the first trigger (for example `Duration::from_millis(250)`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Timer` with `delay` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub const fn with_delay(mut self, delay: Duration) -> Self {
@@ -211,6 +264,15 @@ impl Timer {
         self
     }
 
+    /// Sets the repeat interval between timer ticks and returns the updated `Timer`.
+    ///
+    /// # Arguments
+    ///
+    /// * `interval` - Repeat period between recurring ticks (for example `Duration::from_millis(16)`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Timer` with `interval` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub const fn with_interval(mut self, interval: Duration) -> Self {
@@ -218,6 +280,15 @@ impl Timer {
         self
     }
 
+    /// Sets the maximum lifetime duration after which the timer finishes and returns the updated `Timer`.
+    ///
+    /// # Arguments
+    ///
+    /// * `timeout` - Maximum duration before timing out (for example `Duration::from_secs(5)`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Timer` with `timeout` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub const fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -225,11 +296,20 @@ impl Timer {
         self
     }
 
-    /// Invoke the timer callback and update internal state.
+    /// Invokes the timer callback if its delay or interval has elapsed and updates internal timer
+    /// state.
     ///
-    /// Returns a `TimerCallbackReturn` with `DoNothing` + `Continue` if the timer
-    /// is not ready to run yet (delay not elapsed for first run, or interval not
-    /// elapsed for subsequent runs). Forces `Terminate` when the timeout expires.
+    /// Returns `DoNothing` + `Continue` when not yet ready, and forces `Terminate` if the timeout
+    /// has expired.
+    ///
+    /// # Arguments
+    ///
+    /// * `callback_info` - Callback info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `get_system_time_fn` - Callback of type `GetSystemTimeCallback` invoked by `Timer::invoke` (`GetSystemTimeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `TimerCallbackReturn` value from `Timer::invoke`.
     pub fn invoke(
         &mut self,
         callback_info: &CallbackInfo,
@@ -350,31 +430,36 @@ impl Default for Timer {
     }
 }
 
-/// Information passed to timer callbacks.
-///
-/// This wraps `CallbackInfo` and adds timer-specific fields like `call_count` and `frame_start`.
-/// `CallbackInfo` methods are available via explicit delegation methods below.
+/// Context passed to timer callbacks, wrapping `CallbackInfo` with timer-specific state
+/// (`call_count`, `frame_start`) and delegated `CallbackInfo` methods.
 #[derive(Debug, Clone)]
 #[repr(C)]
 #[allow(clippy::pub_underscore_fields)] // _abi_ref/_abi_mut: intentional FFI/api.json ABI-stability
                                         // placeholder fields
 pub struct TimerCallbackInfo {
+    /// General UI callback context allowing the timer to mutate window state, focus, timers, and DOM nodes.
     pub callback_info: CallbackInfo,
+    /// DOM node identifier this timer is attached to, or `None` for window-global timers.
     pub node_id: OptionDomNodeId,
+    /// Monotonic timestamp marking the start of the current timer tick.
     pub frame_start: Instant,
+    /// Zero-based count of how many times this timer callback has fired so far.
     pub call_count: usize,
+    /// Whether this invocation reaches or precedes the timer's configured timeout duration.
     pub is_about_to_finish: bool,
+    /// Reserved opaque pointer for future read-only C ABI extensions.
     pub _abi_ref: *const c_void,
+    /// Reserved opaque pointer for future mutable C ABI extensions.
     pub _abi_mut: *mut c_void,
 }
 
 impl TimerCallbackInfo {
-    /// Report a diagnostic from inside this callback.
+    /// Writes a diagnostic log entry at `level` to the application log sink.
     ///
-    /// The same sink `CallbackInfo::log` writes to, so a binding's callback
-    /// boundary can report a failure here instead of only to stderr - which
-    /// is what makes a failing timer callback visible to the app's log
-    /// pipeline rather than only to whoever is watching the terminal.
+    /// # Arguments
+    ///
+    /// * `level` - Level parameter (`AppLogLevel`, passed as `AppLogLevel`).
+    /// * `message` - Message string (for example `"Hello"`).
     pub fn log(&mut self, level: azul_core::resources::AppLogLevel, message: impl Into<AzString>) {
         let level_str = match level {
             azul_core::resources::AppLogLevel::Off => "off",
@@ -389,6 +474,19 @@ impl TimerCallbackInfo {
         }
     }
 
+    /// Creates a `TimerCallbackInfo` from its callback context, optional node ID, frame timestamp, call counter, and termination hint.
+    ///
+    /// # Arguments
+    ///
+    /// * `callback_info` - Callback info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node_id` - Optional `OptionDomNodeId` specifying node id (pass `None` to use the default or omit).
+    /// * `frame_start` - Frame start parameter (`Instant`, passed as `Instant`).
+    /// * `call_count` - Call count value as `usize` (for example `0` or `1`).
+    /// * `is_about_to_finish` - Whether to about to finish (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TimerCallbackInfo` instance ready for configuration or use.
     #[must_use]
     pub const fn create(
         callback_info: CallbackInfo,
@@ -408,12 +506,22 @@ impl TimerCallbackInfo {
         }
     }
 
+    /// Returns the laid-out size of the DOM node this timer is attached to, or `None` if unattached or not laid out.
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalSize::Some(LogicalSize)` when available, or `OptionLogicalSize::None` if absent.
     #[must_use]
     pub fn get_attached_node_size(&self) -> Option<LogicalSize> {
         let node_id = self.node_id.into_option()?;
         self.callback_info.get_node_size(node_id)
     }
 
+    /// Returns the laid-out viewport position of the DOM node this timer is attached to, or `None` if unattached or not laid out.
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalPosition::Some(LogicalPosition)` when available, or `OptionLogicalPosition::None` if absent.
     #[must_use]
     pub fn get_attached_node_position(&self) -> Option<LogicalPosition> {
         let node_id = self.node_id.into_option()?;
@@ -496,15 +604,17 @@ impl TimerCallbackInfo {
         self.callback_info.remove_image_from_cache(id);
     }
 
-    /// Re-render ALL image callbacks across all DOMs (applied after callback returns)
-    ///
-    /// This is the most efficient way to update animated GL textures from a timer.
-    /// Triggers only texture re-rendering - no DOM rebuild or display list resubmission.
+    /// Re-renders all image callbacks across all DOMs after this timer returns.
     pub fn update_all_image_callbacks(&mut self) {
         self.callback_info.update_all_image_callbacks();
     }
 
-    /// Trigger re-rendering of a `VirtualView` (applied after callback returns)
+    /// Triggers a `VirtualView` at `(dom_id, node_id)` to re-invoke its callback after this timer returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
     pub fn trigger_virtual_view_rerender(&mut self, dom_id: DomId, node_id: NodeId) {
         self.callback_info
             .trigger_virtual_view_rerender(dom_id, node_id);

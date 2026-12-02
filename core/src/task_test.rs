@@ -16,10 +16,8 @@ mod tests {
         Duration::System(SystemTimeDiff { secs, nanos })
     }
 
-    /// The property the parallel E2E runner depends on: a `tick_ms` on one
-    /// thread must not shift any other thread's clock. This is what allows a
-    /// scenario that ticks to run in parallel with every other scenario
-    /// instead of being serialised behind a process-global offset.
+    /// `tick_ms` on one thread must not shift another thread's clock, enabling parallel test
+    /// execution without process-global lock contention.
     #[test]
     #[cfg(feature = "std")]
     fn test_clock_offset_is_per_thread_not_process_global() {
@@ -29,7 +27,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let other = std::thread::spawn(move || {
-            // Observed AFTER the main thread has advanced its own clock by 5 s.
+            // Observed after the main thread has advanced its own clock by 5 s.
             go_rx.recv().expect("handshake");
             let seen_after_main_ticked = test_clock_offset_ms();
             let _ = advance_test_clock_ms(7);
@@ -58,13 +56,7 @@ mod tests {
         assert_eq!(test_clock_offset_ms(), 0);
     }
 
-    /// A frozen clock must advance ONLY by what a scenario asks for.
-    ///
-    /// Offsetting alone left `Instant::now()` as `StdInstant::now() + offset`, so
-    /// real time still flowed: elapsed time was what the scenario asked for PLUS
-    /// whatever the machine happened to spend. Under the 8-wide E2E runner that
-    /// second term is large and varies per run — enough to flip an assertion on a
-    /// blinking caret's phase while the same scenario passes in isolation.
+    /// A frozen clock advances only on explicit `tick_ms` calls rather than wall-clock elapsed time.
     #[test]
     #[cfg(feature = "std")]
     fn a_frozen_clock_advances_only_by_what_the_scenario_asks_for() {
@@ -75,7 +67,7 @@ mod tests {
         assert!(test_clock_is_frozen());
 
         let t0 = Instant::now();
-        // Burn REAL time. A frozen clock must not notice.
+        // Burn real wall-clock time; a frozen clock must ignore it.
         std::thread::sleep(core::time::Duration::from_millis(25));
         let t1 = Instant::now();
         assert_eq!(
@@ -141,15 +133,10 @@ mod tests {
         assert_eq!(d, tick_dur(0));
     }
 
-    /// Cross-unit comparison must answer TRUTHFULLY, not saturate to `false`.
-    ///
-    /// The saturating version made a unit mismatch a permanent silent "not yet":
-    /// every interval constant in the engine is a `Duration::System`, so a Tick
-    /// elapsed value compared against one never expired and the UI simply stopped
-    /// animating, with nothing to catch.
+    /// Cross-unit comparison converts units instead of saturating to `false`.
     #[test]
     fn duration_compare_is_unit_aware_across_ticks_and_wall_clock() {
-        // 5 ticks at 60Hz is ~83ms, i.e. LESS than one second.
+        // 5 ticks at 60Hz (~83ms) is less than one second.
         let five_ticks = tick_dur(5);
         let one_second = sys_dur(1, 0);
         assert!(five_ticks.smaller_than(&one_second));
@@ -157,7 +144,7 @@ mod tests {
         assert!(one_second.greater_than(&five_ticks));
         assert!(!one_second.smaller_than(&five_ticks));
 
-        // 120 ticks is two seconds, i.e. MORE than one second.
+        // 120 ticks (2s) is more than one second.
         assert!(tick_dur(120).greater_than(&one_second));
         assert!(one_second.smaller_than(&tick_dur(120)));
 
@@ -168,9 +155,7 @@ mod tests {
         assert!(!one_second.smaller_than(&tick_dur(60)));
     }
 
-    /// `Duration::max()` is `System`, and it must still dominate every tick count
-    /// — including `u64::MAX` ticks, which is a bigger *number* but a smaller
-    /// span.
+    /// `Duration::max()` (`System`) exceeds every `Tick` duration, including `u64::MAX` ticks.
     #[test]
     fn duration_compare_across_units_at_the_extremes() {
         assert!(Duration::max().greater_than(&tick_dur(u64::MAX)));
@@ -184,9 +169,9 @@ mod tests {
     #[test]
     fn add_optional_duration_converts_across_units() {
         let inst = tick(100);
-        // A System duration on a Tick instant advances by WHOLE ticks: 1s = 60.
+        // A System duration on a Tick instant advances by whole ticks (1s = 60).
         assert_eq!(inst.add_optional_duration(Some(&sys_dur(1, 0))), tick(160));
-        // Sub-frame durations advance nothing — one frame is the resolution.
+        // Sub-frame durations do not advance a Tick instant (1 frame minimum resolution).
         assert_eq!(inst.add_optional_duration(Some(&sys_dur(0, 1))), tick(100));
         // Matching kinds add and saturate.
         assert_eq!(inst.add_optional_duration(Some(&tick_dur(5))), tick(105));
@@ -217,9 +202,7 @@ mod tests {
         assert_eq!(normal.millis(), 2500);
     }
 
-    /// Cross-unit division goes through the canonical scale. Returning `0.0` (the
-    /// old behaviour) reads downstream as "this animation is at 0% progress",
-    /// i.e. a frozen animation that never reports an error.
+    /// Cross-unit division converts to a canonical scale instead of returning `0.0`.
     #[test]
     fn duration_div_is_unit_aware() {
         // 30 ticks is half a second.
@@ -232,11 +215,7 @@ mod tests {
         assert!((sys_dur(1, 0).div(&sys_dur(2, 0)) - 0.5).abs() < 1e-6);
     }
 
-    // Exercises the `unsafe` pointer work in `std_instant_clone` (`&*ptr`) and
-    // the `ManuallyDrop::drop` guard in `InstantPtr::drop`: build an InstantPtr,
-    // clone it (goes through the FFI clone callback + raw-ptr deref), then let
-    // both drop. Under Miri this asserts the clone/drop path is UB-free and the
-    // owned `Box` is freed exactly once per value (no double-free).
+    // Exercises std_instant_clone and InstantPtr::drop under Miri to verify single-free ownership.
     #[cfg(feature = "std")]
     #[test]
     fn instant_ptr_clone_and_drop_no_ub() {
@@ -257,7 +236,7 @@ mod tests {
 mod autotest_generated {
     use super::*;
 
-    // ---- helpers -----------------------------------------------------------
+    // Helpers
 
     fn tick(n: u64) -> Instant {
         Instant::Tick(SystemTick::new(n))
@@ -269,9 +248,7 @@ mod autotest_generated {
         Duration::System(SystemTimeDiff { secs, nanos })
     }
 
-    // ========================================================================
-    // TimerId::unique / ThreadId::unique  (monotonic, never hits reserved IDs)
-    // ========================================================================
+    // TimerId::unique / ThreadId::unique (monotonic, avoids reserved IDs)
 
     #[test]
     fn timer_id_unique_is_strictly_increasing_and_above_reserved_range() {
@@ -337,9 +314,7 @@ mod autotest_generated {
         assert_eq!(thread_ids.len(), 8 * 64);
     }
 
-    // ========================================================================
     // Instant::now / get_system_time_libstd
-    // ========================================================================
 
     #[cfg(feature = "std")]
     #[test]
@@ -370,9 +345,7 @@ mod autotest_generated {
         assert_eq!(get_system_time_libstd(), tick(0));
     }
 
-    // ========================================================================
-    // Instant::linear_interpolate  (must never return NaN / escape [0.0, 1.0])
-    // ========================================================================
+    // Instant::linear_interpolate (clamped to [0.0, 1.0], no NaN)
 
     #[test]
     fn linear_interpolate_clamps_outside_the_interval() {
@@ -436,9 +409,7 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================================
     // Instant::add_optional_duration
-    // ========================================================================
 
     #[test]
     fn add_optional_duration_none_is_identity() {
@@ -471,11 +442,7 @@ mod autotest_generated {
         assert_eq!(base.duration_since(&later), sys_dur(0, 0));
     }
 
-    /// A `Tick` interval on a wall-clock instant has to ADVANCE that instant, not
-    /// leave it alone. `Timer::instant_of_next_run` is exactly `last_run +
-    /// delay + interval`; when this returned `self`, a tick-unit timer's next run
-    /// was always "now" — permanently overdue, and `time_until_next_timer_ms`
-    /// answered `Some(0)` for it.
+    /// Adding a `Tick` interval advances a wall-clock `Instant` so tick timers do not stay permanently due.
     #[cfg(feature = "std")]
     #[test]
     fn add_optional_duration_converts_between_units_in_both_directions() {
@@ -498,11 +465,7 @@ mod autotest_generated {
         );
     }
 
-    // A `System` instant plus an enormous `System` duration overflows the
-    // platform clock representation: `StdInstant + StdDuration` panics with
-    // "overflow when adding duration to instant". Unlike the mismatched-kind
-    // case (documented to saturate), this arm has no guard -- characterized
-    // here so a future saturating fix flips this test loudly.
+    // Adding an overflowing System duration to a System instant panics (unlike mismatched-kind saturation).
     #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
     #[test]
     #[should_panic(expected = "overflow")]
@@ -511,9 +474,7 @@ mod autotest_generated {
         let _ = base.add_optional_duration(Some(&Duration::max()));
     }
 
-    // ========================================================================
     // Instant::duration_since / into_std_instant
-    // ========================================================================
 
     #[test]
     fn duration_since_tick_saturates_and_is_exact() {
@@ -550,9 +511,7 @@ mod autotest_generated {
         let _ = tick(1).into_std_instant();
     }
 
-    // ========================================================================
     // SystemTick::new
-    // ========================================================================
 
     #[test]
     fn system_tick_new_stores_the_counter_verbatim() {
@@ -564,9 +523,7 @@ mod autotest_generated {
         assert_eq!(SystemTick::new(7), SystemTick::new(7));
     }
 
-    // ========================================================================
     // InstantPtr: get / std_instant_clone / std_instant_drop
-    // ========================================================================
 
     #[cfg(feature = "std")]
     #[test]
@@ -615,9 +572,7 @@ mod autotest_generated {
         assert!(p.run_destructor);
     }
 
-    // ========================================================================
     // Duration::fmt (Display)
-    // ========================================================================
 
     #[test]
     fn duration_display_tick_edge_values() {
@@ -650,16 +605,14 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================================
     // Duration::max / div / min / greater_than / smaller_than
-    // ========================================================================
 
     #[cfg(feature = "std")]
     #[test]
     fn duration_max_is_the_upper_bound() {
         let m = Duration::max();
         assert_eq!(m, sys_dur(u64::MAX, NANOS_PER_SEC - 1));
-        // Nothing of the same kind is greater than it...
+        // No duration of the same kind exceeds Duration::max().
         assert!(m.greater_than(&sys_dur(u64::MAX, NANOS_PER_SEC - 2)));
         assert!(m.greater_than(&sys_dur(0, 0)));
         // ... and it is not greater/smaller than itself.
@@ -696,9 +649,7 @@ mod autotest_generated {
         assert_eq!(sys_dur(3, 0).div(&sys_dur(2, 0)), 1.5);
     }
 
-    /// Cross-unit division converts instead of collapsing to `0.0`. 10 ticks is
-    /// one sixth of a second, so the two ratios are reciprocals of each other —
-    /// which is the property `0.0` both ways could never satisfy.
+    /// Cross-unit division produces reciprocal ratios (10 ticks equals one sixth of a second).
     #[test]
     fn duration_div_across_kinds_converts_both_ways() {
         assert!((sys_dur(1, 0).div(&tick_dur(10)) - 6.0).abs() < 1e-5);
@@ -715,10 +666,7 @@ mod autotest_generated {
         assert_eq!(sys_dur(1, 0).min(sys_dur(1, 1)), sys_dur(1, 0));
     }
 
-    /// `min` is built on `smaller_than`, so it picks the genuinely shorter span
-    /// across units and is COMMUTATIVE. It used to just return `other` whenever
-    /// the units differed — so `a.min(b)` and `b.min(a)` disagreed, and the
-    /// answer depended on argument order rather than on the durations.
+    /// `Duration::min` compares across units via `smaller_than` so it is commutative.
     #[test]
     fn duration_min_across_kinds_picks_the_genuinely_shorter_span() {
         // 5 ticks is ~83ms, so it is shorter than a second either way round.
@@ -735,9 +683,7 @@ mod autotest_generated {
             (tick_dur(0), tick_dur(u64::MAX)),
             (tick_dur(1), tick_dur(2))
         ];
-        // System ordering no longer needs std: the comparison is u128 nanosecond
-        // arithmetic. It used to defer to `StdDuration`, so on no_std it answered
-        // `false` for every System pair — a total order that ordered nothing.
+        // System ordering uses u128 nanosecond arithmetic so it works under no_std.
         pairs.extend_from_slice(&[
             (sys_dur(0, 0), sys_dur(u64::MAX, 0)),
             (sys_dur(1, 999_999_999), sys_dur(2, 0)),
@@ -768,9 +714,7 @@ mod autotest_generated {
         assert!(denorm.smaller_than(&sys_dur(5, 0)));
     }
 
-    // ========================================================================
-    // SystemTickDiff::div / SystemTimeDiff::div + as_secs_f64
-    // ========================================================================
+    // SystemTickDiff::div / SystemTimeDiff::div and as_secs_f64
 
     #[test]
     fn system_tick_diff_div_edge_cases() {
@@ -845,9 +789,7 @@ mod autotest_generated {
         assert!(max.div(&one).is_finite());
     }
 
-    // ========================================================================
     // SystemTimeDiff constructors: from_secs / from_millis / from_nanos
-    // ========================================================================
 
     #[test]
     fn from_secs_invariants() {
@@ -920,14 +862,11 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================================
     // Round-trip: from_millis <-> millis
-    // ========================================================================
 
     #[test]
     fn millis_round_trips_through_from_millis() {
-        // Exact for every whole-millisecond value, INCLUDING u64::MAX (where
-        // `secs * 1000 + 615` lands exactly on u64::MAX without saturating).
+        // Exact for whole-millisecond values, including u64::MAX.
         for m in [0_u64, 1, 999, 1_000, 1_500, 86_400_000, u64::MAX] {
             assert_eq!(
                 SystemTimeDiff::from_millis(m).millis(),
@@ -979,9 +918,7 @@ mod autotest_generated {
         );
     }
 
-    // ========================================================================
     // SystemTimeDiff::checked_add
-    // ========================================================================
 
     #[test]
     fn checked_add_carries_nanos_into_secs() {
@@ -1024,7 +961,7 @@ mod autotest_generated {
                 nanos: NANOS_PER_SEC - 1
             })
         );
-        // overflow that only happens because of the nanos CARRY
+        // Overflow triggered by nanosecond carry into seconds.
         let brim = SystemTimeDiff {
             secs: u64::MAX,
             nanos: NANOS_PER_SEC - 1,
@@ -1052,9 +989,7 @@ mod autotest_generated {
         }
     }
 
-    // ========================================================================
-    // SystemTimeDiff::get  (std::time::Duration conversion round-trip)
-    // ========================================================================
+    // SystemTimeDiff::get (std::time::Duration conversion round-trip)
 
     #[cfg(feature = "std")]
     #[test]
@@ -1097,9 +1032,7 @@ mod autotest_generated {
         );
     }
 
-    // ========================================================================
     // ThreadReceiver: new / get_ctx / recv / clone
-    // ========================================================================
 
     #[cfg(feature = "std")]
     extern "C" fn test_thread_recv(ptr: *const c_void) -> OptionThreadSendMsg {

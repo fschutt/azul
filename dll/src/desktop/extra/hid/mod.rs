@@ -1,26 +1,12 @@
-//! Generic HID: the escape hatch for devices azul does not model.
+//! Generic HID report producer for devices outside standard gamepad layouts.
 //!
-//! `GamepadState` assumes an Xbox-shaped controller. Flight sticks, racing
-//! wheels, 6-DOF SpaceMice, foot pedals and Stream Decks are not that shape, so
-//! `azul_core::hid` exposes the raw report and lets the app decode it - the
-//! same trade WebHID makes.
+//! Exposes raw HID descriptors and reports to `HidManager` (`azul_core::hid`). Enumeration
+//! starts lazily on first HID use because probing all HID devices takes ~146 ms on macOS.
 //!
-//! The consumer side has been complete for a while: `HidManager`,
-//! `CallbackInfo::get_hid_devices()` / `get_hid_reports()`, and (since
-//! 9g-ii-c) the `HidDeviceVec` / `HidReportVec` types that let a binding read
-//! them. Nothing produced. This is the producer.
-//!
-//! The capability pump enumerates from the FIRST USE of the devices on (a node that listens for `HidReport`, a pad
-//! listened to, or a callback that asks with `get_hid_devices()` / `get_hid_reports()`), not at the first window
-//! activation: opening every HID device is 146 ms of the window's thread on a Mac, for apps that use none.
-//!
-//! Per-platform:
-//! - **Linux**: `/dev/hidraw*`, implemented here. No library to load.
-//! - **macOS**: `IOHIDManager`, implemented here. dlopen'd; needs Input Monitoring.
-//! - **Windows**: `RIM_TYPEHID` through the `WM_INPUT` arm 9d-i already built. Needs NO hid.dll for
-//!   the stream: `GetRawInputDeviceInfoW(RIDI_DEVICEINFO)` carries the vid/pid/usage directly.
-//!   hid.dll IS loaded, lazily, for the two things raw input cannot answer - the serial STRING
-//!   (8f-i-a-i-a) and feature reports (8f-i-a-i-b-i) - on a handle opened for the call.
+//! - Linux: `/dev/hidraw*` (polled per pump pass).
+//! - macOS: `IOHIDManager` (`dlopen`'d, requires Input Monitoring).
+//! - Windows: `RIM_TYPEHID` via `WM_INPUT`, loading `hid.dll` lazily only for serial
+//!   strings and feature reports.
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -37,9 +23,8 @@ pub fn enumerate(channel: &std::sync::Arc<azul_layout::managers::hid::HidChannel
     macos::enumerate(channel);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = channel;
-    // Windows enumerates at WINDOW CREATION instead: it needs the loaded
-    // `User32Functions` table, which this signature has no path to, and the
-    // raw-input registration happens there anyway. Nothing to do here.
+    // Windows enumerates during window creation where `User32Functions` is available
+    // and raw-input registration happens.
 }
 
 /// Poll every open device for queued reports into the app's `channel`. Called once per pump
@@ -55,12 +40,10 @@ pub fn poll(channel: &azul_layout::managers::hid::HidChannel) {
     // run loop. Only Linux sweeps, because hidraw has no callback.
 }
 
-/// A FEATURE report of `device` (8f-i-a-i-b-i): `report_id` goes in as
-/// `buf[0]`, `len` bytes come back (fewer where the platform reports the
-/// actual length). `None` when the device is not open here, the platform
-/// cannot, or the call fails. Linux `HIDIOCGFEATURE`, macOS
-/// `IOHIDDeviceGetReport(kIOHIDReportTypeFeature)`, Windows `HidD_GetFeature`
-/// on a handle opened for the call.
+/// Reads a feature report from `device` (`report_id` in `buf[0]`, up to `len` bytes).
+///
+/// Returns `None` if the device is closed, unsupported, or the platform call (`HIDIOCGFEATURE`,
+/// `IOHIDDeviceGetReport`, or `HidD_GetFeature`) fails.
 #[must_use]
 #[allow(unused_variables)]
 pub fn feature_report(

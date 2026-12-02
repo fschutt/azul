@@ -1,29 +1,23 @@
-//! The life of the app, as the app hears of it: sent to the background, brought back, short of memory, about to end.
+//! Platform-agnostic application lifecycle event types.
 //!
-//! The data model only. The queue and the handler live in `azul-layout` (`managers::lifecycle`), the shells raise the
-//! events (`azul-dll`, `desktop/lifecycle`: Android's `onPause` / `onTrimMemory`, iOS's `applicationDidEnterBackground`
-//! and `applicationDidReceiveMemoryWarning`), and the app learns of them in the handler it installs with
-//! `CallbackInfo::set_lifecycle_handler`, which reads the event with `CallbackInfo::get_lifecycle_event`.
-//!
-//! A phone does not ask an app whether it may stop: after `Paused` the process may be ended without another word
-//! (Android kills a background process whenever it needs the memory). What a person would lose - the document, the
-//! drawing, the half-typed message - is written in the handler of `Paused`, not in `WillTerminate`.
+//! Queueing and callback dispatch live in `azul-layout`; platform shells emit events from OS
+//! lifecycle hooks (`onPause`, `applicationDidEnterBackground`, etc.). Persist critical state on
+//! `Paused`, since mobile OSes may terminate backgrounded processes without sending `WillTerminate`.
 
 /// An event of the app's life, as `CallbackInfo::get_lifecycle_event` reports it inside the lifecycle handler.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum LifecycleEvent {
-    /// The app left the foreground: another app is in front, the screen turned off, the phone's home key was pressed
-    /// (Android `onPause`, iOS `applicationDidEnterBackground`). Save what a person would lose: the process may be ended
-    /// without another event.
+    /// Application left the foreground (covered by another app, screen off, or home button;
+    /// Android `onPause`, iOS `applicationDidEnterBackground`); save state promptly as the process may exit.
     Paused,
     /// The app is in the foreground again (Android `onResume`, iOS `applicationWillEnterForeground`).
     Resumed,
-    /// The system is short of memory and asks the app to give some back (Android `onTrimMemory` / `onLowMemory`, iOS
-    /// `applicationDidReceiveMemoryWarning`): drop what can be made again - caches, decoded pictures, tiles.
+    /// System is low on memory (Android `onTrimMemory`/`onLowMemory`, iOS
+    /// `applicationDidReceiveMemoryWarning`); release regenerable caches, decoded images, and tiles.
     LowMemory,
-    /// The process is about to end (iOS `applicationWillTerminate`, a desktop's quit, Android's `onDestroy` of the last
-    /// activity). The last chance to write, and not a promise: a phone often ends a process with no such event.
+    /// Process is about to terminate (iOS `applicationWillTerminate`, desktop quit, or Android
+    /// final `onDestroy`); mobile platforms may kill the process without delivering this event.
     WillTerminate,
 }
 

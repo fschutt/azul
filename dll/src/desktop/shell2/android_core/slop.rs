@@ -1,24 +1,8 @@
-//! The touch slop: when a finger that went down is a tap and when it is a pan.
+//! Touch slop classification (tap vs. pan) in logical pixels (= Android dp).
 //!
-//! The shell turned every touch into the mouse pipe (a press, moves, a release) and ran the one-finger pan beside it:
-//! ANY move above a hundredth of a pixel scrolled at once and moved the pointer. A real finger jitters by a few
-//! pixels between the touch and the lift, so a plain tap scrolled the page by the jitter, and the click was LOST
-//! whenever the node under the finger changed (`adb shell input tap` sends no move, so an emulator never showed it; the
-//! companion agent found it by reading the code).
-//!
-//! The rule every touch toolkit has (Android's `ViewConfiguration.getScaledTouchSlop`, `ScrollView`, `GestureDetector`):
-//!
-//! * a finger that went down is a TAP CANDIDATE: until it has moved more than the slop from where it LANDED it scrolls
-//!   nothing and the pointer stays where it landed, so a jitter is a click at the landing point (and a long press stays a
-//!   long press);
-//! * the move that crosses the slop makes it a PAN for good: the first pan delta is the displacement beyond the slop (the
-//!   page does not jump by the slop), a pan that comes back to where it started is still a pan, and its lift is no click;
-//! * a mouse, a stylus and an eraser have no slop: they move the pointer at once, as before.
-//!
-//! The slop is 8 dp (`ViewConfiguration.TOUCH_SLOP`). The engine's logical pixel IS the Android dp (the frame factor
-//! `dpi / 96` is the density scale `density / 160`: `android_core::metrics`), so positions in logical pixels are compared
-//! with [`TOUCH_SLOP_DP`] as they are, and the density scale only appears where a physical size is wanted
-//! ([`slop_px`]). Positions are plain `(x, y)` pairs: nothing in here reads the engine.
+//! Touch contacts start as tap candidates and transition to a pan only once displacement exceeds
+//! [`TOUCH_SLOP_DP`] (8 dp, matching Android `ViewConfiguration`), keeping jittery taps anchored at
+//! the landing point while leaving mouse, stylus, and eraser input unbuffered.
 
 /// The distance a finger may wander before it is a pan, in dp (= the engine's logical pixels).
 pub const TOUCH_SLOP_DP: f32 = 8.0;
@@ -43,17 +27,16 @@ pub enum Move {
     Follow,
 }
 
-/// What the lift of the contact is.
+/// Result of lifting a contact.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Lift {
-    /// A tap, or a contact the slop does not apply to: the release is a click. `at` is where the finger LANDED (the click
-    /// is there, whatever the last position was), `None` for a contact that is not a tap candidate (the pointer is where
-    /// it is).
+    /// Tap (or non-slop pointer) triggering a click at `at` (`Some(landing_pos)` for touch,
+    /// `None` for non-slop pointers).
     Click {
         /// The landing position of a tap candidate.
         at: Option<(f32, f32)>,
     },
-    /// A pan: the release ends a gesture, it clicks nothing.
+    /// Pan gesture; release ends scrolling without triggering a click.
     Pan,
 }
 
@@ -88,9 +71,8 @@ pub struct TapSlop {
 }
 
 impl TapSlop {
-    /// A contact went down at `pos`. `applies` is false for a mouse, a stylus and an eraser. `slop` is the distance in
-    /// logical pixels ([`TOUCH_SLOP_DP`]; the platform's own, read from the `ViewConfiguration`, would be passed here); a
-    /// value that makes no sense (zero, negative, NaN) is the default.
+    /// Starts tracking a contact at `pos` (`applies == false` for mouse, stylus, or eraser;
+    /// non-positive or `NaN` `slop` falls back to [`TOUCH_SLOP_DP`]).
     pub fn down(&mut self, applies: bool, pos: (f32, f32), slop: f32) {
         self.contact = if applies {
             Contact::Candidate {
@@ -129,7 +111,7 @@ impl TapSlop {
         }
     }
 
-    /// The system took the gesture away: nothing is left of it.
+    /// Cancels the active gesture and resets contact state.
     pub fn cancel(&mut self) {
         self.contact = Contact::Free;
     }

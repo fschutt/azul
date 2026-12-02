@@ -3160,6 +3160,7 @@ mod repr_loss_tests {
             },
             source_code: String::new(),
             methods: Vec::new(),
+            doc: Vec::new(),
         }
     }
 

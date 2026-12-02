@@ -1,33 +1,16 @@
-//! Acoustic echo cancellation - the `EchoCanceller` handle.
+//! Acoustic echo cancellation via [`EchoCanceller`].
 //!
-//! In a call without headphones the microphone hears the speaker: every peer hears itself a
-//! moment later. An echo canceller learns the path from what is played (the FAR end) to what
-//! the microphone captures (the NEAR end) and subtracts its estimate of the echo from the
-//! microphone, so only the person in the room is sent.
+//! Pure-Rust partitioned-block frequency-domain adaptive filter (Speex-style MDF overlap-save)
+//! that learns the path from far-end playback to near-end microphone capture and subtracts the
+//! estimated echo.
 //!
-//! Pure Rust, no platform API: one adaptive filter design for every target, tested here on
-//! synthetic rooms.
+//! Uses two filters to handle double-talk: a background filter adapts continuously via
+//! frequency-domain NLMS with round-robin gradient constraint, while the foreground filter
+//! produces output and copies background coefficients only when cancellation improves reliably.
+//! Falls back to passing microphone audio unchanged if the output would exceed input energy.
 //!
-//! # Design
-//!
-//! A partitioned-block frequency-domain adaptive filter (overlap-save, the MDF of Soo & Pang as
-//! Speex uses it): blocks of [`block_len`] samples, an FFT twice that long, as many partitions
-//! as the echo tail needs. The step is normalized per frequency bin by the far end's power over
-//! all partitions (frequency-domain NLMS); one partition per block gets the gradient constraint
-//! (round robin), the rest adapt unconstrained.
-//!
-//! Double talk (the person in the room speaks while the far end plays) is what breaks a single
-//! adaptive filter: it adapts on the near-end voice and smears it. So there are two filters, as
-//! in Speex: a BACKGROUND filter adapts every block; the FOREGROUND filter makes the output and
-//! takes the background's coefficients only when the background cancels significantly better
-//! (the improvement must stand out against how far the two filters' outputs differ - a near-end
-//! voice raises both filters' errors alike); a background that became significantly worse is
-//! reset to the foreground. Should the foreground's output ever be louder than the microphone,
-//! the microphone passes unchanged.
-//!
-//! Limits: a pure tone at the near end while the far end plays can be partly learned (an
-//! adaptive filter notches a steady sinusoid); no residual-echo suppressor or comfort noise yet;
-//! one rate for both ends (no resampler).
+//! Limits: steady near-end pure tones may be partially learned, no residual suppressor or comfort
+//! noise yet, and both streams must share a sample rate.
 
 use core::ffi::c_void;
 
@@ -450,7 +433,7 @@ impl EchoStream {
             if self.near.len() < b {
                 continue;
             }
-            // The far end of this block: what was fed first (silence where nothing was).
+            // Drain the oldest far-end block, padding with silence when empty.
             for f in far.iter_mut() {
                 *f = self.far.pop_front().unwrap_or(0.0);
             }
@@ -464,12 +447,12 @@ impl EchoStream {
     }
 }
 
-/// An echo canceller handle: feed it what is played ([`far_end`](Self::far_end)) and pass the
-/// microphone through [`process`](Self::process). Its methods may be called from different
-/// threads (the playout's and the microphone's): the state sits behind a lock.
+/// Thread-safe acoustic echo canceller fed playout audio via `far_end` and microphone input via `process`.
 #[repr(C)]
 pub struct EchoCanceller {
+    /// Opaque pointer to the underlying `EchoCanceller` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -492,9 +475,16 @@ impl Default for EchoCanceller {
 }
 
 impl EchoCanceller {
-    /// A canceller for mono audio at `sample_rate` that removes echoes arriving up to `tail_ms`
-    /// after the sound was played (the audio buffers' delay plus the room's reverberation;
-    /// [`DEFAULT_TAIL_MS`] when unsure). Closed for a zero rate or tail.
+    /// Creates a mono acoustic echo canceller at `sample_rate` with `tail_ms` echo tail length (returns a closed handle if either value is zero).
+    ///
+    /// # Arguments
+    ///
+    /// * `sample_rate` - Sample rate value as `u32` (for example `0` or `1`).
+    /// * `tail_ms` - Tail ms value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `EchoCanceller` instance ready for configuration or use.
     pub fn create(sample_rate: u32, tail_ms: u32) -> EchoCanceller {
         if sample_rate == 0 || tail_ms == 0 {
             return EchoCanceller::default();
@@ -518,13 +508,23 @@ impl EchoCanceller {
     }
 
     /// Whether the canceller opened.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         !self.ptr.is_null()
     }
 
-    /// The far end: `frame` is about to be played (mono, at the canceller's rate). Feed every
-    /// frame that goes to the speaker, in order, when it is handed to the output. False when the
-    /// canceller is not open or the frame is in another format.
+    /// Feeds a mono playback reference `AudioFrame` into the echo canceller before output, returning `false` if closed or mismatched.
+    ///
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`AudioFrame`, passed as `AudioFrame`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `far_end` succeeded or matched, or `false` otherwise.
     pub fn far_end(&self, frame: AudioFrame) -> bool {
         let Some(mut stream) = self.stream() else {
             return false;
@@ -536,12 +536,15 @@ impl EchoCanceller {
         true
     }
 
-    /// The near end: `frame` as the microphone captured it (mono, at the canceller's rate),
-    /// returned with the echo of the far end removed - as many samples as came in, [`latency`]
-    /// samples later (one block). A frame in another format, or a closed canceller, returns
-    /// the frame unchanged.
+    /// Removes far-end echo from a mono microphone `AudioFrame`, returning the input frame unchanged if closed or mismatched (latency: `latency_samples`).
     ///
-    /// [`latency`]: Self::latency_samples
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`AudioFrame`, passed as `AudioFrame`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `AudioFrame` value from `EchoCanceller::process`.
     pub fn process(&self, frame: AudioFrame) -> AudioFrame {
         let Some(mut stream) = self.stream() else {
             return frame;
@@ -558,14 +561,21 @@ impl EchoCanceller {
     }
 
     /// How many samples `process` delays the microphone by (one block).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `1`).
     pub fn latency_samples(&self) -> u32 {
         self.stream().map_or(0, |stream| {
             u32::try_from(stream.core.block).unwrap_or(u32::MAX)
         })
     }
 
-    /// How much of the echo is removed right now, in dB (echo return loss enhancement, over the
-    /// last half second the far end played); 0 while nothing played.
+    /// Returns current echo return loss enhancement in dB over the last 0.5 s of far-end playback (`0.0` when no far-end audio has played).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     pub fn erle_db(&self) -> f32 {
         self.stream().map_or(0.0, |stream| stream.core.erle_db())
     }
@@ -762,7 +772,7 @@ mod echo_tests {
         );
     }
 
-    /// Nothing played: the microphone comes back as it was, one block later.
+    /// With no far-end playback, microphone audio passes through unchanged after one block of latency.
     #[test]
     fn without_a_far_end_the_microphone_passes_unchanged() {
         let aec = EchoCanceller::create(RATE, 200);
@@ -780,7 +790,7 @@ mod echo_tests {
         assert_eq!(&out[latency..], &voice[..voice.len() - latency]);
     }
 
-    /// A closed canceller, or a frame in another format, changes nothing.
+    /// A closed canceller or a mismatched-format frame leaves input unmodified.
     #[test]
     fn a_closed_canceller_or_another_format_changes_nothing() {
         let closed = EchoCanceller::default();

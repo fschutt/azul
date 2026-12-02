@@ -1,23 +1,14 @@
-//! What the Wayland portal backend does at the end of one reconcile batch -
-//! as a pure function, so it is testable on every host (the portal itself
-//! only exists on a Linux desktop).
+//! Pure reconcile planner for the Wayland `xdg-desktop-portal` `GlobalShortcuts`
+//! backend, kept OS-independent so it can be unit-tested on all hosts.
 //!
-//! # Why batches and stable ids
-//!
-//! The xdg-desktop-portal `GlobalShortcuts` interface is bind-once per
-//! SESSION ("an application can only attempt to bind shortcuts of a session
-//! once"), may show the user an approval dialog per bind, and remembers what
-//! an app bound under its shortcut IDS (`ListShortcuts`). So:
-//!
-//! - every accelerator the manager asks for in one batch is bound in ONE new session - one
-//!   dialog for N hotkeys, not N dialogs;
-//! - the shortcut id is the canonical accelerator (`portal_trigger`: `CTRL+ALT+k`), so it is the
-//!   same on every launch whatever order the app declares in, and the desktop recognises the
-//!   shortcuts it already approved instead of listing stale ones and asking again;
-//! - a shortcut cannot be unbound from a multi-shortcut session: releasing one leaves a TOMBSTONE
-//!   (its activations are dropped). A session whose shortcuts are all released is closed; a
-//!   partly released one is folded into the next batch's new session (its survivors are bound
-//!   again there, and it is closed once that session answered).
+//! Because `GlobalShortcuts` allows binding shortcuts only once per session and
+//! persists approvals by shortcut ID (`ListShortcuts`):
+//! - All pending shortcuts in a batch are bound in one new session (one approval dialog).
+//! - Shortcut IDs use the canonical accelerator (`CTRL+ALT+k`) so approvals remain stable
+//!   across launches regardless of declaration order.
+//! - Unbinding a shortcut from a multi-shortcut session leaves a tombstone whose
+//!   activations are dropped; fully released sessions close immediately, while partly
+//!   released sessions are rebound into the next batch's session before closing.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
@@ -50,7 +41,7 @@ pub(crate) struct SessionView {
 /// What `commit` must do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CommitPlan {
-    /// Sessions with nothing left in them: close now.
+    /// Empty sessions with all shortcuts released, ready to close immediately.
     pub close_now: Vec<u64>,
     /// Partly released sessions whose survivors are re-bound in the new
     /// session: close them once it answered (so their shortcuts keep firing
@@ -73,7 +64,7 @@ pub(crate) fn plan_commit(sessions: &[SessionView], pending: &[PlannedShortcut])
     let mut plan = CommitPlan::default();
     for session in sessions {
         if session.live.is_empty() {
-            // Nothing in it is wanted any more.
+            // All shortcuts in this session have been released.
             plan.close_now.push(session.key);
         } else if session.released > 0 && !pending.is_empty() {
             // A new session is made anyway: take the survivors over, so the
@@ -117,10 +108,8 @@ mod tests {
         }
     }
 
-    /// The id the desktop remembers an approval under must not depend on
-    /// the order the app happened to declare in (the old `azul-hotkey-{n}`
-    /// did: every launch looked like new shortcuts - fresh dialogs, stale
-    /// entries in the desktop's settings).
+    /// Shortcut IDs use the canonical accelerator so portal approvals remain stable
+    /// across launches regardless of registration order.
     #[test]
     fn a_shortcut_id_is_the_accelerator_and_stable_across_launches() {
         assert_eq!(
@@ -170,8 +159,7 @@ mod tests {
         assert!(plan.close_now.is_empty());
     }
 
-    /// Without a new batch, a tombstone costs nothing: no dialog is shown
-    /// just to compact.
+    /// Partly released sessions remain open until another bind batch triggers compaction.
     #[test]
     fn a_partly_released_session_stays_while_nothing_new_is_bound() {
         let sessions = vec![SessionView {

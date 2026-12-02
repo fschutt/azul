@@ -1,10 +1,8 @@
-//! Panics the caller recovers from, so the fatal panic dialog stays out of their way.
+//! Tracks caught-panic nesting depth so the panic hook suppresses fatal modal dialogs.
 //!
-//! A panic inside a platform callback that azul catches is not the end of the app, but the panic
-//! hook runs BEFORE the unwind and cannot tell: it logged "the program has to exit" and opened a
-//! modal dialog. That dialog pumps the message queue, which re-enters the very callback the panic
-//! came from - an accesskit tree update, say, whose adapter is still borrowed - and the second
-//! panic inside the first aborts the process. A recovered panic is now logged and nothing else.
+//! A modal panic dialog pumps the message queue and can re-enter the failing callback
+//! (e.g. a borrowed accesskit adapter), aborting the process; panics inside [`catch`]
+//! are logged without showing UI.
 
 use core::cell::Cell;
 

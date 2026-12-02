@@ -1,5 +1,4 @@
-//! The words of a test's desktop: what a headless run's `DesktopState` reads from the file
-//! `AZ_DESKTOP_STATE_FILE` names. No desktop, no azul.
+//! Unit tests for the headless `DesktopState` script parser.
 
 use super::*;
 
@@ -33,10 +32,7 @@ fn the_lock_and_the_sleep_take_the_words_of_a_switch_in_any_case() {
     assert!(s.problems[0].contains("locked") && s.problems[0].contains("maybe"), "{:?}", s.problems);
 }
 
-/// A bundle id without a name is its own name; a name may hold the separator; what is longer than the
-/// caps is cut and said; a pointer that is no number, or no finite one, is nobody's.
-///
-/// Mutation: no cut (a name of a megabyte reaches the app); a pointer of NaN accepted.
+/// Verifies name fallback, `|` separator retention, `MAX_NAME` capping, and finite pointer validation.
 #[test]
 fn names_are_capped_and_a_pointer_must_be_a_pair_of_finite_numbers() {
     assert_eq!(parse("front=org.example.App").front, Some((String::from("org.example.App"), String::from("org.example.App"))));
@@ -53,10 +49,7 @@ fn names_are_capped_and_a_pointer_must_be_a_pair_of_finite_numbers() {
     assert_eq!(parse("pointer= -3.5 , 7 ").pointer, Some((-3.5, 7.0)), "a pointer left of the primary display is negative");
 }
 
-/// A key that is none of the four, a line without `=` and a text over the cap are said, and the rest of
-/// the text is still read.
-///
-/// Mutation: a text read past 4 KB; a bad line that stops the reading.
+/// Verifies unknown keys, malformed lines, and `MAX_BYTES` truncation record diagnostics without halting.
 #[test]
 fn what_the_script_cannot_say_is_told_and_the_rest_is_read() {
     let s = parse("colour=blue\nthis is no line\nlocked=1\n");

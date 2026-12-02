@@ -1,9 +1,8 @@
-//! The layout of a window waits for the font registry's scan only where it needs a face from the system.
+//! Integration tests for `wait_for_fonts`: window layout waits for the font registry scan only
+//! when a DOM requires a system font rather than bundled app fonts.
 //!
-//! The registry here is one whose scan the test starts itself, or NEVER: the wait the layout used to make before it built
-//! its DOM (`wait_for_fonts`, five seconds at most) cannot end while the scan has not started, so a layout of a DOM that
-//! is drawn by the faces the app ships must not make it, and one that needs the system must (the scan is started a
-//! while later, over no directory: it completes at once). The counters of the frame report say which happened.
+//! Uses a manually controlled registry whose scan starts on demand or never (the layout wait
+//! caps at 5 s), checking `frame_report` wait/skip counters across passes and style updates.
 
 use std::{
     cell::RefCell,
@@ -65,7 +64,7 @@ extern "C" fn page(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     body
 }
 
-/// A registry that scans nothing (no directory) and writes nothing; its scan is not started.
+/// Creates an unstarted `FcFontRegistry` with no scan directories and persistence disabled.
 fn idle_registry() -> Arc<FcFontRegistry> {
     let registry = FcFontRegistry::new_with_config(FcScanConfig {
         font_dirs: Vec::new(),
@@ -85,13 +84,11 @@ fn start_scan_after(registry: &Arc<FcFontRegistry>, after: Duration) -> std::thr
     })
 }
 
-/// The wait for a scan that never starts ends at five seconds: a layout that took less did not make it. The layout of a
-/// debug build takes a good part of the rest on a runner.
+/// Threshold below the 5 s font-wait cap, leaving headroom for debug-build layout overhead.
 const NOT_THE_FIVE_SECONDS: Duration = Duration::from_millis(4500);
 
-/// How long the scan that a waiting layout depends on is held back, and the least the layout must have waited for it. The
-/// layout asks for the wait where it resolves its chains, after the app's callback and the style of the DOM: in a debug
-/// build on a runner that is a good part of a second in, and the scan must not have started by then.
+/// Delay before starting the font scan and minimum expected wait duration, allowing for
+/// debug-build layout startup overhead.
 const SCAN_STARTS_AFTER: Duration = Duration::from_millis(3000);
 const WAITED_AT_LEAST: Duration = Duration::from_millis(1500);
 
@@ -136,8 +133,7 @@ fn window(
     (window, state)
 }
 
-/// The characters of the window's DOM as the layout holds them now, and whether its font manager has a gate: what a failing
-/// assertion says about the pass it is about.
+/// Formats DOM character coverage, gate state, and layout counters for assertion failures.
 fn state_of(window: &HeadlessWindow, registry: &FcFontRegistry) -> String {
     let layout_window = window.get_layout_window().expect("a layout window");
     let resolutions = layout_window.work.font_resolutions();
@@ -292,7 +288,7 @@ fn the_gate_holds_the_layout_until_the_scan_has_listed_the_fonts_and_writes_the_
     assert_eq!(waits[0].why, "the reason");
     assert!(waits[0].millis >= 200.0, "the wait took {} ms", waits[0].millis);
     assert!(gate.take_waits().is_empty(), "what was taken is gone");
-    // The scan is over: a wait is no more owed and writes nothing down.
+    // Scan is complete, so `wait_for` returns immediately without recording a wait.
     gate.wait_for(&[vec!["Some Installed Family".to_string()]], "again");
     assert!(gate.take_waits().is_empty());
 }

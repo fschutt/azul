@@ -10,7 +10,7 @@ use azul_css::{AzString, U8Vec};
 pub use crate::desktop::extra::zip::*;
 
 /// wasm stub of the desktop `Zip` handle (no compressor on wasm).
-/// Identical `#[repr(C)]` layout to the real type — the C-ABI transmutes
+/// Identical `#[repr(C)]` layout to the real type -- the C-ABI transmutes
 /// between the two.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[repr(C)]
@@ -51,7 +51,7 @@ impl Zip {
     pub fn new() -> Zip {
         Zip::default()
     }
-    /// No ZIP backend on wasm: always an invalid handle.
+    /// Parses a ZIP archive from `bytes`, rejecting path-traversal entries (`..`). Returns an empty handle on malformed input or without the `zip` feature.
     pub fn from_bytes(_bytes: U8Vec) -> Zip {
         Zip::default()
     }

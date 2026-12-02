@@ -1,15 +1,9 @@
-//! A callback's layout-property writes lay the window out once.
+//! Verify batched layout-property writes perform a single relayout when deferred.
 //!
-//! `CallbackInfo::set_css_property` of a layout property (a seek bar's fill
-//! `width` and thumb `left` while a video plays, a panel's `display`) goes
-//! through the content chokepoint. It laid the whole window out at once for
-//! every write, and then returned the tier on which the shell lays the window
-//! out again: a seek bar moved by two writes four times a second laid the
-//! window out three times per move. Where the shell acts on the callbacks'
-//! result (the user-event dispatch, the timers and threads:
-//! `defer_content_layout`) the writes only write, and the one relayout the
-//! result asks for lays them all out. Elsewhere (a lifecycle callback after a
-//! rebuild, whose result nothing acts on) a write still lays out at once.
+//! When `defer_content_layout` is set (user-event dispatch, timers, and threads),
+//! `CallbackInfo::set_css_property` writes queue a single shell relayout instead
+//! of triggering one layout pass per write. When `defer_content_layout` is unset
+//! (e.g. lifecycle callbacks), writes still lay out immediately.
 
 use std::{cell::RefCell, sync::Arc};
 

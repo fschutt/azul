@@ -1,5 +1,4 @@
-//! The list of the endpoints on the local network: what an announcement is cut down to, what the
-//! list holds, and which changes the app is told of (once each, however often they came).
+//! Tests for nearby peer announcement sanitization, list retention, and deduplicated event delivery.
 
 use std::net::SocketAddr;
 
@@ -103,7 +102,7 @@ fn a_nearby_peer_is_what_its_announcement_says_cut_down() {
         .iter()
         .all(|a| a.ip().to_string().starts_with("192.168.1.")));
 
-    // no text, no address, a relay and nothing else
+    // relay-only endpoint with no text or IP addresses
     let relay = TransportAddr::Relay("https://relay.example".parse().expect("a relay url"));
     let data = EndpointData::new(vec![relay]);
     let bare = nearby_of(&EndpointInfo::from_parts(id(8), data));
@@ -130,7 +129,7 @@ fn the_list_holds_what_was_heard_by_endpoint_id_and_forgets_what_is_gone() {
     assert_eq!(three.advertised, "three");
     assert_eq!(three.addresses, vec![ip("192.168.1.3:4003")]);
 
-    // a newer announcement replaces the older, a repeat changes nothing
+    // a newer announcement replaces the older entry; duplicates are ignored
     nearby.seen(&info(3, Some("three, renamed"), &["192.168.1.30:4003"]));
     nearby.seen(&info(3, Some("three, renamed"), &["192.168.1.30:4003"]));
     assert_eq!(nearby.list().len(), 2);
@@ -163,7 +162,7 @@ fn the_app_is_told_of_every_change_once_however_often_it_came() {
     assert_eq!(appeared.peer, 0, "it is no connection");
     assert!(nearby.take_event().is_none(), "once");
 
-    // the same announcement again: nothing to tell
+    // duplicate announcement produces no new event
     nearby.seen(&info(2, Some("two"), &["192.168.1.2:4002"]));
     assert!(nearby.take_event().is_none());
 
@@ -199,7 +198,7 @@ fn what_the_app_never_heard_of_is_not_reported_gone() {
     nearby.gone(&id(2));
     assert!(nearby.take_event().is_none());
 
-    // gone and back, unchanged, between two questions: nothing happened
+    // disappearing and reappearing unchanged between polls emits no event
     nearby.seen(&info(3, Some("three"), &["192.168.1.3:4003"]));
     assert!(nearby.take_event().is_some());
     nearby.gone(&id(3));

@@ -1,12 +1,7 @@
-//! The font properties CSS Fonts 4 adds, through the property machinery: `font-stretch` (spelled
-//! `font-width` too), `font-variation-settings`, `font-optical-sizing`, `font-kerning`,
-//! `font-variant-ligatures`, `font-variant-east-asian` and the four `font-synthesis-*` longhands;
-//! the shorthands `font-synthesis`, `font-variant` and `font` that set them; and the numeric
-//! `font-weight` and the angled `font-style` reaching the parser.
-//!
-//! The value types are tested next to their definitions. This file pins what `property.rs` makes
-//! of them: the key map and the categories, the parser, the constructors and accessors, the
-//! CSS-wide keywords, the shorthands.
+//! Tests property-system wiring for CSS Fonts 4 longhands (`font-stretch`/`font-width`,
+//! `font-variation-settings`, `font-optical-sizing`, `font-kerning`, `font-variant-*`,
+//! `font-synthesis-*`), shorthands (`font-synthesis`, `font-variant`, `font`), and
+//! numeric/angled `font-weight`/`font-style` parsing.
 
 #![allow(clippy::type_complexity)] // a table of parse cases holds tuples of tuples
 
@@ -465,7 +460,7 @@ fn only_font_stretch_has_a_compact_encoding_among_the_new_longhands() {
     assert!(CssPropertyType::FontStyle.has_compact_encoding());
 }
 
-/// A font longhand reshapes the inline context its text is in, and nothing else.
+/// A font longhand reshapes only the inline context it is applied to.
 #[test]
 fn a_font_longhand_reshapes_only_the_inline_context_it_is_in() {
     for s in samples() {
@@ -998,9 +993,8 @@ fn the_font_synthesis_longhands_take_auto_and_none() {
     }
 }
 
-/// `auto` and `none` are VALUES of these properties (the property's initial value and the off
-/// switch), not the generic keywords: read back as "no value" they would give the property's
-/// initial value, or the parent's, in place of what was asked for.
+/// `auto` and `none` are typed property values here rather than CSS-wide keywords, so they resolve
+/// to explicit enum variants instead of `Initial` or `Inherit`.
 #[cfg(feature = "parser")]
 #[test]
 fn typed_auto_and_none_are_exact_values_and_not_the_generic_keywords() {
@@ -1311,9 +1305,8 @@ fn the_css_wide_keywords_resolve_on_every_new_longhand() {
     }
 }
 
-/// Every property type takes the CSS-wide keywords, and the property made from a type and a
-/// keyword is of that type and reads back as that keyword: a slip in the type-to-property table
-/// (`css_property_from_type!`) shows here, for the old types and the new ones alike.
+/// Verifies that every property type parses CSS-wide keywords and preserves its type via
+/// `css_property_from_type!`.
 #[test]
 fn a_css_wide_keyword_resolves_on_every_property_type() {
     for &ty in CssPropertyType::ALL {

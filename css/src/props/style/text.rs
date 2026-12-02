@@ -37,6 +37,7 @@ use crate::{
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTextColor {
+    /// Wrapped inner value for `StyleTextColor`.
     pub inner: ColorU,
 }
 
@@ -67,12 +68,18 @@ impl PrintAsCssValue for StyleTextColor {
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleTextAlign {
+    /// CSS `text-align: left`.
     Left,
+    /// CSS `text-align: center`.
     Center,
+    /// CSS `text-align: right`.
     Right,
+    /// CSS `text-align: justify`.
     Justify,
+    /// CSS `text-align: start`.
     #[default]
     Start,
+    /// CSS `text-align: end`.
     End,
 }
 
@@ -101,6 +108,7 @@ impl PrintAsCssValue for StyleTextAlign {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleLetterSpacing {
+    /// Wrapped inner value for `StyleLetterSpacing`.
     pub inner: PixelValue,
 }
 
@@ -134,6 +142,7 @@ impl PrintAsCssValue for StyleLetterSpacing {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleWordSpacing {
+    /// Wrapped inner value for `StyleWordSpacing`.
     pub inner: PixelValue,
 }
 
@@ -163,16 +172,11 @@ impl PrintAsCssValue for StyleWordSpacing {
 
 // -- StyleLineHeight --
 
-/// Represents a `line-height` attribute (CSS 2.2 s10.8.1, CSS Inline 3 s4.2).
+/// Represents a `line-height` CSS property (CSS 2.2 s10.8.1, CSS Inline 3 s4.2).
 ///
-/// The unit survives the parse because it decides what the descendants
-/// inherit: a `<number>` is inherited as the number (every descendant
-/// multiplies its OWN font size), while a `<length>` or a `<percentage>`
-/// computes to an absolute length - `em` and `%` against the element's own
-/// font size, see [`StyleLineHeight::computed`] - and that length is what is
-/// inherited. `rem` and the viewport units resolve against the root font
-/// size and the viewport, where layout knows them
-/// ([`StyleLineHeight::resolve_px`]).
+/// - `<number>` values are inherited as unitless factors and multiplied by each descendant's font size (`StyleLineHeight::computed`).
+/// - `<length>` and `<percentage>` values compute to an absolute length before inheritance (`em` and `%` resolve against the element's font size).
+/// - `rem` and viewport units resolve during layout against the root font size and viewport (`StyleLineHeight::resolve_px`).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C, u8)]
 pub enum StyleLineHeight {
@@ -293,6 +297,7 @@ impl PrintAsCssValue for StyleLineHeight {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTabSize {
+    /// Wrapped inner value for `StyleTabSize`.
     pub inner: PixelValue, // Can be a number (space characters, em-based) or a length
 }
 
@@ -412,9 +417,7 @@ pub enum StyleLineBreak {
     Normal,
     /// Breaks text using the most stringent set of line-breaking rules.
     Strict,
-    /// There is a soft wrap opportunity around every typographic character unit,
-    /// including around any punctuation character or preserved white spaces,
-    /// or in the middle of words, disregarding any prohibition against line breaks.
+    /// Permits a soft wrap opportunity around every typographic character unit, including punctuation, preserved whitespace, and mid-word positions.
     Anywhere,
 }
 impl_option!(
@@ -438,7 +441,7 @@ impl PrintAsCssValue for StyleLineBreak {
 
 /// Controls line breaking rules within words.
 ///
-/// CSS Text Level 3 §5.2: <https://www.w3.org/TR/css-text-3/#word-break-property>
+/// CSS Text Level 3 Section 5.2: <https://www.w3.org/TR/css-text-3/#word-break-property>
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -476,7 +479,7 @@ impl PrintAsCssValue for StyleWordBreak {
 /// Controls whether the browser may break at otherwise disallowed points
 /// to prevent overflow.
 ///
-/// CSS Text Level 3 §3.3: <https://www.w3.org/TR/css-text-3/#overflow-wrap-property>
+/// CSS Text Level 3 Section 3.3: <https://www.w3.org/TR/css-text-3/#overflow-wrap-property>
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -511,7 +514,7 @@ impl PrintAsCssValue for StyleOverflowWrap {
 /// Controls alignment of the last line of a block or a line right before
 /// a forced line break.
 ///
-/// CSS Text Level 3 §7.2: <https://www.w3.org/TR/css-text-3/#text-align-last-property>
+/// CSS Text Level 3 Section 7.2: <https://www.w3.org/TR/css-text-3/#text-align-last-property>
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -555,7 +558,7 @@ impl PrintAsCssValue for StyleTextAlignLast {
 
 /// Controls capitalization of a text run (applied before shaping).
 ///
-/// CSS Text Level 3 §2.1: <https://www.w3.org/TR/css-text-3/#text-transform-property>
+/// CSS Text Level 3 Section 2.1: <https://www.w3.org/TR/css-text-3/#text-transform-property>
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -619,8 +622,7 @@ impl PrintAsCssValue for StyleDirection {
 
 // -- StyleUserSelect --
 
-/// Controls whether the user can select text.
-/// Used to prevent accidental text selection on UI controls like buttons.
+/// Controls whether text within an element can be selected by the user.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -653,8 +655,7 @@ impl PrintAsCssValue for StyleUserSelect {
 
 // -- StyleTextDecoration --
 
-/// `text-decoration-line` (the lines of the shorthand `text-decoration`): which lines are drawn,
-/// none or any of underline, overline and line-through (CSS Text Decoration 3, 2.1).
+/// Represents the `text-decoration-line` CSS property (CSS Text Decoration 3, s2.1), selecting none or any combination of underline, overline, and line-through.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -731,8 +732,7 @@ impl PrintAsCssValue for StyleTextDecoration {
 
 // -- StyleTextDecorationStyle --
 
-/// `text-decoration-style` (CSS Text Decoration 3, 2.3): how the lines `text-decoration` draws
-/// are drawn: solid, as two lines, dotted, dashed or as a wave. Not inherited.
+/// Represents the `text-decoration-style` CSS property (CSS Text Decoration 3, s2.3): solid, double, dotted, dashed, or wavy (not inherited).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleTextDecorationStyle {
@@ -762,11 +762,7 @@ impl PrintAsCssValue for StyleTextDecorationStyle {
 
 // -- StyleTextDecorationColor --
 
-/// `text-decoration-color` (CSS Text Decoration 3): the colour of the lines `text-decoration`
-/// draws. Not inherited.
-///
-/// The initial value, `currentcolor`, paints a line in the `color` of the box that sets it - not in
-/// the colour of the text it crosses, which a box inside may have changed.
+/// Represents the `text-decoration-color` CSS property (CSS Text Decoration 3), defaulting to `currentcolor` (the decorating box's `color`, not inherited).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C, u8)]
 pub enum StyleTextDecorationColor {
@@ -801,11 +797,7 @@ impl FormatAsRustCode for StyleTextDecorationColor {
 
 // -- StyleTextDecorationThickness --
 
-/// `text-decoration-thickness` (CSS Text Decoration 4): how thick the lines `text-decoration`
-/// draws are. Not inherited.
-///
-/// A length is the thickness itself; an `em` and a percentage (of one em) are parts of the font
-/// size of the box that sets the line, whatever the font size of the text under it.
+/// Represents the `text-decoration-thickness` CSS property (CSS Text Decoration 4, not inherited), where `em` and `%` resolve against the decorating box's font size.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C, u8)]
 #[allow(variant_size_differences)]
@@ -846,12 +838,9 @@ impl FormatAsRustCode for StyleTextDecorationThickness {
 
 // -- StyleTextUnderlineOffset --
 
-/// `text-underline-offset` (CSS Text Decoration 4): how far an underline is moved from its initial
-/// place. Inherited.
+/// Represents the `text-underline-offset` CSS property (CSS Text Decoration 4, inherited), shifting underlines downward for positive lengths or upward for negative lengths.
 ///
-/// A length moves the line down, a negative one up; an `em` and a percentage (of one em) are parts
-/// of the font size of the box that sets the line, whatever the font size of the text under it.
-/// The offset moves no overline and no line-through.
+/// `em` and `%` resolve against the decorating box's font size; does not affect overlines or line-throughs.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C, u8)]
 #[allow(variant_size_differences)]
@@ -888,25 +877,31 @@ impl FormatAsRustCode for StyleTextUnderlineOffset {
 
 // -- StyleTextUnderlinePosition --
 
-/// `text-underline-position` (CSS Text Decoration 4): on which side of the text an underline is
-/// drawn. Inherited.
+/// Represents the `text-underline-position` CSS property (CSS Text Decoration 4, inherited) with grammar `[auto | from-font | under]` and `[left | right]` in either order.
 ///
-/// `auto` and `from-font` put it at the place of the font (`from-font` asks the face for that
-/// place); `under` puts it below the descenders, where the em box ends. `left` and `right` choose
-/// the side of the text an underline is drawn on in vertical text; a horizontal line has none.
-/// The keywords of the two groups, `[from-font | under]` and `[left | right]`, come in either order.
+/// - `auto` / `from-font`: places the underline at the font metric position; `under` places it below descenders at the em-box edge.
+/// - `left` / `right`: selects the side for vertical text (no effect on horizontal lines).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleTextUnderlinePosition {
+    /// CSS `text-underline-position: auto` underline placement.
     #[default]
     Auto,
+    /// CSS `text-underline-position: from-font` underline placement.
     FromFont,
+    /// CSS `text-underline-position: under` underline placement.
     Under,
+    /// CSS `text-underline-position: left` underline placement.
     Left,
+    /// CSS `text-underline-position: right` underline placement.
     Right,
+    /// CSS `text-underline-position: from-font-left` underline placement.
     FromFontLeft,
+    /// CSS `text-underline-position: from-font-right` underline placement.
     FromFontRight,
+    /// CSS `text-underline-position: under-left` underline placement.
     UnderLeft,
+    /// CSS `text-underline-position: under-right` underline placement.
     UnderRight,
 }
 
@@ -956,7 +951,7 @@ impl FormatAsRustCode for StyleTextUnderlinePosition {
 
 // -- StyleVerticalAlign --
 
-/// CSS 2.2 §10.8.1 vertical-align property values
+/// Vertical alignment mode for inline content (defaults to `Baseline`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 #[derive(Default)]
@@ -1028,7 +1023,7 @@ impl FormatAsRustCode for StyleVerticalAlign {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 use crate::props::basic::{
@@ -1056,10 +1051,12 @@ impl_from!(
     StyleTextColorParseError::ColorParseError
 );
 
+/// Owned parse error returned when parsing a CSS `style text color` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum StyleTextColorParseErrorOwned {
+    /// Parse error `color parse error` while parsing `style text color`.
     ColorParseError(CssColorParseErrorOwned),
 }
 
@@ -1090,7 +1087,7 @@ impl StyleTextColorParseErrorOwned {
 ///
 /// Returns an error if `input` is not a valid CSS `text-color` value.
 ///
-/// Accepts the `system:` colour keywords (`color: system:text`); see
+/// Accepts `system:` color keywords (`color: system:text`); see
 /// [`parse_color_or_system_token`].
 pub fn parse_style_text_color(input: &str) -> Result<StyleTextColor, StyleTextColorParseError<'_>> {
     parse_color_or_system_token(input)
@@ -1112,10 +1109,12 @@ impl_display! { StyleTextAlignParseError<'a>, {
 #[cfg(feature = "parser")]
 impl_from!(InvalidValueErr<'a>, StyleTextAlignParseError::InvalidValue);
 
+/// Owned parse error returned when parsing a CSS `style text align` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextAlignParseErrorOwned {
+    /// Invalid or unrecognized `style text align` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -1174,10 +1173,12 @@ impl_from!(
     StyleLetterSpacingParseError::PixelValue
 );
 
+/// Owned parse error returned when parsing a CSS `style letter spacing` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleLetterSpacingParseErrorOwned {
+    /// Parse error `pixel value` while parsing `style letter spacing`.
     PixelValue(CssPixelValueParseErrorOwned),
 }
 
@@ -1225,11 +1226,11 @@ pub fn parse_style_letter_spacing(
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTextIndent {
+    /// Wrapped inner value for `StyleTextIndent`.
     pub inner: PixelValue,
-    /// `each-line` keyword: indent first line of each block container
-    /// AND each line after a forced line break (but not after soft wrap).
+    /// Applies `text-indent` to both the first line of a block and lines following forced breaks.
     pub each_line: bool,
-    /// `hanging` keyword: inverts which lines are affected by the indent.
+    /// hanging keyword: inverts which lines are affected by the indent.
     pub hanging: bool,
 }
 
@@ -1422,10 +1423,12 @@ impl_from!(
     StyleTextIndentParseError::PixelValue
 );
 
+/// Owned parse error returned when parsing a CSS `style text indent` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextIndentParseErrorOwned {
+    /// Parse error `pixel value` while parsing `style text indent`.
     PixelValue(CssPixelValueParseErrorOwned),
 }
 
@@ -1485,7 +1488,9 @@ pub fn parse_style_text_indent(
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleInitialLetter {
+    /// Line-height span count (`N`) of the enlarged drop-cap letter.
     pub size: u32,
+    /// Optional number of lines (`M`) the initial letter drops below the first baseline.
     pub sink: crate::corety::OptionU32,
 }
 
@@ -1522,12 +1527,16 @@ impl_display! { StyleInitialLetterParseError<'a>, {
     InvalidSink(e) => format!("Invalid initial-letter sink: {}", e),
 }}
 
+/// Owned parse error returned when parsing a CSS `style initial letter` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleInitialLetterParseErrorOwned {
+    /// Parse error `invalid format` while parsing `style initial letter`.
     InvalidFormat(AzString),
+    /// Parse error `invalid size` while parsing `style initial letter`.
     InvalidSize(AzString),
+    /// Parse error `invalid sink` while parsing `style initial letter`.
     InvalidSink(AzString),
 }
 
@@ -1622,6 +1631,7 @@ pub fn parse_style_initial_letter(
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleLineClamp {
+    /// Maximum number of lines displayed before truncating with ellipsis.
     pub max_lines: usize,
 }
 
@@ -1651,6 +1661,7 @@ impl_display! { StyleLineClampParseError<'a>, {
     InvalidValue(e) => format!("Invalid line-clamp value: {}", e),
     ZeroValue => format!("line-clamp cannot be zero"),
 }}
+/// Owned parse error returned when parsing a CSS `style line clamp` value fails.
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
@@ -1658,7 +1669,9 @@ impl_display! { StyleLineClampParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleLineClampParseErrorOwned {
+    /// Invalid or unrecognized `style line clamp` token.
     InvalidValue(AzString),
+    /// Parse error `zero value` while parsing `style line clamp`.
     ZeroValue,
 }
 
@@ -1719,14 +1732,18 @@ pub fn parse_style_line_clamp(input: &str) -> Result<StyleLineClamp, StyleLineCl
 
 /// hanging-punctuation property for hanging punctuation marks
 ///
-/// CSS Text 3 §8: `none | [ first || [ force-end | allow-end ] || last ]`
+/// CSS Text 3 Section 8: `none | [ first || [ force-end | allow-end ] || last ]`
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub struct StyleHangingPunctuation {
+    /// Hang opening punctuation at the start of the first line (`first`).
     pub first: bool,
+    /// Force closing punctuation to hang at line end (`force-end`).
     pub force_end: bool,
+    /// Allow closing punctuation to hang if it does not otherwise fit (`allow-end`).
     pub allow_end: bool,
+    /// Hang closing punctuation at the end of the last line (`last`).
     pub last: bool,
 }
 
@@ -1778,10 +1795,12 @@ impl_display! { StyleHangingPunctuationParseError<'a>, {
     InvalidValue(e) => format!("Invalid hanging-punctuation value: {}", e),
 }}
 
+/// Owned parse error returned when parsing a CSS `style hanging punctuation` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleHangingPunctuationParseErrorOwned {
+    /// Invalid or unrecognized `style hanging punctuation` token.
     InvalidValue(AzString),
 }
 
@@ -1864,9 +1883,12 @@ pub fn parse_style_hanging_punctuation(
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum StyleTextCombineUpright {
+    /// Do not combine characters horizontally.
     #[default]
     None,
+    /// Combine all consecutive digits/letters into a single vertical em-square (`all`).
     All,
+    /// Combine short numeric runs horizontally inside vertical text (`digits`).
     Digits(u8),
 }
 
@@ -1901,11 +1923,14 @@ impl_display! { StyleTextCombineUprightParseError<'a>, {
     InvalidDigits(e) => format!("Invalid text-combine-upright digits: {}", e),
 }}
 
+/// Owned parse error returned when parsing a CSS `style text combine upright` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextCombineUprightParseErrorOwned {
+    /// Invalid or unrecognized `style text combine upright` token.
     InvalidValue(AzString),
+    /// Parse error `invalid digits` while parsing `style text combine upright`.
     InvalidDigits(AzString),
 }
 
@@ -1998,10 +2023,12 @@ impl_from!(
     StyleWordSpacingParseError::PixelValue
 );
 
+/// Owned parse error returned when parsing a CSS `style word spacing` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleWordSpacingParseErrorOwned {
+    /// Parse error `pixel value` while parsing `style word spacing`.
     PixelValue(CssPixelValueParseErrorOwned),
 }
 
@@ -2142,10 +2169,12 @@ impl_from!(
     StyleTabSizeParseError::PixelValue
 );
 
+/// Owned parse error returned when parsing a CSS `style tab size` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTabSizeParseErrorOwned {
+    /// Parse error `pixel value` while parsing `style tab size`.
     PixelValue(CssPixelValueParseErrorOwned),
 }
 
@@ -2202,10 +2231,12 @@ impl_display! { StyleWhiteSpaceParseError<'a>, {
 #[cfg(feature = "parser")]
 impl_from!(InvalidValueErr<'a>, StyleWhiteSpaceParseError::InvalidValue);
 
+/// Owned parse error returned when parsing a CSS `style white space` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleWhiteSpaceParseErrorOwned {
+    /// Invalid or unrecognized `style white space` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2263,10 +2294,12 @@ impl_display! { StyleHyphensParseError<'a>, {
 #[cfg(feature = "parser")]
 impl_from!(InvalidValueErr<'a>, StyleHyphensParseError::InvalidValue);
 
+/// Owned parse error returned when parsing a CSS `style hyphens` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleHyphensParseErrorOwned {
+    /// Invalid or unrecognized `style hyphens` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2319,10 +2352,12 @@ impl_display! { StyleLineBreakParseError<'a>, {
 #[cfg(feature = "parser")]
 impl_from!(InvalidValueErr<'a>, StyleLineBreakParseError::InvalidValue);
 
+/// Owned parse error returned when parsing a CSS `style line break` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleLineBreakParseErrorOwned {
+    /// Invalid or unrecognized `style line break` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2379,10 +2414,12 @@ impl_display! { StyleWordBreakParseError<'a>, {
 #[cfg(feature = "parser")]
 impl_from!(InvalidValueErr<'a>, StyleWordBreakParseError::InvalidValue);
 
+/// Owned parse error returned when parsing a CSS `style word break` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleWordBreakParseErrorOwned {
+    /// Invalid or unrecognized `style word break` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2441,10 +2478,12 @@ impl_from!(
     StyleOverflowWrapParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style overflow wrap` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleOverflowWrapParseErrorOwned {
+    /// Invalid or unrecognized `style overflow wrap` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2506,10 +2545,12 @@ impl_from!(
     StyleTextAlignLastParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style text align last` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextAlignLastParseErrorOwned {
+    /// Invalid or unrecognized `style text align last` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2575,10 +2616,12 @@ impl_from!(
     StyleTextTransformParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style text transform` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextTransformParseErrorOwned {
+    /// Invalid or unrecognized `style text transform` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2637,10 +2680,12 @@ impl_display! { StyleDirectionParseError<'a>, {
 #[cfg(feature = "parser")]
 impl_from!(InvalidValueErr<'a>, StyleDirectionParseError::InvalidValue);
 
+/// Owned parse error returned when parsing a CSS `style direction` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleDirectionParseErrorOwned {
+    /// Invalid or unrecognized `style direction` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2692,10 +2737,12 @@ impl_display! { StyleUserSelectParseError<'a>, {
 #[cfg(feature = "parser")]
 impl_from!(InvalidValueErr<'a>, StyleUserSelectParseError::InvalidValue);
 
+/// Owned parse error returned when parsing a CSS `style user select` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleUserSelectParseErrorOwned {
+    /// Invalid or unrecognized `style user select` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2754,10 +2801,12 @@ impl_from!(
     StyleTextDecorationParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style text decoration` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextDecorationParseErrorOwned {
+    /// Invalid or unrecognized `style text decoration` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -2792,8 +2841,8 @@ pub fn parse_style_text_decoration(
 ) -> Result<StyleTextDecoration, StyleTextDecorationParseError<'_>> {
     let input = input.trim();
     let invalid = || StyleTextDecorationParseError::InvalidValue(InvalidValueErr(input));
-    // `none`, or any of `underline`, `overline` and `line-through`, each once and in any order
-    // (`blink` is a line a UA may leave undrawn: it is read and draws nothing).
+    // `none`, or any of `underline`, `overline`, and `line-through`, each once in any order
+    // (`blink` is parsed and ignored at paint time).
     let mut lines = (false, false, false);
     let mut named = false;
     for word in input.split_ascii_whitespace() {
@@ -2854,8 +2903,8 @@ pub fn parse_style_text_decoration_style(
 }
 
 #[cfg(feature = "parser")]
-/// Parses a `text-decoration-color` value: `currentcolor` (in any case) or a colour, a `system:`
-/// keyword included.
+/// Parses a `text-decoration-color` value: `currentcolor` (case-insensitive) or a color
+/// (including `system:` keywords).
 ///
 /// # Errors
 ///
@@ -2873,12 +2922,12 @@ pub fn parse_style_text_decoration_color(
 }
 
 #[cfg(feature = "parser")]
-/// Parses a `text-decoration-thickness` value: `auto`, `from-font` (in any case), a length or a
-/// percentage. A thickness below nothing is no thickness.
+/// Parses a `text-decoration-thickness` value: `auto`, `from-font` (case-insensitive),
+/// or a non-negative length/percentage.
 ///
 /// # Errors
 ///
-/// Returns an error if `input` is none of these or is negative.
+/// Returns an error if `input` is invalid or negative.
 pub fn parse_style_text_decoration_thickness(
     input: &str,
 ) -> Result<StyleTextDecorationThickness, InvalidValueErr<'_>> {
@@ -2898,18 +2947,14 @@ pub fn parse_style_text_decoration_thickness(
 }
 
 #[cfg(feature = "parser")]
-/// Parses the `text-decoration` shorthand: line, style, colour and thickness, each at most once.
-///
-/// CSS Text Decoration 3, 2.4: `<'text-decoration-line'> || <'text-decoration-style'> ||
-/// <'text-decoration-color'> || <'text-decoration-thickness'>`, in any order. All four properties
-/// are set, the ones the value does not name at their initial value; `none` is the line part. The
-/// colour may be a function (`rgb(0, 0, 0)`), so the value is cut into its parts outside
-/// parentheses.
+/// Parses the `text-decoration` shorthand (`<'text-decoration-line'> ||
+/// <'text-decoration-style'> || <'text-decoration-color'> || <'text-decoration-thickness'>`),
+/// setting omitted properties to their initial values (CSS Text Decoration 3, 2.4).
 ///
 /// # Errors
 ///
-/// Returns an error for a part that none of the four properties takes, a part given twice, the
-/// line `none` together with another line, and a value with no part.
+/// Returns an error on unknown parts, duplicate categories, `none` combined with another line,
+/// or empty input.
 pub fn parse_text_decoration_shorthand(
     input: &str,
 ) -> Result<Vec<crate::props::property::CssProperty>, InvalidValueErr<'_>> {
@@ -3070,10 +3115,12 @@ impl_from!(
     StyleVerticalAlignParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style vertical align` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleVerticalAlignParseErrorOwned {
+    /// Invalid or unrecognized `style vertical align` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -3139,9 +3186,11 @@ pub fn parse_style_vertical_align(
 
 // --- CaretColor ---
 
+/// CSS `caret-color` value styling the text insertion cursor.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CaretColor {
+    /// Wrapped inner value for `CaretColor`.
     pub inner: ColorU,
 }
 
@@ -3174,16 +3223,18 @@ impl FormatAsRustCode for CaretColor {
 ///
 /// Returns an error if `input` is not a valid CSS `caret-color` value.
 ///
-/// Accepts the `system:` colour keywords; see [`parse_color_or_system_token`].
+/// Accepts `system:` color keywords; see [`parse_color_or_system_token`].
 pub fn parse_caret_color(input: &str) -> Result<CaretColor, CssColorParseError<'_>> {
     parse_color_or_system_token(input).map(|inner| CaretColor { inner })
 }
 
 // --- CaretAnimationDuration ---
 
+/// Duration of one text cursor blink cycle.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CaretAnimationDuration {
+    /// Wrapped inner value for `CaretAnimationDuration`.
     pub inner: CssDuration,
 }
 
@@ -3230,6 +3281,7 @@ pub fn parse_caret_animation_duration(
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CaretWidth {
+    /// Wrapped inner value for `CaretWidth`.
     pub inner: PixelValue,
 }
 
@@ -3288,12 +3340,8 @@ mod tests {
     use super::*;
     use crate::props::basic::{color::ColorU, length::PercentageValue, pixel::PixelValue};
 
-    /// A `system:` colour travels as a reserved, fully transparent token
-    /// (`SystemColorRef::to_color_token`); printed as CSS it is the keyword
-    /// again, so a printed style (the HTML dump, a CSS export) reads back as
-    /// the colour it names. AzNotes' check box (`color: system:accent`)
-    /// printed `#53590200` - a transparent colour - in the HTML dump
-    /// (WRITER6 N2).
+    /// `system:` colors are stored as reserved transparent tokens (`SystemColorRef::to_color_token`)
+    /// and print back as the keyword so serialized CSS round-trips.
     #[test]
     fn a_system_colour_prints_as_its_keyword() {
         use crate::props::basic::color::SystemColorRef;
@@ -3387,10 +3435,8 @@ mod tests {
         );
     }
 
-    /// Every absolute length is its pixel count (pdfocr's html2pdf writes
-    /// `line-height: 14pt`: it was rejected and the declaration dropped);
-    /// `em` and `%` are the element's own font size, `rem` the root's, the
-    /// viewport units the viewport's.
+    /// Absolute lengths resolve to px; `em` and `%` resolve against the element's
+    /// font size, `rem` against root font size, and viewport units against the viewport.
     #[test]
     fn test_parse_line_height_in_any_unit_resolves_to_px() {
         // font size 10px, root font size 20px, viewport 800 x 600
@@ -3441,11 +3487,8 @@ mod tests {
         }
     }
 
-    /// `line-height` keeps its unit until it is computed: an `em` or a
-    /// percentage computes to a length the descendants inherit, a number is
-    /// inherited as the number, and `rem` and the viewport units need the
-    /// root font size and the viewport - so `normal`, a number, a percentage
-    /// and every length parse, and print back as written.
+    /// `line-height` preserves its unit until computed (`em` / `%` compute to lengths,
+    /// unitless numbers inherit as numbers, `rem` / viewport units stay relative).
     #[test]
     fn test_parse_line_height_keeps_its_unit_until_it_is_computed() {
         for input in [
@@ -3557,10 +3600,12 @@ impl_from!(
     StyleUnicodeBidiParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style unicode bidi` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleUnicodeBidiParseErrorOwned {
+    /// Invalid or unrecognized `style unicode bidi` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -3658,10 +3703,12 @@ impl_from!(
     StyleTextBoxTrimParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style text box trim` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextBoxTrimParseErrorOwned {
+    /// Invalid or unrecognized `style text box trim` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -3707,7 +3754,7 @@ pub fn parse_style_text_box_trim(
 
 // -- StyleTextBoxEdge --
 
-/// The OVER edge metric of `text-box-edge` (first value).
+/// Over-edge metric for `text-box-edge` (first value).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TextBoxEdgeOver {
@@ -3729,7 +3776,7 @@ pub enum TextBoxEdgeOver {
     IdeographicInk,
 }
 
-/// The UNDER edge metric of `text-box-edge` (second value).
+/// Under-edge metric for `text-box-edge` (second value).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TextBoxEdgeUnder {
@@ -3746,22 +3793,18 @@ pub enum TextBoxEdgeUnder {
     IdeographicInk,
 }
 
-/// Represents the `text-box-edge` CSS property.
-///
-/// Specifies the metrics used for determining the over/under edges of text
-/// for the purposes of `text-box-trim`.
+/// Represents the `text-box-edge` CSS property for `text-box-trim` over/under metrics.
 // +spec:writing-modes:daad86 - first value = over edge, second = under edge; single value applies
 // to both (else "text" assumed for missing)
 ///
-/// Grammar: `auto | [ text | cap | ex | ideographic | ideographic-ink ]
-/// [ text | alphabetic | ideographic | ideographic-ink ]?`. With one value,
-/// both edges take that keyword when it exists on both axes (`text`,
-/// `ideographic`, `ideographic-ink`); otherwise (`cap`, `ex`) the under edge
-/// is assumed `text`.
+/// - Grammar: `auto | [ text | cap | ex | ideographic | ideographic-ink ] [ text | alphabetic | ideographic | ideographic-ink ]?`.
+/// - With one keyword, both edges share it if valid on both axes (`text`, `ideographic`, `ideographic-ink`); otherwise (`cap`, `ex`) the under edge defaults to `text`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct StyleTextBoxEdge {
+    /// Over-edge text box trim metric (`text`, `cap`, `ex`, `leading`, etc.).
     pub over: TextBoxEdgeOver,
+    /// Under-edge text box trim metric (`text`, `alphabetic`, `leading`, etc.).
     pub under: TextBoxEdgeUnder,
 }
 
@@ -3833,10 +3876,12 @@ impl_from!(
     StyleTextBoxEdgeParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style text box edge` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextBoxEdgeParseErrorOwned {
+    /// Invalid or unrecognized `style text box edge` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -3990,10 +4035,12 @@ impl_from!(
     StyleDominantBaselineParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style dominant baseline` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleDominantBaselineParseErrorOwned {
+    /// Invalid or unrecognized `style dominant baseline` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -4112,10 +4159,12 @@ impl_from!(
     StyleAlignmentBaselineParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style alignment baseline` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleAlignmentBaselineParseErrorOwned {
+    /// Invalid or unrecognized `style alignment baseline` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -4167,10 +4216,7 @@ pub fn parse_style_alignment_baseline(
 
 // +spec:inline-block:939f05 - baseline-source longhand: auto | first | last (auto = last baseline
 // for inline-block / IFC roots, first baseline otherwise)
-/// Represents the `baseline-source` CSS property.
-///
-/// Selects which of the box's baselines is used as its baseline in the parent's
-/// baseline alignment (CSS Inline Layout Module Level 3 §5.2).
+/// Represents the `baseline-source` CSS property (CSS Inline Layout 3, s5.2), selecting which box baseline aligns with the parent.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -4215,10 +4261,12 @@ impl_from!(
     StyleBaselineSourceParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style baseline source` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleBaselineSourceParseErrorOwned {
+    /// Invalid or unrecognized `style baseline source` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -4266,11 +4314,7 @@ pub fn parse_style_baseline_source(
 // +spec:line-height:cc03df - line-fit-edge selects the over/under metrics that size a line box;
 // initial `leading` uses the line-height leading model +spec:box-model:0e75c1 - with
 // line-fit-edge:leading (initial), margin/border/padding do not contribute to inline layout bounds
-/// Represents the `line-fit-edge` CSS property.
-///
-/// Selects which font metrics determine the over/under edges used when fitting an
-/// inline box into its line box (CSS Inline Layout Module Level 3 §5). `Auto` on
-/// `text-box-edge` defers to this value.
+/// Represents the `line-fit-edge` CSS property (CSS Inline Layout 3, s5), selecting the font metrics used for inline box over/under edges when `text-box-edge` is `auto`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -4327,10 +4371,12 @@ impl_from!(
     StyleLineFitEdgeParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style line fit edge` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleLineFitEdgeParseErrorOwned {
+    /// Invalid or unrecognized `style line fit edge` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -4429,10 +4475,12 @@ impl_from!(
     StyleInitialLetterAlignParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style initial letter align` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleInitialLetterAlignParseErrorOwned {
+    /// Invalid or unrecognized `style initial letter align` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -4528,10 +4576,12 @@ impl_from!(
     StyleInitialLetterWrapParseError::InvalidValue
 );
 
+/// Owned parse error returned when parsing a CSS `style initial letter wrap` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleInitialLetterWrapParseErrorOwned {
+    /// Invalid or unrecognized `style initial letter wrap` token.
     InvalidValue(InvalidValueErrOwned),
 }
 
@@ -4603,9 +4653,7 @@ mod autotest_generated {
     /// `FloatValue` encodes an f32 as `isize` scaled by this factor.
     const SCALE: isize = 1000;
 
-    // =====================================================================
     // StyleTextIndent — constructors + numeric edges
-    // =====================================================================
 
     #[test]
     fn text_indent_zero_is_the_neutral_element() {
@@ -4663,9 +4711,8 @@ mod autotest_generated {
                 .number(),
             max * SCALE
         );
-        // NOTE: one step past those bounds (e.g. `const_px(isize::MAX)`) overflows the
-        // `value * 1000` multiply and panics in debug. See the report — not asserted here
-        // because the behaviour differs between debug (panic) and release (wrap).
+        // Values beyond `isize::MAX / SCALE` overflow `value * 1000` (panic in debug,
+        // wrap in release), so they are not asserted here.
     }
 
     #[test]
@@ -4809,9 +4856,7 @@ mod autotest_generated {
         assert!(mixed.inner.number.get().is_finite());
     }
 
-    // =====================================================================
     // StyleTextColor::interpolate
-    // =====================================================================
 
     #[test]
     fn text_color_interpolate_endpoints_are_exact() {
@@ -4865,9 +4910,8 @@ mod autotest_generated {
         // transparent black rather than a panic or garbage.
         assert_eq!(a.interpolate(&b, f32::NAN).inner, TRANSPARENT_BLACK);
 
-        // With t = +inf the changing channels saturate to 255, but alpha is *equal* in
-        // both endpoints, so it computes 255 + (0 * inf) = NaN and saturates to 0.
-        // A fully-opaque pair therefore interpolates to a fully-transparent colour.
+        // With t = +inf, changing channels saturate to 255, but equal alpha yields
+        // 255 + (0 * inf) = NaN, which saturates to 0 (transparent).
         assert_eq!(
             a.interpolate(&b, f32::INFINITY).inner,
             ColorU {
@@ -4888,9 +4932,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // StyleHangingPunctuation::is_enabled (predicate invariants)
-    // =====================================================================
 
     #[test]
     fn hanging_punctuation_is_enabled_matches_its_flags_exhaustively() {
@@ -4932,9 +4974,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // Parser-gated tests
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     mod parser {
@@ -5226,10 +5266,8 @@ mod autotest_generated {
 
         #[test]
         fn keyword_parsers_are_case_sensitive() {
-            // BUG: CSS keywords are ASCII case-insensitive (CSS Syntax 3 §3.1), but every
-            // `match input.trim()` parser in this file compares exactly, so `text-align: LEFT`
-            // is rejected. `hanging-punctuation` / `text-combine-upright` *do* fold case, so
-            // the file is internally inconsistent too. Pinned as-is; see the report.
+            // Pin current behavior: `match input.trim()` parsers are case-sensitive,
+            // while `hanging-punctuation` and `text-combine-upright` fold ASCII case.
             assert!(parse_style_text_align("LEFT").is_err());
             assert!(parse_style_text_align("Left").is_err());
             assert!(parse_style_white_space("Normal").is_err());
@@ -5327,8 +5365,8 @@ mod autotest_generated {
                     "word-spacing {bad:?}"
                 );
             }
-            // BUG: the shared pixel parser trims *after* stripping the unit suffix, so a space
-            // between the number and its unit is accepted even though CSS forbids it.
+            // Pin current behavior: the pixel parser trims after stripping the unit suffix,
+            // accepting whitespace between number and unit.
             assert_eq!(
                 parse_style_letter_spacing("10 px").unwrap().inner,
                 PixelValue::px(10.0)
@@ -5337,9 +5375,8 @@ mod autotest_generated {
 
         #[test]
         fn pixel_parsers_accept_float_keywords_and_saturate_instead_of_panicking() {
-            // BUG: `f32::from_str` accepts "NaN"/"inf"/"1e400", so these are *not* rejected
-            // as CSS lengths. They cannot panic (the isize cast saturates), but they should
-            // be Err. Pinned as-is; see the report.
+            // Pin current behavior: `f32::from_str` accepts "NaN"/"inf"/"1e400" and
+            // saturates on the `isize` cast rather than returning an error.
             assert_eq!(
                 parse_style_letter_spacing("NaN")
                     .unwrap()
@@ -5436,9 +5473,7 @@ mod autotest_generated {
 
         #[test]
         fn text_indent_defaults_missing_length_to_zero_and_keeps_the_last_one() {
-            // BUG: `text-indent` requires a <length-percentage>; these should all be Err.
-            // Instead an absent length silently defaults to 0px, so empty/whitespace/keyword-
-            // only input parses Ok. Pinned as-is; see the report.
+            // Pin current behavior: missing lengths default to 0px instead of erroring.
             assert_eq!(
                 parse_style_text_indent("").unwrap(),
                 StyleTextIndent::zero()
@@ -5454,7 +5489,7 @@ mod autotest_generated {
                     ..StyleTextIndent::zero()
                 }
             );
-            // BUG: repeated lengths are not rejected — the last token silently wins.
+            // Pin current behavior: repeated lengths are accepted with the last token winning.
             assert_eq!(
                 parse_style_text_indent("10px 20px").unwrap().inner,
                 PixelValue::px(20.0)
@@ -5509,7 +5544,7 @@ mod autotest_generated {
                 parse_style_initial_letter("4294967295").unwrap().size,
                 u32::MAX
             );
-            // BUG: a third component should be a parse error, but it is silently dropped.
+            // Pin current behavior: extra trailing components are ignored.
             assert_eq!(
                 parse_style_initial_letter("3 2 9").unwrap(),
                 StyleInitialLetter {
@@ -5582,8 +5617,7 @@ mod autotest_generated {
 
         #[test]
         fn hanging_punctuation_accepts_empty_input_as_none() {
-            // BUG: empty / whitespace-only input has no tokens, so the loop body never runs
-            // and the parser returns Ok(none) instead of Err. Pinned as-is; see the report.
+            // Pin current behavior: empty/whitespace input defaults to `none`.
             assert_eq!(
                 parse_style_hanging_punctuation("").unwrap(),
                 StyleHangingPunctuation::default()
@@ -5639,9 +5673,8 @@ mod autotest_generated {
 
         #[test]
         fn text_combine_upright_accepts_garbage_after_the_digits_prefix() {
-            // BUG: the `digits` branch is chosen by `starts_with("digits")` with no word
-            // boundary, and any token count != 2 falls back to `digits 2`. So junk that
-            // merely starts with "digits" parses Ok. Pinned as-is; see the report.
+            // Pin current behavior: `digits` matches by prefix and falls back to `digits 2`
+            // when token count != 2.
             assert_eq!(
                 parse_style_text_combine_upright("digits").unwrap(),
                 StyleTextCombineUpright::Digits(2)
@@ -5718,10 +5751,7 @@ mod autotest_generated {
 
         #[test]
         fn line_height_rejects_non_ascii_numerals_without_panicking() {
-            // `char::is_numeric()` is true for U+FF15 FULLWIDTH DIGIT FIVE, so
-            // parse_percentage_value sets split_pos = idx + 1 = 1 and then slices
-            // `input[1..]` — a byte index inside a 3-byte char -> panic.
-            // Any of these is a CSS-reachable crash:
+            // Reject non-ASCII Unicode numerals (e.g. U+FF15) without panicking on byte slicing.
             assert!(parse_style_line_height("\u{FF15}").is_err()); // fullwidth 5
             assert!(parse_style_line_height("\u{0665}").is_err()); // arabic-indic 5
             assert!(parse_style_line_height("1\u{00B2}").is_err()); // superscript 2
@@ -5877,11 +5907,7 @@ mod autotest_generated {
                 ("vw", SizeMetric::Vw),
                 ("vh", SizeMetric::Vh),
                 ("vmax", SizeMetric::Vmax),
-                // FIXED: `vmin` used to be unreachable — the suffix table tried "in"
-                // before "vmin", so "1vmin" was stripped to "1vm" and failed to parse,
-                // making every parse_pixel_value-backed property (letter-spacing,
-                // word-spacing, text-indent, tab-size, vertical-align) reject a valid
-                // CSS unit. The table now puts "vmin" ahead of "in".
+                // Regression test: `vmin` must be checked before `in` in `parse_pixel_value`.
                 ("vmin", SizeMetric::Vmin),
             ] {
                 let parsed = parse_style_letter_spacing(&format!("1{unit}")).unwrap();

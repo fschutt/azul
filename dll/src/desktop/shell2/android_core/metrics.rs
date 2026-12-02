@@ -1,30 +1,15 @@
-//! The arithmetic between the display's density, the layout's logical pixels and the frame's device pixels.
+//! Display density, logical pixel, and device pixel conversions matching the layout engine.
 //!
-//! Android reports a density in dpi (`DisplayMetrics.densityDpi`: 160 is mdpi, 420 a Pixel 6). The engine
-//! keeps `dpi = density * 96 / 160` in the window state and renders the frame at the factor `dpi / 96`
-//! (`present_geometry::frame_dpi_factor`): a frame is `ceil(logical * factor)` device pixels long. The
-//! shell used THREE different conversions for it:
-//!
-//! * the window's logical size was `physical / (density / 160)`, a plain `f32` division: the engine's own
-//!   documentation of `logical_len_for_px` says why that is wrong ("the product can land a few ulps ABOVE
-//!   `px`, and the ceiling then makes the frame one pixel larger than the window"): of 440 (density, width)
-//!   pairs, 63 gave a frame one pixel too large (768 px at 420 dpi was a 769 px frame). A frame that is not
-//!   the size of its window is resampled by the compositor over the whole surface: every frame soft, and no
-//!   overlay;
-//! * input positions were divided by `density / 160`, the layout used `dpi / 96` with `dpi` ROUNDED: for a
-//!   density that is no multiple of 5 (213, 392, 411, 450) the two differ, and a touch lands a pixel or two
-//!   off at the far edge.
-//!
-//! One factor now: [`frame_factor`], from the window's `dpi`, for the size, the input and the insets.
+//! Android reports `densityDpi` (`160` = mdpi). The shell derives `dpi = density * 96 / 160`
+//! and applies one shared [`frame_factor`] (`dpi / 96`, matching `present_geometry::frame_dpi_factor`)
+//! across window sizing, touch input, and insets so `ceil(logical * factor)` matches the surface
+//! pixel size without compositor resampling or touch drift on non-multiple-of-5 densities.
 
-/// The densest display the shell takes at its word: 1280 dpi is 8x mdpi, twice the densest phone class
-/// (xxxhdpi, 640). A larger report is a broken driver or emulator, and would make a window of a few
-/// logical pixels; it is capped (the shell logs that it did) instead of computed with.
+/// Maximum accepted Android display density (`1280` dpi = `8x` mdpi); higher driver reports are capped and logged.
 pub const MAX_DENSITY: u32 = 1280;
 
-/// The engine's `dpi` for a density Android reported (`Configuration::density()`, an unsigned dpi):
-/// `density * 96 / 160`, rounded, at least 1. A density of 0 (a device that reports none) is mdpi; one above
-/// [`MAX_DENSITY`] is capped, so the arithmetic cannot overflow whatever the system says.
+/// Converts Android `density` dpi to engine `dpi` (`density * 96 / 160`, rounded, min `1`),
+/// treating `0` as mdpi (`160`) and clamping at [`MAX_DENSITY`] to prevent overflow.
 #[must_use]
 pub fn dpi_of_density(density: u32) -> u32 {
     let density = if density == 0 { 160 } else { density.min(MAX_DENSITY) };
@@ -50,9 +35,8 @@ pub fn frame_len_px(logical: f32, factor: f32) -> u32 {
     (logical * factor).ceil() as u32
 }
 
-/// The logical length whose frame is EXACTLY `px` device pixels at `factor`: the largest `f32` at or below
-/// `px / factor` that renders to `px` (one ulp lower where the division overshoots). The same algorithm as
-/// the engine's `present_geometry::logical_len_for_px`, which a test in the dll crate compares it with.
+/// Returns the largest `f32` logical length at or below `px / factor` whose `ceil(len * factor)`
+/// equals `px` (matching `present_geometry::logical_len_for_px`).
 #[must_use]
 pub fn logical_len_for_px(px: u32, factor: f32) -> f32 {
     if !(factor > 0.0) {

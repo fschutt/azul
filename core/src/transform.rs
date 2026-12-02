@@ -1,15 +1,7 @@
-//! 3D transform matrix computations for CSS transforms.
+//! 3D row-major 4x4 transform matrix math for CSS `transform` properties.
 //!
-//! This module implements 4x4 transformation matrices for CSS `transform` properties,
-//! including translation, rotation, scaling, skewing, and perspective. It handles conversion
-//! from CSS transform functions to hardware-accelerated matrices for WebRender.
-//!
-//! On x86_64 platforms, the module automatically detects and uses SSE/AVX instructions
-//! for optimized matrix multiplication and inversion.
-//!
-//! **NOTE**: Matrices are stored in **row-major** format (unlike some graphics APIs that
-//! use column-major). The module handles coordinate system differences between WebRender
-//! and hit-testing via the `RotationMode` enum.
+//! Converts CSS transform lists to matrices for WebRender and hit-testing (handling coordinate
+//! conventions via [`RotationMode`]), using SSE/AVX acceleration on x86_64 when available.
 
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
@@ -61,7 +53,7 @@ pub(crate) fn cpu_features() -> CpuFeatures {
     CPU_FEATURES.get().copied().unwrap_or_default()
 }
 
-/// Whether [`detect_cpu_features`] has read the CPU (on x86_64; elsewhere it reads nothing).
+/// Returns `true` if [`detect_cpu_features`] has run (reads CPUID on x86_64; no-op elsewhere).
 #[cfg(test)]
 pub(crate) fn cpu_features_detected() -> bool {
     CPU_FEATURES.get().is_some()
@@ -157,22 +149,13 @@ impl ComputedTransform3D {
         )
     }
 
-    /// The inverse of this matrix, or `None` when it has none.
+    /// Returns the inverse of this matrix, or `None` if singular, non-finite, or unrepresentable
+    /// in `f32`.
     ///
-    /// A matrix has no inverse when its determinant is zero (a `scale(0)`,
-    /// a projection onto a line) or is not a number, or when the inverse
-    /// does not fit an `f32`. That is the rule `WebRender` marks a spatial
-    /// node "not invertible" by (`determinant != 0.0 && !determinant.is_nan()`),
-    /// and what follows from it is the same everywhere: **a frame whose
-    /// matrix has no inverse paints nothing and is hit by nothing** - there
-    /// is no point of its content a pixel or a pointer could be mapped back
-    /// to. A caller that maps a point or a rect BACK through a matrix asks
-    /// this and treats `None` so; it must not go on with a stand-in matrix.
-    ///
-    /// The determinant and the adjugate are accumulated in `f64`: in `f32`
-    /// the products of a `scale(1e20)` overflow before they cancel, and the
-    /// determinant of a `scale(0.001)` (1e-9) is far below `f32::EPSILON`
-    /// although the matrix inverts exactly (a zoomed-out view).
+    /// Matches WebRender's invertibility rule (`determinant != 0.0 && !determinant.is_nan()`):
+    /// callers mapping points or rects backward must treat `None` as unpaintable / un-hittable.
+    /// Accumulates determinant and adjugate in `f64` so large scales (e.g. `1e20`) do not overflow
+    /// intermediates and small determinants (e.g. `1e-9` from `scale(0.001)`) remain invertible.
     #[must_use]
     #[allow(clippy::suboptimal_flops)] // mul_add not guaranteed faster/available without target
                                        // +fma; keep explicit a*b+c
@@ -289,10 +272,10 @@ impl ComputedTransform3D {
         Some(inverse)
     }
 
-    /// [`Self::try_inverse`], with the IDENTITY for a matrix that has no
-    /// inverse. Only for a caller for which "leave it where it is" is a
-    /// right answer; a renderer or a hit tester asks [`Self::try_inverse`]
-    /// (a frame that cannot be inverted paints nothing and hits nothing).
+    /// Returns [`Self::try_inverse`], falling back to the identity matrix when singular.
+    ///
+    /// Renderers and hit-testers should call [`Self::try_inverse`] instead because non-invertible
+    /// frames cannot map content or hits.
     #[must_use]
     pub fn inverse(&self) -> Self {
         self.try_inverse().unwrap_or(Self::IDENTITY)
@@ -309,11 +292,9 @@ impl ComputedTransform3D {
     #[allow(clippy::suboptimal_flops)] // mul_add not guaranteed faster/available without target
                                        // +fma; keep explicit a*b+c
     fn determinant_f64(&self) -> f64 {
-        // Accumulate in f64. Individual f32 products (e.g. m[0][0]*m[1][1] on a
-        // diag(1e20) matrix = 1e40) overflow to ±inf BEFORE the legitimately-zero
-        // off-diagonal factors multiply in, and inf * 0 = NaN, poisoning the whole sum.
-        // f64 has the range to hold the products; the cast to f32 in `determinant`
-        // saturates a real overflow to ±inf and propagates a NaN input as NaN.
+        // Accumulate in f64 so individual f32 products (e.g. 1e20 * 1e20 = 1e40) do not
+        // overflow to +-inf before zero off-diagonal factors multiply in (inf * 0 = NaN).
+        // The final f32 cast saturates true overflow to +-inf and preserves NaN.
         let m = |i: usize, j: usize| f64::from(self.m[i][j]);
         m(0, 3) * m(1, 2) * m(2, 1) * m(3, 0)
             - m(0, 2) * m(1, 3) * m(2, 1) * m(3, 0)
@@ -374,27 +355,15 @@ impl ComputedTransform3D {
         percent_resolve_y: f32,
         rotation_mode: RotationMode,
     ) -> Self {
-        // Uses AVX or SSE SIMD when available on x86_64
+        // Note: `CPU_FEATURES` checks CPUID leaf-1 feature bits without checking OS XCR0
+        // (unlike `is_x86_feature_detected!`), which gates AVX/SSE below.
         //
-        // AUDIT-TODO: `CPU_FEATURES` is populated by `detect_cpu_features` from a raw
-        // CPUID leaf-1 feature bit (ECX[28] for AVX), which reports only that
-        // the CPU *implements* AVX — NOT that the OS has enabled the YMM state
-        // via XCR0 (XGETBV). On a kernel that didn't `XSETBV`-enable AVX, using
-        // these intrinsics faults with SIGILL. The robust gate is
-        // `is_x86_feature_detected!("avx")` / `("sse")`, which also checks the
-        // OS-enabled bit. Prefer migrating `detect_cpu_features` to it.
-        // CSS Transforms Level 1 §9 ("The Transform Rendering Model"):
-        //
-        //   1. The functions are MULTIPLIED left to right, so the LAST listed function is the first
-        //      one applied to a point: `translate(100px) scale(2)` scales first, then translates -
-        //      a point at (1, 0) lands at (102, 0), not (202, 0). `a.then(b)` applies `a` first, so
-        //      each function is composed BEFORE the accumulated rest. (This used to fold left to
-        //      right - the reverse - so every multi-function transform rendered differently than in
-        //      a browser, and `perspective() rotateX()` projected the un-rotated plane, i.e. did
-        //      nothing.)
-        //   2. The WHOLE product is applied about `transform-origin`: `translate(origin) * M *
-        //      translate(-origin)`. Wrapping happens ONCE, here - not per component - so `scale()`
-        //      and `skew()` pivot at the origin exactly like `rotate()` does.
+        // CSS Transforms Level 1 section 9:
+        // 1. Transform functions multiply left-to-right (`a.then(b)` applies `a` first),
+        //    so the rightmost function applies first to points (`translate(100px) scale(2)`
+        //    scales first, then translates).
+        // 2. Wrap the combined product once around `transform-origin`:
+        //    `translate(origin) * M * translate(-origin)`.
         use azul_css::props::basic::{pixel::DEFAULT_FONT_SIZE, PixelValue};
         let no_origin = StyleTransformOrigin {
             x: PixelValue::const_px(0),
@@ -669,12 +638,8 @@ impl ComputedTransform3D {
             SkewX(skew_x) => Self::new_skew(skew_x.to_degrees(), 0.0),
             SkewY(skew_y) => Self::new_skew(0.0, skew_y.to_degrees()),
             Perspective(px) => {
-                // CSS applies the WHOLE transform list about the
-                // transform-origin, `perspective()` included: the vanishing
-                // point sits at the origin. Building it about (0, 0) skewed a
-                // `perspective() rotateX()` tilt towards the element's
-                // top-left corner instead of keeping the centre line
-                // vertical (the map's 3D tilt leaned sideways).
+                // Apply the whole transform list (including `perspective()`) around `transform-origin`
+                // so the vanishing point sits at the origin rather than (0, 0).
                 let origin_x = transform_origin.x.to_pixels_internal(
                     percent_resolve_x,
                     DEFAULT_FONT_SIZE,
@@ -694,13 +659,11 @@ impl ComputedTransform3D {
         }
     }
 
-    /// The plane z = 0 of this transform as a 3x3 homography.
+    /// The plane `z = 0` of this transform as a 3x3 homography.
     ///
-    /// Over `(x, y, 1)` row vectors — `[x' y' w'] = [x y 1] * H`, row-major
-    /// `[m00 m01 m03; m10 m11 m13; m30 m31 m33]` — i.e. exactly what a 2D
-    /// compositor needs to place a flat layer: the affine part plus the
-    /// perspective row. [`Self::is_plane_affine`] tells whether the
-    /// perspective row is the trivial `[0 0 1]`.
+    /// Maps `(x, y, 1)` row vectors (`[x' y' w'] = [x y 1] * H`) using row-major
+    /// `[m00 m01 m03; m10 m11 m13; m30 m31 m33]`. [`Self::is_plane_affine`] checks whether
+    /// the perspective row is `[0 0 1]`.
     #[must_use]
     pub const fn plane_homography(&self) -> [f32; 9] {
         [
@@ -846,9 +809,7 @@ impl ComputedTransform3D {
         let w =
             p.x.mul_add(self.m[0][3], p.y.mul_add(self.m[1][3], self.m[3][3]));
 
-        // A point at or behind the eye (`w <= 0`) has no image, and neither
-        // has one whose `w` is not a number: `w == +0.0` used to pass (it is
-        // "sign positive") and the division gave an infinite point.
+        // Points at or behind the eye (`w <= 0.0`, including `+0.0`) or with NaN `w` cannot project.
         if w.is_nan() || w <= 0.0 {
             return None;
         }
@@ -869,25 +830,12 @@ impl ComputedTransform3D {
         self.m[3][2] *= scale_factor;
     }
 
-    /// This matrix, which maps LOGICAL (CSS) px to logical px, as the matrix
-    /// that maps DEVICE px to device px at `scale_factor` device px per
-    /// logical px: `S^-1 * M * S` with `S = scale(f, f, f)` (row vectors, so
-    /// a device point is first brought to logical px, then moved by `M`,
-    /// then brought back).
+    /// Converts this logical-pixel matrix to a device-pixel matrix (`S^-1 * M * S` with
+    /// `S = scale(f, f, f)` at `scale_factor` device px per logical px).
     ///
-    /// Element by element that is: the linear 3x3 part unchanged, the
-    /// TRANSLATION row (`m[3][0..3]`, lengths) times `f`, and the PERSPECTIVE
-    /// column (`m[0..3][3]`, 1 / length: what a coordinate adds to `w`)
-    /// divided by `f`. [`Self::scale_for_dpi`] does the translation row
-    /// alone, which is the whole conversion only for an affine matrix: under
-    /// `perspective()` a renderer that takes its coordinates in device px
-    /// and leaves the perspective column as it is foreshortens `f` times too
-    /// strongly (`w = 1 + f * x * m03` where `w = 1 + x * m03` is meant).
-    ///
-    /// The CPU compositor converts this way (`cpurender`'s `layer_h`); the
-    /// `WebRender` translation hands its frames the result of this.
-    /// A `scale_factor` that is not a positive finite number leaves the
-    /// matrix as it is.
+    /// Leaves the 3x3 linear block unchanged, scales translation (`m[3][0..3]`) by `f`, and
+    /// divides perspective (`m[0..3][3]`) by `f` (unlike [`Self::scale_for_dpi`], which skips the
+    /// perspective column). Returns `self` unchanged if `scale_factor` is not positive and finite.
     #[must_use]
     pub fn to_device_px(&self, scale_factor: f32) -> Self {
         if !(scale_factor.is_finite() && scale_factor > 0.0) {
@@ -903,7 +851,7 @@ impl ComputedTransform3D {
         Self { m }
     }
 
-    /// Multiplies this matrix by `other`, applying `other` AFTER the current matrix.
+    /// Multiplies this matrix by `other`, applying `other` after the current matrix.
     #[must_use]
     #[inline]
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose parser/builder/dispatch
@@ -1097,14 +1045,8 @@ impl ComputedTransform3D {
 
     /// Dual linear combination using AVX instructions on YMM registers.
     ///
-    /// AUDIT: the rows `b.m[i]` are `[f32; 4]` fields with alignment 4, but
-    /// `_mm256_broadcast_ps` takes a `&__m128` (alignment 16). Forming that
-    /// reference — `&*(ptr as *const __m128)` — from an align-4 field is
-    /// misaligned-reference UB even though the underlying `vbroadcastf128`
-    /// tolerates it. Use `_mm256_loadu2_m128`, which does an *unaligned*
-    /// 128-bit load from a raw `*const f32` and never forms a `&__m128`;
-    /// passing the same row pointer for both lanes reproduces the broadcast
-    /// (`result[127:0] = result[255:128] = row`).
+    /// Uses `_mm256_loadu2_m128` on `*const f32` instead of `_mm256_broadcast_ps` because
+    /// `b.m[i]` (`[f32; 4]`) only has 4-byte alignment while `&__m128` requires 16-byte alignment.
     ///
     /// SAFETY: caller must guarantee AVX is available. Each `broadcast_row`
     /// reads exactly 4 f32 (16 bytes) through `_mm256_loadu2_m128`, an
@@ -1282,14 +1224,8 @@ mod audit_tests {
         approx_eq(&a.then(&ComputedTransform3D::IDENTITY), &a);
     }
 
-    // AUDIT: the SSE/AVX matrix-multiply paths must agree with the scalar
-    // reference. In particular this exercises `linear_combine_avx8`, whose
-    // unaligned-load fix (`_mm256_loadu2_m128` instead of forming a misaligned
-    // `&__m128`) must produce identical results. Only runs the SIMD paths when
-    // the CPU (and OS) actually support the feature.
-    //
-    // `#[cfg(not(miri))]`: the AVX/SSE intrinsics cannot execute under Miri, so
-    // this test is skipped there; a native run covers it.
+    // Verifies that SSE/AVX matrix multiplication matches the scalar reference when supported.
+    // Skipped under Miri because AVX/SSE intrinsics cannot execute there.
     #[cfg(not(miri))]
     #[test]
     fn simd_matmul_matches_scalar() {
@@ -1313,16 +1249,9 @@ mod audit_tests {
         approx_eq(&ComputedTransform3D::IDENTITY.then(&b), &b);
     }
 
-    // AUDIT regression test for the misaligned-`&__m128` bug: the AVX path reads
-    // matrix rows (`[f32; 4]`, alignment 4) that are NOT guaranteed to sit on a
-    // 16-byte boundary. The earlier code formed a `&__m128` from such a row,
-    // which is misaligned-reference UB; the current code uses unaligned loads.
-    // This runs `then_avx8` on the same logical matrix placed at a 16-byte
-    // aligned address AND at that address + 4 (i.e. 4-mod-16, deliberately not
-    // 16-aligned) and asserts identical results. A sanitizer/Valgrind run over
-    // this test would fault on the pre-fix misaligned access.
-    //
-    // `#[cfg(not(miri))]`: invokes AVX intrinsics, which Miri cannot execute.
+    // Regression test verifying `then_avx8` handles 4-byte-aligned (non-16-aligned) `[f32; 4]`
+    // rows identically to 16-byte-aligned rows without misaligned-reference UB.
+    // Skipped under Miri because AVX intrinsics cannot execute there.
     #[cfg(all(target_arch = "x86_64", not(miri)))]
     #[test]
     fn avx_result_independent_of_row_alignment() {
@@ -1359,8 +1288,7 @@ mod audit_tests {
 #[path = "transform_test.rs"]
 mod transform_test;
 
-/// A2-gpu (audit 2026-11-21): the conversion of a matrix from logical to
-/// device pixels, `audit/A2-gpu.md` finding A2-gpu-01.
+/// Tests for converting transform matrices between logical and device pixels.
 #[cfg(test)]
 mod audit_a2_gpu_tests {
     use azul_css::props::basic::{AngleValue, PixelValue};
@@ -1371,7 +1299,7 @@ mod audit_a2_gpu_tests {
         (a - b).abs() <= tolerance
     }
 
-    /// `perspective(400px) rotateY(60deg)` about the centre of a 100 x 40 box.
+    /// `perspective(400px) rotateY(60deg)` about the center of a 100 x 40 box.
     fn tilt() -> ComputedTransform3D {
         ComputedTransform3D::from_style_transform_vec(
             &[
@@ -1490,22 +1418,8 @@ mod audit_a2_gpu_tests {
         assert_eq!(m.to_device_px(1.0), m);
     }
 
-    /// A2-gpu-11. `inverse()` answered the IDENTITY for every matrix whose
-    /// determinant was below `f32::EPSILON` in size - a matrix that has no
-    /// inverse and a zoomed-out view alike - and a caller could not tell.
-    ///
-    /// By hand: `M: p -> (2 x + 10, 4 y + 20)` (scale(2, 4), then a move by
-    /// (10, 20)). Its inverse is `p -> ((x - 10) / 2, (y - 20) / 4)`: the
-    /// matrix diag(0.5, 0.25) with the translation (-5, -5); the point
-    /// (14, 28) goes back to (2, 2). `scale(0.001)`, determinant 1e-9: its
-    /// inverse is `scale(1000)` (old: the identity, so (3, 3) went "back" to
-    /// (3, 3) instead of (3000, 3000)). `scale(0, 1)`: no inverse (old: the
-    /// identity, as if the collapsed box were where it was laid out).
-    ///
-    /// Mutations: `inverse.m[index / 4][index % 4]` -> `[index % 4][index / 4]`
-    /// in `try_inverse` fails "(14, 28) goes back to (2, 2)"; `det == 0.0 ||
-    /// !det.is_finite()` -> `det.abs() < f64::from(f32::EPSILON)` fails "a
-    /// zoomed-out view has an inverse".
+    /// `try_inverse` distinguishes non-invertible matrices (`scale(0, 1)`) from small
+    /// determinants below `f32::EPSILON` (`scale(0.001)`, det `1e-9`) using `f64` accumulation.
     #[test]
     fn a_matrix_says_when_it_has_no_inverse() {
         let m = ComputedTransform3D::new_scale(2.0, 4.0, 1.0)
@@ -1548,17 +1462,8 @@ mod audit_a2_gpu_tests {
         }
     }
 
-    /// A2-gpu-11. `perspective(0)` made `m[2][3] = -1 / 0 = -inf`: under
-    /// `perspective(0) rotateY(60deg)` every point's `w` was infinite and the
-    /// whole box was drawn in one point (or nowhere). CSS Transforms 2: a
-    /// depth below 1px is treated as 1px.
-    ///
-    /// By hand, about the origin (0, 0): the point (10, 0) turns to
-    /// x = 10 cos 60 = 5, z = -10 sin 60 = -8.660; w = 1 - z / 1px = 9.660;
-    /// it is drawn at x = 5 / 9.660 = 0.5176. Old: x = 5 / inf = 0.
-    ///
-    /// Mutation: `let d = if d >= 1.0 { d } else { 1.0 };` removed from
-    /// `new_perspective` fails "a depth of 0 is a depth of 1px".
+    /// Clamps `perspective(d)` depths below `1px` (including `0`) to `1px` per CSS Transforms 2
+    /// (`m[2][3] = -1.0`), avoiding infinite `w` projection.
     #[test]
     fn a_perspective_of_less_than_a_pixel_is_one_pixel() {
         let corner = StyleTransformOrigin {

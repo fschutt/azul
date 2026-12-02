@@ -23,12 +23,9 @@ mod autotest_generated {
 
     use super::*;
 
-    // ---------------------------------------------------------------------
-    // helpers
-    // ---------------------------------------------------------------------
+    // Helpers
 
-    /// Approximate float compare — every value here round-trips through
-    /// `FloatValue`'s fixed-point (1/1000) encoding.
+    /// Approximate float comparison for values round-tripped through `FloatValue` (1/1000 fixed point).
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
     }
@@ -99,9 +96,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // FlatVecVec — construction / getters / predicates
-    // =====================================================================
+    // FlatVecVec construction, getters, and predicates
 
     #[test]
     fn flatvecvec_new_zero_is_empty() {
@@ -201,9 +196,7 @@ mod autotest_generated {
         assert_eq!(f.get_slice(0), &[5]);
     }
 
-    // =====================================================================
-    // FlatVecVec — heap_bytes (numeric)
-    // =====================================================================
+    // FlatVecVec::heap_bytes
 
     #[test]
     fn flatvecvec_heap_bytes_zero_and_empty() {
@@ -233,9 +226,7 @@ mod autotest_generated {
         assert!(flat_bytes >= 2 * size_of::<i32>() + 4 * size_of::<(u32, u32)>());
     }
 
-    // =====================================================================
-    // FlatVecVec — flatten / sort_each_and_flatten
-    // =====================================================================
+    // FlatVecVec flatten and sort_each_and_flatten
 
     #[test]
     fn flatvecvec_sort_each_and_flatten_keeps_last_of_equal_keys() {
@@ -281,9 +272,7 @@ mod autotest_generated {
         assert_eq!(f.get_slice(1), &[9]);
     }
 
-    // =====================================================================
-    // FlatVecVec — retain
-    // =====================================================================
+    // FlatVecVec::retain
 
     #[test]
     fn flatvecvec_retain_before_flatten_is_a_noop() {
@@ -345,9 +334,7 @@ mod autotest_generated {
         assert_eq!(f.get_slice(0), &[1]);
     }
 
-    // =====================================================================
-    // FlatVecVec — iteration / extend_from
-    // =====================================================================
+    // FlatVecVec iteration and extend_from
 
     #[test]
     fn flatvecvec_iter_node_slices_covers_all_nodes_in_both_phases() {
@@ -447,9 +434,7 @@ mod autotest_generated {
         assert_eq!(a, c);
     }
 
-    // =====================================================================
     // CssPropertyCacheBreakdown
-    // =====================================================================
 
     #[test]
     fn breakdown_total_bytes_sums_subfields_and_excludes_node_count() {
@@ -477,9 +462,7 @@ mod autotest_generated {
         assert_eq!(b.total_bytes(), usize::MAX);
     }
 
-    // =====================================================================
-    // CssPropertyCache — construction / memory / append
-    // =====================================================================
+    // CssPropertyCache construction, memory, and append
 
     #[test]
     fn cache_empty_zero_is_neutral() {
@@ -576,9 +559,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
-    // Predicates (overflow / border / box-shadow)
-    // =====================================================================
+    // Overflow, border, and box-shadow predicates
 
     #[test]
     fn overflow_predicates_default_to_visible_for_a_bare_div() {
@@ -633,9 +614,7 @@ mod autotest_generated {
         assert!(!c.has_box_shadow(&NodeData::create_div(), &NodeId::new(500), &normal()));
     }
 
-    // =====================================================================
     // `*_or_default` getters
-    // =====================================================================
 
     #[test]
     fn or_default_getters_fall_back_to_the_css_defaults() {
@@ -687,9 +666,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
-    // calc_* (numeric: zero / negative / NaN / inf / saturation)
-    // =====================================================================
+    // `calc_*` numeric edge cases
 
     #[test]
     fn calc_width_is_zero_when_unset() {
@@ -741,9 +718,7 @@ mod autotest_generated {
     fn calc_width_saturates_non_finite_pixel_values_at_construction() {
         let c = CssPropertyCache::empty(1);
 
-        // PixelValue stores a fixed-point isize, so `as isize` saturates:
-        // NaN => 0, +inf => isize::MAX, -inf => isize::MIN. Nothing panics and
-        // nothing leaks a NaN into layout.
+        // Fixed-point `isize` saturation maps NaN => 0 and +/-inf => isize::MAX/MIN without panics or NaN leaks.
         let nan = div_with(vec![width_px(f32::NAN)]);
         assert_eq!(c.calc_width(&nan, &n0(), &normal(), 800.0), 0.0);
 
@@ -933,15 +908,13 @@ mod autotest_generated {
         assert_eq!(c.calc_padding_top(&nd, &far, &normal(), f32::INFINITY), 0.0);
     }
 
-    // =====================================================================
     // property_needs_slow_path_after_compact
-    // =====================================================================
 
     #[test]
     fn slow_path_only_needed_for_non_px_pixel_values() {
         // px round-trips through the compact cache => no slow path
         assert!(!property_needs_slow_path_after_compact(&width_px(10.0)));
-        // % encodes to SENTINEL => must survive the prune
+        // Percentages encode as `U32_SENTINEL` and must survive pruning.
         assert!(property_needs_slow_path_after_compact(&width_pct(50.0)));
 
         assert!(!property_needs_slow_path_after_compact(
@@ -1000,9 +973,7 @@ mod autotest_generated {
         ));
     }
 
-    // =====================================================================
-    // clone_inheritable_property (round-trip)
-    // =====================================================================
+    // clone_inheritable_property
 
     #[test]
     fn clone_inheritable_property_round_trips_heap_and_pod_variants() {
@@ -1027,9 +998,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // find_in_stateful / has_state_props / prop_types_for_state
-    // =====================================================================
+    // find_in_stateful, has_state_props, and prop_types_for_state
 
     fn sorted_stateful_fixture() -> Vec<StatefulCssProperty> {
         let mut v = vec![
@@ -1140,9 +1109,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
-    // font-size resolution (numeric)
-    // =====================================================================
+    // font-size resolution
 
     #[test]
     fn resolve_font_size_to_pixels_converts_absolute_units() {
@@ -1247,9 +1214,7 @@ mod autotest_generated {
         )));
     }
 
-    // =====================================================================
     // resolve_property_dependency
-    // =====================================================================
 
     #[test]
     fn resolve_property_dependency_scales_relative_targets_by_an_absolute_reference() {
@@ -1330,9 +1295,7 @@ mod autotest_generated {
         .is_none());
     }
 
-    // =====================================================================
     // should_apply_cascaded
-    // =====================================================================
 
     #[test]
     fn should_apply_cascaded_respects_origin_and_relative_font_sizes() {
@@ -1355,7 +1318,7 @@ mod autotest_generated {
             )]
         };
 
-        // nothing computed yet => apply
+        // Apply when no property has been computed yet.
         assert!(CssPropertyCache::should_apply_cascaded(
             &[],
             CssPropertyType::Width,
@@ -1376,10 +1339,7 @@ mod autotest_generated {
             &width_px(1.0)
         ));
 
-        // A cascaded (UA/author) font-size — relative OR absolute — overrides an
-        // inherited value: it is the node's own declared size (e.g. <h1>'s UA
-        // `font-size: 2em`), and `resolve_font_size_property` resolves the `em`
-        // against the parent's size, so there is no double-scaling.
+        // Cascaded font-size (relative or absolute) overrides inherited values; `em` resolves against the parent size.
         let inherited_fs = inherited(font_size(PixelValue::px(20.0)));
         assert!(CssPropertyCache::should_apply_cascaded(
             &inherited_fs,
@@ -1393,9 +1353,7 @@ mod autotest_generated {
         ));
     }
 
-    // =====================================================================
-    // get_property / get_property_slow (cascade layering)
-    // =====================================================================
+    // get_property / get_property_slow cascade layering
 
     #[test]
     fn get_property_finds_an_inline_normal_property() {
@@ -1524,14 +1482,9 @@ mod autotest_generated {
         );
     }
 
-    /// The same twin on a DOM CREATED under the dark context — the app's
-    /// path (`style_user_dom_for` → `create_with_context`), not one that
-    /// had the context set after the fact. The restyle's inheritance walk
-    /// materializes the parent's inline declarations into the children's
-    /// cascaded props; it used to admit only pseudo-state conditions, so the
-    /// light value went down as the child's OWN declaration and beat the
-    /// inherited twin. The other path only came out right because the prune
-    /// had emptied the cascaded props before the recascade.
+    /// Verifies a DOM built directly under a dark context (`create_with_context`) inherits
+    /// parent conditional inline properties rather than materializing the light value as the
+    /// child's own declaration.
     #[test]
     fn a_dom_created_under_the_dark_context_inherits_the_twin() {
         use azul_css::{
@@ -1596,14 +1549,8 @@ mod autotest_generated {
         );
     }
 
-    /// `::placeholder` is a pseudo-ELEMENT: only declarations made for it
-    /// style the prompt; the host's own declarations - conditioned on the
-    /// mode or the app theme or not - reach it only where the prompt
-    /// declares nothing. A themed text input (its declarations all inside
-    /// `@theme(flat)` / `@theme(flora)`) declares the prompt's grey BEFORE
-    /// its resting ink; the resting ink, conditioned on the theme, used to
-    /// match the `::placeholder` tier too and win by source order, so every
-    /// placeholder of an app-themed field painted in the full ink (PIM6).
+    /// Verifies `::placeholder` declarations are not overridden by host-level conditional
+    /// declarations (such as `@theme(...)` resting text color) appearing later in source order.
     #[test]
     fn a_placeholder_declaration_outranks_a_later_conditioned_resting_declaration() {
         use azul_css::{
@@ -1658,10 +1605,8 @@ mod autotest_generated {
         );
     }
 
-    /// A container's conditional declaration is inherited by its children
-    /// when the condition holds — `dark_theme(color: ..)` on a button reaches
-    /// the label's text under a dark window, and stays out of the way under a
-    /// light one.
+    /// Verifies conditional inline declarations (such as `dark_theme(color: ..)`) inherit to
+    /// children only when their condition matches the active context.
     #[test]
     fn conditional_inline_declarations_take_part_in_inheritance() {
         use azul_css::{
@@ -1787,9 +1732,7 @@ mod autotest_generated {
         ));
     }
 
-    // =====================================================================
-    // grid-gap / scrollbar getters
-    // =====================================================================
+    // grid-gap and scrollbar getters
 
     #[test]
     fn grid_gap_and_scrollbar_getters_are_none_on_a_bare_div() {
@@ -1808,9 +1751,7 @@ mod autotest_generated {
         assert!(c.get_scrollbar_thumb(&nd, &far, &normal()).is_none());
     }
 
-    // =====================================================================
     // get_computed_css_style_string
-    // =====================================================================
 
     #[test]
     fn computed_css_style_string_serializes_set_properties() {
@@ -1838,9 +1779,7 @@ mod autotest_generated {
         assert!(s.contains("display:"));
     }
 
-    // =====================================================================
-    // apply_ua_css / sort_cascaded_props / prune_compact_normal_props
-    // =====================================================================
+    // apply_ua_css, sort_cascaded_props, and prune_compact_normal_props
 
     #[test]
     fn apply_ua_css_inserts_ua_properties_into_cascaded_props() {
@@ -1921,7 +1860,7 @@ mod autotest_generated {
                 CssProperty::const_none(CssPropertyType::Display),
             ),
         );
-        // Normal + compact-encoded but SENTINEL-encoded (%) => must survive
+        // Normal + sentinel-encoded (%) property must survive pruning.
         c.cascaded_props
             .push_to(0, stateful(PseudoStateType::Normal, width_pct(50.0)));
         // Normal + no compact encoding at all => must survive
@@ -1972,9 +1911,7 @@ mod autotest_generated {
         assert!(c.cascaded_props.get_slice(0).is_empty());
     }
 
-    // =====================================================================
     // compute_inherited_values
-    // =====================================================================
 
     /// `[root, child]`, child's parent = root (the hierarchy uses 1-based ids).
     fn two_node_hierarchy() -> Vec<NodeHierarchyItem> {
@@ -2063,9 +2000,7 @@ mod autotest_generated {
         assert!(c.computed_values.is_empty());
     }
 
-    // =====================================================================
-    // restyle / generate_tag_ids
-    // =====================================================================
+    // restyle and generate_tag_ids
 
     fn one_node_scaffold() -> (NodeHierarchyItemVec, NodeDataContainer<CascadeInfo>) {
         (
@@ -2138,9 +2073,7 @@ mod autotest_generated {
         assert!(c.generate_tag_ids(&nodes.as_ref(), &hierarchy).is_empty());
     }
 
-    // =====================================================================
     // std-gated profiling helpers
-    // =====================================================================
 
     /// The walks a cache counted come out sorted by count, descending, and are taken: what
     /// the layout pass prints under `AZ_PROFILE=cascade`. Counted by a `PropWalks` of the
@@ -2167,8 +2100,7 @@ mod autotest_generated {
         assert!(walks.drain().is_empty(), "a drained counter comes back empty");
     }
 
-    /// A cache that was never asked to count has nothing to drain, and counting is no part of
-    /// what a cache is.
+    /// Verifies a cache without profiling counts drains empty and equals a default cache.
     #[cfg(feature = "std")]
     #[test]
     fn a_cache_that_counted_nothing_drains_nothing_and_equals_one_that_did() {
@@ -2190,9 +2122,8 @@ mod declared_lookup_tests {
         styled_dom::{StyledDom, StyledNodeState},
     };
 
-    /// A body holding a node with an inline `animation`, one whose
-    /// stylesheet rule declares it, one that only inherits a colour, and a
-    /// bare one; a `*` rule gives every node a cursor.
+    /// Test page with inline animation, stylesheet animation, inherited color, and a `*` cursor
+    /// rule.
     fn page() -> StyledDom {
         let css = azul_css::parser2::new_from_str(
             ".faded { animation: background 120ms ease-out; } * { cursor: pointer; } \
@@ -2282,11 +2213,8 @@ mod scoped_rule_index_tests {
         body
     }
 
-    /// A card's rules can only match inside the card: trying every node of
-    /// the page against the rules of every card made a restyle cost nodes x
-    /// rules (AzWidgets: 3500 nodes x thousands of widget rules, ~90 ms per
-    /// rebuild). Each node is tried against the eleven rules around it, each
-    /// rule only in the pass for the state it ends in.
+    /// Verifies component-scoped rules only attempt selector matching against nodes inside
+    /// their scope.
     #[test]
     fn a_restyle_tries_each_node_only_against_the_rules_scoped_around_it() {
         let styled = StyledDom::create_from_dom(page());
@@ -2328,7 +2256,7 @@ mod scoped_rule_index_tests {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A3-core (`audit/A3-core.md`).
+/// Performance and correctness regression tests for CSS property cache matching and inheritance.
 #[cfg(all(test, feature = "std", feature = "css_parser"))]
 mod audit_a3_core_tests {
     use azul_css::{
@@ -2388,9 +2316,8 @@ mod audit_a3_core_tests {
         (styled, attempts)
     }
 
-    /// A3-core-04: one sheet on the root scoped each of its rules to every
-    /// node below, so a node was tried against every rule of the sheet:
-    /// nodes x rules. A node is tried against the rules of its own classes.
+    /// Verifies nodes only match against rules for their own classes rather than every rule in
+    /// a root stylesheet.
     #[test]
     fn a_node_is_tried_against_the_rules_of_its_own_classes() {
         let nodes = 400;
@@ -2438,9 +2365,7 @@ mod audit_a3_core_tests {
         (f, compares)
     }
 
-    /// A3-core-07: collapsing equal runs compared every node's run with the
-    /// recorded runs from the first on: nodes x distinct rule sets. The run
-    /// the last node matched is tried first.
+    /// Verifies equal-run deduplication checks the most recently matched run first.
     #[test]
     fn nodes_of_one_rule_set_do_not_each_read_the_table_of_runs() {
         let nodes = 8_000;
@@ -2460,11 +2385,8 @@ mod audit_a3_core_tests {
         }
     }
 
-    /// `labels` labels (a span of class `c{i % classes}` around its text)
-    /// under one root whose sheet gives every class a colour and a letter
-    /// spacing of its own - two inherited values per class, as the text
-    /// styles of a map have them; and how many buckets of the inherited
-    /// values were looked at while it was styled.
+    /// Builds `labels` styled spans cycling across `classes` colors and letter spacings,
+    /// returning the `StyledDom` and bucket lookup count.
     fn styled_labels(labels: usize, classes: usize) -> (StyledDom, u64) {
         let mut text = String::new();
         for c in 0..classes {
@@ -2490,11 +2412,8 @@ mod audit_a3_core_tests {
         (styled, reads)
     }
 
-    /// A3-core-06: the inheritance pass read a node's parent's values back
-    /// from the store (a probe of every distinct value of the DOM) and
-    /// placed each of the node's values by comparing it with every distinct
-    /// value: nodes x distinct values. A node takes its parent's values from
-    /// the walk and finds a value's bucket by its parent's or by its hash.
+    /// Verifies inheritance lookup probes buckets by parent or hash rather than scanning every
+    /// distinct value per node.
     #[test]
     fn the_inheritance_pass_does_not_read_every_distinct_value_for_every_node() {
         let labels = 300;
@@ -2507,9 +2426,8 @@ mod audit_a3_core_tests {
              read every value"
         );
 
-        // The values themselves: a text has its span's colour, two classes
-        // differ, and a value shared by many nodes is stored once (per
-        // origin).
+        // Verify text nodes inherit their span's color and identical values are shared once per
+        // origin.
         let values = &styled.get_css_property_cache().computed_values;
         let colour = |node: usize| values.get(node, CssPropertyType::TextColor);
         for i in 0..labels {
@@ -2532,10 +2450,8 @@ mod audit_a3_core_tests {
         );
     }
 
-    /// A3-core-11e: `.a ~ .b` asks for the nearest `.a` before every `.b`
-    /// and found it by walking back over the siblings: one `.a` in front of
-    /// k `.b` took k * k / 2 steps. What a walk found is remembered for the
-    /// siblings it passed, so the next `.b` asks its neighbour.
+    /// Verifies general sibling combinators (`~`) cache prior sibling lookups instead of
+    /// scanning quadratically.
     #[test]
     fn the_general_sibling_combinator_does_not_walk_back_from_every_sibling() {
         let class = |d: Dom, c: &str| d.with_class(c.into());
@@ -2561,7 +2477,7 @@ mod audit_a3_core_tests {
             "four times the siblings took {many} steps for {few}: every sibling walked back"
         );
 
-        // The rule holds for every `.b` after the `.a`, and for nothing else.
+        // Matches only `.b` siblings that follow `.a`.
         let cache = styled.get_css_property_cache();
         let compact = cache.compact_cache.as_ref().expect("the compact cache");
         let has_width = |node: usize| compact.get_width_raw(node) != azul_css::compact_cache::U32_AUTO;
@@ -2572,12 +2488,8 @@ mod audit_a3_core_tests {
         }
     }
 
-    /// A3-core-07b: when the rule sets ALTERNATE from node to node (the cells
-    /// of a table with a class per column, rows cycling through styles) the
-    /// run the node before had is never the node's own, and every node read
-    /// the table of recorded runs: nodes x distinct runs. A run is found by
-    /// a key of its length and its first and last entry; the result is the
-    /// table it always was.
+    /// Verifies alternating rule sets look up recorded runs by `(len, first, last)` key rather
+    /// than scanning all runs.
     #[test]
     fn nodes_whose_rule_sets_alternate_do_not_each_read_the_table_of_runs() {
         // `nodes` nodes cycling through `sets` rule sets of three entries.
@@ -2614,10 +2526,7 @@ mod audit_a3_core_tests {
         assert_ne!(f.get_slice(1).as_ptr(), first);
     }
 
-    /// A3-core-06b: reading ONE inherited value passed over every bucket of
-    /// the store to find those of its type. It searches the buckets of the
-    /// type alone: a property all nodes share costs the same in a DOM of 10
-    /// text styles and of 160.
+    /// Verifies single inherited value lookups only scan buckets belonging to that property type.
     #[test]
     fn one_inherited_value_is_looked_for_among_the_buckets_of_its_type() {
         let labels = 300;
@@ -2640,7 +2549,7 @@ mod audit_a3_core_tests {
                 assert!(values.get(2 + 2 * i, shared).is_some(), "text {i} has it");
             }
             let reads = values.get_reads.get();
-            // And a class's own colour is still found, among its type's buckets.
+            // A class's own color is still found among its property type's buckets.
             assert!(values.get(1, CssPropertyType::TextColor).is_some());
             (reads, values.bucket_count())
         };
@@ -2658,9 +2567,8 @@ mod audit_a3_core_tests {
         );
     }
 
-    /// A3-core-04: the rules a node gets by its classes apply in the order
-    /// of the sheet, together with the rules that name no class, and only
-    /// inside the subtree their sheet is on.
+    /// Verifies class-indexed rules apply in stylesheet order within their subtree scope
+    /// alongside unclassed rules.
     #[test]
     fn the_rules_of_a_nodes_classes_apply_in_sheet_order_and_scope() {
         let class = |d: Dom, c: &str| d.with_class(c.into());

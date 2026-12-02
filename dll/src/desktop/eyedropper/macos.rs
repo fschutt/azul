@@ -1,16 +1,8 @@
-//! macOS eyedropper: the system's own `NSColorSampler` (10.15+).
+//! macOS eyedropper via `NSColorSampler` (10.15+).
 //!
-//! AppKit shows the familiar magnifier loupe, handles the click / Escape,
-//! and hands the colour to the completion block on the main thread. No
-//! screen-recording permission is involved - the system samples on the
-//! app's behalf, which is why this beats reading the screen ourselves
-//! (`CGDisplayCreateImage` would need the Screen Recording grant, which
-//! only takes effect after an app restart: a terrible thing to ask for a
-//! colour picker).
-//!
-//! The sampler retains itself for the session; we keep nothing. The block
-//! (it holds a clone of the app's [`EyedropperChannel`]) parks the answer in
-//! it and wakes every window so the asking window's next pass reads it.
+//! Uses AppKit's system color picker instead of `CGDisplayCreateImage` so no Screen Recording
+//! permission (which requires an app restart) is needed. The sampler self-retains during the
+//! session, and its completion block delivers the color to [`EyedropperChannel`] and wakes all windows.
 
 use azul_css::props::basic::color::ColorU;
 use azul_layout::managers::eyedropper::EyedropperChannel;
@@ -50,8 +42,7 @@ pub fn start(request_id: u64, channel: &EyedropperChannel) -> bool {
     true
 }
 
-/// The colour's sRGB components as 8-bit channels (the sampler may return
-/// a colour in the display's space; convert first).
+/// Converts `color` from its display color space to 8-bit sRGB channels.
 unsafe fn srgb_components(color: &NSColor) -> Option<ColorU> {
     let srgb = unsafe { NSColorSpace::sRGBColorSpace() };
     let c = unsafe { color.colorUsingColorSpace(&srgb) }?;

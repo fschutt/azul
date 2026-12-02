@@ -25,16 +25,14 @@ mod tests {
         // Half of u16::MAX should land at ~half of u8::MAX.
         let mid = normalize_u16(u16::MAX / 2);
         assert!((126..=128).contains(&mid), "midpoint normalized to {mid}");
-        // Previously `(65535/i)*255` produced near-white garbage for small i;
-        // a small input must now map to a small output.
+        // Small u16 inputs must map to small u8 outputs (guards against integer-division overflow).
         assert_eq!(normalize_u16(256), 0);
         assert_eq!(normalize_u16(257), 1);
     }
 
     #[test]
     fn load_bgra8_rejects_wrong_length() {
-        // premultiplied branch: buffer shorter than expected must be rejected,
-        // not silently accepted (previously missing length guard).
+        // Premultiplied branch: buffers shorter than expected must be rejected.
         let short = RawImageData::U8(vec![0u8; 4 * 3].into()); // 3 px worth
         assert!(RawImage::load_bgra8(short, 4, true).is_none());
 
@@ -167,14 +165,10 @@ mod autotest_generated {
 
     use super::*;
 
-    // ---------------------------------------------------------------------
     // helpers
-    // ---------------------------------------------------------------------
 
-    /// A `FontRef` whose `parsed` pointer addresses a `'static` byte and whose
-    /// destructor is a no-op, so nothing is freed on drop. Sound because
-    /// `FontRef`'s `Hash`/`get_hash` only read the never-reused `id` and never
-    /// dereference `parsed`.
+    /// Test `FontRef` backed by a `'static` byte with a no-op destructor (safe because
+    /// `FontRef`'s `Hash`/`get_hash` only inspect `id`).
     fn dummy_font_ref() -> FontRef {
         static DUMMY_FONT_DATA: u8 = 0;
         extern "C" fn dummy_destructor(_: *mut core::ffi::c_void) {}
@@ -225,9 +219,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // PARSERS: match_route / RouteMatch::get_param / AppConfig::match_route_for_path
-    // =====================================================================
+    // Parsers: match_route / RouteMatch::get_param / AppConfig::match_route_for_path
 
     #[test]
     fn match_route_valid_minimal_positive_control() {
@@ -256,7 +248,7 @@ mod autotest_generated {
 
     #[test]
     fn match_route_whitespace_only_is_not_trimmed() {
-        // Whitespace is NOT trimmed: it is an ordinary (opaque) path segment,
+        // Whitespace is not trimmed: it is an ordinary (opaque) path segment,
         // so it only matches itself. Deterministic, no panic.
         assert!(match_route("   ", "   ").is_some());
         assert!(match_route("   ", "\t\n").is_none());
@@ -282,7 +274,7 @@ mod autotest_generated {
         }
         // "///////" collapses to zero segments, so it matches the root.
         assert!(match_route("///////", "/").is_some());
-        // A bare ":" is a param with an EMPTY name; the value is still captured.
+        // A bare ":" is a param with an empty name; the value is still captured.
         let m = match_route("/:", "/hello").expect("empty param name still matches");
         assert_eq!(m.get_param("").map(AzString::as_str), Some("hello"));
     }
@@ -324,7 +316,7 @@ mod autotest_generated {
         let m = match_route("/user/:id", "/user/\u{1F600}").expect("emoji segment matches");
         assert_eq!(m.get_param("id").map(AzString::as_str), Some("\u{1F600}"));
 
-        // Combining marks + RTL + a unicode param NAME.
+        // Combining marks + RTL + a Unicode parameter name.
         let m = match_route("/:é\u{0301}", "/e\u{0301}\u{202E}x").expect("unicode param name");
         assert_eq!(
             m.get_param("é\u{0301}").map(AzString::as_str),
@@ -353,7 +345,7 @@ mod autotest_generated {
         let all_params = "/:p".repeat(10_000);
         let m = match_route(&all_params, &deep).expect("10k params extract");
         assert_eq!(m.params.as_ref().len(), 10_000);
-        // Duplicate keys: get_param returns the FIRST binding.
+        // Duplicate keys: get_param returns the first binding.
         assert_eq!(m.get_param("p").map(AzString::as_str), Some("a"));
 
         let brackets = String::from("/") + &"[".repeat(10_000);
@@ -451,9 +443,7 @@ mod autotest_generated {
         assert_eq!(route.pattern.as_str(), "/about");
     }
 
-    // =====================================================================
-    // CONSTRUCTORS / INVARIANTS
-    // =====================================================================
+    // Constructors / invariants
 
     #[test]
     fn dpi_scale_factor_new_handles_nan_and_infinities() {
@@ -553,7 +543,7 @@ mod autotest_generated {
         assert!(!big.is_empty());
         assert_eq!(big.as_ref().len(), big.len());
         assert_eq!(big.get_bytes(), big.as_ref());
-        // len() must agree with the slice view (no stale-length bug).
+        // len() must match the slice length.
         assert_eq!(
             big.into_inner().expect("sole owner").as_ref().len(),
             100_000
@@ -596,7 +586,7 @@ mod autotest_generated {
             .as_ref()
             .len();
 
-        // Same name -> wholesale replacement, NOT a duplicate library.
+        // Same name -> wholesale replacement, not a duplicate library.
         config.add_component_library(AzString::from_const_str("builtin"), register);
         assert_eq!(config.component_libraries.as_ref().len(), 1);
         assert_eq!(
@@ -652,12 +642,7 @@ mod autotest_generated {
 
     #[test]
     fn app_config_has_no_padding_between_its_fields() {
-        // AppConfig is repr(C) and crosses the FFI by value into every
-        // binding, so its field order decides its size. Interleaving the
-        // 1-, 2- and 4-byte fields with the 8-aligned ones cost 8 bytes of
-        // padding. The destructuring names EVERY field (no `..`), so a new
-        // one does not compile until it is added here - place it by
-        // decreasing alignment, like SystemAnimations.
+        // Destructure every `AppConfig` field (no `..`) to track FFI struct size and alignment.
         let c = AppConfig::create();
         let AppConfig {
             icon_provider,
@@ -737,9 +722,7 @@ mod autotest_generated {
         );
     }
 
-    /// The app theme (`@theme(<name>)` blocks, the widgets' flat / flora
-    /// looks) is a NAME, separate from the light / dark mode: `flat` unless
-    /// the app chooses another, and choosing one leaves the mode alone.
+    /// App theme name (`@theme(<name>)`) is separate from light/dark mode and defaults to `flat`.
     #[test]
     fn the_app_theme_defaults_to_flat_and_with_theme_chooses_another() {
         let config = AppConfig::create();
@@ -762,8 +745,7 @@ mod autotest_generated {
         assert_eq!(config.theme.as_str(), "monokai");
     }
 
-    /// The app's own id (`AppConfig::app_id`) is empty - not declared - until
-    /// the app names itself, and naming it touches nothing else.
+    /// `AppConfig::app_id` defaults to empty and setting it leaves other fields unchanged.
     #[test]
     fn an_app_config_declares_no_app_id_until_the_app_names_itself() {
         let config = AppConfig::create();
@@ -782,9 +764,7 @@ mod autotest_generated {
         assert_eq!(config.app_id.as_str(), "org.example.Viewer");
     }
 
-    // =====================================================================
     // CssMockEnvironment
-    // =====================================================================
 
     #[test]
     fn css_mock_environment_presets_only_set_their_own_field() {
@@ -863,9 +843,7 @@ mod autotest_generated {
         assert_eq!(ctx2.mode, ctx.mode);
     }
 
-    // =====================================================================
-    // NUMERIC: brush_dab_coverage / normalize_u16 / premultiply_alpha / Au
-    // =====================================================================
+    // Numeric: brush_dab_coverage / normalize_u16 / premultiply_alpha / Au
 
     #[test]
     fn brush_dab_coverage_boundaries_and_monotonicity() {
@@ -972,7 +950,7 @@ mod autotest_generated {
         assert_eq!(Au::from_px(-0.0).0, 0);
         assert_eq!(Au::from_px(1.0).0, AU_PER_PX);
         assert_eq!(Au::from_px(-1.0).0, -AU_PER_PX);
-        // NaN -> 0 (saturating `as` cast), NOT a panic and NOT garbage.
+        // NaN -> 0 (saturating `as` cast), not a panic and not garbage.
         assert_eq!(Au::from_px(f32::NAN).0, 0);
         // Infinities / f32 extremes clamp into [MIN_AU, MAX_AU].
         assert_eq!(Au::from_px(f32::INFINITY).0, MAX_AU);
@@ -1025,9 +1003,7 @@ mod autotest_generated {
         assert!((MIN_AU..=MAX_AU).contains(&au(-1_000_000)));
     }
 
-    // =====================================================================
-    // NUMERIC: Epoch
-    // =====================================================================
+    // Numeric: Epoch
 
     #[test]
     fn epoch_new_from_and_into_u32() {
@@ -1089,9 +1065,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
-    // KEYS: uniqueness / namespace preservation / hash->key derivation
-    // =====================================================================
+    // Keys: uniqueness / namespace preservation / hash->key derivation
 
     #[test]
     fn unique_keys_are_strictly_increasing_and_keep_their_namespace() {
@@ -1101,7 +1075,7 @@ mod autotest_generated {
         let b = ImageKey::unique_image_slot(ns);
         assert_eq!(a.namespace, ns);
         assert!(b.key > a.key, "the slot key counter must strictly increase");
-        // The counter starts at 1 so a live key can never collide with DUMMY.
+        // The counter starts at 1 so a live key never collides with the dummy sentinel.
         assert_eq!(ImageKey::DUMMY.key, 0);
         assert_ne!(a, ImageKey::DUMMY);
 
@@ -1118,7 +1092,7 @@ mod autotest_generated {
 
     #[test]
     fn image_ref_id_counter_is_monotonic_and_never_zero() {
-        // id == 0 is reserved to flag an un-initialised handle.
+        // id == 0 is reserved to flag an uninitialized handle.
         let a = next_image_ref_id();
         let b = next_image_ref_id();
         assert!(a > 0 && b > a);
@@ -1161,9 +1135,7 @@ mod autotest_generated {
         assert_eq!(id(u32::MAX as usize, 0).inner, u64::from(u32::MAX) << 32);
     }
 
-    // =====================================================================
-    // GETTERS / PREDICATES: RawImageData
-    // =====================================================================
+    // Getters / predicates: RawImageData
 
     #[test]
     fn raw_image_data_typed_getters_only_match_their_own_variant() {
@@ -1196,9 +1168,7 @@ mod autotest_generated {
             .is_none());
     }
 
-    // =====================================================================
-    // NUMERIC / ROUND-TRIP: RawImage::load_* format conversions
-    // =====================================================================
+    // Numeric / round-trip: RawImage::load_* format conversions
 
     #[test]
     fn load_fns_reject_wrong_payload_type() {
@@ -1342,14 +1312,14 @@ mod autotest_generated {
                 .expect("1 px");
         assert!(!is_opaque);
 
-        // Non-premultiplied: swizzle THEN premultiply by alpha.
+        // Non-premultiplied: swizzle then premultiply by alpha.
         let (bytes, is_opaque) =
             RawImage::load_rgba8(RawImageData::U8(vec![10u8, 20, 30, 128].into()), 1, false)
                 .expect("1 px");
         assert_eq!(bytes.as_ref(), &[15, 10, 5, 128]);
         assert!(!is_opaque);
 
-        // alpha == 0 must zero the colour (no leftover colour fringe).
+        // alpha == 0 must zero the color (no leftover color fringe).
         let (bytes, _) =
             RawImage::load_rgba8(RawImageData::U8(vec![255u8, 255, 255, 0].into()), 1, false)
                 .expect("1 px");
@@ -1358,7 +1328,7 @@ mod autotest_generated {
 
     #[test]
     fn load_rg8_expands_grey_to_bgra() {
-        // Greyscale + alpha -> BGRA with the grey replicated across B/G/R.
+        // Grayscale + alpha -> BGRA with gray replicated across B/G/R.
         let (bytes, is_opaque) =
             RawImage::load_rg8(RawImageData::U8(vec![100u8, 255].into()), 1, true).expect("1 px");
         assert_eq!(bytes.as_ref(), &[100, 100, 100, 255]);
@@ -1388,7 +1358,7 @@ mod autotest_generated {
             RawImage::load_rgb16(RawImageData::U16(vec![u16::MAX, 0, 0].into()), 1).expect("1 px");
         assert_eq!(bytes.as_ref(), &[0, 0, 255, 255]);
 
-        // RGBA16 with a zero alpha -> not opaque; premultiply zeroes the colour.
+        // RGBA16 with a zero alpha -> not opaque; premultiply zeroes the color.
         let (bytes, is_opaque) = RawImage::load_rgba16(
             RawImageData::U16(vec![u16::MAX, u16::MAX, u16::MAX, 0].into()),
             1,
@@ -1432,9 +1402,7 @@ mod autotest_generated {
         assert!(!is_opaque);
     }
 
-    // =====================================================================
-    // ROUND-TRIP: RawImage <-> ImageRef
-    // =====================================================================
+    // Round-trip: RawImage <-> ImageRef
 
     #[test]
     fn raw_image_null_image_encodes_to_an_empty_bgra8_descriptor() {
@@ -1475,10 +1443,8 @@ mod autotest_generated {
             .iter()
             .all(|b| *b == 0));
 
-        // Negative sizes: the BUFFER is clamped to 0 (no huge alloc, no panic),
-        // but the width/height FIELDS keep the wrapped `as usize` value, so the
-        // returned RawImage is internally inconsistent. Callers must not feed a
-        // negative LayoutSize in. (Buffer-side safety is what matters here.)
+        // Negative LayoutSize dimensions clamp the buffer allocation to 0 bytes while
+        // keeping `as usize` fields; callers must pass non-negative sizes.
         let mask = RawImage::allocate_mask(LayoutSize::new(-4, 4));
         assert_eq!(
             mask.pixels.get_u8_vec_ref().map(|v| v.len()),
@@ -1552,7 +1518,7 @@ mod autotest_generated {
         };
         assert!(ImageRef::new_rawimage(too_small).is_none());
 
-        // Too MANY bytes is equally invalid.
+        // Oversized byte buffers are also rejected.
         let too_big = RawImage {
             pixels: RawImageData::U8(vec![0u8; 64].into()),
             width: 2,
@@ -1575,9 +1541,7 @@ mod autotest_generated {
         assert!(ImageRef::new_rawimage(wrong_type).is_none());
     }
 
-    // =====================================================================
-    // GETTERS / PREDICATES: ImageRef
-    // =====================================================================
+    // Getters / predicates: ImageRef
 
     #[test]
     fn image_ref_null_image_predicates_and_accessors() {
@@ -1615,11 +1579,11 @@ mod autotest_generated {
     fn image_ref_hash_identity_rules() {
         let a = ImageRef::null_image(1, 1, RawImageFormat::R8, Vec::new());
         let b = ImageRef::null_image(1, 1, RawImageFormat::R8, Vec::new());
-        // Two structurally identical images are still DIFFERENT images.
+        // Two structurally identical images are still distinct images.
         assert_ne!(a.get_hash(), b.get_hash());
         assert_ne!(a, b);
 
-        // A shallow clone is the SAME image.
+        // A shallow clone shares the same image.
         let a2 = a.clone();
         assert_eq!(a.get_hash(), a2.get_hash());
         assert_eq!(a, a2);
@@ -1688,9 +1652,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // ImageCache
-    // =====================================================================
 
     #[test]
     fn image_cache_add_get_delete_round_trip() {
@@ -1754,9 +1716,7 @@ mod autotest_generated {
             .is_none());
     }
 
-    // =====================================================================
     // RendererResources
-    // =====================================================================
 
     #[test]
     fn renderer_resources_lookups_on_an_empty_registry_are_none() {
@@ -1788,7 +1748,7 @@ mod autotest_generated {
         assert!(rr.font_id_map.is_empty());
         assert!(rr.font_families_map.is_empty());
 
-        // A family whose FontKey is NOT registered gets pruned; the families
+        // A family whose FontKey is not registered gets pruned; the families
         // map entry pointing at it is pruned too.
         let family = StyleFontFamily::System(AzString::from_const_str("Arial"));
         let family_hash = StyleFontFamilyHash::new(&family);
@@ -1827,10 +1787,8 @@ mod autotest_generated {
 
     #[test]
     fn bug_get_font_instance_key_for_text_overflow_panics_on_infinite_font_size() {
-        // `font_size_px as isize` saturates to isize::MAX for +inf / f32::MAX,
-        // and FloatValue::const_new then computes `isize::MAX * 1000`, which
-        // panics with "attempt to multiply with overflow" under the (default)
-        // dev-profile overflow checks. A miss (None) is the correct behaviour.
+        // Non-finite or extreme `font_size_px` saturates `as isize`, which would overflow
+        // `FloatValue::const_new` under dev overflow checks; returns `None`.
         let rr = RendererResources::default();
         let cache = CssPropertyCache::default();
         let node = NodeData::default();
@@ -1841,9 +1799,7 @@ mod autotest_generated {
             .is_none());
     }
 
-    // =====================================================================
     // Resource-update builders (end-to-end)
-    // =====================================================================
 
     #[test]
     fn font_ref_get_hash_is_stable_per_font_and_distinct_across_fonts() {
@@ -2065,7 +2021,7 @@ mod autotest_generated {
 
     #[test]
     fn build_add_image_resource_updates_skips_null_and_callback_images() {
-        // NullImage has nothing to upload, Callback runs after layout.
+        // NullImage has no texture to upload; Callback runs after layout.
         let rr = RendererResources::default();
         let mut images = FastBTreeSet::new();
         images.insert(ImageRef::null_image(
@@ -2175,9 +2131,7 @@ mod autotest_generated {
         assert!(rr.image_key_map.is_empty());
     }
 
-    // =====================================================================
-    // NUMERIC: CPU painting (paint_dot / paint_stroke)
-    // =====================================================================
+    // Numeric: CPU painting (paint_dot / paint_stroke)
 
     #[test]
     fn paint_dot_composites_at_the_center_and_leaves_far_pixels_alone() {
@@ -2250,8 +2204,7 @@ mod autotest_generated {
 
     #[test]
     fn paint_dot_with_nan_and_infinite_coordinates_is_a_safe_noop() {
-        // NaN / +-inf centers collapse the scan range to nothing instead of
-        // producing an out-of-bounds index.
+        // NaN / +-inf centers collapse the scan range to empty instead of indexing out of bounds.
         for (cx, cy) in [
             (f32::NAN, 2.0_f32),
             (2.0, f32::NAN),
@@ -2284,10 +2237,7 @@ mod autotest_generated {
         let idx = (4 + 1) * 4;
         assert_eq!(&px[idx..idx + 4], &[255, 0, 0, 255]);
 
-        // A NaN hardness makes the coverage NaN; the `a <= 0.0` check is false
-        // for NaN, so the blend runs with a NaN alpha -- the `.clamp(0, 255)`
-        // on the result keeps every channel a valid u8 (NaN clamps to 0 here),
-        // i.e. garbage-in stays in-range instead of wrapping.
+        // NaN hardness produces NaN coverage, which `.clamp(0, 255)` keeps within u8 bounds.
         let mut img = rgba8_image(4, 4);
         let mut nan_brush = Brush::new(opaque_red(), 2.0);
         nan_brush.hardness = f32::NAN;
@@ -2405,10 +2355,7 @@ mod autotest_generated {
 
     #[test]
     fn bug_paint_dot_indexes_out_of_bounds_when_dims_exceed_the_buffer() {
-        // RawImage's fields are all public, so a caller can hand paint_dot a
-        // 100x100 image backed by 4 bytes. paint_dot computes the index from
-        // width/height and indexes `buf` unchecked -> panic. It should clamp the
-        // scan rect to the buffer length (or bail).
+        // Clamp scan rect to buffer bounds when RawImage dimensions exceed the backing buffer.
         let mut img = RawImage {
             pixels: RawImageData::U8(vec![0u8; 4].into()),
             width: 100,
@@ -2466,10 +2413,7 @@ mod autotest_generated {
 
 }
 
-/// NV12 (two-plane 4:2:0 YCbCr): the format cameras and hardware video
-/// decoders produce natively. Carrying it end to end means no per-frame
-/// YUV->RGB pass on the CPU: the GPU converts in its shader, the CPU
-/// rasterizer converts only the rows it paints.
+/// Tests for NV12 (two-plane 4:2:0 YCbCr) layout and format conversions.
 #[cfg(test)]
 mod nv12_tests {
     use super::*;
@@ -2481,8 +2425,7 @@ mod nv12_tests {
         assert_eq!((even.chroma_width, even.chroma_height), (2, 1));
         assert_eq!(even.uv_len(), 4, "one Cb,Cr pair per 2x2 block");
         assert_eq!(even.checked_total_len(), Some(12));
-        // An odd size rounds the chroma plane UP: the last column / row still
-        // has a chroma sample.
+        // An odd size rounds the chroma plane up so the trailing column/row keeps a sample.
         let odd = Nv12Layout::new(5, 3);
         assert_eq!((odd.chroma_width, odd.chroma_height), (3, 2));
         assert_eq!(odd.uv_len(), 12);
@@ -2529,8 +2472,7 @@ mod nv12_tests {
         // Rec.601 video-range red is Y 81, Cb 90, Cr 240.
         let red = yuv_to_rgb(RawImageFormat::NV12Rec601Video, 81, 90, 240);
         assert!(red[0] >= 253 && red[1] <= 2 && red[2] <= 2, "601 red: {red:?}");
-        // The same samples read as Rec.709 are a visibly different colour:
-        // the matrix is part of the format, not a detail.
+        // Rec.601 vs. Rec.709 matrix coefficients produce distinct RGB colors.
         let wrong = yuv_to_rgb(RawImageFormat::NV12Rec709Video, 81, 90, 240);
         assert!(wrong[1] > 20, "709 reads 601 red with green in it: {wrong:?}");
     }
@@ -2590,7 +2532,7 @@ mod nv12_tests {
         assert!(image.is_none());
     }
 
-    // ---- ImageDirtyRect: the part of an image the renderer must upload again ----
+    // ImageDirtyRect: region of an image requiring re-upload
 
     fn dirty(x: isize, y: isize, w: isize, h: isize) -> ImageDirtyRect {
         use azul_css::props::basic::{LayoutPoint, LayoutRect, LayoutSize};
@@ -2684,7 +2626,7 @@ mod rgba_to_nv12_tests {
 
     #[test]
     fn white_black_and_red_land_on_the_studio_values_of_each_matrix_and_range() {
-        // (format, colour) -> (Y, Cb, Cr): the reference values of BT.601 / BT.709.
+        // (format, color) -> (Y, Cb, Cr): reference values for BT.601 / BT.709.
         let cases = [
             (
                 RawImageFormat::NV12Rec601Video,
@@ -2738,10 +2680,7 @@ mod rgba_to_nv12_tests {
 
     #[test]
     fn a_picture_comes_back_through_the_decode_table_within_a_few_levels() {
-        // Colour ramps that step once per 2x2 block: 4:2:0 keeps one chroma
-        // pair per block, so what comes back differs only by the rounding of
-        // the two tables (a colour that changes inside a block loses that
-        // change to the block's average - 4:2:0 itself, not this function).
+        // 4:2:0 subsampling keeps one chroma pair per 2x2 block, differing only by table rounding.
         let (w, h) = (16usize, 8usize);
         let mut rgba = Vec::with_capacity(w * h * 4);
         for y in 0..h {

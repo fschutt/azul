@@ -53,8 +53,11 @@ pub struct TextChangeset {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct TextOpInsertText {
+    /// Text string inserted.
     pub text: AzString,
+    /// Cursor insertion position.
     pub position: CursorPosition,
+    /// Resulting cursor position after insertion.
     pub new_cursor: CursorPosition,
 }
 
@@ -62,8 +65,11 @@ pub struct TextOpInsertText {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct TextOpDeleteText {
+    /// Character range deleted from text.
     pub range: SelectionRange,
+    /// Plain text removed by the deletion (retained for undo).
     pub deleted_text: AzString,
+    /// Resulting cursor position after deletion.
     pub new_cursor: CursorPosition,
 }
 
@@ -71,9 +77,13 @@ pub struct TextOpDeleteText {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct TextOpReplaceText {
+    /// Character selection range replaced by `new_text`.
     pub range: SelectionRange,
+    /// Original text in `range` prior to replacement (retained for undo).
     pub old_text: AzString,
+    /// Replacement text inserted in place of `range`.
     pub new_text: AzString,
+    /// Resulting cursor position after replacement.
     pub new_cursor: CursorPosition,
 }
 
@@ -81,7 +91,9 @@ pub struct TextOpReplaceText {
 #[derive(Copy, Debug, Clone)]
 #[repr(C)]
 pub struct TextOpSetSelection {
+    /// Previous selection range before replacement, or `None`.
     pub old_range: OptionSelectionRange,
+    /// Newly activated selection range.
     pub new_range: SelectionRange,
 }
 
@@ -89,8 +101,11 @@ pub struct TextOpSetSelection {
 #[derive(Copy, Debug, Clone)]
 #[repr(C)]
 pub struct TextOpExtendSelection {
+    /// Selection range prior to the extension operation.
     pub old_range: SelectionRange,
+    /// Updated selection range after extending in `direction`.
     pub new_range: SelectionRange,
+    /// Edge (`Forward` or `Backward`) extended by this operation.
     pub direction: SelectionDirection,
 }
 
@@ -98,6 +113,7 @@ pub struct TextOpExtendSelection {
 #[derive(Copy, Debug, Clone)]
 #[repr(C)]
 pub struct TextOpClearSelection {
+    /// Selection range that was active before clearing selection.
     pub old_range: SelectionRange,
 }
 
@@ -105,8 +121,11 @@ pub struct TextOpClearSelection {
 #[derive(Copy, Debug, Clone)]
 #[repr(C)]
 pub struct TextOpMoveCursor {
+    /// Text cursor position prior to the cursor movement.
     pub old_position: CursorPosition,
+    /// Text cursor position resulting from the cursor movement.
     pub new_position: CursorPosition,
+    /// Semantic movement operation (character, word, line, document boundary, etc.).
     pub movement: CursorMovement,
 }
 
@@ -114,7 +133,9 @@ pub struct TextOpMoveCursor {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct TextOpCopy {
+    /// Copied selection range.
     pub range: SelectionRange,
+    /// Text copied to the clipboard.
     pub content: ClipboardContent,
 }
 
@@ -122,8 +143,11 @@ pub struct TextOpCopy {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct TextOpCut {
+    /// Removed text selection range.
     pub range: SelectionRange,
+    /// Text placed onto the clipboard.
     pub content: ClipboardContent,
+    /// Resulting cursor position after cutting.
     pub new_cursor: CursorPosition,
 }
 
@@ -131,8 +155,11 @@ pub struct TextOpCut {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct TextOpPaste {
+    /// Pasted text content.
     pub content: ClipboardContent,
+    /// Cursor insertion position.
     pub position: CursorPosition,
+    /// Resulting cursor position after pasting.
     pub new_cursor: CursorPosition,
 }
 
@@ -140,7 +167,9 @@ pub struct TextOpPaste {
 #[derive(Copy, Debug, Clone)]
 #[repr(C)]
 pub struct TextOpSelectAll {
+    /// Selection active before select-all, or `None`.
     pub old_range: OptionSelectionRange,
+    /// Full selection spanning the document.
     pub new_range: SelectionRange,
 }
 
@@ -187,24 +216,16 @@ pub use azul_core::events::SelectionDirection;
 // preserves caret/selection/undo across the resulting generation swap.
 use azul_css::corety::U32Vec;
 
-/// A position INSIDE a node, expressed structurally: before direct child
-/// `child_index`, optionally at `text_byte` INSIDE that child when (and only
-/// when) it is a text node.
+/// Structural position inside a node: before direct child `child_index`, or at `text_byte` inside that child when it is a text node.
 ///
-/// This is the vocabulary's split/join coordinate - deliberately NOT a text
-/// cursor: a `<ul>` splits between two `<li>`s (`text_byte: None`), a `<p>`
-/// splits mid-word (`text_byte: Some(5)` inside its text child), a `<div>`
-/// splits between arbitrary subtrees. Element children always move WHOLESALE
-/// to one side; only a text child is ever cut, and only at a char boundary.
+/// - Used as a split/join coordinate rather than a text cursor (e.g. between `<li>` items with `text_byte: None`, or mid-word inside a `<p>` text child with `text_byte: Some(5)`).
+/// - Element children always move as whole subtrees; only text children are split, always at a char boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct NodePosition {
-    /// Index among the node's DIRECT children the position sits before /
-    /// inside.
+    /// Index among the node's direct children where this position sits.
     pub child_index: u32,
-    /// Byte offset inside `children[child_index]` when that child is a TEXT
-    /// node and the position falls inside it. `None` = the position is
-    /// BETWEEN children (a pure structural boundary).
+    /// Byte offset inside `children[child_index]` when that child is a text node, or `None` for a structural boundary between children.
     pub text_byte: azul_css::corety::OptionU32,
 }
 
@@ -230,7 +251,7 @@ impl NodePosition {
 
 /// Split a node at a structural position.
 ///
-/// Enter in a contenteditable is ONE producer; splitting any container
+/// Enter in a contenteditable is one producer; splitting any container
 /// between children is the same op.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
@@ -242,12 +263,9 @@ pub struct DocOpSplitNode {
     pub at: NodePosition,
 }
 
-/// Merge two adjacent sibling nodes.
+/// Merge two adjacent sibling nodes by appending `second`'s children to `first` and removing `second`.
 ///
-/// Backspace at start / Delete at end are ONE producer; joining any two
-/// containers is the same op: `second`'s children are appended to `first`,
-/// `second` is removed. Subtrees are preserved wholesale; only adjacent TEXT
-/// children at the seam coalesce.
+/// - Covers Backspace-at-start, Delete-at-end, and joining containers; preserves subtrees intact and coalesces adjacent text nodes at the seam.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct DocOpMergeNodes {
@@ -260,13 +278,9 @@ pub struct DocOpMergeNodes {
     pub join: NodePosition,
 }
 
-/// Wrap a contiguous CONTENT RANGE of a node in a new wrapper element.
+/// Wrap a contiguous content range of a node in a new wrapper element.
 ///
-/// The toolbar bold/italic/link op, expressed structurally: everything
-/// between `start` and `end` moves INTO the wrapper (boundary TEXT children
-/// are cut at the range edges; element children move wholesale). Wrapping a
-/// word in `<strong>` and wrapping three paragraphs in a `<blockquote>` are
-/// the SAME operation.
+/// - Moves everything between `start` and `end` into `wrapper`, splitting boundary text nodes and moving element children intact (handles both inline formatting like `<strong>` and block wrappers like `<blockquote>`).
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct DocOpWrapRange {
@@ -277,16 +291,11 @@ pub struct DocOpWrapRange {
     /// Range end (exclusive at a child boundary; a byte inside a text child
     /// includes that child's text up to the byte).
     pub end: NodePosition,
-    /// The wrapper ELEMENT as a node payload: `wrapper.root` is the element
-    /// (its `NodeData` carries tag, classes and attributes - an `<a href>`
-    /// rides its dataset/attributes); `wrapper.children` is ignored.
+    /// Wrapper element payload taken from `wrapper.root` (tag, classes, dataset, and attributes); `wrapper.children` is ignored.
     pub wrapper: azul_core::dom::Dom,
 }
 
-/// Remove a wrapper element, splicing its children into its place.
-///
-/// The wrapper is the direct child of `node` at `at`; adjacent text at both
-/// seams coalesces, so wrap → unwrap round-trips. The inverse of wrap.
+/// Remove the wrapper element at direct child index `at` of `node`, splicing its children in place and coalescing adjacent text at both seams (inverse of `DocOpWrapRange`).
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct DocOpUnwrapRange {
@@ -296,12 +305,7 @@ pub struct DocOpUnwrapRange {
     pub at: NodePosition,
 }
 
-/// Insert node SUBTREES under `parent` at child `index` - the immutable-DOM
-/// analog of `.insertChild()`.
-///
-/// The content is a [`azul_core::dom::Dom`] (the native tree apps already
-/// build), NOT a markup string: a paragraph, a list item, a whole table -
-/// any subtree, the same op.
+/// Insert a `dom::Dom` node subtree under `parent` at child `index` (immutable-DOM analog of `.insertChild()`).
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct DocOpInsertChildren {
@@ -309,22 +313,21 @@ pub struct DocOpInsertChildren {
     pub parent: DomNodeId,
     /// Child index within `parent` (clamped by the applier).
     pub index: u32,
-    /// The subtree(s) to insert. `content.root` is the FIRST inserted child;
-    /// `content.children`-siblings pattern: a `Dom` is one subtree - multiple
-    /// siblings are inserted by wrapping in a fragment container is NOT
-    /// required: the applier inserts exactly this one subtree. (Insert
-    /// several = several ops, or a `ReplaceChildren`.)
+    /// Subtree to insert, using `content.root` as the inserted child.
+    ///
+    /// - Inserts one `Dom` subtree per operation (use multiple operations or `ReplaceChildren` for multiple siblings).
     pub content: azul_core::dom::Dom,
 }
 
-/// Remove a RANGE of direct children of `parent` (with their subtrees) -
-/// the analog of `.removeChild()`, generalized to a contiguous range.
+/// Remove a contiguous range of direct children (and their subtrees) from `parent`.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct DocOpRemoveChildren {
+    /// Identifier of the parent DOM node whose child range is removed.
     pub parent: DomNodeId,
     /// `[start, end)` among `parent`'s direct children.
     pub start: u32,
+    /// Exclusive ending child index for the `[start, end)` removal range.
     pub end: u32,
 }
 
@@ -334,32 +337,25 @@ pub struct DocOpRemoveChildren {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct DocOpReplaceChildren {
+    /// Identifier of the parent DOM node whose child range is replaced.
     pub parent: DomNodeId,
     /// `[start, end)` among `parent`'s direct children to replace.
     pub start: u32,
+    /// Exclusive ending child index for the `[start, end)` replacement range.
     pub end: u32,
     /// The replacement subtree.
     pub content: azul_core::dom::Dom,
 }
 
-/// A structural document edit - the vocabulary `TextOperation` lacks
-/// (everything here crosses or creates block boundaries).
+/// Structural document edit operation delivered as recorded intent because the DOM is immutable.
 ///
-/// The tree-mutation vocabulary a MUTABLE DOM would express as methods
-/// (`insertChild` / `removeChild` / `replaceChild` / split / merge),
-/// expressed here as RECORDED INTENT because the DOM is immutable: azul
-/// delivers the operation, the app applies it to ITS model (or the
-/// `document_edit` helper applies it to a `Dom`), and the overlay previews
-/// it until the re-render lands.
-///
-/// Positions are STRUCTURAL ([`NodePosition`]: child index + byte only when
-/// the boundary child is text). Content payloads are node SUBTREES
-/// ([`azul_core::dom::Dom`]), never markup strings. The two `*Range` ops are
-/// the deliberately text-specific pair (inline formatting).
+/// - Expresses block-level and tree mutations (`insertChild` / `removeChild` / `replaceChild` / split / merge) alongside inline `WrapRange` and `UnwrapRange`.
+/// - Applications apply operations to their model (or via `document_edit` on a `Dom`) while the overlay previews them until re-render.
+/// - Positions use structural `NodePosition` coordinates and content payloads use `dom::Dom` subtrees rather than markup strings.
 #[derive(Debug, Clone)]
 #[repr(C, u8)]
 pub enum DocumentOperation {
-    /// Split ANY node at a structural position.
+    /// Split any node at a structural position.
     SplitNode(DocOpSplitNode),
     /// Merge two adjacent sibling nodes.
     MergeNodes(DocOpMergeNodes),
@@ -369,27 +365,21 @@ pub enum DocumentOperation {
     RemoveChildren(DocOpRemoveChildren),
     /// Replace a range of direct children with a subtree (`.replaceChild`).
     ReplaceChildren(DocOpReplaceChildren),
-    /// TEXT-SPECIFIC: wrap a text range in an inline element (bold/italic).
+    /// Text-specific operation: wrap a text range in an inline element (e.g. bold or italic).
     WrapRange(DocOpWrapRange),
-    /// TEXT-SPECIFIC: remove an inline wrapper from a text range.
+    /// Text-specific operation: remove an inline wrapper element from a text range.
     UnwrapRange(DocOpUnwrapRange),
 }
 
-/// Where the caret/selection anchor should land after the app re-renders,
-/// expressed RE-RENDER-STABLY.
+/// Re-render-stable caret/selection anchor position resolved against the post-edit logical structure.
 ///
-/// `NodeId`s in the changeset refer to the current generation and die at the
-/// swap, so the resume point is defined against the POST-edit logical
-/// structure instead. Nothing here presumes text: the anchor is any stable
-/// node, the path is child indices, the position is structural.
+/// - Avoids stale `NodeId` values across DOM swaps by identifying any stable node via structural key, child-index path, and structural position.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct EditResumePoint {
-    /// Stable key of the ANCHOR node (via `calculate_contenteditable_key`,
-    /// which works for any node: explicit key > css id > structural path).
+    /// Stable key of the anchor node computed via `calculate_contenteditable_key` (priority: explicit key > CSS id > structural path).
     pub anchor_key: u64,
-    /// Child-index path from the anchor to the target node, in the POST-edit
-    /// tree (e.g. after a split: the path to the NEW second part).
+    /// Child-index path from the anchor to the target node in the post-edit tree (for example, the path to the split suffix after a split).
     pub node_path: U32Vec,
     /// Where inside the target node (child boundary, or byte in a text
     /// child).
@@ -403,15 +393,29 @@ pub struct EditResumePoint {
 pub struct DocumentChangeset {
     /// Monotonic id - the commit-handshake token.
     pub id: u64,
-    /// Primary affected node (the event target), CURRENT generation.
+    /// Primary affected node (the event target) in the current DOM generation.
     pub target: DomNodeId,
+    /// Atomic document or text edit operation to record in the undo/redo history.
     pub operation: DocumentOperation,
+    /// Cursor or selection state to restore when redoing or undoing this changeset.
     pub resume: EditResumePoint,
+    /// Monotonic timestamp captured when this edit occurred, used to coalesce rapid typing edits.
     pub timestamp: Instant,
 }
 
 impl DocumentChangeset {
     /// Create a changeset with a fresh monotonic id.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `operation` - Operation parameter (`DocumentOperation`, passed as `DocumentOperation`).
+    /// * `resume` - Resume parameter (`EditResumePoint`, passed as `EditResumePoint`).
+    /// * `timestamp` - Timestamp parameter (`Instant`, passed as `Instant`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DocumentChangeset` instance ready for configuration or use.
     pub fn new(
         target: DomNodeId,
         operation: DocumentOperation,
@@ -430,6 +434,10 @@ impl DocumentChangeset {
     }
 
     /// Whether this operation restructures the node tree (vs inline-only wrap).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `changes_block_structure` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub const fn changes_block_structure(&self) -> bool {
         matches!(
@@ -576,18 +584,16 @@ impl TextChangeset {
 /// `rasterize_svg_clip_to_r8`.
 #[cfg(all(feature = "text_layout", feature = "xml"))]
 impl DocumentChangeset {
-    /// Apply this changeset to an app-model [`Dom`](azul_core::dom::Dom) -
-    /// the Path-2 helper [`crate::document_edit::apply_document_operation`]
-    /// as a method, so API consumers reach it without free-function plumbing.
+    /// Applies this structural changeset to `model` at `host_path`, returning the resume point and inverse operation (leaves `model` unchanged on error).
     ///
-    /// `host_path` is the root-to-host child-index path (empty = the model
-    /// root hosts the blocks). On success the returned
-    /// [`AppliedEdit`](crate::document_edit::AppliedEdit) carries the resume
-    /// point and the INVERSE operation to hand back to
-    /// `CallbackInfo::mark_document_edit_applied_with_inverse`.
+    /// # Arguments
     ///
-    /// # Errors
-    /// The tree is left unchanged on error (host/target not found).
+    /// * `model` - Model parameter (`*mut Dom`, passed as `*mut Dom`).
+    /// * `host_path` - Host path parameter (`U32Vec`, passed as `U32Vec`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultAppliedEditDocumentEditError::Ok(...)` on success, or `Err(...)` describing what failed.
     pub fn apply_to_dom(
         &self,
         model: &mut azul_core::dom::Dom,

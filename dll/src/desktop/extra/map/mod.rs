@@ -1,21 +1,8 @@
-//! MVT tile decode + projection helpers for `MapWidget`. Opt-in via the
-//! `map-tiles` Cargo feature so default builds don't pay for the
-//! `td` / `mvt-reader` / `proj4rs` dep tree.
+//! MVT tile decoding and projection helpers for `MapWidget` (`map-tiles` Cargo feature).
 //!
-//! Architecture (see `MOBILE_SESSION_LOG.md` for the full design and
-//! the user's "MVT + MapCSS = SVG → DOM" pipeline):
-//!
-//! 1. `MapWidget`'s `VirtualView` callback computes the visible tiles (Web Mercator XYZ).
-//! 2. For each visible tile not in cache, the widget enqueues a fetch. Fetch lands in a follow-up
-//!    tick — needs a Thread/async surface.
-//! 3. When the fetched PBF bytes arrive, `decode_mvt_tile` parses them via the `td` crate
-//!    (`td::parse_mvt_tile`), returning a `Vec` of GeoJSON `Feature`s with WGS-84 coordinates.
-//! 4. The next tick maps each Feature → SVG path string by applying the user's `MapCSS` stylesheet
-//!    (parsed via the framework's existing CSS parser).
-//! 5. The widget's `VirtualView` patches the SVG-as-DOM into the tile `<div>` as a child.
-//!
-//! This module is the entry point for step 3 only. Steps 1-2 are
-//! `MapWidget` internals; steps 4-5 land in later ticks.
+//! Parses fetched PBF tile bytes via `td::parse_mvt_tile` into WGS-84 GeoJSON `Feature`s and
+//! maps them to SVG paths using the active `MapCSS` stylesheet. Gated behind `map-tiles` so
+//! default and mobile builds omit the `td` / `mvt-reader` / `proj4rs` dependency tree.
 
 #[cfg(feature = "map-tiles")]
 mod mvt;
@@ -27,14 +14,10 @@ mod svg;
 #[cfg(feature = "map-tiles")]
 pub use svg::{features_to_svg, features_to_svg_in};
 
-/// Decode the PBF bytes of a single MVT tile into a `Vec` of GeoJSON
-/// `Feature`s. Wraps `td::parse_mvt_tile` with the tile-coord
-/// conversion from `azul_layout::widgets::map::MapTileId`.
+/// Decode the PBF bytes of a single MVT tile into GeoJSON `Feature`s via `td::parse_mvt_tile`.
 ///
-/// Returns an error string when the `map-tiles` feature is disabled or
-/// when `td` fails to parse the bytes. Callers shouldn't trust the
-/// returned features to be in any particular order — `mvt-reader` walks
-/// the layers as it finds them. `dbg` is the map debug trace (`parse_mvt_tile`).
+/// Feature order is unspecified (`mvt-reader` walks layers in discovery order). Returns an error
+/// if `map-tiles` is disabled or parsing fails; `dbg` enables debug tracing.
 #[cfg(feature = "map-tiles")]
 pub fn decode_mvt_tile(
     bytes: alloc::vec::Vec<u8>,
@@ -49,11 +32,9 @@ pub fn decode_mvt_tile(
     mvt::parse_mvt_tile(bytes, &coord, dbg).map_err(|e| alloc::format!("{e:?}"))
 }
 
-/// Build the `https://host/{z}/{x}/{y}.pbf` URL for a tile, expanding
-/// the same `{z}` / `{x}` / `{y}` placeholders Leaflet uses. The
-/// substitution is hand-rolled instead of going through
-/// `td::tile_coords_to_urls` because we need the result for a single
-/// tile, not a batch. Always safe — never returns an error.
+/// Expand `{z}`, `{x}`, and `{y}` placeholders in `url_template` for a single tile.
+///
+/// Hand-rolled instead of calling `td::tile_coords_to_urls` to avoid batch allocation.
 pub fn build_tile_url(
     url_template: &str,
     tile: azul_layout::widgets::map::MapTileId,
@@ -65,9 +46,8 @@ pub fn build_tile_url(
         .replace("{y}", &tile.y.to_string())
 }
 
-/// Stub used when the `map-tiles` feature is off — decode is a no-op
-/// returning an empty `Vec`. Lets the `MapWidget` cache state machine
-/// compile and run without dragging in the MVT dep tree.
+/// Stub used when `map-tiles` is disabled; returns an error so `MapWidget` can build
+/// without the MVT dependency tree.
 #[cfg(not(feature = "map-tiles"))]
 pub fn decode_mvt_tile(
     _bytes: Vec<u8>,
@@ -79,40 +59,14 @@ pub fn decode_mvt_tile(
     ))
 }
 
-/// The tile-fetch worker thread. [`ensure_map_tile_fetcher`] registers it, a
-/// map picks it up when it mounts and runs it once per visible tile, on a
-/// thread of its own or on the `ThreadPool` from the map's `MapSetup`.
+/// Background worker thread that fetches, decodes, styles, and rasterizes a single map tile.
 ///
-/// Flow (all on the background thread, blocking is fine):
-/// 1. Read `TileFetchInit { tile, url, client, cache_dir, .. }` from the init `RefAny`.
-/// 2. Find the tile's bytes: the cache's own when it handed them over (a
-///    restyle, no I/O at all), else the map's disk cache when it holds the
-///    tile fresh (no request), else a GET of `url` through `client`. A tile
-///    the disk holds stale is drawn from the disk at once and then asked
-///    about (`If-None-Match` / `If-Modified-Since`): a `304` only renews the
-///    file, a `200` is drawn again. Offline, the stale tile stays.
-/// 3. `decode_mvt_tile(bytes, tile)` → GeoJSON features.
-/// 4. `features_to_svg(&features, tile)` → SVG string.
-/// 5. `draw_tile_svg(&svg)` → the tile DRAWN: its geometry rasterised, its
-///    labels parsed. This is the expensive step, so it runs here and not in
-///    the map's render.
-/// 6. `sender.send(ThreadReceiveMsg::WriteBack(...))` a `TileReadyMsg` pointed at
-///    `azul_layout::widgets::map::map_tile_writeback`, which files the drawing and
-///    re-renders the map's view in place.
-///
-/// Cancellation: before the fetch, between the fetch and the decode and
-/// between the decode and the draw we poll `recv.recv()` for
-/// `ThreadSendMsg::TerminateThread`, so a job whose `Thread` was dropped while
-/// it waited in a pool's queue never downloads, and one dropped mid-download
-/// doesn't waste a decode or a draw.
-///
-/// With `AZ_MAP_STATS` (AzMaps' `--stats`) every tile prints
-/// `AZ_MAP_TILE <z>/<x>/<y> <fetch_ms> <decode_ms> <draw_ms> <bytes> <source>`
-/// from here, `<source>` saying where the bytes came from: `memory` (a
-/// restyle), `disk` (fresh on disk, no request), `stale` (from the disk, a
-/// request follows), `net` (downloaded); a failed fetch prints `- - 0 failed`.
-/// A revalidation that the server answers with `304` prints
-/// `AZ_MAP_TILE_REVALIDATED <z>/<x>/<y> <ms>`.
+/// - Resolves tile bytes from in-memory cache (restyle), fresh disk cache, or HTTP GET (showing
+///   stale disk tiles immediately while revalidating via `If-None-Match` / `If-Modified-Since`).
+/// - Runs `decode_mvt_tile` -> `features_to_svg` -> `draw_tile_svg` off the render thread, polling
+///   for `ThreadSendMsg::TerminateThread` between stages.
+/// - Sends a `TileReadyMsg` writeback to `map_tile_writeback`. When `AZ_MAP_STATS` is set, logs
+///   `AZ_MAP_TILE` and `AZ_MAP_TILE_REVALIDATED` timing lines.
 #[cfg(feature = "map-tiles")]
 pub extern "C" fn tile_fetch_worker(
     mut init: azul_core::refany::RefAny,
@@ -156,9 +110,8 @@ pub extern "C" fn tile_fetch_worker(
         return;
     };
 
-    // Whether the map has let go of this job: a `TerminateThread` ANYWHERE in
-    // the queue - the UI thread sends a `Tick` every frame, and reading one
-    // message only saw the first of those.
+    // Check the entire queue for `TerminateThread`, since the UI thread sends `Tick`
+    // messages every frame ahead of it.
     let mut cancelled = || loop {
         match recv.recv().into_option() {
             Some(azul_core::task::ThreadSendMsg::TerminateThread) => break true,
@@ -173,9 +126,7 @@ pub extern "C" fn tile_fetch_worker(
         return;
     }
 
-    // `bytes` travels back to the main thread only when it did not have them
-    // (a restyle sends nothing back). A drawn tile sends no SVG: the drawing
-    // is all the render needs.
+    // Omit `bytes` on restyle (main thread already holds them) and omit the SVG once rasterized.
     let send_back = |sender: &mut azul_layout::thread::ThreadSender,
                      error: AzString,
                      bytes: Vec<u8>,
@@ -306,7 +257,7 @@ pub extern "C" fn tile_fetch_worker(
             unix_now(),
         )
     };
-    // 200, or 204 for a tile with nothing in it.
+    // 200 OK, or 204 No Content for an empty tile.
     let is_tile = |resp: &HttpResponse| matches!(resp.status_code, 200 | 204);
 
     let held = disk.as_ref().and_then(|d| d.lookup(&url, unix_now()));
@@ -415,10 +366,9 @@ pub extern "C" fn tile_fetch_worker(
     }
 }
 
-/// Install the built-in tile-fetch worker as the framework-owned fetcher every
-/// map picks up when it mounts, once. Called from the shared per-frame layout
-/// pass (like the file-picker backend) so it is in place before any map mounts,
-/// and again defensively from [`map_widget_dom`].
+/// Register the built-in tile-fetch worker once before any map mounts.
+///
+/// Called from the per-frame layout pass and defensively from [`map_widget_dom`].
 pub fn ensure_map_tile_fetcher() {
     #[cfg(feature = "map-tiles")]
     {
@@ -434,20 +384,11 @@ pub fn ensure_map_tile_fetcher() {
     }
 }
 
-/// Build the `MapWidget`'s rendered `Dom`, making sure the built-in tile-fetch
-/// worker is registered for the map to pick up when it mounts.
+/// Build the rendered `Dom` for `MapWidget` after ensuring the tile-fetch worker is registered.
 ///
-/// This is the single entry point the FFI `MapWidget::dom()` shims to (see
-/// api.json). The worker (`tile_fetch_worker`) lives here in `azul-dll` — NOT in
-/// `azul-layout::widgets::map` — because it pulls the MVT/Mercator dep tree
-/// (`mvt-reader`, `geo-types`, `proj4rs`, `geojson`) that we deliberately keep out
-/// of the layout crate's (mobile) build. The layout crate only knows the registered
-/// `ThreadCallback`: the map installs it into its tile cache on `AfterMount`, the
-/// cache's merge callback keeps it across relayout, and it is freed when the cache
-/// `RefAny` drops.
-///
-/// When the `map-tiles` feature is off the worker doesn't exist, so the map renders
-/// placeholders — keeping default/mobile builds free of the dep tree.
+/// Lives in `azul-dll` rather than `azul-layout::widgets::map` so mobile/default builds avoid the
+/// MVT dependency tree (`mvt-reader`, `geo-types`, `proj4rs`, `geojson`). When `map-tiles` is
+/// disabled, the widget renders placeholders.
 pub fn map_widget_dom(widget: azul_layout::widgets::map::MapWidget) -> azul_core::dom::Dom {
     #[cfg(feature = "map-tiles")]
     {
@@ -456,8 +397,7 @@ pub fn map_widget_dom(widget: azul_layout::widgets::map::MapWidget) -> azul_core
     }
     #[cfg(not(feature = "map-tiles"))]
     {
-        // The widget renders its placeholder DOM and NO tile will ever load —
-        // indistinguishable from a slow network unless we say so.
+        // Warn once when rendering placeholders without `map-tiles`.
         static ANNOUNCE: std::sync::Once = std::sync::Once::new();
         ANNOUNCE.call_once(|| {
             eprintln!(

@@ -7,9 +7,7 @@ mod tests {
 
     use super::*;
 
-    /// An `AZ_LOG` that is SET but empty (or `1`) means "logs, please": Debug.
-    /// What a process that did not set it at all gets is `level_for`'s rule,
-    /// below.
+    /// Verifies that an `AZ_LOG` set to empty or `1` enables `Level::Debug` across all categories.
     #[test]
     fn an_empty_az_log_parses_to_debug_and_keeps_every_category() {
         let (level, overrides) = parse("");
@@ -17,9 +15,8 @@ mod tests {
         assert!(overrides.is_empty());
     }
 
-    /// A process that set none of the variables that ask for logs gets errors
-    /// only (it got Debug, and with it a firehose on stderr, until 2026-11-20);
-    /// one that set any of them gets what `AZ_LOG` says.
+    /// Verifies that omitting all log-request variables defaults to `Level::Error`, while
+    /// setting any enables `AZ_LOG` parsing.
     #[test]
     fn a_run_that_asked_for_no_logs_gets_errors_only() {
         assert_eq!(level_for(false, parse("").0), Some(Level::Error));
@@ -32,9 +29,8 @@ mod tests {
         assert!(LOG_REQUEST_VARS.contains(&"AZ_E2E"));
     }
 
-    /// What a filter that was configured from the environment `env` answers, in the words
-    /// `the_environment_decides_the_level_and_the_echo` lists them: the level, the echo, whether
-    /// Layout and Platform are on, whether a Layout Debug record and a Layout Error record pass.
+    /// Returns a summary string of a `LogFilter` configured from `env` (level, stderr echo,
+    /// Layout/Platform flags, and sample pass checks).
     fn configured_by(env: &[(&str, &str)]) -> String {
         let mut map = MapEnv::new();
         for (key, value) in env {
@@ -53,19 +49,13 @@ mod tests {
         )
     }
 
-    /// REGRESSION (2026-11-20, a 612 MB log of a two-minute editor session):
-    /// with `AZ_LOG` unset an ordinary lean build printed the whole Debug
-    /// firehose (3.4 million lines, 60 s of the 124 s). A process that asked for
-    /// no logs is at Error and echoes nothing else; every way of asking
-    /// still works.
-    ///
-    /// The environment is handed to the settings, and the settings to a filter of this
-    /// test's own: nothing here reads or writes the process's environment or its filter.
+    /// Regression test ensuring unset `AZ_LOG` defaults to `Level::Error` with echo disabled
+    /// while isolated from the process environment.
     #[test]
     fn the_environment_decides_the_level_and_the_echo() {
         // (environment, level, echo to stderr, Layout enabled, Debug passes)
         let cases: &[(&[(&str, &str)], &str, bool, bool, bool)] = &[
-            // Asked for nothing: errors, no echo.
+            // No log variables set: errors only, no stderr echo.
             (&[], "Some(Error)", false, true, false),
             // The other AZ_ variables do not ask for logs.
             (&[("AZ_PROFILE", "cpu"), ("AZ_BACKEND", "gpu")], "Some(Error)", false, true, false),
@@ -102,14 +92,14 @@ mod tests {
         }
     }
 
-    /// `Default` is the behaviour of an EMPTY environment (and a closure is an environment too).
+    /// Verifies `Default` matches an empty environment and closures implement `EnvSource`.
     #[test]
     fn the_default_settings_are_the_empty_environments() {
         assert_eq!(LogSettings::default(), LogSettings::from_lookup(&NoEnv));
         assert_eq!(LogSettings::default().level, Some(LEVEL_WHEN_NOT_ASKED));
         let closure = |name: &str| (name == "AZ_LOG").then(|| String::from("warn"));
         assert_eq!(LogSettings::from_lookup(&closure).level, Some(Level::Warn));
-        // a variable that is set to nothing asks for logs, and so does a non-text value
+        // An empty or non-UTF-8 variable still counts as a log request.
         assert!(LogSettings::asked(&MapEnv::new().with("AZ_E2E", "")));
         assert!(!LogSettings::asked(&NoEnv));
         #[cfg(feature = "std")]
@@ -141,7 +131,7 @@ mod tests {
         assert!(filter.stderr_echo());
         assert!(!filter.category_enabled(Category::Layout));
 
-        // a second install (another `App::create` of the process) changes nothing
+        // A second install call leaves the existing filter unchanged.
         filter.install(&LogSettings {
             level: None,
             ..LogSettings::default()
@@ -250,7 +240,7 @@ mod tests {
         }
     }
 
-    /// A filter nothing configured passes nothing, and says so for every level and category.
+    /// Verifies that an unconfigured filter rejects all log levels and categories.
     #[test]
     fn a_new_filter_passes_nothing() {
         let filter = LogFilter::new();

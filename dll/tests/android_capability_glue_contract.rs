@@ -1,6 +1,5 @@
-//! What the Android shell tells an app about the device, and what it does with the device's input, pinned in
-//! source (a phone cannot run where the tests run). Each test names the ledger row it came from
-//! (briefs/mobile_capabilities_ledger_2026-11-28.md, the Android register AN-n).
+//! Source-contract tests pinning Android shell capability probes and platform glue.
+//! Each test maps to an AN-n entry in `briefs/mobile_capabilities_ledger_2026-11-28.md`.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_capability_glue_contract.rs -o /tmp/t && /tmp/t
 
@@ -53,11 +52,10 @@ fn body<'a>(src: &'a str, signature: &str) -> &'a str {
     panic!("unbalanced braces after `{signature}`");
 }
 
-/// `PlatformCapability::sensors / gamepad / geolocation` told an app that an Android phone has none of them
-/// ("helper pending", "backend not implemented yet") while `AzulSensors`, `AzulGamepad` and `AzulGeolocation` ship
-/// and work: an app that gated its compass, its pad UI or its map on the probe never started the feature (AN-2).
+/// `PlatformCapability::{sensors, gamepad, geolocation}` report supported on Android matching the
+/// shipped Java helpers (`AzulSensors`, `AzulGamepad`, `AzulGeolocation`; AN-2).
 ///
-/// Mutation: the Android arm of `sensors()` answering `cap(false, ..)` (the state of 46d6ad5ffd).
+/// Mutation: Android arm of `sensors()` returning `cap(false, ..)`.
 #[test]
 fn the_capability_probes_do_not_deny_the_helpers_that_ship() {
     for helper in ["AzulSensors", "AzulGamepad", "AzulGeolocation"] {
@@ -80,12 +78,10 @@ fn the_capability_probes_do_not_deny_the_helpers_that_ship() {
     }
 }
 
-/// `AzulMediaSession.start` runs on the engine's LOOP thread, which has no Looper: `MediaSession.setCallback(cb)`
-/// without a handler builds `new Handler()` for the calling thread and throws there. The `catch (Throwable)` swallowed
-/// it and the session stayed null: a music app never appeared on the lock screen, and its headset buttons did nothing
-/// (AN-1). The callbacks run on the main looper, and a session that was made and not finished is released.
+/// `AzulMediaSession.start` passes `Handler(Looper.getMainLooper())` to `setCallback` (since
+/// the engine thread lacks a Looper) and releases partially initialized sessions on failure (AN-1).
 ///
-/// Mutation: `}, new Handler(Looper.getMainLooper()));` replaced by `});` (the state of 46d6ad5ffd).
+/// Mutation: omitting `new Handler(Looper.getMainLooper())` in `setCallback`.
 #[test]
 fn the_media_session_callback_runs_on_the_main_looper() {
     let java = java_code("scripts/android/AzulMediaSession.java");
@@ -101,12 +97,10 @@ fn the_media_session_callback_runs_on_the_main_looper() {
     );
 }
 
-/// A game pad's sticks and triggers are `MotionEvent`s that reach the native input queue like a finger's, with no
-/// position: the shell collected them as a pointer, so a stick deflection became a phantom touch near (0, 0)
-/// (AN-8). The native loop leaves them UNHANDLED (they continue to `AzulGamepad.onMotion`, the pad's own path), and
-/// the triggers are read from whichever axis pair the pad moves (`AXIS_LTRIGGER`/`RTRIGGER` or `AXIS_BRAKE`/`GAS`).
+/// Native input handling leaves gamepad stick/trigger `MotionEvent`s unhandled so `AzulGamepad.onMotion`
+/// processes sticks and `AXIS_LTRIGGER`/`RTRIGGER` or `AXIS_BRAKE`/`GAS` rather than turning them into touches (AN-8).
 ///
-/// Mutation: the early return removed from the shell (the state of 46d6ad5ffd).
+/// Mutation: removing the `is_a_pad_stick` early return from the native loop.
 #[test]
 fn a_pad_stick_is_not_collected_as_a_finger() {
     let shell = rust_code("dll/src/desktop/shell2/android/mod.rs");
@@ -130,12 +124,10 @@ fn a_pad_stick_is_not_collected_as_a_finger() {
     assert!(motion.contains("Math.max(event.getAxisValue(MotionEvent.AXIS_RTRIGGER)"));
 }
 
-/// A haptic composition on hardware that cannot play its primitive plays NOTHING and answers no error: `vibrate`
-/// of an unsupported primitive is silent, and the shell answered Ok(true), so the caller never fell back to the
-/// standard `performHapticFeedback` (AN-9). The shell asks `Vibrator.areAllPrimitivesSupported` first and answers
-/// "not played" when the answer is no (or the call is missing).
+/// Android haptics verify `Vibrator.areAllPrimitivesSupported` before composing primitives, returning
+/// `false` on unsupported hardware so callers fall back to `performHapticFeedback` (AN-9).
 ///
-/// Mutation: the `areAllPrimitivesSupported` check removed (the state of 46d6ad5ffd).
+/// Mutation: removing the `areAllPrimitivesSupported` check.
 #[test]
 fn a_haptic_primitive_the_hardware_cannot_play_falls_back() {
     let shell = rust_code("dll/src/desktop/shell2/android/mod.rs");
@@ -152,13 +144,10 @@ fn a_haptic_primitive_the_hardware_cannot_play_falls_back() {
     assert!(after.contains("Err(_)=>"), "a missing method does not end in an exception");
 }
 
-/// Home and back gives the window a NEW surface, which showed black until the layout and the render of the next pass were
-/// done (about 130 ms, QA's flicker audit, ledger E47). The CPU frame that was on the screen is posted on it at once, in
-/// the surface-created handler, before the layout is requested, when it is the size of the surface (the rule is
-/// `android_core::present::retained_frame_fits`, tested on every host) and only for a window that draws on the CPU (the
-/// GPU path owns its surface and presents its own frame as soon as it has one).
+/// On `InitWindow`, CPU windows immediately present the retained frame (when `retained_frame_fits` matches
+/// the new surface size) before requesting layout, preventing ~130 ms black frames on task resume.
 ///
-/// Mutation: the early `render_frame` removed from `InitWindow` (the state of 6ce827b284).
+/// Mutation: removing the early `render_frame` call in `InitWindow`.
 #[test]
 fn the_retained_frame_goes_on_a_new_surface_before_the_layout() {
     let shell = rust_code("dll/src/desktop/shell2/android/mod.rs");
@@ -173,16 +162,11 @@ fn the_retained_frame_goes_on_a_new_surface_before_the_layout() {
     assert!(gpu < gate && gate < post && post < layout, "the frame is posted before the layout is requested");
 }
 
-/// `Url::open` answered `false` on Android for every URL with no log line (core spawns `open` / `xdg-open` /
-/// `rundll32`, and a phone has none): an app could not open a page, nor send a user who refused a permission for good to the
-/// settings (AN-15), and `CallbackInfo::open_app_settings` answered `Unsupported`. Core's `opener_command` has an arm for
-/// Android as for iOS (the "program" `android:open-url`, a link only), `spawn_opener` hands it to `azul_android_open_url`, which
-/// the shell defines (`desktop::extra::url_opener`) and which starts an activity through `AzulUrl.open` (a new task, an
-/// `ActivityNotFoundException` is `false`); `azul-settings:app` and the permission manager's `android-settings:app-details` are
-/// the app's own page in the system settings; a headless or scripted test run starts nothing, as on the desktop. ONE route: api.json's
-/// `Url.open` is core's `object.open()` again.
+/// `Url::open` and `CallbackInfo::open_app_settings` route Android URLs through `opener_command` ->
+/// `azul_android_open_url` (`desktop::extra::url_opener`) -> `AzulUrl.open` (supporting `azul-settings:app`
+/// and `android-settings:app-details`; AN-15), while skipping launches in headless/test runs.
 ///
-/// Mutation: the `"android"` arm of `opener_command` removed (the state of 6ce827b284).
+/// Mutation: removing the `"android"` arm from `opener_command`.
 #[test]
 fn a_url_opens_on_android_and_the_app_can_open_its_settings() {
     let core = rust_code("core/src/url.rs");
@@ -246,11 +230,10 @@ fn a_url_opens_on_android_and_the_app_can_open_its_settings() {
     }
 }
 
-/// `PowerState::query` answered `(None, None)` on Android: on mains false and idle 0 for ever, on the charger too
-/// (AN-12). A phone is on mains when its battery is on a charger (`BatteryState::charging`, the monitor's reading of
-/// `BatteryManager`); no battery known is "the platform does not say".
+/// `PowerState::query` on Android derives `on_mains` from `BatteryState::charging` (`BatteryManager`),
+/// returning `None` when no battery is reported (AN-12).
 ///
-/// Mutation: the Android arm removed (the state of 6ce827b284).
+/// Mutation: removing the Android platform arm.
 #[test]
 fn a_phone_on_its_charger_is_on_mains() {
     let power = rust_code("dll/src/desktop/extra/sensors/power.rs");
@@ -266,10 +249,10 @@ fn a_phone_on_its_charger_is_on_mains() {
     assert!(fallback > arm);
 }
 
-/// `NetworkState::connected` was the network's INTERNET capability: true behind a captive portal and on a Wi-Fi that leads nowhere,
-/// for every request that then failed (AN-21). It needs the system's own VALIDATED check as well.
+/// `NetworkState::connected` on Android requires both `NET_CAPABILITY_INTERNET` and `NET_CAPABILITY_VALIDATED`
+/// so captive portals and offline Wi-Fi networks do not report connected (AN-21).
 ///
-/// Mutation: the VALIDATED test removed (the state of 6ce827b284).
+/// Mutation: removing the `NET_CAPABILITY_VALIDATED` check.
 #[test]
 fn connected_means_the_system_validated_the_network() {
     let rust = rust_code("dll/src/desktop/extra/sensors/network/android.rs");
@@ -282,11 +265,10 @@ fn connected_means_the_system_validated_the_network() {
     );
 }
 
-/// A media button or a seek of the system UI is parked on a queue from Android's media thread; a loop parked with no surface (the
-/// app is in the background: that is what a headset button is for) saw it only when something else woke it (AN-22). Both entry
-/// points wake the loop after they queue.
+/// Android media button and seek callbacks invoke `wake_event_loop()` after queuing so backgrounded
+/// apps with no surface still process media events promptly (AN-22).
 ///
-/// Mutation: the `wake_event_loop()` calls removed (the state of 6ce827b284).
+/// Mutation: removing `wake_event_loop()` calls.
 #[test]
 fn a_media_button_wakes_a_parked_loop() {
     let rust = rust_code("dll/src/desktop/extra/media_keys/android.rs");

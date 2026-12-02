@@ -31,7 +31,7 @@ mod autotest_generated {
         a.to_bits() == b.to_bits()
     }
 
-    // --- FragmentationContext::new_continuous / new_paged (constructor) -------
+    // FragmentationContext::new_continuous / new_paged (constructor)
 
     #[test]
     fn new_continuous_stores_width_bit_exactly_for_hostile_input() {
@@ -87,7 +87,7 @@ mod autotest_generated {
         assert_eq!(EXPLICIT.left, 4.0);
     }
 
-    // --- FragmentationContext::page_content_height (getter) ------------------
+    // FragmentationContext::page_content_height (getter)
 
     #[test]
     fn page_content_height_is_f32_max_for_every_continuous_width() {
@@ -130,9 +130,8 @@ mod autotest_generated {
         assert!(nan.page_content_height().is_nan());
     }
 
-    /// `f32::MAX` is the sentinel for "infinitely tall". A paged context whose page
-    /// is exactly `f32::MAX` tall is therefore indistinguishable from a continuous
-    /// one *by height alone* — `is_paged()` is the only safe discriminator.
+    /// `f32::MAX` is the continuous-height sentinel, so a paged context of height
+    /// `f32::MAX` requires `is_paged()` to distinguish it from a continuous context.
     #[test]
     fn f32_max_tall_page_collides_with_continuous_sentinel_but_is_paged_disambiguates() {
         let continuous = FragmentationContext::new_continuous(595.0);
@@ -146,7 +145,7 @@ mod autotest_generated {
         assert!(max_page.is_paged());
     }
 
-    // --- FragmentationContext::is_paged (predicate) --------------------------
+    // FragmentationContext::is_paged (predicate)
 
     #[test]
     fn is_paged_is_true_only_for_paged_regardless_of_hostile_fields() {
@@ -174,7 +173,7 @@ mod autotest_generated {
         assert!(copied.is_paged());
     }
 
-    // --- PageMargins::new (constructor) --------------------------------------
+    // PageMargins::new (constructor)
 
     #[test]
     fn new_assigns_each_argument_to_its_own_field_no_transposition() {
@@ -190,7 +189,7 @@ mod autotest_generated {
     fn new_stores_hostile_floats_bit_exactly() {
         for v in HOSTILE_F32 {
             // Rotate the hostile value through each slot; the other three stay sane
-            // so a misassignment shows up as a mismatch rather than cancelling out.
+            // so a misassignment shows up as a mismatch rather than canceling out.
             let m = PageMargins::new(v, 2.0, 3.0, 4.0);
             assert!(same_f32(m.top, v));
             assert_eq!(m.right, 2.0);
@@ -219,7 +218,7 @@ mod autotest_generated {
         assert_eq!(d.vertical(), 0.0);
     }
 
-    // --- PageMargins::uniform (numeric) --------------------------------------
+    // PageMargins::uniform (numeric)
 
     #[test]
     fn uniform_zero_and_negative_zero_preserve_sign() {
@@ -248,7 +247,7 @@ mod autotest_generated {
 
     #[test]
     fn uniform_negative_margins_are_kept_not_clamped() {
-        // Negative margins are legal CSS (`margin: -10pt`); nothing here may clamp.
+        // Negative margins are legal CSS (`margin: -10pt`) and must not be clamped.
         let m = PageMargins::uniform(-10.0);
         assert_eq!(m.top, -10.0);
         assert_eq!(m.horizontal(), -20.0);
@@ -313,7 +312,7 @@ mod autotest_generated {
         }
     }
 
-    // --- PageMargins::horizontal / vertical (getters) ------------------------
+    // PageMargins::horizontal / vertical (getters)
 
     #[test]
     fn horizontal_sums_left_and_right_vertical_sums_top_and_bottom() {
@@ -361,10 +360,7 @@ mod autotest_generated {
 
     #[test]
     fn getters_absorb_a_tiny_operand_next_to_a_huge_one_without_error() {
-        // Classic float-precision trap: 1e30 + 1.0 == 1e30. Documented, not a bug —
-        // pin it so nobody "fixes" the sum into something lossier.
-        // horizontal() = left + right, vertical() = top + bottom -- so each axis has
-        // to MIX magnitudes for absorption to happen at all. (top, right, bottom, left)
+        // Pin IEEE-754 float absorption (`1e30 + 1.0 == 1e30`) by mixing magnitudes on each axis.
         let m = PageMargins::new(1.0e30, 1.0, 1.0, 1.0e30);
         assert_eq!(m.horizontal(), 1.0e30);
         assert_eq!(m.vertical(), 1.0e30);
@@ -415,7 +411,7 @@ mod autotest_generated {
         assert_eq!(copy.vertical(), 104.0);
     }
 
-    // --- round-trip ----------------------------------------------------------
+    // Round-trip
 
     #[test]
     fn round_trip_new_fields_reconstruct_an_identical_margin() {

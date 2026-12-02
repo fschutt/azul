@@ -46,9 +46,7 @@ mod autotest_generated {
         find(haystack, needle).is_some()
     }
 
-    // ---------------------------------------------------------------------
     // Preset values: exact literals, documented ranges, ordering
-    // ---------------------------------------------------------------------
 
     #[test]
     fn default_is_disabled_with_documented_defaults() {
@@ -234,9 +232,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // The shader's threshold math, replayed in Rust against every preset
-    // ---------------------------------------------------------------------
+    // Shader threshold math replayed in Rust against every preset
 
     /// Mirrors the shader's early-exit predicate:
     /// `lumRange < max(uEdgeThresholdMin, lumMax * uEdgeThreshold)`.
@@ -321,9 +317,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // Shader source bytes: what the GL driver actually receives
-    // ---------------------------------------------------------------------
+    // Shader source bytes sent to the GL driver
 
     #[test]
     fn shaders_are_non_empty_ascii_utf8() {

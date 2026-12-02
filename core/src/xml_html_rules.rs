@@ -1,23 +1,10 @@
-//! The tree construction's rules as DATA (`azul_core::xml::html`).
+//! Data-driven lookup tables for HTML Living Standard (13.2.6) and strict XML tree construction.
 //!
-//! Every special case of the HTML Living Standard's tree construction (13.2.6) is a row of
-//! one of the tables below, with the section it comes from; the algorithms that run them
-//! (close a p element, the adoption agency, foster parenting, ...) are in `xml_html_tree.rs`.
-//! A new rule is a new row, not a new code path:
-//!
-//! - [`ELEMENTS`]: what each element IS (void, formatting, special, a scope boundary, ...) and
-//!   how its content is tokenized;
-//! - [`MODES`]: which elements decide the insertion mode (13.2.4.1);
-//! - [`START_TAGS`] / [`END_TAGS`]: what a start / end tag does in the body (13.2.6.4.7) - and,
-//!   with the HTML-only steps off, the XML conveniences of the strict loaders (one table, so
-//!   the strict loaders' implied end tags are the same rows);
-//! - [`TABLE_START_TAGS`] / [`TABLE_END_TAGS`]: the table insertion modes (13.2.6.4.9 -
-//!   13.2.6.4.15);
-//! - [`QUIRKS_PUBLIC_ID_PREFIXES`] & co: the doctypes of quirks mode (13.2.6.4.1).
+//! Algorithms in `xml_html_tree.rs` consume [`ELEMENTS`], [`MODES`], [`START_TAGS`], [`END_TAGS`],
+//! [`TABLE_START_TAGS`], [`TABLE_END_TAGS`], and [`QUIRKS_PUBLIC_ID_PREFIXES`]; strict XML loaders
+//! reuse the same tables with HTML-only steps disabled.
 
-// ============================================================================
-// The elements
-// ============================================================================
+// Elements
 
 /// No content and no end tag (13.1.2 "void elements", and the legacy ones the parser
 /// inserts and pops at once: `basefont bgsound frame keygen param`).
@@ -259,9 +246,7 @@ pub fn is_void_element(tag: &str) -> bool {
     is(tag, VOID)
 }
 
-// ============================================================================
-// The insertion modes
-// ============================================================================
+// Insertion modes
 
 /// The insertion modes of the body (13.2.4.1, 13.2.6.4.7 - 13.2.6.4.15). Before the body
 /// (initial ... after head) the tree construction keeps a phase of its own.
@@ -329,9 +314,7 @@ pub(super) fn template_start(name: &str) -> Option<TableStart> {
         .and_then(|(_, mode)| table_start(*mode, name))
 }
 
-// ============================================================================
 // Scopes
-// ============================================================================
 
 /// The scope an element is searched in (13.2.4.2 "has an element in scope"): the search
 /// from the current node stops at a boundary.
@@ -359,12 +342,10 @@ impl Scope {
     }
 }
 
-// ============================================================================
-// The start tags of the body (13.2.6.4.7 "in body")
-// ============================================================================
+// Start tags of the body (13.2.6.4.7 "in body")
 
-/// One step of a start tag's rule. The steps marked HTML do nothing in the strict loaders
-/// (`TreeRules::Xml` / `XmlFolded`), which keep the other steps as XML conveniences.
+/// One step of a start tag's rule. Steps marked HTML are no-ops in strict loaders
+/// (`TreeRules::Xml` / `XmlFolded`), which keep the remaining steps as XML conveniences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
     /// "If the stack of open elements has a p element in button scope, then close a p
@@ -504,7 +485,7 @@ pub(super) static START_TAGS: &[(&[&str], &[Step])] = &[
         &["dd", "dt"],
         &[CloseListItem(&["dd", "dt"]), CloseP, Insert],
     ),
-    // "plaintext" (the tokenizer reads the rest as text: ELEMENTS)
+    // "plaintext" (the tokenizer reads the rest as raw plaintext; see `ELEMENTS`)
     (&["plaintext"], &[CloseP, Insert]),
     // "button"
     (&["button"], &[CloseInScope("button"), Reconstruct, Insert]),
@@ -594,14 +575,10 @@ pub(super) fn start_steps(name: &str) -> &'static [Step] {
         .map_or(DEFAULT_START, |(_, steps)| steps)
 }
 
-/// Whether a `start` tag ends an open `open` element it would go into
-/// directly.
+/// Returns `true` when `start` implies closing an open direct parent `open` (e.g. `<div>` closes `<p>`).
 ///
-/// The tree construction's implied end tags for a direct parent
-/// (`<p>` ends where a `<div>` starts, an `<li>` at the next `<li>`, a cell at
-/// the next cell or row). What a document editor asks before it nests
-/// `start` inside `open`: a loader would make them siblings. Names are
-/// lower-case. Read from [`START_TAGS`] (the steps the strict loaders run).
+/// Used by document editors before nesting `start` inside `open`; tag names must be lowercase and
+/// matching uses the strict-loader steps in [`START_TAGS`].
 #[must_use]
 pub fn start_tag_closes(open: &str, start: &str) -> bool {
     start_steps(start).iter().any(|step| match step {
@@ -613,9 +590,7 @@ pub fn start_tag_closes(open: &str, start: &str) -> bool {
     })
 }
 
-// ============================================================================
-// The end tags of the body (13.2.6.4.7 "in body")
-// ============================================================================
+// End tags of the body (13.2.6.4.7 "in body")
 
 /// What an end tag does in HTML's body. In XML every end tag closes its element if it is
 /// open in the row's scope (a formatting element with a block open inside it once that
@@ -645,7 +620,7 @@ pub(super) enum EndAction {
     /// "form": the form element pointer's element leaves the stack (what is open in it
     /// stays open).
     Form,
-    /// "body", "html", and (in the body) "head": nothing - the body stays open, content
+    /// "body", "html", and (in the body) "head": no-op; the body stays open and content
     /// after `</body>` goes into it.
     Ignore,
     /// "Any other end tag": close the nearest open element of this name, unless a special
@@ -739,9 +714,7 @@ pub(super) fn end_rule(name: &str) -> (Scope, EndAction) {
         .map_or(DEFAULT_END, |(_, scope, action)| (*scope, *action))
 }
 
-// ============================================================================
-// The table modes (13.2.6.4.9 - 13.2.6.4.15)
-// ============================================================================
+// Table modes (13.2.6.4.9 - 13.2.6.4.15)
 
 /// "Clear the stack back to a ... context": pop until the current node is one of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -984,9 +957,7 @@ pub(super) fn table_end(mode: Mode, name: &str) -> Option<TableEnd> {
         .map(|(_, _, action)| *action)
 }
 
-// ============================================================================
 // Quirks mode (13.2.6.4.1 "initial", a DOCTYPE token)
-// ============================================================================
 
 /// "The public identifier starts with" one of these (ASCII case-insensitively): quirks
 /// mode.

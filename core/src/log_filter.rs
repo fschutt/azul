@@ -1,54 +1,9 @@
-//! Runtime log filtering — atomics, not `#[cfg]`.
+//! Runtime log filtering controlled by atomics rather than compile-time `#[cfg]` flags.
 //!
-//! # Why this module exists
-//!
-//! azul's platform logging used to be switchable only at COMPILE time, in two
-//! independent ways, and on 2026-08-07 both of them silently deleted the one
-//! diagnosis that was needed:
-//!
-//! * `log_*!` reached the `log` facade only under `feature = "logging"`. An app linking azul-dll
-//!   with `default-features = false` (the documented lean `link-static` recipe) got a no-op sink.
-//! * In a `debug-server` build the same macros route into the debug server's in-memory queue
-//!   instead, which never reaches stderr at all.
-//!
-//! The result: a Wayland compositor disconnected the client mid-run, azul's
-//! dead-connection detector fired correctly, and the user saw nothing but
-//! libwayland's bare `Error sending request: Broken pipe`. A diagnostic a build
-//! flag can delete is not a diagnostic.
-//!
-//! USER RULING (2026-08-07): logging must be gated by runtime atomics, the same
-//! way perf and memory profiling are — never by a cargo feature. This module is
-//! that gate. It is always compiled, costs one relaxed atomic load per call
-//! site, and can be changed while the process runs.
-//!
-//! # Configuring it
-//!
-//! Parsed once from `AZ_LOG` by the dll at the start ([`install`], with
-//! `LogSettings::from_lookup`; this crate reads no environment), then mutable at runtime:
-//!
-//! ```text
-//! (unset)                       errors only: a run that asked for nothing prints nothing else
-//! AZ_LOG=1 / AZ_LOG=debug       every category at Debug and above
-//! AZ_LOG=off                    silence
-//! AZ_LOG=trace                  everything, including the per-frame firehose
-//! AZ_LOG=warn,+platform         Warn globally, but Platform down to Trace
-//! AZ_LOG=debug,-layout          Debug globally, but Layout silenced
-//! ```
-//!
-//! `-<category>` / `+<category>` exist because the levels alone are not a usable
-//! filter here: one three-resize run emits 482 547 `[Debug][Layout]` messages
-//! against 7 `[Debug][Platform]` ones. Asking for platform detail at Debug means
-//! writing 55 MB of layout tracing you did not want, which is slow enough to
-//! change the behaviour being measured.
-//!
-//! # The filter is a value
-//!
-//! What the filter holds is a [`LogFilter`], and what an environment asks of one is a
-//! [`LogSettings`] (a pure function of the variables it is given, so a test hands it the
-//! environment it means). The process has ONE [`LogFilter`], which the free functions of this
-//! module ask: the `log_*!` macros stand at some seven hundred call sites that carry no window
-//! and no app, and a logger is the configuration of the whole process by nature, as the `log`
-//! crate's is. A test makes a filter of its own and never touches the process's.
+//! `azul-dll` parses `AZ_LOG` once at startup via [`install`] (`LogSettings::from_lookup`),
+//! supporting global levels (`off`, `error`, `warn`, `info`, `debug`, `trace`) and per-category
+//! overrides (`+platform`, `-layout`). A process-wide [`LogFilter`] backs the free functions;
+//! tests construct isolated [`LogFilter`] instances directly.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -109,27 +64,11 @@ pub struct LogFilter {
     /// Whether a question came before anything configured the filter, so it answers as an empty
     /// environment would. That is no configuration: a later install still takes effect.
     defaulted: AtomicBool,
-    /// Echo every passing record to stderr, in addition to whatever sink the build
-    /// has.
+    /// Echo passing records to stderr in addition to any other sink.
     ///
-    /// **ON as soon as anything asks for logging, OFF for a plain run.** Asking for
-    /// debugging and getting silence is the bug this module exists to kill:
-    /// `AZ_DEBUG=<port>` and `AZ_E2E=<file>` routed every record into the debug
-    /// server's in-memory queue and printed nothing on the terminal, so the
-    /// operator saw a blank screen and concluded logging was broken. If you turn a
-    /// debug mode on, you get logs — [`crate::log_filter`] callers OR the shell's
-    /// `log_gate`, which also treats an active debug server as "asked for logs".
-    ///
-    /// It must NOT default to on for an app that asked for nothing. The default
-    /// level is Debug and the Layout category alone emits 482 547 records on a
-    /// three-resize run, so an unconditional echo would make every shipped azul app
-    /// write ~55 MB of layout tracing to stderr on an ordinary run. That is a worse
-    /// bug than the silence it fixes.
-    ///
-    /// Set explicitly with `AZ_LOG_STDERR=1` / `AZ_LOG_STDERR=0` (0 keeps the queue
-    /// for the debugger UI); `AZ_LOG=off` silences everything. Volume is a
-    /// LEVEL/CATEGORY question — `AZ_LOG=debug,-layout` — not a reason to have no
-    /// sink.
+    /// Defaults to enabled only when logging is requested (`AZ_LOG`, `AZ_DEBUG`, `AZ_E2E`) and
+    /// disabled for plain runs to avoid high-volume debug output. Override with `AZ_LOG_STDERR=1`
+    /// or `AZ_LOG_STDERR=0`.
     stderr_echo: AtomicBool,
 }
 
@@ -140,7 +79,7 @@ impl Default for LogFilter {
 }
 
 impl LogFilter {
-    /// A filter that passes nothing yet: logging off, every category on, no echo.
+    /// Creates a filter with logging disabled (`min_level = u8::MAX`), all categories enabled, and stderr echo off.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -198,10 +137,9 @@ impl LogFilter {
         self.category_mask.load(Ordering::Relaxed) & (1u32 << (category as u8)) != 0
     }
 
-    /// Whether records at `level` in `category` should be emitted.
+    /// Returns `true` if records at `level` in `category` pass the filter.
     ///
-    /// This is THE hot path — it runs before the `format!` at every one of the 700+
-    /// `log_*!` call sites, so it must stay two relaxed loads and no allocation.
+    /// Hot path invoked before formatting at log sites; keep lock-free and allocation-free.
     #[must_use]
     pub fn enabled(&self, category: Category, level: Level) -> bool {
         if !self.any_enabled.load(Ordering::Relaxed) {
@@ -258,10 +196,8 @@ impl LogFilter {
         }
     }
 
-    /// Answers as an empty environment would when nothing has configured the filter: errors
-    /// only, or Debug in a build without `std` (an embedder that installs a sink still gets
-    /// records). The first question asked of the process's filter does it; it does not count as
-    /// the filter's configuration.
+    /// Applies default configuration on first query if neither [`Self::install`] nor lazy
+    /// initialization has run (`Error` with `std`, `Debug` in `no_std`).
     #[inline]
     fn ensure_configured(&self) {
         if !self.initialised.load(Ordering::Relaxed) && !self.defaulted.load(Ordering::Relaxed) {
@@ -280,10 +216,7 @@ impl LogFilter {
     }
 }
 
-/// What an environment asks of a [`LogFilter`].
-///
-/// [`LogSettings::from_lookup`] (module `crate::settings`) reads it off the variables it is
-/// given, [`LogFilter::apply`] puts it on a filter. `Default` is the empty environment's.
+/// Parsed log configuration produced by `LogSettings::from_lookup` and applied with [`LogFilter::apply`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogSettings {
     /// The minimum level; `None` is "off".
@@ -307,10 +240,7 @@ impl LogSettings {
     }
 }
 
-// The filter of the process: the one the free functions below ask. Process-wide because the
-// `log_*!` macros (some seven hundred call sites, and the shells' `log_gate`) carry no window or app
-// to ask, and because `AZ_LOG` configures the logger of the whole process, as `RUST_LOG` does the
-// `log` crate's.
+// Process-wide filter queried by `log_*!` macros and shell `log_gate`, which have no window context.
 static PROCESS: LogFilter = LogFilter::new();
 
 /// Set the global minimum level at runtime. `None` disables logging entirely.
@@ -335,10 +265,9 @@ pub fn category_enabled(category: Category) -> bool {
     PROCESS.category_enabled(category)
 }
 
-/// Whether records at `level` in `category` should be emitted.
+/// Returns `true` if records at `level` in `category` pass the process-wide filter.
 ///
-/// This is THE hot path — it runs before the `format!` at every one of the 700+
-/// `log_*!` call sites, so it must stay two relaxed loads and no allocation.
+/// Hot path invoked before formatting at log sites; keep lock-free and allocation-free.
 #[must_use]
 pub fn enabled(category: Category, level: Level) -> bool {
     PROCESS.ensure_configured();
@@ -352,15 +281,10 @@ pub fn level_enabled(level: Level) -> bool {
     PROCESS.level_enabled(level)
 }
 
-/// Whether passing records should also be echoed to stderr.
+/// Returns `true` if passing records should be echoed to stderr.
 ///
-/// Lazily initialises like [`enabled`] and [`level_enabled`] do. It used to be a bare load, which
-/// made the answer depend on whether something had already gone through the level gate: a
-/// caller that reaches `log_gate::emit` directly rather than through a
-/// `log_*!` macro never triggers the lazy default, so `AZ_LOG=debug` had not
-/// been installed yet, the echo was still its `false` default, and the record
-/// was written to NO sink at all. That is what
-/// `a_record_reaches_stderr_exactly_once` catches ("got 0").
+/// Runs [`LogFilter::ensure_configured`] first so direct `log_gate::emit` callers observe the
+/// same lazy defaults as `log_*!` macro call sites.
 #[must_use]
 pub fn stderr_echo() -> bool {
     PROCESS.ensure_configured();
@@ -372,8 +296,7 @@ pub fn set_stderr_echo(on: bool) {
     PROCESS.set_stderr_echo(on);
 }
 
-/// Map a category name to its enum value. Accepts the spellings used in
-/// `AZ_LOG` (lowercase, no separators) — `eventloop`, `displaylist`, etc.
+/// Maps a lowercase `AZ_LOG` category name (such as `eventloop` or `displaylist`) to [`Category`].
 #[must_use]
 pub fn category_from_name(name: &str) -> Option<Category> {
     Some(match name {
@@ -400,8 +323,8 @@ pub fn category_from_name(name: &str) -> Option<Category> {
 /// process environment.
 #[must_use]
 pub fn parse(raw: &str) -> (Option<Level>, Vec<(Category, bool)>) {
-    // An `AZ_LOG` that is set but empty or unrecognised means "logs, please":
-    // Debug. (A process that did not set it at all is `level_for`'s business.)
+    // An `AZ_LOG` that is set but empty or unrecognized defaults to Debug.
+    // Unset variables are handled by `level_for`.
     let mut level = Some(Level::Debug);
     let mut overrides: Vec<(Category, bool)> = Vec::new();
     let lower = raw.trim().to_ascii_lowercase();
@@ -435,17 +358,9 @@ pub fn parse(raw: &str) -> (Option<Level>, Vec<(Category, bool)>) {
     (level, overrides)
 }
 
-/// The level of a process that set none of the variables that ask for logs: errors.
+/// Default minimum log level when none of [`LOG_REQUEST_VARS`] are set.
 ///
-/// Those are the [`LOG_REQUEST_VARS`]; errors are the log facade's own default and
-/// `AppConfig::log_level`.
-///
-/// It used to be Debug: with `AZ_LOG` unset an
-/// ordinary run of a lean build echoed every Debug record to stderr (the
-/// shell's gate counts its default-on `log_active()` as a sink), which for a
-/// frame of a map is 15 000 lines of display-list dump (2026-11-20: 3.4 million
-/// lines, 612 MB and half the wall time of a two-minute session of an app that
-/// had asked for no logging).
+/// Defaults to `Level::Error` so unconfigured runs avoid high-volume debug output on stderr.
 pub const LEVEL_WHEN_NOT_ASKED: Level = Level::Error;
 
 /// The level to use for what `AZ_LOG` parsed to: the parsed one when logs were
@@ -463,15 +378,9 @@ pub const fn level_for(asked: bool, parsed: Option<Level>) -> Option<Level> {
 
 pub use crate::settings::LOG_REQUEST_VARS;
 
-/// The level the filter of this process is configured to, `None` for "off".
+/// Returns the effective minimum log level for the process (`None` when off).
 ///
-/// What the dll's settings asked at the start ([`install`]), errors before that
-/// ([`LEVEL_WHEN_NOT_ASKED`]).
-///
-/// THE one level both log sinks of azul-dll use - the shell's gate and the `log` facade's built-in
-/// stderr logger - so a process cannot be at Error for one and at Debug for the other (they used
-/// to parse `AZ_LOG` separately: unset was Debug for the gate and Error for the facade, `AZ_LOG=1`
-/// the other way round).
+/// Shared by both the shell log gate and the `log` facade stderr sink so they never diverge.
 #[must_use]
 pub fn configured_level() -> Option<Level> {
     PROCESS.ensure_configured();
