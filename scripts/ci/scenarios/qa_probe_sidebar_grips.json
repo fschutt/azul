@@ -1,0 +1,40 @@
+[
+  {
+    "name": "qa_probe_the_sidebar_demos_grips_and_sheets_on_a_phone",
+    "description": "QA's probe (3 Dec 2026) for SIDEBAR's landing 2 (master 4fc71b60d0): the engine's own frames, on the phone itself, of the Sidebar demo of the AzWidgets page in its phone form: at rest, with the 16 px handle (its grip is painted since the CSS parser knows the colour), expanded, with the Preview open (its bottom pane and grip) and with the action sheet open (its grip). No assertions: the pictures are the evidence.",
+    "steps": [
+      {"op": "set_mode", "mode": "light"},
+      {"op": "set_theme", "theme": "flora"},
+      {"op": "wait_frame"},
+      {"op": "scroll_into_view", "selector": "#sidebar-demo-frame", "block": "center", "behavior": "instant"},
+      {"op": "wait_settled", "timeout_ms": 3000},
+      {"op": "click", "selector": "#sidebar-reset"},
+      {"op": "wait_settled", "timeout_ms": 3000},
+      {"op": "click", "selector": "#sidebar-form-phone"},
+      {"op": "wait_settled", "timeout_ms": 3000},
+      {"op": "scroll_into_view", "selector": "#sidebar-demo-frame", "block": "center", "behavior": "instant"},
+      {"op": "wait_frame"},
+      {"op": "wait_frame"},
+      {"op": "take_screenshot"},
+      {"op": "click", "selector": "#sidebar-state-handle"},
+      {"op": "wait_settled", "timeout_ms": 3000},
+      {"op": "scroll_into_view", "selector": "#sidebar-demo-frame", "block": "center", "behavior": "instant"},
+      {"op": "wait_frame"},
+      {"op": "take_screenshot"},
+      {"op": "click", "selector": "#sidebar-state-expanded"},
+      {"op": "wait_settled", "timeout_ms": 3000},
+      {"op": "scroll_into_view", "selector": "#sidebar-demo-frame", "block": "center", "behavior": "instant"},
+      {"op": "wait_frame"},
+      {"op": "take_screenshot"},
+      {"op": "click", "selector": "#sidebar-preview-toggle"},
+      {"op": "wait_settled", "timeout_ms": 3000},
+      {"op": "scroll_into_view", "selector": "#sidebar-demo-frame", "block": "center", "behavior": "instant"},
+      {"op": "wait_frame"},
+      {"op": "take_screenshot"},
+      {"op": "click", "selector": "#sidebar-sheet-open"},
+      {"op": "wait_settled", "timeout_ms": 3000},
+      {"op": "wait_frame"},
+      {"op": "take_screenshot"}
+    ]
+  }
+]
