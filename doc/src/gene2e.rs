@@ -103,6 +103,7 @@ use azul_layout::e2e::{
     DebugEvent, E2eTest, E2eTestResult, MountedKind, MountedNode, CLOSED_STRING_PARAMS,
     DEAD_CONTROL_MARKER, STALE_SCREEN_MARKER,
 };
+use azul_layout::e2e::CALLBACK_API_OPS;
 
 /// Relative path of the file that DEFINES the e2e schema. Single source of truth.
 // MUST be the copy that `azul-doc e2e` actually EXECUTES (azul_layout::e2e), not
@@ -112,6 +113,9 @@ use azul_layout::e2e::{
 // across the whole corpus. De-duplicating the DLL copy is tracked separately;
 // until then, this path is the single source of truth for generation.
 const FULL_RS: &str = "layout/src/e2e/full.rs";
+
+/// The generated ops of the `CallbackInfo` methods (scripts/gen_callback_api_ops.py).
+const CALLBACK_API_RS: &str = "layout/src/e2e/callback_api/ops.rs";
 /// Relative path of the worked example handed to every agent.
 const EXAMPLE_JSON: &str = "tests/e2e/mount_damage_smoke.json";
 
@@ -355,6 +359,9 @@ pub struct Schema {
     /// Ops handled directly by the E2E step loop (not `DebugEvent` variants),
     /// with the params that block reads — see `step_loop_op_params`.
     extra: Vec<OpDef>,
+    /// One op per `CallbackInfo` method (`CallbackApiOp` in
+    /// layout/src/e2e/callback_api/ops.rs), named like the method.
+    api: Vec<OpDef>,
     /// `DebugEvent` variants that ACTUALLY HAVE A MATCH ARM in the dispatch.
     /// A declared variant missing from this set is a ZOMBIE: it falls through to
     /// the catch-all, which logs "Unhandled" and answers `ok` — so a test using
@@ -366,6 +373,7 @@ impl Schema {
     fn known_op(&self, op: &str) -> Option<&OpDef> {
         self.ops
             .iter()
+            .chain(self.api.iter())
             .chain(self.asserts.iter())
             .find(|o| o.name == op)
     }
@@ -376,6 +384,7 @@ impl Schema {
     fn all_op_names(&self) -> impl Iterator<Item = &str> {
         self.ops
             .iter()
+            .chain(self.api.iter())
             .chain(self.asserts.iter())
             .map(|o| o.name.as_str())
             .chain(self.extra.iter().map(|o| o.name.as_str()))
@@ -396,12 +405,13 @@ impl Schema {
     /// gives the variant a real match arm, it stops being a zombie and becomes
     /// usable again, with no change to `OP_POLICY` and no change here.
     pub fn is_zombie(&self, op: &str) -> bool {
-        self.ops.iter().any(|o| o.name == op) && !self.handled.contains(op)
+        self.ops.iter().chain(self.api.iter()).any(|o| o.name == op) && !self.handled.contains(op)
     }
     /// Every declared-but-unhandled op, in enum order.
     pub fn zombies(&self) -> Vec<&str> {
         self.ops
             .iter()
+            .chain(self.api.iter())
             .map(|o| o.name.as_str())
             .filter(|o| !self.handled.contains(*o))
             .collect()
@@ -456,6 +466,9 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // would name an op no handler recognises and fail with handled=false —
     // which is the op behaving correctly, and useless as a generated test.
     ("custom_op", Some("app-defined op name; the engine cannot know any valid one")),
+    // DENY: the carrier a `CallbackInfo` method's op is parsed into; a test
+    // names the method's own op (`move_cursor_left`), never this.
+    ("callback_api", Some("internal carrier; call the CallbackInfo method's op by its own name")),
     // DENY: its answer is whatever the application registered, so a generated
     // test has nothing engine-defined to assert on.
     ("list_app_ops", Some("lists the application's own ops; nothing engine-defined to assert")),
@@ -776,6 +789,9 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // direction. `take_screenshot` (CPU render, no hook) stays allowed.
     ("take_native_screenshot",     Some("needs an e2e host hook that nothing installs — always \
                                          fails headlessly, so a test using it is red on arrival")),
+    // The callback API's own native screenshots go through the same missing hook.
+    ("take_native_screenshot_bytes",  Some("needs a native window; always fails headlessly")),
+    ("take_native_screenshot_base64", Some("needs a native window; always fails headlessly")),
     ("open_file",                  Some("editor/host file I/O, outside the headless engine")),
     ("close",                      Some("tears the window down — ends the timeline, tests nothing")),
 
@@ -824,6 +840,9 @@ pub fn classify(op: &str) -> OpClass {
         Some((_, None)) => OpClass::Allowed,
         Some((_, Some(why))) => OpClass::Denied(why),
         None if op.starts_with("assert_") => OpClass::Allowed,
+        // A `CallbackInfo` method's own op: an app can call every one of them
+        // from a callback, so a test may too.
+        None if CALLBACK_API_OPS.contains(&op) => OpClass::Allowed,
         None => OpClass::Unclassified,
     }
 }
@@ -912,29 +931,19 @@ fn cap_doc(doc: &str, max: usize) -> String {
     format!("{}…", words.trim_end())
 }
 
-/// Parse `DebugEvent` + the assertion dispatch out of `full.rs`.
-///
-/// This is deliberately a dumb line scanner rather than a `syn` parse: it only
-/// needs variant names, field names and whether a field is optional
-/// (`#[serde(default)]` or `Option<…>`), and it must keep working while the
-/// enum grows.
-pub fn parse_schema(project_root: &Path) -> Result<Schema> {
-    let path = project_root.join(FULL_RS);
-    let src = fs::read_to_string(&path)
-        .with_context(|| format!("gen-e2e: cannot read the schema source {}", path.display()))?;
-
-    // ---- 1. the DebugEvent enum -------------------------------------------
-    let enum_start = src
-        .find("pub enum DebugEvent {")
-        .context("gen-e2e: `pub enum DebugEvent` not found in full.rs")?;
-    let body = &src[enum_start..];
-
+/// The ops of one serde-tagged op enum (`DebugEvent`, `CallbackApiOp`),
+/// starting at its `pub enum` line: each variant's snake_case name, its
+/// fields, and its doc's first paragraph. A `/// JSON: ...` line (the
+/// generated ops carry one) is appended to the doc, since it is the op's
+/// whole calling convention.
+fn scan_op_enum(body: &str) -> Vec<OpDef> {
     let mut ops: Vec<OpDef> = Vec::new();
     let mut depth: i32 = 0;
     let mut cur: Option<OpDef> = None;
     let mut pending_doc = DocParagraph::default();
     let mut pending_default = false;
     let mut pending_rename: Option<String> = None;
+    let mut pending_json: Option<String> = None;
 
     for line in body.lines().skip(1) {
         let t = line.trim();
@@ -942,7 +951,11 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
         if depth == 0 {
             // Between variants: collect the doc comment + serde attrs.
             if let Some(d) = t.strip_prefix("///") {
-                pending_doc.push(d);
+                if let Some(shape) = d.trim().strip_prefix("JSON: ") {
+                    pending_json = Some(shape.to_string());
+                } else {
+                    pending_doc.push(d);
+                }
                 continue;
             }
             if t.starts_with("#[") || t.is_empty() || t.starts_with("//") {
@@ -959,10 +972,14 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
             if ident.is_empty() || !ident.starts_with(char::is_uppercase) {
                 continue;
             }
+            let doc = match (pending_doc.take(), pending_json.take()) {
+                (Some(d), Some(j)) => Some(format!("{d} {j}")),
+                (d, j) => d.or(j),
+            };
             let def = OpDef {
                 name: snake(&ident),
                 params: Vec::new(),
-                doc: pending_doc.take(),
+                doc,
             };
             if t.contains('{') {
                 depth = 1;
@@ -1010,6 +1027,37 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
             }
         }
     }
+    ops
+}
+
+/// Parse `DebugEvent` + the assertion dispatch out of `full.rs`.
+///
+/// This is deliberately a dumb line scanner rather than a `syn` parse: it only
+/// needs variant names, field names and whether a field is optional
+/// (`#[serde(default)]` or `Option<…>`), and it must keep working while the
+/// enum grows.
+pub fn parse_schema(project_root: &Path) -> Result<Schema> {
+    let path = project_root.join(FULL_RS);
+    let src = fs::read_to_string(&path)
+        .with_context(|| format!("gen-e2e: cannot read the schema source {}", path.display()))?;
+
+    // ---- 1. the DebugEvent enum -------------------------------------------
+    let enum_start = src
+        .find("pub enum DebugEvent {")
+        .context("gen-e2e: `pub enum DebugEvent` not found in full.rs")?;
+    let ops = scan_op_enum(&src[enum_start..]);
+
+    // ---- 1b. one op per CallbackInfo method -------------------------------
+    // A project root without the generated file (a test's scratch copy of
+    // full.rs) has no callback ops.
+    let api_src = fs::read_to_string(project_root.join(CALLBACK_API_RS)).unwrap_or_default();
+    let mut api = match api_src.find("pub enum CallbackApiOp {") {
+        Some(at) => scan_op_enum(&api_src[at..]),
+        None => Vec::new(),
+    };
+    // Only the ops this build has: an op behind a cargo feature it lacks
+    // (`format_date` needs `icu`) would be read as an unknown op.
+    api.retain(|o| CALLBACK_API_OPS.contains(&o.name.as_str()));
 
     // ---- 2. the assertion dispatch ----------------------------------------
     // `"assert_foo" => eval_assert_foo(params, …)` — then read the params the
@@ -1062,6 +1110,18 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
             handled.insert(snake(&ident));
         }
     }
+    for line in api_src.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("CallbackApiOp::") else {
+            continue;
+        };
+        let ident: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !ident.is_empty() {
+            handled.insert(snake(&ident));
+        }
+    }
     // Sanity: if the catch-all ever disappears (every variant handled, or the
     // dispatch restructured), say so rather than silently trusting the scan.
     if !src.contains("Unhandled:") {
@@ -1094,7 +1154,19 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
     .filter(|o| src.contains(&format!("\"{o}\"")))
     .map(|o| OpDef {
         name: o.to_string(),
-        params: step_loop_op_params(&src, o),
+        params: {
+            let mut params = step_loop_op_params(&src, o);
+            // `assert_response` with a `path` reads its comparisons in
+            // `eval_response_path`, from the engine's own list.
+            if o == "assert_response" {
+                for check in azul_layout::e2e::RESPONSE_CHECKS {
+                    if !params.iter().any(|(p, _)| p == check) {
+                        params.push(((*check).to_string(), false));
+                    }
+                }
+            }
+            params
+        },
         doc: None,
     })
     .collect();
@@ -1118,6 +1190,7 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
 
     Ok(Schema {
         ops,
+        api,
         asserts,
         extra,
         handled,
@@ -1496,6 +1569,14 @@ fn schema_doc(schema: &Schema) -> String {
     {
         s.push_str(&format!("- {} : {}\n", e.name, render_params(&e.params)));
     }
+    s.push_str(CALLBACK_API_INTRO);
+    for op in schema
+        .api
+        .iter()
+        .filter(|o| classify(&o.name) == OpClass::Allowed && !schema.is_zombie(&o.name))
+    {
+        s.push_str(&format!("- {} : {}\n", op.name, render_params(&op.params)));
+    }
     s.push_str("\n### ASSERTIONS\n");
     for a in schema
         .asserts
@@ -1515,6 +1596,56 @@ fn schema_doc(schema: &Schema) -> String {
          (every manager's state, for `assert_only_managers_changed`).\n",
     );
     s
+}
+
+/// How the prompt introduces the `CallbackInfo` ops. Their docs are long, so
+/// the schema lists only names and fields; the docs of the ops a line names
+/// follow the line ([`with_callback_api_docs`]).
+const CALLBACK_API_INTRO: &str = "\n### CALLBACK API OPS (one per `CallbackInfo` method)\n\
+    Each op calls the `CallbackInfo` method of the same name, with the fields as its \
+    arguments, from inside the step's own callback: exactly what an app's callback does, \
+    through the same changes queue. A line that names `CallbackInfo::foo` means the op `foo`. \
+    A field that takes a node takes a CSS selector matching exactly one node (preferred) or a \
+    node index. The answer is `{\"method\": \"foo\", \"result\": <return value>}`: read it \
+    with `assert_response {\"path\": \"result\", ...}`: `result.x` for a member, \
+    `result[0]` for an element; `len` is a COMPARISON key beside `path` \
+    (`{\"path\": \"result\", \"len\": 3}`), never a path; `equals: null` or \
+    `type: \"null\"` for an absent value (`type` also takes bool, number, string, array, \
+    object). A node comes back as `{dom?, node, selector}`: compare `result.selector` with \
+    `contains` (e.g. `\"#b\"`), never a node index you counted. A cursor comes back as \
+    `{run, byte, affinity, offset}`: `offset` is the byte position in the node's text it \
+    stands at (compare that one). A text range is `{start, end}` (two cursors), a rect \
+    `{x, y, width, height}`, bytes a string. A value with no JSON form comes back as its \
+    Rust Debug text: check it with `contains`. \
+    A mutator \
+    takes effect when the step's callback returns: give it a `wait_frame` before asserting \
+    on what it changed. Event readers (`get_pen_pressure`, `is_key_repeat`, \
+    `get_current_keyboard_state`, ...) report the input state at the step, so drive the input \
+    first (`key_down` held, `pen_down`, ...), then call the reader while it lasts.\n";
+
+/// `line`, followed by the full doc of every `CallbackInfo` op it names.
+fn with_callback_api_docs(schema: &Schema, line: &str) -> String {
+    let named: Vec<&OpDef> = schema
+        .api
+        .iter()
+        .filter(|o| {
+            line.match_indices(o.name.as_str()).any(|(at, _)| {
+                let before = line[..at].chars().next_back();
+                let after = line[at + o.name.len()..].chars().next();
+                let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                !word(before) && !word(after)
+            })
+        })
+        .collect();
+    if named.is_empty() {
+        return line.to_string();
+    }
+    let mut out = format!("{line}\n\n### The callback API ops this line names\n");
+    for op in named {
+        let doc = op.doc.as_deref().unwrap_or("");
+        out.push_str(&format!("- {} : {}   // {doc}\n", op.name, render_params(&op.params)));
+    }
+    out
 }
 
 const PROMPT_HEADER: &str = "You are writing ONE azul e2e test file, as JSON, from a one-line description.\n\
@@ -1721,6 +1852,11 @@ invalidation path completely broken. Only the ops listed above exist; use nothin
    and nothing else. Use `focus_node {{"selector": ".editor"}}` immediately before
    typing. Do NOT substitute a click: a click needs a coordinate, and you may not
    guess coordinates.
+   SHORTCUTS USE THE PRIMARY MODIFIER. A line's "ctrl+z" / "ctrl+a" / "ctrl+c" is the
+   platform's shortcut key (Cmd on macOS, Ctrl elsewhere): write it
+   `key_down {{"key": "z", "modifiers": {{"primary": true}} }}` then the same `key_up`
+   (add `"shift": true` for ctrl+shift+z). `modifiers` is an OBJECT of booleans
+   (`shift`, `ctrl`, `alt`, `meta`, `primary`), never a string or a list.
 5. `wait_frame` + `wait` (and `tick_ms` for anything time-driven: momentum,
    fade, blink, animation — `tick_ms` advances the engine clock WITHOUT sleeping).
    A window of "identical frames" must not overlap time-driven state: take the first
@@ -3357,11 +3493,13 @@ fn run_work_item(g: &Generator<'_>, w: &Work, done_out: &Mutex<fs::File>) -> Opt
 fn generate_one(g: &Generator<'_>, w: &Work) -> Result<CallMetrics> {
     let reply = match &g.backend {
         ClaudeBackend::Cli => {
-            let prompt = build_prompt(g.schema_txt, g.example, &w.line);
+            let line = with_callback_api_docs(g.schema, &w.line);
+            let prompt = build_prompt(g.schema_txt, g.example, &line);
             invoke_claude(&g.backend, None, &prompt, &g.opts.model, &g.opts.effort, Some(g.tracker))?
         }
         ClaudeBackend::Api { .. } => {
-            let (sys, user) = build_prompt_cached_parts(g.schema_txt, g.example, &w.line);
+            let line = with_callback_api_docs(g.schema, &w.line);
+            let (sys, user) = build_prompt_cached_parts(g.schema_txt, g.example, &line);
             invoke_claude(
                 &g.backend,
                 Some(&sys),
@@ -5806,7 +5944,7 @@ mod tests {
             {"op":"redraw"},
             {"op":"assert_changed","vs":"before","min_damage_rects":1}]}"##;
         let e = validate(&s, masked).unwrap_err().to_string();
-        assert!(e.contains("`redraw`") && e.contains("DENIED"), "{e}");
+        assert!(e.contains("`redraw`") && e.contains("denied"), "{e}");
 
         // ...and the same test WITHOUT the forced redraw is exactly what we want.
         let honest = r##"{"name":"stale_text","steps":[
@@ -6169,6 +6307,21 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         ] {
             assert!(!doc.contains(bad), "prompt must not offer `{bad}`");
         }
+    }
+
+    #[test]
+    fn assert_response_with_a_path_takes_every_comparison_the_runner_reads() {
+        let s = parse_schema(&root()).unwrap();
+        let ok = r##"{"name":"x","steps":[
+            {"op":"mount","html":["<div id=\"a\">hi</div>"]},
+            {"op":"wait_frame"},
+            {"op":"get_node_text_length","target":"#a"},
+            {"op":"assert_response","path":"result","equals":2},
+            {"op":"assert_response","path":"result","at_least":1,"at_most":3},
+            {"op":"assert_response","path":"result","type":"number"}]}"##;
+        validate(&s, ok).unwrap();
+        let bad = ok.replace("\"type\":\"number\"", "\"kind\":\"number\"");
+        assert!(validate(&s, &bad).is_err());
     }
 
     #[test]
