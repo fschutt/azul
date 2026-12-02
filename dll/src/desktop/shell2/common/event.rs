@@ -2525,6 +2525,9 @@ pub struct CommonWindowState {
     /// Whether a callback called `prevent_default()` on the keyboard pass that ran last
     /// ([`PlatformWindow::press_back`] reads it: the app took the key).
     pub key_default_prevented: bool,
+    /// The keyboard pass that runs now is the system's BACK ([`PlatformWindow::press_back`] sets it for the
+    /// pass): the app's handlers hear its Escape, the key's own default actions do not run.
+    pub back_pass: bool,
     /// True when an E2E script owns the animation clock so wall-clock animation drivers stay disarmed.
     pub scripted_animation_clock: bool,
     /// An outside press dismissed this window's fallback menus, so its matching release must also be swallowed.
@@ -2797,6 +2800,7 @@ impl CommonWindowState {
             renderer_clear_color: None,
             close_unconfirmed: false,
             key_default_prevented: false,
+            back_pass: false,
             scripted_animation_clock: super::debug_server::scripted_run_owns_the_clock(),
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
@@ -3546,13 +3550,14 @@ pub trait PlatformWindow {
     /// it, in this order - the ONE entry every platform and the e2e use:
     ///
     /// 1. The key goes to the app first, as an Escape through the ordinary key passes
-    ///    ([`Self::press_shortcut_keys`]): the handlers, then the key's default action, which a
-    ///    `prevent_default` vetoes. With a popup on top (a window with one surface shows its popups
-    ///    inside itself) the keyboard scoping lets only the top popup hear it, and an `outside` /
-    ///    `escape` popup the engine closes itself.
+    ///    ([`Self::press_shortcut_keys`]): the handlers hear it. Escape's own default action
+    ///    (clear the focus) does not run for BACK: a control or a field that has the focus does not
+    ///    swallow the key, and the window it leaves does not lose its focus. With a popup on top (a
+    ///    window with one surface shows its popups inside itself) the keyboard scoping lets only the
+    ///    top popup hear it, and an `outside` / `escape` popup the engine closes itself.
     /// 2. It was TAKEN when a popup is open (a dialog that does not close on Escape still holds
     ///    BACK), when a callback called `prevent_default()` (an app that closes its own page on
-    ///    Escape), or when the key's default action moved the focus.
+    ///    Escape), or when a callback moved the focus (a page that hands it on).
     /// 3. Else the top pushed view - a second window of the app on a window with one surface -
     ///    goes ([`Self::pop_view`]).
     /// 4. Else [`BackOutcome::Leave`]: nothing in the app took it, the shell leaves as the system
@@ -3570,7 +3575,9 @@ pub trait PlatformWindow {
             .get_layout_window()
             .and_then(|lw| lw.focus_manager.get_focused_node().copied());
         self.get_common_mut().key_default_prevented = false;
+        self.get_common_mut().back_pass = true;
         let result = self.press_shortcut_keys(&[azul_core::window::VirtualKeyCode::Escape], "back");
+        self.get_common_mut().back_pass = false;
         let prevented = self.get_common_mut().key_default_prevented;
         let focus_after = self
             .get_layout_window()
@@ -11090,7 +11097,10 @@ pub trait PlatformWindow {
         // synthetic click (EVENTS7).
         let mut typing_style_changed_at: Option<azul_core::dom::DomNodeId> = None;
 
-        if !prevent_default {
+        // The Escape of the system's BACK (`press_back`) is heard by the handlers above; its default action (clear
+        // the focus) is not BACK's: it does not run.
+        let back_pass = self.get_common_mut().back_pass;
+        if !prevent_default && !back_pass {
             let has_key_event = pre_filter
                 .user_events
                 .iter()

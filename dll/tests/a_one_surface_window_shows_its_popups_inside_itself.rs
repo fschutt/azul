@@ -418,6 +418,56 @@ fn back_is_offered_to_the_page_first_and_a_page_that_takes_it_keeps_the_app() {
     assert_eq!(outcome, BackOutcome::Consumed, "and it said it took it (prevent_default)");
 }
 
+/// The first node with `class`, as the page was laid out.
+fn node_of_class(window: &HeadlessWindow, class: &str) -> DomNodeId {
+    let lw = window.get_layout_window().unwrap();
+    let nodes = lw.layout_results[&DomId::ROOT_ID].styled_dom.node_data.as_container();
+    let node = (0..nodes.len())
+        .map(azul_core::id::NodeId::new)
+        .find(|n| {
+            nodes[*n]
+                .get_ids_and_classes()
+                .iter()
+                .any(|c| c.as_class() == Some(class))
+        })
+        .expect("the node");
+    DomNodeId {
+        dom: DomId::ROOT_ID,
+        node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(node)),
+    }
+}
+
+fn focused(window: &HeadlessWindow) -> Option<DomNodeId> {
+    window
+        .get_layout_window()
+        .and_then(|lw| lw.focus_manager.get_focused_node().copied())
+}
+
+/// A control that has the focus does not swallow BACK: the Escape a BACK is would clear the focus (its default
+/// action), and a BACK that only blurred a field changed nothing on the screen - the compose window of a mail app
+/// stayed on top, with its body focused, until the second press. The page hears the key, nothing takes it, the
+/// window leaves, and the focus is where it was.
+#[test]
+fn back_is_not_swallowed_by_a_control_that_has_the_focus() {
+    use azul::desktop::shell2::common::event::BackOutcome;
+    let mut window = phone(false, DisplayPreset::Pixel8);
+    window.regenerate_layout().expect("layout");
+    let button = node_of_class(&window, "page-button");
+    window
+        .common
+        .layout_window
+        .as_mut()
+        .unwrap()
+        .focus_manager
+        .set_focused_node_for(azul_core::window::PRIMARY_POINTER_SEAT, Some(button));
+    assert_eq!(focused(&window), Some(button), "the button has the focus");
+
+    let (outcome, _) = window.press_back();
+    assert_eq!(escapes(&window), 1, "the page heard the key");
+    assert_eq!(outcome, BackOutcome::Leave, "a focused control is no reason to stay");
+    assert_eq!(focused(&window), Some(button), "and BACK did not clear the focus");
+}
+
 /// BACK with nothing in the app to take it leaves, as the system does.
 #[test]
 fn back_with_nothing_to_take_it_leaves() {
