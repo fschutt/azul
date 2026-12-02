@@ -151,6 +151,30 @@ def html_clips(html_answer):
     return out
 
 
+def html_parents(html_answer):
+    """{node id: parent node id (None for the root)} from the engine's pretty-printed DOM (`get_html_string`: one tag per line, indented by its depth,
+    `data-az-node-id` on the tag): which node lies inside which, for the dumps that carry no parent (`get_all_nodes_layout`). A tag line starts the node,
+    a closing tag or a line of text is skipped; the indentation alone decides the nesting."""
+    value = (((html_answer or {}).get("data") or {}).get("value") or {}) if isinstance(html_answer, dict) else {}
+    text = value.get("html") or ""
+    pat = re.compile(r'<[A-Za-z][\w-]*\s+data-az-node-id="(\d+)"')
+    parents, stack = {}, []
+    for line in text.split("\n"):
+        stripped = line.lstrip()
+        if not stripped.startswith("<") or stripped.startswith("</"):
+            continue
+        m = pat.match(stripped)
+        if not m:
+            continue
+        depth = len(line) - len(stripped)
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        node = int(m.group(1))
+        parents[node] = stack[-1][1] if stack else None
+        stack.append((depth, node))
+    return parents
+
+
 def window_state(answer):
     return (answer or {}).get("window_state") or {}
 

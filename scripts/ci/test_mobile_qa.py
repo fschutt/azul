@@ -1222,12 +1222,14 @@ class MapsScriptTests(unittest.TestCase):
         self.assertIn("a double tap on the map drops a pin and opens its place", self.TEXT)
         self.assertNotIn("AZMAPS_VIEW before the double tap", self.TEXT)
 
-    def test_the_popover_checks_wait_for_wp_p_and_do_not_fail_the_step(self):
+    def test_the_popover_checks_stay_informational_until_wp_e2_answers_and_do_not_fail_the_step(self):
         text = self.TEXT
         for check in ("the layers key opens something (the picture changes)", "a style pick in the popover changes the map (AZMAPS_STYLE, and the picture)"):
             at = text.index(check)
             self.assertIn("required=False", text[at:at + 400], check)
-        self.assertIn("the popover of a phone is WP-P's", text)
+        # 2 Dec 2026 (main): WP-P's inline popups are on master since 964f022e73, so a layers key that opens nothing is an open question for WP-E2, not a missing popover
+        self.assertIn("an open question for WP-E2: WP-P's inline popups are on master", text)
+        self.assertNotIn("the popover of a phone is WP-P's", text)
 
     def test_the_keyboard_step_takes_the_apps_own_field_when_there_is_no_field_named_textinput(self):
         self.assertIn("def first_field_name", self.TEXT)
@@ -1295,6 +1297,16 @@ class ImeAndTableTests(unittest.TestCase):
             self.assertTrue(doc["render"]["cpu_against_gpu"]["ok"])
 
 
+class ScenarioApplicabilityTests(unittest.TestCase):
+    def test_a_test_that_names_other_platforms_is_not_applicable_here(self):
+        import mobile_e2e as e
+        self.assertTrue(e.not_applicable_here({"name": "x", "only_on": ["linux", "windows", "macos"]}, "android"))
+        self.assertFalse(e.not_applicable_here({"name": "x", "only_on": ["linux", "android"]}, "android"))
+        self.assertFalse(e.not_applicable_here({"name": "x"}, "android"))
+        self.assertFalse(e.not_applicable_here({"name": "x", "only_on": []}, "ios"))
+        self.assertFalse(e.not_applicable_here(None, "ios"))
+
+
 class LayoutOverflowTests(unittest.TestCase):
     def test_nodes_crossing_the_right_edge_are_found_widest_first_without_their_children(self):
         import mobile_e2e as e
@@ -1344,6 +1356,49 @@ class LayoutOverflowTests(unittest.TestCase):
         row[1] = dict(nodes[1], rect={"x": 43.0, "y": 10.0, "width": 400.0, "height": 30.0})
         answer_row = {"status": "ok", "data": {"type": "all_nodes_layout", "value": {"nodes": row}}}
         self.assertEqual(e.layout_overflow(answer_row, 411.4, scroll, 914.3)[0], 0)             # a 48 dp strip that scrolls sideways does excuse what is inside it
+
+
+    def test_a_tab_that_stands_past_its_rows_box_is_inside_the_scroller_when_the_dom_says_so(self):
+        import mobile_e2e as e
+        # 2 Dec 2026, AzWidgets 'wide-ribbon': the tab row (node 771, x 52..359, 28 dp tall, scrolls sideways by 353 dp) holds a tab at x 376..424: past the row's
+        # box, so the geometry alone cannot tell it from a page overflow; the DOM (get_html_string) says it is the row's child
+        nodes = [
+            {"node_id": 0, "tag": "body", "id": None, "classes": [], "rect": {"x": 0.0, "y": 49.0, "width": 411.4, "height": 818.0}},
+            {"node_id": 771, "tag": "div", "id": None, "classes": ["__azul-native-ribbon-tab-scroll"], "rect": {"x": 52.0, "y": 6599.0, "width": 307.4, "height": 28.0}},
+            {"node_id": 791, "tag": "div", "id": None, "classes": ["__azul-native-ribbon-tab"], "rect": {"x": 376.0, "y": 6601.9, "width": 48.0, "height": 22.0}},
+            {"node_id": 792, "tag": "p", "id": None, "classes": [], "rect": {"x": 378.3, "y": 6602.9, "width": 44.3, "height": 20.0}},
+            {"node_id": 900, "tag": "button", "id": "next-to-the-row", "classes": [], "rect": {"x": 390.0, "y": 6601.9, "width": 60.0, "height": 22.0}},
+        ]
+        answer = {"status": "ok", "data": {"type": "all_nodes_layout", "value": {"nodes": nodes}}}
+        scroll = {"status": "ok", "data": {"value": {"scroll_states": [{"node_id": 771, "max_scroll_x": 353.2}]}}}
+        dom = "\n".join([
+            '<body data-az-node-id="0"  style="display: flex;">',
+            '    <div data-az-node-id="770"  class="__azul-native-ribbon-tabbar"  style="display: flex;">',
+            '        <div data-az-node-id="771"  class="__azul-native-ribbon-tab-scroll"  style="overflow-x: auto;">',
+            '            <div data-az-node-id="791"  class="__azul-native-ribbon-tab"  style="display: flex;">',
+            '                <p data-az-node-id="792"  style="font-size: 11.5px;">',
+            '                    <text data-az-node-id="793"  style="font-size: 11.5px;">',
+            '                    </text>',
+            '                </p>',
+            '            </div>',
+            '        </div>',
+            '        <button data-az-node-id="900"  id="next-to-the-row"  style="display: block;">',
+            '        </button>',
+            '    </div>',
+            '</body>'])
+        html = {"status": "ok", "data": {"type": "html", "value": {"html": dom}}}
+        self.assertEqual(e.layout_overflow(answer, 411.4, scroll, 914.3)[0], 3)                         # the geometry alone: the tab, its text and the button (the tab starts at 376, past the row's right edge, 359)
+        count, top = e.layout_overflow(answer, 411.4, scroll, 914.3, html)
+        self.assertEqual((count, [t[1] for t in top]), (1, ["next-to-the-row"]))                         # with the DOM: what is inside the row is excused, the button next to it is not
+
+    def test_the_parent_of_every_node_comes_from_the_indentation_of_the_dom_dump(self):
+        import layout_audit as la
+        dom = "\n".join(['<body data-az-node-id="0" style="a: b;">', '    <div data-az-node-id="1"  class="x">', '        <p data-az-node-id="2" >', '            <text data-az-node-id="3"  style="c: d;">',
+                         '            </text>', '        </p>', '        <span data-az-node-id="4"></span>', '    </div>', '    <div data-az-node-id="5">', '    </div>', '</body>'])
+        parents = la.html_parents({"data": {"value": {"html": dom}}})
+        self.assertEqual(parents, {0: None, 1: 0, 2: 1, 3: 2, 4: 1, 5: 0})
+        self.assertEqual(la.html_parents(None), {})
+        self.assertEqual(la.html_parents({"data": {"value": {}}}), {})
 
 
 class ExitReasonTests(unittest.TestCase):
