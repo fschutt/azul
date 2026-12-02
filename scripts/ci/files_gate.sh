@@ -21,6 +21,9 @@
 #              the adapter over azul's Documents against the bindings
 #   contracts  the dll/tests source contracts of the work (they read the Java and Rust sources as text; cargo builds the crate first)
 #   python     scripts/test_documents_manifest.py (the filters and the plist generated from the app declarations) and the demo manifest checks
+#   preflight  the CI's preflight jobs that need no build: release contracts, public tree, panic surface, the shells' greps, the wasm clock,
+#              the workspace's test coverage, the documented paths (docproof)
+#   layout_features  azul-layout in every feature set (scripts/check_layout_features.sh) and azul-css / azul-core without std (no_std_check)
 # The workspace tests of css / core / layout / webrender in full (the gate before a push) and the Android / iOS compile checks
 # (scripts/ci/android_check.sh, scripts/ci/ios_cross_check.sh) are their own runs: `bash scripts/ci/tabs_gate.sh` names the first
 # (TABS_ONLY=workspace), the second two are the scripts themselves.
@@ -291,6 +294,49 @@ python() {
   return "$code"
 }
 run python python
+
+preflight() {
+  # The CI's preflight jobs that need no build (.github/workflows/rust.yml: content_state_lint, documentation_paths, check_crates):
+  # the release contracts, the public tree, the panic surface, the shells' greps, the wasm clock, the workspace's test coverage and
+  # the documented paths (docproof, pinned, over the full history)
+  local code=0
+  python3 -B scripts/preflight_contracts.py || code=1
+  python3 -B scripts/test_preflight_contracts.py || code=1
+  python3 -B scripts/check_public_tree.py --self-test && python3 -B scripts/check_public_tree.py || code=1
+  python3 -B scripts/panic_surface.py || code=1
+  ./scripts/workspace_test_coverage.sh || code=1
+  bash scripts/check_wasm_instant.sh --self-test && STRICT_WASM_CFG=1 bash scripts/check_wasm_instant.sh || code=1
+  local hits
+  hits=$(grep -rnE 'set_node_type|image_cache|dirty_text_nodes|cpu_image_callback_results|previous_window_state\s*=[^=]' dll/src/desktop/shell2 --include='*.rs' \
+    | grep -v '/common/' | grep -vE '^[^:]*:[0-9]+:\s*//' || true)
+  [ -z "$hits" ] || { echo "a backend touches content state or the event-diff baseline:"; echo "$hits"; code=1; }
+  hits=$(grep -rnE '\.recv\(\)' dll/src/desktop/shell2 --include='*.rs' | grep -v '/common/' | grep -vE '^[^:]*:[0-9]+:\s*//' \
+    | grep -vE 'while let Ok\([^)]*\) = [A-Za-z_][A-Za-z0-9_.]*\.recv\(\)' || true)
+  [ -z "$hits" ] || { echo "an unbounded .recv() in a backend:"; echo "$hits"; code=1; }
+  # docproof reads the history to tell a deleted path from one that never existed: the checkout is made whole first
+  if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+    git fetch -q --unshallow origin 2>/dev/null || git fetch -q --depth=100000 origin || true
+  fi
+  local proof
+  proof="$(mktemp -d)"
+  git clone -q https://github.com/melbinjp/docproof.git "$proof" && git -C "$proof" checkout -q 8b135f6ca2ce18cd2ea5298fc48111e4b7e21e9e || code=1
+  PYTHONPATH="$proof/src" python3 -B -m docproof.cli . 2>&1 | tail -12 || code=1
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
+}
+run preflight preflight
+
+layout_features() {
+  # azul-layout in every feature set a consumer turns on (CI: layout_feature_check), and azul-css / azul-core without std for a target
+  # with no std at all (CI: no_std_check)
+  local code=0
+  bash scripts/check_layout_features.sh || code=1
+  rustup target add aarch64-unknown-none || code=1
+  cargo check -p azul-css --no-default-features --target aarch64-unknown-none || code=1
+  cargo check -p azul-core --no-default-features --target aarch64-unknown-none || code=1
+  return "$code"
+}
+run layout_features layout_features
 
 echo
 bad=0
