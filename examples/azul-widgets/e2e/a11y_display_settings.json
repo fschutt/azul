@@ -30,6 +30,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -59,6 +62,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -76,6 +82,9 @@
       {
         "op": "set_system_accessibility",
         "text_scale": "ax5"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -104,6 +113,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -113,6 +125,9 @@
         "op": "set_system_accessibility",
         "reset": true,
         "contrast": "more"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -149,6 +164,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -158,6 +176,9 @@
         "op": "set_system_accessibility",
         "reset": true,
         "differentiate_without_color": true
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -177,6 +198,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -185,6 +209,9 @@
       {
         "op": "set_system_accessibility",
         "reset": true
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
