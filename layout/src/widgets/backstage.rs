@@ -1914,7 +1914,17 @@ mod flora_tests {
             ))
         );
         let button = node(&dom, BUTTON);
-        assert_eq!(button.root.style, css(office.resolved_back_button_style()));
+        // The back button is a `Button`: the size and flex declarations of its root (the 38 x 38 box
+        // the style resolves) are defaults below the app's css (`widgets::ua_layout`), presentational
+        // hints; the rest of its style is inline as ever.
+        let mut back = Dom::create_div();
+        back.root.style = css(office.resolved_back_button_style());
+        assert_eq!(
+            button.root.style,
+            crate::widgets::ua_layout::defaults_below_the_apps_css(back)
+                .root
+                .style
+        );
         assert_eq!(
             button.children.as_ref()[0].root.style,
             css(office.resolved_back_icon_style())

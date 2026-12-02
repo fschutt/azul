@@ -9,7 +9,8 @@
 //!    same, and it is why a long page never teleports the reader while they scroll it).
 //! 2. Content that does not scroll flips on a vertical swipe, either way.
 //! 3. A pull moves the content with RESISTANCE ([`rubber`]), shows what is next (the hint:
-//!    "Next: Share", from [`HINT_MIN_PROGRESS`] of the threshold on) and flips the moment it
+//!    "↑ Share", the arrow of the finger's way and the name of the tab, from
+//!    [`HINT_MIN_PROGRESS`] of the threshold on) and flips the moment it
 //!    crosses [`FLIP_THRESHOLD`] of pull. The finger that carries on pulls on: content that does not
 //!    scroll flips again a threshold further, one tab per crossing (a page that scrolls flips once
 //!    per gesture). Let go short of the threshold it springs back; let go FAST ([`FLING_VELOCITY`])
@@ -54,6 +55,18 @@ pub enum FlipDirection {
 }
 
 impl FlipDirection {
+    /// The arrow of the hint chip: the way the finger goes, up for [`Self::Next`] (the content is
+    /// pulled up), down for [`Self::Previous`]. A sign every system font draws and no word of a
+    /// language: the chip says where a release goes with this arrow and the tab's name, and the
+    /// name is the app's own text in the app's own language.
+    #[must_use]
+    pub const fn arrow(self) -> &'static str {
+        match self {
+            Self::Previous => "\u{2193}",
+            Self::Next => "\u{2191}",
+        }
+    }
+
     /// The tab `direction` of `tab` among `count`, or `None` at the end (no wrap).
     #[must_use]
     pub const fn neighbour(self, tab: usize, count: usize) -> Option<usize> {
@@ -83,7 +96,7 @@ pub const FLIP_SLOP: f32 = 8.0;
 pub const FLIP_THRESHOLD: f32 = 56.0;
 /// How far the content can be pulled at most, in logical px (the rubber's limit).
 pub const RUBBER_MAX: f32 = 96.0;
-/// From this share of the threshold on, the hint ("Next: Share") shows.
+/// From this share of the threshold on, the hint ("↑ Share") shows.
 pub const HINT_MIN_PROGRESS: f32 = 0.15;
 /// A release at least this fast (px per second) flips with a shorter pull.
 pub const FLING_VELOCITY: f32 = 800.0;
@@ -474,13 +487,15 @@ impl FlipGesture {
     }
 }
 
-/// The text of the hint chip: "Next: Share" / "Previous: Home".
+/// The text of the hint chip as one string: the arrow of the way and the name ("↑ Share" /
+/// "↓ Home"). It holds no word of a language: "Next: " and "Previous: " were English in a German
+/// window, and the name is the app's text already. The chip itself keeps the arrow and the name
+/// apart (the name as the app gave it, so a `tr` key is translated like the pill's label); this is
+/// the same text in one piece, for the rules' table.
 #[must_use]
 pub fn hint_text(direction: FlipDirection, name: &str) -> String {
-    let mut text = String::from(match direction {
-        FlipDirection::Next => "Next: ",
-        FlipDirection::Previous => "Previous: ",
-    });
+    let mut text = String::from(direction.arrow());
+    text.push(' ');
     text.push_str(name);
     text
 }

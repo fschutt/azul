@@ -214,6 +214,21 @@ def android_shot_dir(package, stem):
     return base + stem[:max(room, 1)]
 
 
+# The runtime permissions an app asks for while a scenario file runs, granted once after the install. A system permission dialog is a task of
+# its own and STAYS in front of the app's next cold start: the notification right that AzClock asks for when its first alarm is armed left the
+# permission controller's dialog on top, `am start` answered "delivered to the running top-most instance" and the next three files of the clock
+# were "the app never started" (run 46947688844, the system's lines in raw/android/clock_pages.txt). A package that did not declare a permission
+# answers `pm grant` with an error, which is ignored.
+RUNTIME_PERMISSIONS = ("android.permission.POST_NOTIFICATIONS",)
+# the package that shows the dialogs: stopped before every start, so that a dialog an earlier file left (an app's other rights) is gone
+PERMISSION_DIALOG_PACKAGE = "com.android.permissioncontroller"
+
+
+def grant_commands(package):
+    """The shell commands that grant `package` the runtime permissions a scenario file may make it ask for."""
+    return [f"pm grant {package} {permission}" for permission in RUNTIME_PERMISSIONS]
+
+
 def run_android(scns, apks, out, serial="", timeout=240, shots=""):
     """The Android run: per host app its APK is installed once; per file the scenario is pushed, its path becomes `debug.az.e2e`, the app
     is started cold and the file's report is read from logcat when the process has exited. `shots`: a folder on this machine; the engine's
@@ -243,6 +258,9 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
             devices[host] = dev if "Success" in install else None
             if devices[host] is None:
                 print(f"install of {host} failed: {install.strip()[-160:]}")
+            else:
+                for command in grant_commands(dev.package):
+                    dev.sh(command)
         dev = devices[host]
         if dev is None:
             records += not_applicable(scn, "android", f"the e2e APK of {host} did not install")
@@ -256,9 +274,10 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
         shot_dev = android_shot_dir(dev.package, stem) if shots else ""
         dev.sh(f"setprop debug.az.env 'AZ_E2E_SHOT_DIR={shot_dev or '/data/user/0/' + dev.package + '/cache'}'")
         dev.sh(f"am force-stop {dev.package}")
+        dev.sh(f"am force-stop {PERMISSION_DIALOG_PACKAGE}")
         dev.adb("logcat", "-c")
         started = time.time()
-        dev.launch(cold=True)
+        launched = dev.launch(cold=True)
         seen, ended = False, False
         while time.time() - started < timeout:
             alive = dev.alive()
@@ -269,9 +288,23 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
             if not seen and time.time() - started > 20:
                 break
             time.sleep(1.0)
+        if ended:
+            # The app's last lines (the verdict) travel from its stdout to logcat on a thread of the Rust glue: read the buffer a moment
+            # after the process is gone, or a run loses the verdict of a scenario that ran to its end (the portrait run of 2 Dec 2026:
+            # `NO VERDICT` for five tests whose frames were all there, the landscape run of the same build passed)
+            time.sleep(3.0)
         text = dev.adb("logcat", "-d", "-v", "raw", "RustStdoutStderr:I", "*:S", timeout=120)
         crash = dev.adb("logcat", "-d", "-b", "crash", "-v", "threadtime", timeout=60)
-        (raw_dir / (Path(scn["rel"]).stem + ".txt")).write_text(text + ("\n== crash buffer\n" + crash if crash.strip() else ""), encoding="utf-8")
+        raw = text + ("\n== crash buffer\n" + crash if crash.strip() else "")
+        if not seen:
+            # an app that never showed up leaves no log of its own: what the system says about the start (the `am start` answer and the activity
+            # manager's lines of the package: a crash loop that blocks the next start is written there) is what says why
+            system = dev.adb("logcat", "-d", "-b", "all", "-v", "threadtime", timeout=60)
+            lines = [l for l in system.splitlines() if dev.package in l or "AndroidRuntime" in l or "libc " in l or "DEBUG " in l]
+            front = dev.sh("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", timeout=60) + dev.sh("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'", timeout=60)
+            raw += ("\n== am start\n" + str(launched).strip() + "\n== what has the screen\n" + str(front).strip()
+                    + "\n== the system's lines of the package (the last 80)\n" + "\n".join(lines[-80:]) + "\n")
+        (raw_dir / (Path(scn["rel"]).stem + ".txt")).write_text(raw, encoding="utf-8")
         dev.sh("am force-stop " + dev.package)
         if shot_dev:
             dest = Path(shots) / stem

@@ -104,3 +104,66 @@ fn only_the_declarations_of_external_samplers_are_left_out() {
     let external = main_text(&mut ShaderSourceParser::for_features(&["TEXTURE_EXTERNAL"]), "brush_image");
     assert_eq!(external, whole);
 }
+
+/// The float literals with a suffix (`1.0f`, `2f`, `.5F`) in the code of `text`: comments and the digits of identifiers (`vec4`, `fetch_from_gpu_buffer_2f`) are not literals.
+fn suffixed_float_literals(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let code = line.split("//").next().unwrap_or("");
+        let bytes = code.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let starts_number = bytes[i].is_ascii_digit() || (bytes[i] == b'.' && bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit()));
+            let inside_word = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if !starts_number || inside_word {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+                i += 1;
+                if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+                    i += 1;
+                }
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            let ends_word = bytes.get(i + 1).is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+            if i < bytes.len() && (bytes[i] == b'f' || bytes[i] == b'F') && ends_word {
+                found.push(code[start..=i].to_owned());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_suffixed_float_literal_is_found_and_an_identifier_with_a_digit_is_not() {
+    let text = "a = 1.0f + 2.5; b = fetch_from_gpu_buffer_2f(x); c = vec4(0.0); d = 0x0f; e = .5F; f = 1e-3f; // 3.0f in a comment";
+    assert_eq!(suffixed_float_literals(text), vec!["1.0f", ".5F", "1e-3f"]);
+}
+
+/// The old SwiftShader GLES library of the Android emulator (`swiftshader_indirect`) made garbage of `device_pixel_scale = 1.0f;` in the vertex stage of the quads: the
+/// value of the taken branch was not 1.0, every vertex of the quads that have the flag was at one point and no rounded-rect fill of a page was drawn. The literal is the only
+/// one of the shaders with a suffix (valid in ESSL 3.00, never needed); the shaders spell their literals without one.
+#[test]
+fn no_shader_writes_a_float_literal_with_a_suffix() {
+    let shaders = get_shader_features(gles_flags());
+    let mut checked = 0;
+    for (name, configs) in &shaders {
+        for config in configs {
+            let features = features_of(config);
+            let (vertex, fragment) = build_shader_strings(ShaderVersion::GlEs, &features, name, &source_of);
+            for (kind, text) in [("vertex", &vertex), ("fragment", &fragment)] {
+                let found = suffixed_float_literals(text);
+                assert!(found.is_empty(), "the {} shader of {} [{}] has float literals with a suffix: {:?}", kind, name, config, found);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 40, "only {} programs were looked at: the feature list is not what it was", checked);
+}

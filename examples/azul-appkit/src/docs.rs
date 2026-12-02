@@ -106,7 +106,7 @@ impl DocSync {
         }
     }
 
-    /// The short word ("Saved"): the pie's accessible name and the status slot's text.
+    /// The short word ("Saved"): the text of the status slot beside the pie and in the row's tooltip.
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {

@@ -4746,6 +4746,8 @@ fn segmented_segment(selected: bool, is_first: bool, is_last: bool) -> CssProper
     type P = CssPropertyWithConditions;
 
     let mut v = crate::widgets::segmented::SEGMENT_BASE.to_vec();
+    // A segment is a choice a finger makes: 48 dp / 44 pt on a phone, nothing on a desktop.
+    v.extend(decl::touch_target_floor());
     // A segment is a command: flora's capitals, as every button and tab.
     v.extend(caps(CAPS_COMMAND));
     v.push(P::simple(CssProperty::const_text_align(StyleTextAlign::Center)));
@@ -9844,7 +9846,10 @@ pub(crate) fn dialog_kit_look() -> crate::widgets::dialog_kit::DialogKitLook {
     let mut recorder_recording = decl::themed_border_color(LIGHT_ACC, DARK_GLOW);
     recorder_recording.extend(decl::themed_fill(RADIO_GROUP_HOVER_LIGHT, RADIO_GROUP_HOVER_DARK));
 
-    let mut dialog = vec![px(CssProperty::const_min_width(LayoutMinWidth::const_px(360)))];
+    let mut dialog = vec![
+        px(CssProperty::const_min_width(LayoutMinWidth::const_px(360))),
+        crate::widgets::dialog_kit::phone_window_drops_the_minimum_width(),
+    ];
     dialog.extend(decl::padding(16, 20, 16, 20));
 
     let mut icon_question = vec![decl::font_size(32)];

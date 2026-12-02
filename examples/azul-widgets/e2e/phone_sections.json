@@ -1,0 +1,233 @@
+[
+  {
+    "name": "azul_widgets_the_page_fits_a_phone_window_in_the_sections_the_android_audit_found_crossing_its_edge",
+    "description": "The Android audit of 2026-12-02 (Pixel 6, 411 dp) found four sections of this page crossing the window's right edge: the pagination of ten pages (460 dp), the five inline dialogs (400 dp bodies in two columns of 156 dp), the calendar of the datetime-local field in the form's second column and the raw HTML card's second column. At 411 dp: the bar wraps into its column, the dialogs stand one under the other with the width of their box, the two columns of the forms stand one under the other. A node stands at its column's left edge (not in a second column at x 212 / 222 / 274) and is no wider than the column (327 dp). One picture per section.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 914
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": ".__azul-native-pagination",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-pagination",
+        "property": "x",
+        "expected": 42.0,
+        "tolerance": 2.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-pagination",
+        "property": "width",
+        "expected": 164.0,
+        "tolerance": 164.0
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": ".__azul-native-message-box",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-message-box",
+        "property": "x",
+        "expected": 43.0,
+        "tolerance": 6.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-message-box",
+        "property": "width",
+        "expected": 164.0,
+        "tolerance": 164.0
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": ".__azul-native-about-dialog",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-about-dialog",
+        "property": "x",
+        "expected": 43.0,
+        "tolerance": 6.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-about-dialog",
+        "property": "width",
+        "expected": 164.0,
+        "tolerance": 164.0
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": ".__azul-native-progress-dialog",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-progress-dialog",
+        "property": "x",
+        "expected": 43.0,
+        "tolerance": 6.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-progress-dialog",
+        "property": "width",
+        "expected": 164.0,
+        "tolerance": 164.0
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": ".__azul-native-login-dialog",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-login-dialog",
+        "property": "x",
+        "expected": 43.0,
+        "tolerance": 6.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-login-dialog",
+        "property": "width",
+        "expected": 164.0,
+        "tolerance": 164.0
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": ".__azul-native-find-replace-dialog",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-find-replace-dialog",
+        "property": "x",
+        "expected": 43.0,
+        "tolerance": 6.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-find-replace-dialog",
+        "property": "width",
+        "expected": 164.0,
+        "tolerance": 164.0
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": ".__azul-native-datetime-local",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-datetime-local",
+        "property": "x",
+        "expected": 42.0,
+        "tolerance": 6.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-datetime-local",
+        "property": "width",
+        "expected": 164.0,
+        "tolerance": 164.0
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#raw-month",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#raw-month",
+        "property": "x",
+        "expected": 42.0,
+        "tolerance": 8.0
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

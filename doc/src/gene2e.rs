@@ -596,6 +596,7 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     // way to learn the `window_id`s it then addresses.
     ("list_windows",              None),
     ("list_popups",               None),
+    ("back",                      None),
     ("get_node_hierarchy",        None),
     ("get_html_string",           None),
     ("get_node_css_properties",   None),
@@ -604,6 +605,8 @@ const OP_POLICY: &[(&str, Option<DenyReason>)] = &[
     ("get_cursor_state",          None),
     // ALLOW: read-only, the accessibility tree the platform adapter holds.
     ("get_accessibility_tree",    None),
+    // ALLOW: read-only, one node's entry of that tree (the effective name and role), by selector, id or text.
+    ("get_node_accessibility",    None),
     // The app's mode choice and what the window shows; the app theme.
     ("get_mode",                  None),
     ("get_theme",                 None),

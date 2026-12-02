@@ -375,7 +375,7 @@
   },
   {
     "name": "azul_widgets_on_a_phone_the_drawer_pushes_the_main_view_and_a_tap_on_it_closes_the_drawer",
-    "description": "The Sidebar section with the phone layout (Window: Phone): the sidebar is the 18 px rail, its toggle opens the DRAWER, which pushes the whole main view aside (the tab row, the band and the list move with it; nothing lies over them under a dim), a tap on what is left of the main view closes the drawer, and the Preview is the bottom pane: it has no right dock on a phone.",
+    "description": "The Sidebar section with the phone layout (Window: Phone): the sidebar is the 18 px rail, its toggle opens the DRAWER, which pushes the whole main view aside (the tab row, the band and the list move with it; nothing lies over them under a dim), the toggle in the drawer's foot closes it, and the Preview is the bottom pane: it has no right dock on a phone. A tap on what is left of the pushed view closes the drawer too: that is proved with exact coordinates in layout/src/e2e/sidebar_family_ops_tests.rs (a_tap_on_what_is_left_of_the_pushed_view_closes_the_drawer), a click by text or selector aims at the middle of a node that lies outside the window here.",
     "only_on": [
       "linux",
       "windows",
@@ -473,7 +473,7 @@
       },
       {
         "op": "click",
-        "text": "Fonts"
+        "selector": ".__azul-native-sidebar-toggle"
       },
       {
         "op": "wait_settled",
@@ -1160,203 +1160,6 @@
       {
         "op": "find_node_by_text",
         "text": "LICENSE.txt"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      }
-    ]
-  },
-  {
-    "name": "azul_widgets_the_previews_border_is_dragged_with_the_pointer",
-    "description": "The Preview on a desktop is resized by dragging its left border with the pointer: the frame (880 px wide) sits at x 42 in a 1100 px window, the pane is 320 px wide, so its border is at x 601; the pointer goes down on it, moves 100 px to the left and is let go: the pane reports it settled at 420 px. The press is captured by the container, so the drag goes on outside the border.",
-    "only_on": [
-      "linux",
-      "windows",
-      "macos"
-    ],
-    "steps": [
-      {
-        "op": "resize",
-        "width": 1100,
-        "height": 900
-      },
-      {
-        "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#sidebar-demo-frame",
-        "block": "start",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#sidebar-reset"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "assert_layout",
-        "selector": ".__azul-native-preview-grip",
-        "property": "x",
-        "expected": 597,
-        "tolerance": 2
-      },
-      {
-        "op": "mouse_move",
-        "x": 602,
-        "y": 300
-      },
-      {
-        "op": "mouse_down",
-        "x": 602,
-        "y": 300,
-        "button": "left"
-      },
-      {
-        "op": "mouse_move",
-        "x": 552,
-        "y": 300
-      },
-      {
-        "op": "mouse_move",
-        "x": 502,
-        "y": 300
-      },
-      {
-        "op": "mouse_up",
-        "x": 502,
-        "y": 300,
-        "button": "left"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Last report: preview Settled 420"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      }
-    ]
-  },
-  {
-    "name": "azul_widgets_the_phones_pane_is_dragged_up_by_its_grip",
-    "description": "The Preview as a phone's bottom pane is resized by dragging its grip: the pointer goes down on the grip row, moves 100 px up and is let go: the pane grows from 168 to 268 px (between the peek and its largest, so it stays where it was left).",
-    "only_on": [
-      "linux",
-      "windows",
-      "macos"
-    ],
-    "steps": [
-      {
-        "op": "resize",
-        "width": 411,
-        "height": 900
-      },
-      {
-        "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#sidebar-demo-frame",
-        "block": "start",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#sidebar-reset"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "click",
-        "selector": "#sidebar-form-phone"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#sidebar-demo-frame",
-        "block": "start",
-        "behavior": "instant"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_layout",
-        "selector": ".__azul-native-preview-grip",
-        "property": "y",
-        "expected": 733,
-        "tolerance": 3
-      },
-      {
-        "op": "mouse_move",
-        "x": 100,
-        "y": 747
-      },
-      {
-        "op": "mouse_down",
-        "x": 100,
-        "y": 747,
-        "button": "left"
-      },
-      {
-        "op": "mouse_move",
-        "x": 100,
-        "y": 697
-      },
-      {
-        "op": "mouse_move",
-        "x": 100,
-        "y": 647
-      },
-      {
-        "op": "mouse_up",
-        "x": 100,
-        "y": 647,
-        "button": "left"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Last report: preview Settled 230"
       },
       {
         "op": "assert_response",

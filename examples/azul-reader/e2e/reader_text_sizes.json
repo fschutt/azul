@@ -1,0 +1,38 @@
+[
+  {
+    "name": "azreader_text_sizes",
+    "description": "The page of the sample book at the system text size 1.3 and 2.0: the page's text and its running head and foot grow, the page count follows (the pages are laid out again). The system's own size is put back at the end.",
+    "steps": [
+      {"op": "wait_frame"},
+      {"op": "wait_frame"},
+      {"op": "wait_settled"},
+      {"op": "azreader_open_sample"},
+      {"op": "azreader_wait", "for": "chapter"},
+      {"op": "wait_frame"},
+      {"op": "wait_frame"},
+      {"op": "wait_settled"},
+      {"op": "set_system_accessibility", "text_scale": 1.3},
+      {"op": "wait_frame"},
+      {"op": "wait_frame"},
+      {"op": "wait_settled"},
+      {"op": "wait_frame"},
+      {"op": "assert_exists", "selector": "#__azreader_reading"},
+      {"op": "wait", "ms": 800},
+      {"op": "print", "text": "frame: the page of the sample book, text size 1.3"},
+      {"op": "take_screenshot"},
+      {"op": "set_system_accessibility", "text_scale": 2.0},
+      {"op": "wait_frame"},
+      {"op": "wait_frame"},
+      {"op": "wait_settled"},
+      {"op": "wait_frame"},
+      {"op": "assert_exists", "selector": "#__azreader_reading"},
+      {"op": "wait", "ms": 800},
+      {"op": "print", "text": "frame: the page of the sample book, text size 2"},
+      {"op": "take_screenshot"},
+      {"op": "set_system_accessibility", "reset": true},
+      {"op": "wait_frame"},
+      {"op": "wait_frame"},
+      {"op": "wait_settled"}
+    ]
+  }
+]

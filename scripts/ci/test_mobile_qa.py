@@ -1222,12 +1222,14 @@ class MapsScriptTests(unittest.TestCase):
         self.assertIn("a double tap on the map drops a pin and opens its place", self.TEXT)
         self.assertNotIn("AZMAPS_VIEW before the double tap", self.TEXT)
 
-    def test_the_popover_checks_wait_for_wp_p_and_do_not_fail_the_step(self):
+    def test_the_popover_checks_stay_informational_until_wp_e2_answers_and_do_not_fail_the_step(self):
         text = self.TEXT
         for check in ("the layers key opens something (the picture changes)", "a style pick in the popover changes the map (AZMAPS_STYLE, and the picture)"):
             at = text.index(check)
             self.assertIn("required=False", text[at:at + 400], check)
-        self.assertIn("the popover of a phone is WP-P's", text)
+        # 2 Dec 2026 (main): WP-P's inline popups are on master since 964f022e73, so a layers key that opens nothing is an open question for WP-E2, not a missing popover
+        self.assertIn("an open question for WP-E2: WP-P's inline popups are on master", text)
+        self.assertNotIn("the popover of a phone is WP-P's", text)
 
     def test_the_keyboard_step_takes_the_apps_own_field_when_there_is_no_field_named_textinput(self):
         self.assertIn("def first_field_name", self.TEXT)
@@ -1295,6 +1297,16 @@ class ImeAndTableTests(unittest.TestCase):
             self.assertTrue(doc["render"]["cpu_against_gpu"]["ok"])
 
 
+class ScenarioApplicabilityTests(unittest.TestCase):
+    def test_a_test_that_names_other_platforms_is_not_applicable_here(self):
+        import mobile_e2e as e
+        self.assertTrue(e.not_applicable_here({"name": "x", "only_on": ["linux", "windows", "macos"]}, "android"))
+        self.assertFalse(e.not_applicable_here({"name": "x", "only_on": ["linux", "android"]}, "android"))
+        self.assertFalse(e.not_applicable_here({"name": "x"}, "android"))
+        self.assertFalse(e.not_applicable_here({"name": "x", "only_on": []}, "ios"))
+        self.assertFalse(e.not_applicable_here(None, "ios"))
+
+
 class LayoutOverflowTests(unittest.TestCase):
     def test_nodes_crossing_the_right_edge_are_found_widest_first_without_their_children(self):
         import mobile_e2e as e
@@ -1344,6 +1356,49 @@ class LayoutOverflowTests(unittest.TestCase):
         row[1] = dict(nodes[1], rect={"x": 43.0, "y": 10.0, "width": 400.0, "height": 30.0})
         answer_row = {"status": "ok", "data": {"type": "all_nodes_layout", "value": {"nodes": row}}}
         self.assertEqual(e.layout_overflow(answer_row, 411.4, scroll, 914.3)[0], 0)             # a 48 dp strip that scrolls sideways does excuse what is inside it
+
+
+    def test_a_tab_that_stands_past_its_rows_box_is_inside_the_scroller_when_the_dom_says_so(self):
+        import mobile_e2e as e
+        # 2 Dec 2026, AzWidgets 'wide-ribbon': the tab row (node 771, x 52..359, 28 dp tall, scrolls sideways by 353 dp) holds a tab at x 376..424: past the row's
+        # box, so the geometry alone cannot tell it from a page overflow; the DOM (get_html_string) says it is the row's child
+        nodes = [
+            {"node_id": 0, "tag": "body", "id": None, "classes": [], "rect": {"x": 0.0, "y": 49.0, "width": 411.4, "height": 818.0}},
+            {"node_id": 771, "tag": "div", "id": None, "classes": ["__azul-native-ribbon-tab-scroll"], "rect": {"x": 52.0, "y": 6599.0, "width": 307.4, "height": 28.0}},
+            {"node_id": 791, "tag": "div", "id": None, "classes": ["__azul-native-ribbon-tab"], "rect": {"x": 376.0, "y": 6601.9, "width": 48.0, "height": 22.0}},
+            {"node_id": 792, "tag": "p", "id": None, "classes": [], "rect": {"x": 378.3, "y": 6602.9, "width": 44.3, "height": 20.0}},
+            {"node_id": 900, "tag": "button", "id": "next-to-the-row", "classes": [], "rect": {"x": 390.0, "y": 6601.9, "width": 60.0, "height": 22.0}},
+        ]
+        answer = {"status": "ok", "data": {"type": "all_nodes_layout", "value": {"nodes": nodes}}}
+        scroll = {"status": "ok", "data": {"value": {"scroll_states": [{"node_id": 771, "max_scroll_x": 353.2}]}}}
+        dom = "\n".join([
+            '<body data-az-node-id="0"  style="display: flex;">',
+            '    <div data-az-node-id="770"  class="__azul-native-ribbon-tabbar"  style="display: flex;">',
+            '        <div data-az-node-id="771"  class="__azul-native-ribbon-tab-scroll"  style="overflow-x: auto;">',
+            '            <div data-az-node-id="791"  class="__azul-native-ribbon-tab"  style="display: flex;">',
+            '                <p data-az-node-id="792"  style="font-size: 11.5px;">',
+            '                    <text data-az-node-id="793"  style="font-size: 11.5px;">',
+            '                    </text>',
+            '                </p>',
+            '            </div>',
+            '        </div>',
+            '        <button data-az-node-id="900"  id="next-to-the-row"  style="display: block;">',
+            '        </button>',
+            '    </div>',
+            '</body>'])
+        html = {"status": "ok", "data": {"type": "html", "value": {"html": dom}}}
+        self.assertEqual(e.layout_overflow(answer, 411.4, scroll, 914.3)[0], 3)                         # the geometry alone: the tab, its text and the button (the tab starts at 376, past the row's right edge, 359)
+        count, top = e.layout_overflow(answer, 411.4, scroll, 914.3, html)
+        self.assertEqual((count, [t[1] for t in top]), (1, ["next-to-the-row"]))                         # with the DOM: what is inside the row is excused, the button next to it is not
+
+    def test_the_parent_of_every_node_comes_from_the_indentation_of_the_dom_dump(self):
+        import layout_audit as la
+        dom = "\n".join(['<body data-az-node-id="0" style="a: b;">', '    <div data-az-node-id="1"  class="x">', '        <p data-az-node-id="2" >', '            <text data-az-node-id="3"  style="c: d;">',
+                         '            </text>', '        </p>', '        <span data-az-node-id="4"></span>', '    </div>', '    <div data-az-node-id="5">', '    </div>', '</body>'])
+        parents = la.html_parents({"data": {"value": {"html": dom}}})
+        self.assertEqual(parents, {0: None, 1: 0, 2: 1, 3: 2, 4: 1, 5: 0})
+        self.assertEqual(la.html_parents(None), {})
+        self.assertEqual(la.html_parents({"data": {"value": {}}}), {})
 
 
 class ExitReasonTests(unittest.TestCase):
@@ -1577,6 +1632,84 @@ class LiveLanguageTests(unittest.TestCase):
         self.assertLess(body.index("if lb[\"changed\"] == 0:\n            return"), body.index("a cold start back in English"))
 
 
+class CodePanTests(unittest.TestCase):
+    """AzCode, 2 Dec 2026: one finger pans rows AND columns; the app's marker gets the first column from its next commit on"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_column_is_the_second_number_of_the_last_value_that_has_one(self):
+        import mobile_e2e as e
+        self.assertIsNone(e.scrolled_column([]))
+        self.assertIsNone(e.scrolled_column(["1", "2"]))                      # the app prints only the line so far
+        self.assertEqual(e.scrolled_column(["1 0", "1 12"]), 12)
+        self.assertEqual(e.scrolled_column(["1 12", "3"]), 12)                # a value without a column does not hide the earlier one
+        self.assertEqual(e.scrolled_column(["4 0"]), 0)
+        self.assertIsNone(e.scrolled_column(["4 x"]))
+
+    def test_the_sideways_pan_is_an_optional_check_with_two_pictures_and_a_pan_back(self):
+        body = self.TEXT[self.TEXT.index("def s_script_code(s):"):self.TEXT.index('scripts = {"paint"')]
+        self.assertIn('"code-before-pan-left"', body)
+        self.assertIn('"code-after-pan-left"', body)
+        self.assertIn("scrolled_column(panned)", body)
+        pan = body[body.index("a swipe LEFT over the code pans it sideways"):]
+        self.assertIn("required=False", pan[:400])
+        self.assertLess(body.index("dev.swipe(int(w * 0.85)"), body.index("dev.swipe(int(w * 0.25)"))       # left, then back right
+
+
+class HeldPullProbeTests(unittest.TestCase):
+    """AZ_QA_PROBES=heldpull: TABS' flip chip (2 Dec 2026): one finger pulls on the tab panel of AzWidgets and holds, pictures at rest / held short / released / held past the flip / released"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_a_pull_up_starts_low_in_the_panel_and_stays_inside_it(self):
+        import mobile_e2e as e
+        box = {"x": 24.0, "y": 500.0, "width": 363.0, "height": 120.0}
+        plan = e.held_pull_plan(box, 2.625)
+        self.assertEqual(plan["down"], (539, 1606))                                      # x: the middle of the box, y: 8 dp above its bottom edge
+        self.assertEqual([y for _x, y in plan["short"]], [1586, 1566, 1546, 1526, 1506])  # 100 px of travel, up
+        self.assertEqual([y for _x, y in plan["past"]], [1486, 1466, 1446, 1426, 1406])   # to 200 px: past the 168 px of the flip
+        self.assertTrue(plan["inside"])
+
+    def test_a_pull_down_starts_high_in_the_panel_and_a_box_too_small_for_the_way_is_said(self):
+        import mobile_e2e as e
+        box = {"x": 24.0, "y": 500.0, "width": 363.0, "height": 120.0}
+        plan = e.held_pull_plan(box, 2.625, direction="down")
+        self.assertEqual(plan["down"][1], 1333)
+        self.assertEqual(plan["past"][-1][1], 1533)
+        self.assertTrue(plan["inside"])
+        self.assertFalse(e.held_pull_plan({"x": 24.0, "y": 500.0, "width": 363.0, "height": 60.0}, 2.625)["inside"])   # the finger would leave the panel
+
+    def test_the_device_holds_a_finger_with_motionevents(self):
+        import mobile_qa as q2
+        said = []
+        dev = q2.Android.__new__(q2.Android)
+        dev.sh = lambda command, timeout=90: said.append(command)
+        dev.touch_down(539.7, 1606.2)
+        dev.touch_move(539, 1586)
+        dev.touch_up(539, 1506)
+        self.assertEqual(said, ["input motionevent DOWN 539 1606", "input motionevent MOVE 539 1586", "input motionevent UP 539 1506"])
+
+    def test_the_probe_pulls_twice_with_one_finger_and_keeps_five_pictures(self):
+        body = self.TEXT[self.TEXT.index("def s_probe_heldpull(s):"):self.TEXT.index("# ---- the server survives the lifecycle")]
+        self.assertIn('caption, selector = "A vertical swipe on the panel flips to the next / previous tab", "#touch-panel-text"', body)
+        self.assertEqual(body.count("dev.touch_down("), 2)
+        self.assertEqual(body.count("dev.touch_up("), 2)
+        for name in ("heldpull-rest", "heldpull-short-held", "heldpull-short-released", "heldpull-past-held", "heldpull-past-released"):
+            self.assertIn(f'"{name}"', body)
+        for text in ("Home panel", "Share panel"):
+            self.assertIn(f'shows("{text}")', body)
+        self.assertIn("heldpull-probe.json", body)
+        self.assertIn('if "heldpull" in qa_probes() and args.platform == "android":', body)
+
+    def test_every_check_of_the_probe_is_informational_until_the_fix_is_on_master(self):
+        body = self.TEXT[self.TEXT.index("def s_probe_heldpull(s):"):self.TEXT.index("# ---- the server survives the lifecycle")]
+        checks = [l for l in body.split("\n") if "s.check(" in l]
+        self.assertGreaterEqual(len(checks), 7)
+        optional = [l for l in checks if "required=False" in l]
+        self.assertEqual(len(checks) - len(optional), 1)                                 # only the fresh start is required
+
+    def test_the_probe_runs_before_the_lifecycle_and_is_a_full_session_step(self):
+        self.assertLess(self.TEXT.index('full_step("e21-probe-held-pull-on-the-tab-panel"'), self.TEXT.index("def s_lifecycle(s):"))
+
+
 class HoverProbeTests(unittest.TestCase):
     """AZ_QA_PROBES=hover: touch has no hover (TABS 4cd461bdf9): a finger tap and a mouse click through adb on a plain button, three pictures, compared offline"""
     TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
@@ -1616,8 +1749,11 @@ class CodeScriptTests(unittest.TestCase):
     SHELL = (Path(__file__).resolve().parent / "android_qa.sh").read_text(encoding="utf-8")
 
     def test_the_script_is_registered_and_selectable(self):
+        import re
         self.assertIn('"code": s_script_code', self.TEXT)
-        self.assertIn('choices=["", "paint", "writer", "maps", "meet", "code"]', self.TEXT)
+        # one of the choices, whoever else adds a script (the list is not a literal to compare: AzClock, AzCalculator and AzReader have theirs)
+        choices = re.search(r'choices=\[("", (?:"[a-z]+"(?:, )?)+)\]', self.TEXT).group(1)
+        self.assertIn('"code"', choices.split(", "))
 
     def test_the_audit_names_the_script_after_the_apk(self):
         self.assertIn("AzCode-*) ascript=code", self.SHELL)

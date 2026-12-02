@@ -27474,6 +27474,50 @@
                                     ]
                                 },
                                 "fn_body": "object.set_system_language_override(locale)"
+                            },
+                            "is_system_back": {
+                                "doc": [
+                                    "Returns whether the key event being handled is the system's BACK (Android's Back key or gesture, a pushed view's",
+                                    "back swipe, the e2e op `back`), which reaches the app as an Escape.",
+                                    "",
+                                    "A widget that gives Escape a meaning of its own (a terminal's ESC byte, a field that clears itself) leaves a BACK",
+                                    "alone, so the app's handlers and the window's BACK handling (a popup closes, a pushed view pops) see it."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`true` during the key pass of a BACK, `false` for a keyboard's Escape and outside a key callback."
+                                    ]
+                                },
+                                "fn_body": "object.is_system_back()"
+                            },
+                            "select_all_text": {
+                                "doc": [
+                                    "Selects all the text of the editing host that contains `target` after the callback returns (Ctrl+A).",
+                                    "",
+                                    "Typing then replaces the text of an editable field. A `target` outside any editing host selects the",
+                                    "selectable text inside `target` itself. To open a field with its text selected, focus it first and select",
+                                    "in the same callback: the changes are applied in order."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "target": "DomNodeId"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "target": [
+                                        "Node inside the text to select (`DomNodeId`, passed as `DomNodeId`)."
+                                    ]
+                                },
+                                "fn_body": "object.select_all_text(target)"
                             }
                         },
                         "repr": "C"
@@ -27948,7 +27992,14 @@
                             },
                             "get_window_width": {
                                 "doc": [
-                                    "Returns the current window width in pixels"
+                                    "Returns the current window width in pixels.",
+                                    "",
+                                    "A read of the exact size is a dependency of the DOM this callback returns, and the engine records it as one: the",
+                                    "callback is called again for EVERY width that differs from this one, not only for a width that crosses a breakpoint",
+                                    "or turns the window on its side (the two bounds `window_width_between(w, w)` records). That is what a layout that",
+                                    "computes with the size (a drawer's width, a sheet's height in px) needs, and it costs a rebuild for each step of a",
+                                    "resize drag. A callback that only decides between layouts (a phone's or a desktop's) asks",
+                                    "[`Self::window_width_less_than`] instead: the engine re-flows the DOM it has until an answer flips."
                                 ],
                                 "priority": 88.0,
                                 "fn_args": [
@@ -27966,7 +28017,10 @@
                             },
                             "get_window_height": {
                                 "doc": [
-                                    "Returns the current window height in pixels"
+                                    "Returns the current window height in pixels.",
+                                    "",
+                                    "A read of the exact size is a dependency of the DOM this callback returns, and the engine records it as one: see",
+                                    "[`Self::get_window_width`]. A callback that only decides between layouts asks [`Self::window_height_less_than`]."
                                 ],
                                 "priority": 86.0,
                                 "fn_args": [
@@ -28044,7 +28098,8 @@
                             },
                             "viewport_bigger_than": {
                                 "doc": [
-                                    "Returns whether the window's logical viewport width exceeds `width_px` (layout callbacks re-run automatically when window size changes)."
+                                    "Returns whether the window's logical viewport width exceeds `width_px` (a recorded query, as",
+                                    "[`Self::window_width_greater_than`]: the layout callback is called again when a resize flips the answer)."
                                 ],
                                 "fn_args": [
                                     {
@@ -120571,6 +120626,14 @@
                                         "none."
                                     ]
                                 },
+                                "group_slots": {
+                                    "type": "U64Vec",
+                                    "doc": [
+                                        "The slots of the group strips in the whole list (the index of each strip among the",
+                                        "`total_rows` rows), ascending: what the list needs, with `fixed_heights`, to know where",
+                                        "every row of the whole list stands. Empty: the list has no strips."
+                                    ]
+                                },
                                 "search": {
                                     "type": "String",
                                     "doc": [
@@ -120670,8 +120733,16 @@
                                 "row_height": {
                                     "type": "usize",
                                     "doc": [
-                                        "Every row's height in px (group headers too): what the spacers and",
-                                        "the scroll window are computed from."
+                                        "A message row's height in px at text scale 1.0: what the spacers and the scroll window are",
+                                        "computed from. With `fixed_heights` the rows are exactly this tall; without it, it is the",
+                                        "estimate for every row, the group strips included."
+                                    ]
+                                },
+                                "group_height": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "A group strip's height in px at text scale 1.0, used with `fixed_heights`: the strips are",
+                                        "exactly this tall."
                                     ]
                                 },
                                 "scope": {
@@ -120697,6 +120768,15 @@
                                     "doc": [
                                         "Newest first (\"Newest on top\"); the toggle shows the other text",
                                         "when unset."
+                                    ]
+                                },
+                                "fixed_heights": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The rows and the strips have the exact heights `row_height` and `group_height` (in `rem`,",
+                                        "so they follow the text size), the spacers are computed from the strips' `group_slots`, and",
+                                        "the scroll report names the row at the top edge exactly. Off: the rows are as tall as their",
+                                        "content and the heights are estimates."
                                     ]
                                 }
                             }
@@ -120766,7 +120846,7 @@
                             },
                             "set_row_height": {
                                 "doc": [
-                                    "Every row's height in px."
+                                    "A message row's height in px at text scale 1.0."
                                 ],
                                 "fn_args": [
                                     {
@@ -121564,6 +121644,101 @@
                                     ]
                                 },
                                 "fn_body": "object.with_on_long_press(data, cb)"
+                            },
+                            "set_fixed_heights": {
+                                "doc": [
+                                    "Whether the rows and the strips have exact heights and the list knows where every row of",
+                                    "the whole list stands: see the module's FIXED HEIGHTS."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "fixed_heights": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_fixed_heights(fixed_heights)"
+                            },
+                            "set_group_height": {
+                                "doc": [
+                                    "A group strip's height in px at text scale 1.0 (used with `fixed_heights`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "group_height": "usize"
+                                    }
+                                ],
+                                "fn_body": "object.set_group_height(group_height)"
+                            },
+                            "set_group_slots": {
+                                "doc": [
+                                    "The slots of the group strips in the whole list, ascending (used with `fixed_heights`).",
+                                    "At most 65,536 are taken; the rest are dropped with a diagnostic."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "group_slots": "U64Vec"
+                                    }
+                                ],
+                                "fn_body": "object.set_group_slots(group_slots)"
+                            },
+                            "with_fixed_heights": {
+                                "doc": [
+                                    "Builder method for `set_fixed_heights`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "fixed_heights": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryList"
+                                },
+                                "fn_body": "object.with_fixed_heights(fixed_heights)"
+                            },
+                            "with_group_height": {
+                                "doc": [
+                                    "Builder method for `set_group_height`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "group_height": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryList"
+                                },
+                                "fn_body": "object.with_group_height(group_height)"
+                            },
+                            "with_group_slots": {
+                                "doc": [
+                                    "Builder method for `set_group_slots`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "group_slots": "U64Vec"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryList"
+                                },
+                                "fn_body": "object.with_group_slots(group_slots)"
                             }
                         },
                         "repr": "C"
@@ -122794,7 +122969,8 @@
                                 },
                                 "Scroll": {
                                     "doc": [
-                                        "A scroll settled: the rows `index..end` are in view - render them."
+                                        "A scroll settled: the rows `index..end` are in view - render them. With",
+                                        "[`SummaryList::fixed_heights`] `index` is the row at the top edge, exactly."
                                     ]
                                 },
                                 "LongPress": {
@@ -157061,7 +157237,7 @@
                                 "flip_tabs": {
                                     "type": "StringVec",
                                     "doc": [
-                                        "The names of the bar's tabs, for the hint (\"Next: Share\"), set with `flip`."
+                                        "The names of the bar's tabs, for the hint chip (an arrow and the name of the tab a release goes to), set with `flip`."
                                     ]
                                 },
                                 "reveal": {
@@ -164014,6 +164190,26 @@
                                         "What the rail's button says under the pointer and on a long press; empty: the label."
                                     ]
                                 },
+                                "status_icon": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A glyph at the row's end that says the row's own state (a cloud drive's: syncing, locked,",
+                                        "connected; a Material name); empty for none."
+                                    ]
+                                },
+                                "status_tip": {
+                                    "type": "String",
+                                    "doc": [
+                                        "What the status glyph says: its accessible name."
+                                    ]
+                                },
+                                "dom_id": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The DOM id of the row's node (of its rail button while the sidebar is the rail): what a",
+                                        "scenario or a test addresses the row by (`#id`); empty for none."
+                                    ]
+                                },
                                 "tag": {
                                     "type": "usize",
                                     "doc": [
@@ -164079,6 +164275,13 @@
                                     "type": "bool",
                                     "doc": [
                                         "Whether the row is a button of the rail (a row with an icon is by default)."
+                                    ]
+                                },
+                                "accepts_drops": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether items dragged from elsewhere in the window can be dropped on the row: it accepts",
+                                        "the drag and reports [`SidebarEventKind::RowDropped`]."
                                     ]
                                 }
                             }
@@ -164514,6 +164717,106 @@
                                     "type": "SidebarRow"
                                 },
                                 "fn_body": "object.with_tooltip(tooltip)"
+                            },
+                            "set_accepts_drops": {
+                                "doc": [
+                                    "Whether items dragged over the row can be dropped on it."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "accepts": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_accepts_drops(accepts)"
+                            },
+                            "set_dom_id": {
+                                "doc": [
+                                    "The DOM id of the row's node (of its rail button while the sidebar is the rail): what a",
+                                    "scenario or a test addresses the row by."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "dom_id": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_dom_id(dom_id)"
+                            },
+                            "set_status": {
+                                "doc": [
+                                    "A glyph at the row's end that says its state, with what it says."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "icon": "String"
+                                    },
+                                    {
+                                        "tip": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_status(icon, tip)"
+                            },
+                            "with_accepts_drops": {
+                                "doc": [
+                                    "[`Self::set_accepts_drops`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "accepts": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarRow"
+                                },
+                                "fn_body": "object.with_accepts_drops(accepts)"
+                            },
+                            "with_dom_id": {
+                                "doc": [
+                                    "[`Self::set_dom_id`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "dom_id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarRow"
+                                },
+                                "fn_body": "object.with_dom_id(dom_id)"
+                            },
+                            "with_status": {
+                                "doc": [
+                                    "[`Self::set_status`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "icon": "String"
+                                    },
+                                    {
+                                        "tip": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SidebarRow"
+                                },
+                                "fn_body": "object.with_status(icon, tip)"
                             }
                         },
                         "repr": "C"
@@ -165114,7 +165417,7 @@
                                 "text": {
                                     "type": "String",
                                     "doc": [
-                                        "The text of the field while `editing`; empty: the name."
+                                        "The text of the field while `editing`; empty: the name (or an empty field, see `name_as_placeholder`)."
                                     ]
                                 },
                                 "placeholder": {
@@ -165157,6 +165460,14 @@
                                     "type": "bool",
                                     "doc": [
                                         "Whether to display a `\"...\"` overflow button beside the edit icon, emitting `LocationEventKind::MoreClicked` for secondary actions (e.g. new window, preferences, switch workspace, export, exit)."
+                                    ]
+                                },
+                                "name_as_placeholder": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the field OPENS EMPTY with the name as its placeholder, so that typing replaces the name (a",
+                                        "location the user types where to go to, the list below narrowing as they type) instead of",
+                                        "appending to it; Enter on an empty field is [`LocationEventKind::EditCancelled`] then."
                                     ]
                                 }
                             }
@@ -165233,7 +165544,8 @@
                             },
                             "set_editing": {
                                 "doc": [
-                                    "The name is a text field holding `text` (empty: the name)."
+                                    "The name is a text field holding `text` (empty: the name, or an empty field with the name as its",
+                                    "placeholder where [`Self::name_as_placeholder`] is set)."
                                 ],
                                 "fn_args": [
                                     {
@@ -165543,6 +165855,37 @@
                                     "type": "LocationBar"
                                 },
                                 "fn_body": "object.with_theme(theme)"
+                            },
+                            "set_name_as_placeholder": {
+                                "doc": [
+                                    "Whether the field opens empty with the name as its placeholder (typing replaces the name)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "name_as_placeholder": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_name_as_placeholder(name_as_placeholder)"
+                            },
+                            "with_name_as_placeholder": {
+                                "doc": [
+                                    "[`Self::set_name_as_placeholder`] for the builder chain."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "name_as_placeholder": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "LocationBar"
+                                },
+                                "fn_body": "object.with_name_as_placeholder(name_as_placeholder)"
                             }
                         },
                         "repr": "C"
@@ -166068,6 +166411,18 @@
                                     "doc": [
                                         "A quick-access button of the rail: `index` is its place in the list the app gave, `tag` its",
                                         "tag, `expand` says whether a toggle should be on now (a plain button: false)."
+                                    ]
+                                },
+                                "RowMenuRequested": {
+                                    "doc": [
+                                        "A right click on a row (or its rail button): the app opens the row's menu there",
+                                        "(`CallbackInfo::open_menu_for_hit_node`)."
+                                    ]
+                                },
+                                "RowDropped": {
+                                    "doc": [
+                                        "Items dragged in the window were dropped on a row that accepts drops",
+                                        "([`SidebarRow::accepts_drops`]); `CallbackInfo::get_key_modifiers` says copy or move."
                                     ]
                                 }
                             }

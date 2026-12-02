@@ -18,9 +18,13 @@ use azul_appkit::find::TextMatch;
 
 use crate::{
     buffer::{Edit, LineEnding, Pos, TextBuffer},
-    highlight::{syntax_for, Highlighter, TokenKind},
+    diagnostics::Diagnostics,
+    git,
+    highlight::{Grammar, Highlighter, TokenKind},
+    keyrow::{self, KeyAction},
     search::{self, Found},
     storage::FileHits,
+    tasks::Task,
     terminal::Panel,
     workspace::{doc_ident, file_name, quick_matches, Root, TabDoc, Tabs, Workspace, QUICK_MAX},
 };
@@ -62,6 +66,8 @@ pub struct Doc {
 }
 
 impl TabDoc for Doc {
+    // The tab's identity is the file's `ident` (its root and its key together), not the bare `key`.
+    #[allow(clippy::misnamed_getters)]
     fn key(&self) -> &str {
         &self.ident
     }
@@ -71,12 +77,12 @@ impl Doc {
     /// File `key` of `root`, read: `bytes` (UTF-8, invalid bytes
     /// replaced).
     #[must_use]
-    pub fn open(id: u64, root: &Root, key: &str, bytes: &[u8]) -> Doc {
+    pub fn open(id: u64, root: &Root, key: &str, bytes: &[u8], grammar: &Arc<Grammar>) -> Doc {
         let text = String::from_utf8_lossy(bytes);
         let buffer = TextBuffer::from_text(&text);
         let first_line = buffer.line(0);
         let name = file_name(key).to_string();
-        let highlighter = Highlighter::new(syntax_for(&name, &first_line));
+        let highlighter = Highlighter::new(Arc::clone(grammar), &name, &first_line);
         let language = highlighter.language().to_string();
         let line_count = u32::try_from(buffer.line_count()).unwrap_or(u32::MAX);
         let ending = buffer.line_ending();
@@ -145,6 +151,36 @@ impl Doc {
             }
         });
         self.refresh();
+    }
+
+    /// A key of the phone's key row pressed in this file: its edits applied as one undo step, the
+    /// selection and the view where the key put them. `false` when the key did nothing (an arrow
+    /// at the end of the file).
+    pub fn press_key(&mut self, action: KeyAction) -> bool {
+        let cursor = self.view.primary();
+        let (anchor, head) = (cursor.anchor, cursor.head);
+        let anchor = Pos::new(anchor.line as usize, anchor.column as usize);
+        let head = Pos::new(head.line as usize, head.column as usize);
+        let count = self.line_count as usize;
+        let outcome = self
+            .with_text(|t| {
+                let buffer = &t.buffer;
+                keyrow::press(action, &|i| buffer.line(i), count, anchor, head, keyrow::TAB_WIDTH)
+            })
+            .flatten();
+        let Some(outcome) = outcome else {
+            return false;
+        };
+        if !outcome.edits.is_empty() {
+            self.apply_own(&outcome.edits);
+        }
+        if outcome.anchor == outcome.head {
+            self.view.set_cursor(position(outcome.head));
+        } else {
+            self.view.select(position(outcome.anchor), position(outcome.head));
+        }
+        self.view.reveal_line(position(outcome.head).line);
+        true
     }
 
     /// Undo (`redo == false`) or redo; the caret goes where the text came
@@ -280,12 +316,40 @@ pub extern "C" fn doc_line(mut data: RefAny, line: u32) -> CodeViewLine {
     }
 }
 
-/// Which panel the side bar shows.
+/// Which panel the side bar shows (the activity bar's icons: Explorer, Search, Source Control, Run).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Side {
     #[default]
     Explorer,
     Search,
+    Git,
+    Run,
+}
+
+/// What the source control view knows: what `git status` said last, and whether it is being asked.
+#[derive(Debug, Clone, Default)]
+pub struct GitState {
+    /// The answer, once there is one.
+    pub status: Option<git::Status>,
+    /// `git status` runs on a Thread.
+    pub loading: bool,
+}
+
+/// The tasks of the workspace's root files (the Run view).
+#[derive(Debug, Clone, Default)]
+pub struct TaskState {
+    pub tasks: Vec<Task>,
+    /// The root files were read (an empty list after it is "no tasks", not "not known yet").
+    pub loaded: bool,
+}
+
+/// The bottom panel's tabs (Terminal, Problems, Output).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanelTab {
+    #[default]
+    Terminal,
+    Problems,
+    Output,
 }
 
 /// The find bar.
@@ -422,6 +486,12 @@ pub struct AppState {
     pub workspace_to_open: Option<Root>,
     /// A file named on the command line, opened when the window exists.
     pub file_to_open: Option<PathBuf>,
+    /// The file of the workspace to open once its root is listed and no file is open (a phone's first look is
+    /// code, not the welcome page): the sample's `src/main.rs`.
+    pub open_first: Option<String>,
+    /// The grammars the highlighters of every open file share: loaded when the first file is opened (a phone's
+    /// start has no use for them before), kept for the app's life. See [`AppState::grammar`].
+    grammar: Option<Arc<Grammar>>,
     pub workspace: Option<Workspace>,
     /// The git branch of the workspace's folder (the status bar's).
     pub branch: Option<String>,
@@ -440,8 +510,15 @@ pub struct AppState {
     pub saving: Vec<PendingSave>,
     /// The sample's files are being written.
     pub writing_sample: bool,
-    /// The window's size (the CodeView's viewport hint).
+    /// The size of the window's ROOT (the window less the bars and the cutout the engine keeps it out of): what every size
+    /// of the layout is taken from, the CodeView's viewport hint among them.
     pub window: (f32, f32),
+    /// The window is a phone's (narrow or short: [`crate::phone::is_compact`]), as the layout decided it through the engine's
+    /// recorded size queries; the one answer every part of the window is built by.
+    pub compact: bool,
+    /// The factor the code and the terminal follow the system's text size by ([`crate::phone::editor_scale`]); the layout reads it, and
+    /// builds the window again when the user's settings change.
+    pub editor_scale: f32,
     /// The side bar shows (Mod+B; a click on the active activity icon hides
     /// it).
     pub side_visible: bool,
@@ -457,10 +534,23 @@ pub struct AppState {
     /// The workspace's files (keys) for quick open.
     pub index: Vec<String>,
     pub index_state: IndexState,
-    /// The terminal panel under the editor.
+    /// The bottom panel under the editor: the terminal and its shells.
     pub panel: Panel,
+    /// The panel's tab in front.
+    pub panel_tab: PanelTab,
     /// `--shell`: what the terminal panel runs (`None`: the user's shell).
     pub shell: Option<(String, Vec<String>)>,
+    /// The source control view's changes.
+    pub git: GitState,
+    /// The Run view's tasks.
+    pub tasks: TaskState,
+    /// What AzCode says about its own work: the Problems and the Output.
+    pub diag: Diagnostics,
+    /// The phone's window: the drawer, the sheet, the key row.
+    pub phone: crate::phone::PhoneState,
+    /// What the system keeps of the root: the keyboard, less the bar under the root (`Insets::inside_root`; set by the layout,
+    /// zero on a desktop and while no keyboard is up).
+    pub insets: azul_appkit::insets::Insets,
     next_id: u64,
 }
 
@@ -473,6 +563,8 @@ impl AppState {
             sample,
             workspace_to_open: None,
             file_to_open: None,
+            open_first: None,
+            grammar: None,
             workspace: None,
             branch: None,
             tabs: Tabs::default(),
@@ -486,7 +578,9 @@ impl AppState {
             close_after_save: false,
             saving: Vec::new(),
             writing_sample: false,
-            window: (1280.0, 800.0),
+            window: (crate::phone::DESKTOP_WIDTH, crate::phone::DESKTOP_HEIGHT),
+            compact: false,
+            editor_scale: 1.0,
             side_visible: true,
             side_ratio: 0.22,
             recent: Vec::new(),
@@ -495,7 +589,13 @@ impl AppState {
             index: Vec::new(),
             index_state: IndexState::None,
             panel: Panel::default(),
+            panel_tab: PanelTab::default(),
             shell: None,
+            git: GitState::default(),
+            tasks: TaskState::default(),
+            diag: Diagnostics::default(),
+            phone: crate::phone::PhoneState::default(),
+            insets: azul_appkit::insets::Insets::default(),
             next_id: 1,
         }
     }
@@ -504,6 +604,19 @@ impl AppState {
     pub fn new_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// The grammars the highlighters share: loaded on the first call, the same ones afterwards (the app's own
+    /// state, not a process-wide cache).
+    pub fn grammar(&mut self) -> Arc<Grammar> {
+        Arc::clone(self.grammar.get_or_insert_with(Grammar::load))
+    }
+
+    /// Something could not be done: the notice says so, and the Problems list has it (with the file it
+    /// is about, when there is one).
+    pub fn fail(&mut self, message: String, file: Option<&str>) {
+        self.diag.error(&message, file);
+        self.notice = message;
     }
 
     /// The window's title: the file in front, the workspace, the app.
@@ -651,56 +764,5 @@ impl AppState {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::search::Hit;
-
-    fn hit(line: usize) -> Hit {
-        Hit {
-            line,
-            start: 0,
-            end: 6,
-            preview: "picked".to_string(),
-            preview_start: 0,
-            preview_end: 6,
-        }
-    }
-
-    #[test]
-    fn the_search_results_list_each_file_then_its_matches_unless_folded() {
-        crate::l10n::in_english();
-        let mut s = FolderSearch {
-            query: "picked".to_string(),
-            complete: true,
-            ..FolderSearch::default()
-        };
-        assert_eq!(s.summary(), "No results found.");
-        s.results = vec![
-            FileHits {
-                key: "Cargo.toml".to_string(),
-                hits: vec![hit(1)],
-            },
-            FileHits {
-                key: "src/main.rs".to_string(),
-                hits: vec![hit(0), hit(4)],
-            },
-        ];
-        assert_eq!(
-            s.rows(),
-            vec![
-                ResultRow::File(0),
-                ResultRow::Hit(0, 0),
-                ResultRow::File(1),
-                ResultRow::Hit(1, 0),
-                ResultRow::Hit(1, 1)
-            ]
-        );
-        assert_eq!(s.summary(), "3 results in 2 files");
-        s.folded.insert("src/main.rs".to_string());
-        assert_eq!(s.rows().len(), 3, "a folded file shows no matches");
-        s.complete = false;
-        assert_eq!(s.summary(), "3 results in 2 files (the first ones)");
-        s.query.clear();
-        assert_eq!(s.summary(), "", "no query, no summary");
-    }
-}
+#[path = "app_test.rs"]
+mod tests;

@@ -2542,9 +2542,6 @@ pub struct CommonWindowState {
     /// Whether a callback called `prevent_default()` on the keyboard pass that ran last
     /// ([`PlatformWindow::press_back`] reads it: the app took the key).
     pub key_default_prevented: bool,
-    /// The keyboard pass that runs now is the system's BACK ([`PlatformWindow::press_back`] sets it for the
-    /// pass): the app's handlers hear its Escape, the key's own default actions do not run.
-    pub back_pass: bool,
     /// True when an E2E script owns the animation clock so wall-clock animation drivers stay disarmed.
     pub scripted_animation_clock: bool,
     /// An outside press dismissed this window's fallback menus, so its matching release must also be swallowed.
@@ -2825,7 +2822,6 @@ impl CommonWindowState {
             renderer_clear_color: None,
             close_unconfirmed: false,
             key_default_prevented: false,
-            back_pass: false,
             scripted_animation_clock: super::debug_server::scripted_run_owns_the_clock(),
             menu_release_owed: false,
             menu_picks: crate::desktop::menu::MenuPicks::default(),
@@ -3366,6 +3362,34 @@ impl CommonWindowState {
             let cpu_ht = &*cpu_ht;
             let nodes =
                 cpu_ht.hit_test_scrolled_stamped(position, &resolve, &resolve_tf, &frame_stamps);
+            // A finger beside a small control still presses it: on a phone (a window whose
+            // platform has a touch floor) a touch that lands on no interactive box's own pixels
+            // is for the nearest one within the floor's reach (`azul_layout::hit_slop`). A mouse
+            // never gets here with a floor: a desktop window has none.
+            let meant = lw
+                .system_style
+                .as_ref()
+                .and_then(|style| azul_layout::hit_slop::touch_floor(&style.platform))
+                .and_then(|floor| {
+                    cpu_ht.touch_slop_hit(
+                        position,
+                        floor,
+                        &[],
+                        &resolve,
+                        &resolve_tf,
+                        Some(&frame_stamps),
+                    )
+                });
+            // The box the finger meant first, then what the point is in (its scrollers and the
+            // rest stay hit, as they are without the slop).
+            let nodes = match meant {
+                Some(hit) => {
+                    let mut hits = vec![hit];
+                    hits.extend(nodes);
+                    hits
+                }
+                None => nodes,
+            };
             return crate::desktop::wr_translate2::convert_cpu_hit_test_to_full(
                 cpu_ht,
                 &nodes,
@@ -3716,9 +3740,15 @@ pub trait PlatformWindow {
             .get_layout_window()
             .and_then(|lw| lw.focus_manager.get_focused_node().copied());
         self.get_common_mut().key_default_prevented = false;
-        self.get_common_mut().back_pass = true;
+        // The layout window knows the pass is a BACK: the key's default actions do not run, and a callback can ask
+        // (`CallbackInfo::is_system_back`) so a widget that gives Escape a meaning of its own leaves it alone.
+        if let Some(layout_window) = self.get_layout_window_mut() {
+            layout_window.set_back_key_pass(true);
+        }
         let result = self.press_shortcut_keys(&[azul_core::window::VirtualKeyCode::Escape], "back");
-        self.get_common_mut().back_pass = false;
+        if let Some(layout_window) = self.get_layout_window_mut() {
+            layout_window.set_back_key_pass(false);
+        }
         let prevented = self.get_common_mut().key_default_prevented;
         let focus_after = self
             .get_layout_window()
@@ -5317,6 +5347,14 @@ pub trait PlatformWindow {
 
             CallbackChange::QueueWindowStateSequence { states } => {
                 let mut result = ProcessEventResult::DoNothing;
+                // A queued state sets the window's own fields (title, size, position, flags) only where it differs from the state before
+                // it in the sequence. A callback that ran between two states (a click's handler that puts the window on a simulated phone
+                // sets the display preset and the system bars) changed them on the window, and a later state built before it carries the
+                // old values: it must not undo that.
+                let mut before = {
+                    let current = self.get_current_window_state();
+                    (current.title.clone(), current.size, current.position, current.flags)
+                };
                 for queued_state in states {
                     let mut old_state = self.get_current_window_state().clone();
                     // Route each queued state through the scrollbar press router first.
@@ -5338,11 +5376,25 @@ pub trait PlatformWindow {
                             current.pointer_seats = queued_state.pointer_seats.clone();
                             current.keyboard_state = queued_state.keyboard_state.clone();
                             current.keyboard_seats = queued_state.keyboard_seats.clone();
-                            current.title = queued_state.title.clone();
-                            current.size = queued_state.size;
-                            current.position = queued_state.position;
-                            current.flags = queued_state.flags;
+                            if queued_state.title != before.0 {
+                                current.title = queued_state.title.clone();
+                            }
+                            if queued_state.size != before.1 {
+                                current.size = queued_state.size;
+                            }
+                            if queued_state.position != before.2 {
+                                current.position = queued_state.position;
+                            }
+                            if queued_state.flags != before.3 {
+                                current.flags = queued_state.flags;
+                            }
                         });
+                    before = (
+                        queued_state.title.clone(),
+                        queued_state.size,
+                        queued_state.position,
+                        queued_state.flags,
+                    );
 
                     for seat in queued_state.pointer_seats.as_ref() {
                         if let Some(pos) = seat.state.cursor_position.get_position() {
@@ -5941,11 +5993,18 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::SettleScrollGesture => {
-                if let Some(lw) = self.get_layout_window_mut() {
+                // EventProvider drains `ScrollEnd` on a pass, and the physics timer that closes a wheel gesture runs
+                // none: the end waited for the next input (a pointer move), and a list that renders the rows in
+                // view once a scroll settles showed blank rows until then. A gesture that was not open owes nothing.
+                let owes_the_end = self.get_layout_window_mut().is_some_and(|lw| {
                     lw.scroll_manager.settle_scroll_gesture();
+                    !lw.scroll_manager.pending_scroll_phase.is_empty()
+                });
+                if owes_the_end {
+                    self.process_window_events(0)
+                } else {
+                    ProcessEventResult::DoNothing
                 }
-                // EventProvider drains `ScrollEnd` on the next pass; no repaint needed here alone.
-                ProcessEventResult::DoNothing
             }
 
             // Re-invoking a VirtualView only updates its child display list; repaint the host window without rebuilding the root list.
@@ -6477,6 +6536,25 @@ pub trait PlatformWindow {
                     lw.apply_app_cursor_move(change);
                 }
                 ProcessEventResult::ShouldReRenderCurrentWindow
+            }
+
+            // What the e2e op `back` asks for: the window's own BACK handling. A BACK nothing takes
+            // would make the shell leave the app (`BackOutcome::Leave`); a script never does.
+            CallbackChange::PressBack => self.press_back().1,
+
+            CallbackChange::SelectAllText { dom_id, node_id } => {
+                let target = azul_core::dom::DomNodeId {
+                    dom: *dom_id,
+                    node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(*node_id)),
+                };
+                let selected = self
+                    .get_layout_window_mut()
+                    .is_some_and(|lw| lw.select_all_text(target));
+                if selected {
+                    ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
             }
 
             // === Clipboard ===
@@ -8604,7 +8682,7 @@ pub trait PlatformWindow {
                             let reached = azul_core::events::hover_callbacks_along_paths(
                                 event,
                                 *filter,
-                                layout_window.key_event_pointer_target(event),
+                                layout_window.event_pointer_target(event),
                                 &|dom| layout_results.get(&dom).map(|lr| &lr.styled_dom),
                                 &|dom| virtual_views.host_of_nested_dom(dom),
                             );
@@ -11425,7 +11503,9 @@ pub trait PlatformWindow {
 
         // The Escape of the system's BACK (`press_back`) is heard by the handlers above; its default action (clear
         // the focus) is not BACK's: it does not run.
-        let back_pass = self.get_common_mut().back_pass;
+        let back_pass = self
+            .get_layout_window()
+            .is_some_and(LayoutWindow::is_back_key_pass);
         if !prevent_default && !back_pass {
             let has_key_event = pre_filter
                 .user_events

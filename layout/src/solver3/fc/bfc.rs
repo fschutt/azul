@@ -20,7 +20,7 @@ use azul_css::{
         },
         layout::{
             LayoutBorderSpacing, LayoutClear, LayoutDisplay, LayoutFloat, LayoutHeight,
-            LayoutJustifyContent, LayoutOverflow, LayoutPosition, LayoutTableLayout,
+            LayoutJustifyContent, LayoutPosition, LayoutTableLayout,
             LayoutTextJustify, LayoutWidth, LayoutWritingMode, ShapeInside, ShapeOutside,
             StyleBorderCollapse, StyleCaptionSide, StyleEmptyCells,
         },
@@ -51,7 +51,7 @@ use crate::{
             get_clear, get_css_border_bottom_width, get_css_border_top_width, get_css_box_sizing,
             get_css_height, get_css_padding_bottom, get_css_padding_top, get_css_width,
             get_direction_property, get_display_property, get_element_font_size, get_float,
-            get_list_style_position, get_list_style_type, get_overflow_x, get_overflow_y,
+            get_list_style_position, get_list_style_type, get_overflow_x,
             get_parent_font_size, get_root_font_size, get_style_properties, get_text_align,
             get_text_box_edge_property, get_text_box_trim_property, get_text_orientation_property,
             get_unicode_bidi_property, get_vertical_align_property, get_visibility,
@@ -556,37 +556,7 @@ fn bfc_prepare<T: ParsedFontTrait>(
     //   space IS reserved. Each pass replaces `scrollbar_info` with the current state; the outer
     //   layout loop's iteration cap handles oscillation safety.
     let scrollbar_reservation = node.dom_node_id.map_or(0.0, |dom_id| {
-        let styled_node_state = ctx
-            .styled_dom
-            .styled_nodes
-            .as_container()
-            .get(dom_id)
-            .map(|s| s.styled_node_state)
-            .unwrap_or_default();
-        let overflow_y = get_overflow_y(ctx.styled_dom, dom_id, &styled_node_state);
-        match overflow_y.unwrap_or_default() {
-            LayoutOverflow::Scroll => crate::solver3::getters::get_layout_scrollbar_width_px(
-                ctx,
-                dom_id,
-                &styled_node_state,
-            ),
-            LayoutOverflow::Auto => {
-                let already_needs = tree
-                    .warm(LayoutNodeId::new(node_index))
-                    .and_then(|w| w.scrollbar_info.as_ref())
-                    .is_some_and(|s| s.needs_vertical);
-                if already_needs {
-                    crate::solver3::getters::get_layout_scrollbar_width_px(
-                        ctx,
-                        dom_id,
-                        &styled_node_state,
-                    )
-                } else {
-                    0.0
-                }
-            }
-            _ => 0.0,
-        }
+        crate::solver3::scrollbar::scrollbar_reservation(ctx, tree, node_index, dom_id)
     });
 
     if scrollbar_reservation > 0.0 {

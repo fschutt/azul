@@ -27,8 +27,8 @@ use azul_css::{
         basic::{color::ColorU, StyleFontSize},
         layout::{
             LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
-            LayoutJustifyContent, LayoutPaddingBottom, LayoutPaddingLeft, LayoutPaddingRight,
-            LayoutPaddingTop,
+            LayoutFlexWrap, LayoutJustifyContent, LayoutMaxWidth, LayoutPaddingBottom,
+            LayoutPaddingLeft, LayoutPaddingRight, LayoutPaddingTop,
         },
         property::{CssProperty, *},
         style::{
@@ -173,9 +173,15 @@ const SEG_UNSELECTED_BG: StyleBackgroundContentVec =
 const SEG_RADIUS: isize = 6;
 
 /// Row container: a horizontal flex row that hugs its content.
+///
+/// It is never wider than the room it stands in: at the largest accessibility text size the three segments of a toolbar's mode
+/// control are wider than a phone (the iOS text size matrix, 2026-12-02: the last one was cut to its first letters and the page
+/// scrolled sideways), so the segments wrap onto a second line.
 static SEGMENTED_CONTAINER_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_wrap(LayoutFlexWrap::Wrap)),
+    CssPropertyWithConditions::simple(CssProperty::const_max_width(LayoutMaxWidth::const_percent(100))),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
     CssPropertyWithConditions::simple(CssProperty::align_self(LayoutAlignSelf::Start)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
@@ -513,10 +519,10 @@ impl Segmented {
     /// Resulting `Dom` value from `Segmented::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
-        match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
             UiTheme::Flora => crate::widgets::themes::flora::segmented(self),
             UiTheme::Flat => crate::widgets::themes::flat::segmented(self),
-        }
+        })
     }
 
     /// Renders the control with `skin` styling its segments - what
@@ -997,15 +1003,20 @@ mod autotest_generated {
     }
 
     /// A rendered node's declarations WITHOUT the interactive-state rules
-    /// (hover, press, focus ring) the theme appends after the resting style -
-    /// what `segment_style` builds.
+    /// (hover, press, focus ring) and the platform's touch floor (48 dp on Android,
+    /// 44 pt on iOS: layout/tests/a_segmented_item_is_a_touch_target_on_a_phone.rs)
+    /// the theme appends after the resting style - what `segment_style` builds.
     fn resting_properties(node: &Dom) -> Vec<CssProperty> {
         node.root
             .style
             .iter_inline_properties()
             .filter(|(_, c)| {
                 !c.as_ref().iter().any(|s| {
-                    matches!(s, azul_css::dynamic_selector::DynamicSelector::PseudoState(_))
+                    matches!(
+                        s,
+                        azul_css::dynamic_selector::DynamicSelector::PseudoState(_)
+                            | azul_css::dynamic_selector::DynamicSelector::Os(_)
+                    )
                 })
             })
             .map(|(p, _)| p.clone())

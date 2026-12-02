@@ -3413,6 +3413,8 @@ fn segmented_segment(selected: bool, is_first: bool, is_last: bool) -> CssProper
 
     let mut v = crate::widgets::segmented::segment_style(selected, is_first, is_last)
         .into_library_owned_vec();
+    // A segment is a choice a finger makes: 48 dp / 44 pt on a phone, nothing on a desktop.
+    v.extend(decl::touch_target_floor());
     if !selected {
         v.extend(decl::hover_fill(LIGHT_HT, DARK_HT));
         v.extend(decl::active_fill(LIGHT_PT, DARK_PT));
@@ -6101,7 +6103,10 @@ pub(crate) fn dialog_kit_look() -> crate::widgets::dialog_kit::DialogKitLook {
     let mut recorder_recording = decl::themed_border_color(FIELD_RING, DARK_ACC);
     recorder_recording.extend(decl::themed_fill(LIGHT_ROW_HOVER, DARK_ROW_HOVER));
 
-    let mut dialog = vec![px(CssProperty::const_min_width(LayoutMinWidth::const_px(360)))];
+    let mut dialog = vec![
+        px(CssProperty::const_min_width(LayoutMinWidth::const_px(360))),
+        crate::widgets::dialog_kit::phone_window_drops_the_minimum_width(),
+    ];
     dialog.extend(decl::padding(16, 20, 16, 20));
 
     let mut icon_question = vec![decl::font_size(32)];
