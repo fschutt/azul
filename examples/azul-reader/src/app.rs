@@ -224,11 +224,14 @@ impl AppState {
     /// The settings the pages are laid out with: the reader's own, with the type size at the
     /// system's text size (the engine scales the text of a window by it, but a page's geometry
     /// is the pagination's: the column states its size scaled and tells the engine not to scale
-    /// it again, see [`ReadingSettings::column_css`]).
+    /// it again, see [`ReadingSettings::column_css`]). A text size under the design's is not
+    /// applied to the pages: the engine's cap only keeps text from growing, so a smaller size
+    /// would shrink the column on screen but not in the pagination; the reader has its own size
+    /// buttons for a smaller page.
     #[must_use]
     pub fn effective_settings(&self) -> ReadingSettings {
         ReadingSettings {
-            font_px: crate::chrome::scaled_px(self.settings.font_px, self.text_scale_pct),
+            font_px: crate::chrome::scaled_px(self.settings.font_px, self.text_scale_pct.max(100)),
             ..self.settings
         }
     }
