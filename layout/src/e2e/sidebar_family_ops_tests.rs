@@ -705,7 +705,7 @@ fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
     } else {
         "display: flex; flex-direction: column; width: 36px; height: 200px; padding: 4px 0px;"
     };
-    let mut group = Dom::create_div().with_css(group_css).with_child(face);
+    let mut group = Dom::create_div().with_class(AzString::from("diag-group")).with_css(group_css).with_child(face);
     if flags & 512 != 0 {
         group = group.with_css("flex-shrink: 1; flex-basis: 0px; min-height: 0px; scrollbar-width: none;");
     }
@@ -759,11 +759,20 @@ fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
     StyledDom::create(&mut dom, css)
 }
 
-fn diag_overhang(flags: u32, x: f32) -> u32 {
-    let steps = vec![frame(), mouse("mouse_move", x, 19.0), frame(), mouse("mouse_down", x, 19.0), frame(), mouse("mouse_up", x, 19.0), frame()];
+fn diag_overhang(flags: u32, x: f32) -> (u32, String) {
+    let steps = vec![
+        frame(),
+        mouse("mouse_move", x, 19.0),
+        frame(),
+        mouse("mouse_down", x, 19.0),
+        frame(),
+        mouse("mouse_up", x, 19.0),
+        frame(),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".diag-group" }),
+    ];
     let (result, told) = run_page("diag_overhang", (300, 300), &steps, |t| overhang_page(t, flags));
-    let _ = result;
-    told.plain
+    let group = result.steps.last().and_then(|s| s.response.as_ref()).map(ToString::to_string).unwrap_or_default();
+    (told.plain, group)
 }
 
 /// The real rail in pages of growing completeness: 1 the sidebar alone in a row, 2 beside a plain main view, 3 in an `AppFrame`, 4
@@ -848,18 +857,28 @@ fn diag_rail_pages() {
                     steps.push(frame());
                 }
                 steps.extend([mouse("mouse_move", *x, 19.0), frame(), mouse("mouse_down", *x, 19.0), frame(), mouse("mouse_up", *x, 19.0), frame()]);
-                steps.push(serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-toggle" }));
+                for selector in [".__azul-native-sidebar-list", ".__azul-native-sidebar-slop", ".__azul-native-sidebar-toggle"] {
+                    steps.push(serde_json::json!({ "op": "get_node_layout", "selector": selector }));
+                }
                 let (result, told) = run_page("diag_rail", (300, 300), &steps, |t| rail_page(t, variant));
-                let toggle_y = result
+                let tail: Vec<String> = result
                     .steps
-                    .last()
-                    .and_then(|s| s.response.as_ref())
-                    .map(|r| r.pointer("/value/position/y").map(ToString::to_string).unwrap_or_default())
-                    .unwrap_or_default();
-                format!("x={x}: {} (toggle y {toggle_y})", told.sidebar.iter().filter(|e| e.kind == SidebarEventKind::RowClicked).count())
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .rev()
+                    .map(|s| s.response.as_ref().map(ToString::to_string).unwrap_or_default())
+                    .collect();
+                format!(
+                    "x={x}: {}\n    list {}\n    slop {}\n    toggle {}",
+                    told.sidebar.iter().filter(|e| e.kind == SidebarEventKind::RowClicked).count(),
+                    tail.first().cloned().unwrap_or_default(),
+                    tail.get(1).cloned().unwrap_or_default(),
+                    tail.get(2).cloned().unwrap_or_default()
+                )
             })
             .collect();
-        out.push_str(&format!("variant {variant} settle={settle}: {}\n", counts.join("  ")));
+        out.push_str(&format!("variant {variant} settle={settle}: {}\n", counts.join("\n  ")));
     }
     panic!("DIAG rail pages\n{out}");
 }
@@ -868,8 +887,16 @@ fn diag_rail_pages() {
 fn diag_overhang_clicks() {
     let mut out = String::new();
     for flags in [8u32, 8 | 4096, 8 | 8192, 8 | 16384, 8 | 1024] {
-        let counts: Vec<String> = [8.0, 18.0, 30.0].iter().map(|x| format!("x={x}: {}", diag_overhang(flags, *x))).collect();
-        out.push_str(&format!("flags={flags:2}: {}\n", counts.join("  ")));
+        let mut group = String::new();
+        let counts: Vec<String> = [8.0, 18.0, 30.0]
+            .iter()
+            .map(|x| {
+                let (n, g) = diag_overhang(flags, *x);
+                group = g;
+                format!("x={x}: {n}")
+            })
+            .collect();
+        out.push_str(&format!("flags={flags:2}: {}\n    group {group}\n", counts.join("  ")));
     }
     panic!("DIAG overhang\n{out}");
 }
