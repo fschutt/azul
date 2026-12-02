@@ -209,24 +209,33 @@ pub fn start() {
         .iter()
         .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv")))
     {
-        match azul_appkit::files::read_outside(path) {
-            Ok(bytes) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                erp.pending_import = Some((name, String::from_utf8_lossy(&bytes).into_owned()));
+        // a file over the kit's cap is refused with the kit's sentence, unread
+        if let Some(refusal) =
+            azul_appkit::share::open_refusal_at(path, azul_appkit::docs::MAX_OPEN_BYTES)
+        {
+            eprintln!("[AzERP] {}: {refusal}", path.display());
+        } else {
+            match azul_appkit::files::read_outside(path) {
+                Ok(bytes) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    erp.pending_import =
+                        Some((name, String::from_utf8_lossy(&bytes).into_owned()));
+                }
+                Err(e) => eprintln!("[AzERP] {e}"),
             }
-            Err(e) => eprintln!("[AzERP] {e}"),
         }
     }
-    let window = kit::window_options(
+    // a phone's window draws under the system bars: the tab strip takes the status bar's place
+    let window = azul_appkit::shell::for_the_phone(kit::window_options(
         &kit_ref,
         ui::layout,
         (1280.0, 800.0),
         (800.0, 520.0),
         on_window_created,
-    );
+    ));
     App::create(RefAny::new(erp), config).run(window);
 }
 

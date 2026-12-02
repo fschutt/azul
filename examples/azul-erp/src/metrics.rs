@@ -4,13 +4,9 @@
 //! its rows into the box the layout gives it, whatever the chrome around it is at the system's text
 //! size (the ribbon, the status line, the Preview's pane, the keyboard). What the window still
 //! needs is a WIDTH: the columns of a phone's table are set to fill it, and a chart is as wide as
-//! its pane (azul's Chart takes a size in px). The window knows what it is made of - the family's
-//! sidebar at the left, the Preview docked at the right of the table (a desktop), the phone's rail
-//! - and the numbers are the widgets' own (the 18 px rail, the Preview's default width); the result
-//! errs SMALL by a few px, never wide.
-
-/// The width of a phone's rail, which stands beside the whole main region under the tab row.
-pub const RAIL: f32 = 18.0;
+//! its pane (azul's Chart takes a size in px). The kit's window shell says how wide the main
+//! region is (the window less the pads and the sidebar's column); the Preview docked at the right
+//! (a desktop) and the phone's rail come off it, and the result errs SMALL by a few px, never wide.
 
 /// The width of the Preview docked at the right (a desktop) until the user drags it: the widget's
 /// own default (`PREVIEW_WIDTH_DEFAULT`).
@@ -22,22 +18,6 @@ pub const MAX_PX: f32 = 16_384.0;
 
 /// The least, px: a window not measured yet still lays a table and a chart out.
 pub const MIN_WIDTH: f32 = 200.0;
-
-/// What the window is made of beside the page's pane, as far as its width goes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Room {
-    /// The root's width, px: the window less the system's bars (`Insets::root_size`).
-    pub root_width: f32,
-    /// Whether the window is a phone's.
-    pub phone: bool,
-    /// How wide the sidebar's column is beside the main region (a desktop's expanded sidebar or
-    /// its rail); 0 where it stands over the region (a phone's rail has its own inset) or pushes it
-    /// aside (a phone's open drawer).
-    pub sidebar: f32,
-    /// The Preview's width docked at the right (a desktop); 0 for no Preview, and on a phone, where
-    /// its pane lies under the table.
-    pub preview: f32,
-}
 
 /// The least and the most the window follows the system's text size by (the engine's own bounds:
 /// a scale outside them is capped there, with a diagnostic).
@@ -70,18 +50,27 @@ pub fn clean(px: f32) -> f32 {
     }
 }
 
-/// The width of the page's pane (the table, a chart): the root less the sidebar's column and, on a
-/// phone, the rail beside it, or, on a desktop, the Preview at the right; less the frame's
-/// hairlines (2 px at each side). Never under [`MIN_WIDTH`].
+/// How wide the Preview is where it is docked at the right: what the user dragged it to (`dragged`
+/// px, 0 for not dragged), else the widget's default. 0 for no Preview, and on a phone, where its
+/// pane lies under the table.
 #[must_use]
-pub fn pane_width(room: &Room) -> f32 {
-    let mut width = clean(room.root_width) - clean(room.sidebar);
-    if room.phone {
-        width -= RAIL;
+pub fn preview_width(dragged: f32, shown: bool, phone: bool) -> f32 {
+    if !shown || phone {
+        0.0
+    } else if clean(dragged) > 0.0 {
+        clean(dragged)
     } else {
-        width -= clean(room.preview);
+        PREVIEW_WIDTH
     }
-    (width - 4.0).max(MIN_WIDTH)
+}
+
+/// The width of the page's pane (the table, a chart): `main` (the main region the shell leaves
+/// beside the sidebar) less `inset` (the phone's rail beside the page, 0 on a desktop) and
+/// `preview` (the Preview docked at the right), less the frame's hairlines (2 px at each side).
+/// Never under [`MIN_WIDTH`].
+#[must_use]
+pub fn pane_width(main: f32, inset: f32, preview: f32) -> f32 {
+    (clean(main) - clean(inset) - clean(preview) - 4.0).max(MIN_WIDTH)
 }
 
 #[cfg(test)]

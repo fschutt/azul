@@ -19,14 +19,14 @@
 use azul::{
     callbacks::{ButtonOnClickCallbackType, RibbonOnTabClickCallbackType},
     prelude::*,
-    widgets::{
-        Ribbon, RibbonButton, RibbonButtonFace, RibbonGroup, RibbonItem, RibbonTab, SidebarState,
-        TabLabels, TabStyle,
-    },
+    widgets::{Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, SidebarState},
 };
-use azul_appkit::l10n::{label, t};
+use azul_appkit::{
+    l10n::{label, t},
+    shell,
+};
 
-use super::{frame, location, with_erp, Erp};
+use super::{location, with_erp, Erp};
 use crate::{
     ids,
     views::{
@@ -99,8 +99,8 @@ extern "C" fn on_cmd(mut data: RefAny, mut info: CallbackInfo) -> Update {
     else {
         return Update::DoNothing;
     };
-    with_erp(&mut app, &mut info, |s, _| match cmd {
-        Cmd::Run(kind, params) => super::run_action(s, &kind, &params),
+    with_erp(&mut app, &mut info, |s, info| match cmd {
+        Cmd::Run(kind, params) => super::run_action(s, info, &kind, &params),
         Cmd::TogglePreview => s.preview_open = !s.preview_open,
         Cmd::ToggleSidebar => {
             s.sidebar = if s.sidebar == SidebarState::Expanded {
@@ -348,29 +348,18 @@ fn view_tab(s: &Erp, app: &RefAny) -> RibbonTab {
 }
 
 /// The ribbon: its tab row is the window's title bar (`strip`: the room the OS's window controls
-/// take).
-pub(crate) fn ribbon(s: &Erp, app: &RefAny, strip: &frame::Strip) -> Dom {
+/// take, the status bar's band on a phone that draws under its bars). The options every
+/// document app sets - the tabs are the title bar, ONE ICON each on a phone and text on a
+/// desktop, a button's words or its icon, the rail's inset, the chevron that folds the band away -
+/// are the kit's ([`shell::dress_ribbon`]).
+pub(crate) fn ribbon(s: &Erp, app: &RefAny, strip: &shell::Strip) -> Dom {
     let file = RibbonTab::create(label("azerp-tab-file"))
         .with_icon("folder")
         .with_location(location::location(s, app));
-    let phone = strip.phone;
-    Ribbon::create(vec![file, home(s, app), reports(s, app), view_tab(s, app)])
+    let ribbon = Ribbon::create(vec![file, home(s, app), reports(s, app), view_tab(s, app)])
         .with_active_tab(s.ribbon_tab)
-        .with_on_tab_click(app.clone(), on_tab as RibbonOnTabClickCallbackType)
-        // No title row over the ribbon: its tabs are the title bar.
-        .with_tabs_in_titlebar(frame::strip_offsets(strip))
-        // The tabs are buttons on the leather: a finger's size and ONE ICON each on a phone, text
-        // on a desktop.
-        .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills })
-        .with_labels(TabLabels::Auto)
-        // a button shows its words OR its icon, never both (the label is the name and the tooltip
-        // of an icon): words on a desktop, icons on a phone
-        .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Text })
-        // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
-        .with_content_inset(strip.content_inset)
-        // the window's ONE chevron at the left end of a phone's tab row folds the band away
-        .with_content_toggle(phone)
-        .with_available_width(strip.width)
+        .with_on_tab_click(app.clone(), on_tab as RibbonOnTabClickCallbackType);
+    shell::dress_ribbon(ribbon, strip)
         .dom_desktop()
         .with_id(ids::RIBBON)
 }

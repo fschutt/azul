@@ -39,7 +39,7 @@ pub(crate) fn sheet(s: &Erp, app: &RefAny, phone: bool) -> Option<Dom> {
     let mut sheet = ActionSheet::create()
         .with_title(card.title.as_str(), card.subtitle.as_str())
         .with_open(true)
-        .with_form(s.form)
+        .with_form(super::frame::form_for(s.phone))
         .with_on_event(app.clone(), on_sheet as ActionSheetOnEventCallbackType);
     for place in nav::sheet_order(&danger) {
         let (action, _) = &commands[place];
@@ -61,7 +61,7 @@ extern "C" fn on_sheet(
     mut info: CallbackInfo,
     event: ActionSheetEvent,
 ) -> Update {
-    with_erp(&mut data, &mut info, |s, _| {
+    with_erp(&mut data, &mut info, |s, info| {
         let chosen = match event.kind {
             ActionSheetEventKind::ItemChosen => {
                 ribbon::record_commands(s).into_iter().nth(event.tag)
@@ -70,7 +70,7 @@ extern "C" fn on_sheet(
         };
         s.sheet_open = false;
         if let Some((action, params)) = chosen {
-            run_action(s, &action.kind, &params);
+            run_action(s, info, &action.kind, &params);
         }
     })
 }

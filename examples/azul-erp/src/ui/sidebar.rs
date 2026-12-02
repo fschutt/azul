@@ -21,7 +21,7 @@ use azul_appkit::{
     ui as kit,
 };
 
-use super::{frame, run_action, with_erp, Erp};
+use super::{apply_action, frame, share, with_erp, Erp};
 use crate::{
     ids, nav, reports,
     views::{
@@ -74,7 +74,7 @@ pub(crate) fn sidebar(s: &Erp, app: &RefAny) -> Sidebar {
         .with_label(label("azerp-modules"))
         .with_state(s.sidebar)
         .with_surface(SidebarSurface::Theme)
-        .with_form(s.form)
+        .with_form(frame::form_for(s.phone))
         .with_dom_id(ids::SIDEBAR)
         .with_on_event(app.clone(), on_sidebar as SidebarOnEventCallbackType);
     for status in statuses(s) {
@@ -189,18 +189,17 @@ fn quick_actions(s: &Erp) -> Vec<SidebarQuickAction> {
         .collect()
 }
 
-/// Runs what a quick-access button stands for: the page's own action of that kind.
-fn run_quick(s: &mut Erp, quick: nav::Quick) {
+/// Runs what a quick-access button stands for: the page's own action of that kind; the key of the
+/// file an export wrote, when it was one.
+fn run_quick(s: &mut Erp, quick: nav::Quick) -> Option<String> {
     let actions = super::page_actions(s);
     let pick = actions.iter().find(|a| match quick {
         nav::Quick::New => is_new(a),
         nav::Quick::ImportCsv => is_import(a),
         nav::Quick::ExportCsv => is_export(a),
     });
-    if let Some(action) = pick {
-        let kind = action.kind.clone();
-        run_action(s, &kind, &Params::new());
-    }
+    let kind = pick?.kind.clone();
+    apply_action(s, &kind, &Params::new())
 }
 
 // ---- what the sidebar reports ----
@@ -219,7 +218,7 @@ pub(crate) fn open_page(s: &mut Erp, tag: usize) -> bool {
 /// Every report of the sidebar: a page chosen, a module's title, the toggle, Help, a
 /// quick-access button.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
-    with_erp(&mut data, &mut info, |s, _| {
+    with_erp(&mut data, &mut info, |s, info| {
         let phone = frame::phone_now(s);
         match event.kind {
             SidebarEventKind::RowClicked => {
@@ -235,7 +234,9 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
             }
             SidebarEventKind::QuickAction => {
                 if let Some(quick) = nav::quick_of(event.tag) {
-                    run_quick(s, quick);
+                    if let Some(key) = run_quick(s, quick) {
+                        share::share_out(s, info, &key);
+                    }
                 }
             }
             _ => {}

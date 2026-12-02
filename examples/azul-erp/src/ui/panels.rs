@@ -521,10 +521,10 @@ extern "C" fn on_run_back(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_run_post(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_erp(&mut data, &mut info, |s, _info| {
+    with_erp(&mut data, &mut info, |s, info| {
         let year = s.state.run_year;
         let key = s.state.post_run(year);
-        super::share::share_out(&key);
+        super::share::share_out(s, info, &key);
     })
 }
 
@@ -646,6 +646,13 @@ extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result:
         return Update::DoNothing; // cancelled
     };
     let path = PathBuf::from(path.as_string().as_str());
+    // a file over the kit's cap is refused with the kit's sentence before a byte of it is read
+    if let Some(refusal) = azul_appkit::share::open_refusal_at(&path, azul_appkit::docs::MAX_OPEN_BYTES) {
+        if let Some(mut s) = data.downcast_mut::<Erp>() {
+            s.state.notice = refusal;
+        }
+        return Update::RefreshDom;
+    }
     let app = data.clone();
     if !kit::spawn_outside_read(&mut info, &path, app, TAG_IMPORT, super::on_files) {
         if let Some(mut s) = data.downcast_mut::<Erp>() {

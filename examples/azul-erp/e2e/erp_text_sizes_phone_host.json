@@ -9,10 +9,6 @@
     ],
     "steps": [
       {
-        "op": "azerp_form",
-        "form": "phone"
-      },
-      {
         "op": "set_display_preset",
         "preset": "pixel8"
       },

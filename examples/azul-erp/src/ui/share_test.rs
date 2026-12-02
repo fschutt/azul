@@ -34,3 +34,15 @@ fn text_that_is_not_utf8_is_read_with_replacement_characters_never_a_crash() {
     let draft = s.state.import.as_ref().expect("the draft: the rows were read");
     assert!(draft.table.rows.iter().flatten().any(|c| c.contains('\u{FFFD}')));
 }
+
+#[test]
+fn a_file_over_the_kits_cap_is_refused_with_its_sentence_and_nothing_is_imported() {
+    let mut s = empty_erp();
+    // the kit's own check of the size: the sentence names both sizes
+    let refusal = azul_appkit::share::open_refusal(docs::MAX_OPEN_BYTES + 1, docs::MAX_OPEN_BYTES)
+        .expect("a byte over the cap is refused");
+    assert!(refusal.contains("65") && refusal.contains("64"), "{refusal}");
+    // a file under it opens
+    open_in(&mut s, "ok.csv", b"Name;Cost\nPress;10,00\n");
+    assert!(s.state.import.is_some());
+}

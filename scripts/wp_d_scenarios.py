@@ -8,10 +8,10 @@ harness run unchanged on every platform; AzERP is `e2e = true` in scripts/demo_a
 ONE FILE PER TEST: the app of a file runs all its tests in one process, so a test that follows another starts with the state the
 first left (a record selected, a form open); a file of its own is a fresh start. `azerp_reset` (an op of the app, src/e2e_ops.rs)
 deletes every record file and shows the register: a first launch on a phone, whose data folder outlives the files of one run, is a
-first launch again. A `host` test resizes the window to an acceptance size of the brief (the desktop 1280x800, a Pixel 8, an iPhone
-16 Pro, a small phone, a phone on its side, a tablet) and asks for the phone's layout with `azerp_form` (a desktop host is no touch
-platform, so a narrow window stays a desktop's); a `device` test is the phone itself (no resize, no preset, the layout the platform
-decides). `only_on` says where each runs. `--check` fails when a file on disk is not what this script writes.
+first launch again. A `host` test sets a display preset (a Pixel 8, an iPhone 16 Pro, a small phone, a phone on its side, a tablet, or none) and resizes the window to an
+acceptance size of the brief (the desktop 1280x800, ...): the engine's one phone rule (a touch platform, or a window that sits on a simulated phone and is
+narrower than 600 dp) then builds the phone's layout, on the host as on the phone; a `device` test is the phone itself (no resize, no preset, the layout
+the platform decides). `only_on` says where each runs. `--check` fails when a file on disk is not what this script writes.
 
 The records are the sample register of the app (`Load sample data`, the same twelve assets `--sample` writes; their numbers are
 A-0001 .. A-0012, sorted by number). Every test is one picture set: the pictures are `take_screenshot` steps, numbered in capture
@@ -87,9 +87,9 @@ def window(width, height, preset):
     return [op("set_display_preset", preset=preset), op("resize", width=float(width), height=float(height))] + frames(3) + [op("wait_settled")]
 
 
-def start(form, width, height, preset, mode="light"):
-    """The window at a size, as a phone's or a desktop's, in the Flora theme; the records are read."""
-    return ([op("azerp_form", form=form)] + window(width, height, preset)
+def start(width, height, preset, mode="light"):
+    """The window at a size under a display preset (the phone's layout where the engine's rule says so), in the Flora theme; the records are read."""
+    return (window(width, height, preset)
             + [op("set_mode", mode=mode), op("set_theme", theme="flora")] + loaded())
 
 
@@ -126,7 +126,7 @@ add("erp_first_launch_desktop", "azerp_first_launch_shows_the_empty_state_then_t
     "AzERP on a desktop, 1280 x 800, on a FIRST LAUNCH (no record): the window of the widget family (the sidebar with the modules, the tab ribbon, the "
     "status line) with the designed empty state in the middle - three ways out: New asset, Import CSV, Load sample data - and no Preview. Pictures, in "
     "order: 1 the empty first launch, 2 after Load sample data: the register with the first record in the Preview.",
-    start("desktop", *d[1:]) + first_start()
+    start(*d[1:]) + first_start()
     + [op("assert_exists", selector=FRAME), op("assert_exists", selector=SIDEBAR), op("assert_exists", selector=RIBBON),
        op("assert_exists", selector=EMPTY), op("assert_exists", selector=LOAD_SAMPLE), op("assert_exists", selector="#__azerp_empty-new"),
        op("assert_exists", selector="#__azerp_empty-import"), op("assert_not_exists", selector=TABLE), op("assert_not_exists", selector=PANE)]
@@ -138,7 +138,7 @@ add("erp_rail_desktop", "azerp_the_sidebar_collapses_to_the_18_px_rail_with_the_
     "AzERP on a desktop with the sample register: the sidebar lists the module's pages with their counts; its toggle folds it to the 18 px rail, "
     "whose navigation icons are at the top and whose quick-access buttons (Import CSV, Export CSV, New: New last) are at the bottom, above the status "
     "slot (the sync pie, the overdue badge) and the toggle. Pictures: 1 expanded, 2 the rail.",
-    start("desktop", *d[1:]) + first_start() + sample()
+    start(*d[1:]) + first_start() + sample()
     + [op("assert_exists", selector=EXPANDED), op("assert_not_exists", selector=RAIL)] + has_text("Categories") + shot()
     + click(TOGGLE)
     + [op("assert_exists", selector=RAIL), op("assert_not_exists", selector=EXPANDED),
@@ -150,7 +150,7 @@ add("erp_tabs_desktop", "azerp_the_ribbon_has_file_home_reports_and_view_desktop
     "AzERP on a desktop with the sidebar at its rail (so that a tab's name is no row's): File is the location (the module over the page's name, big "
     "and bold), Home holds the page's commands as the views name them (New asset, Import CSV, Export CSV, Depreciation run) and the commands of the "
     "selected record, Reports the report and the depreciation commands, View the Preview and the navigation pane. Pictures: 1 File, 2 Home, 3 Reports, 4 View.",
-    start("desktop", *d[1:]) + first_start() + sample() + click(TOGGLE)
+    start(*d[1:]) + first_start() + sample() + click(TOGGLE)
     + click_text("File") + [op("assert_text", selector=".__azul-native-location-name", expected="Fixed assets")] + shot()
     + click_text("Home") + has_text("New asset") + has_text("Import CSV") + has_text("Export CSV") + has_text("Depreciation run") + has_text("Open") + shot()
     + click_text("Reports") + has_text("Export schedule") + shot()
@@ -161,7 +161,7 @@ add("erp_preview_desktop", "azerp_the_record_is_in_the_preview_with_its_details_
     "everything else about it (its properties, depreciation schedule, maintenance, check-outs) is behind (?) buttons in its header; a check-out past "
     "its day is the banner at its top. A click on another row changes the Preview. Pictures: 1 the first record, 2 the second, 3 the record with the "
     "overdue check-out and its banner.",
-    start("desktop", *d[1:]) + first_start() + sample()
+    start(*d[1:]) + first_start() + sample()
     + title_is("ThinkPad X1 Carbon") + [op("assert_exists", selector=".__azul-native-preview-right"), op("assert_exists", selector=".__azul-native-preview-help")]
     + shot()
     + click_text("Dell UltraSharp 27 monitor") + title_is("Dell UltraSharp 27 monitor") + shot()
@@ -171,14 +171,14 @@ add("erp_follow_desktop", "azerp_the_preview_follows_the_row_at_the_top_edge_of_
     "AzERP in a window so wide and so low that the register scrolls: scrolling the table moves the selection and the Preview to the row at the top edge "
     "(so a scroll through a long list can stop where the Preview shows the record wanted); a click holds them until the table is scrolled on. Pictures: "
     "1 at the top, 2 scrolled to the end: the Preview follows, 3 a click on the first row in view holds it.",
-    start("desktop", 1700, 430, "off") + first_start() + sample()
+    start(1700, 430, "off") + first_start() + sample()
     + title_is("ThinkPad X1 Carbon") + shot()
     + [op("wheel", x=900.0, y=300.0, delta_x=0.0, delta_y=-1000.0)] + frames(3) + [op("assert_exists", selector=PREVIEW_CARD)] + shot(), DESKTOPS)
 
 add("erp_pages_desktop", "azerp_every_page_of_the_module_is_a_row_of_the_sidebar_desktop",
     "AzERP on a desktop: each row of the sidebar shows its page - the categories, the locations, the maintenance log, the check-outs, the reports (with "
     "their charts) - and the location says which page it is. Pictures: 1 categories, 2 locations, 3 maintenance, 4 check-outs, 5 reports.",
-    start("desktop", *d[1:]) + first_start() + sample()
+    start(*d[1:]) + first_start() + sample()
     + click_text("Categories") + [op("assert_text", selector=".__azul-native-location-name", expected="Asset categories")] + shot()
     + click_text("Locations") + shot()
     + click_text("Maintenance") + shot()
@@ -189,7 +189,7 @@ add("erp_record_desktop", "azerp_a_record_page_has_its_tabs_and_its_commands_in_
     "AzERP on a desktop: an asset's own page (opened as a row opens it): the number and the status under the big name of the location, the tabs "
     "(Overview, Depreciation schedule with its table and chart, Maintenance, Check-outs), and the record's commands in the ribbon's Home tab. "
     "Pictures: 1 the overview, 2 the schedule, 3 Home with the record's commands.",
-    start("desktop", *d[1:]) + first_start() + sample()
+    start(*d[1:]) + first_start() + sample()
     + [op("azerp_open", path="/accounting/assets/:id", number="A-0003")] + settle()
     + [op("assert_exists", selector="#__azerp_detail"), op("assert_text", selector=".__azul-native-location-name", expected="HP LaserJet M507")] + shot()
     + click_text("Depreciation schedule") + [op("assert_exists", selector="#__azerp_schedule-table")] + shot()
@@ -199,7 +199,7 @@ add("erp_form_desktop", "azerp_a_form_is_the_body_and_escape_goes_back_desktop",
     "AzERP on a desktop: New asset opens the form as the body of the window (not a pane beside the page): its fields in a column no wider than 44 rem, "
     "Save and Cancel under the last one, the ribbon's Home tab holds Save and Cancel too; Escape goes back to the register. Pictures: 1 the new-asset "
     "form, 2 the edit form of an asset.",
-    start("desktop", *d[1:]) + first_start() + sample()
+    start(*d[1:]) + first_start() + sample()
     + [op("azerp_open", path="/accounting/assets/new")] + settle()
     + [op("assert_exists", selector="#__azerp_form"), op("assert_exists", selector="#__azerp_form-save"), op("assert_not_exists", selector=TABLE)] + shot()
     + [op("key_down", key="Escape"), op("key_up", key="Escape")] + frames(2)
@@ -210,7 +210,7 @@ add("erp_form_desktop", "azerp_a_form_is_the_body_and_escape_goes_back_desktop",
 add("erp_wizard_desktop", "azerp_the_depreciation_run_wizard_has_its_two_steps_desktop",
     "AzERP on a desktop: the depreciation run (a wizard view): the year, then the preview of what the run posts and its total. Pictures: 1 the "
     "parameters, 2 the preview.",
-    start("desktop", *d[1:]) + first_start() + sample()
+    start(*d[1:]) + first_start() + sample()
     + [op("azerp_open", path="/assets/depreciation-runs/new")] + settle()
     + [op("assert_exists", selector="#__azerp_run"), op("assert_exists", selector="#__azerp_run-next")] + shot()
     + click("#__azerp_run-next") + [op("assert_exists", selector="#__azerp_run-total")] + shot(), DESKTOPS)
@@ -218,14 +218,14 @@ add("erp_wizard_desktop", "azerp_the_depreciation_run_wizard_has_its_two_steps_d
 add("erp_dark_desktop", "azerp_the_window_in_the_dark_mode_desktop",
     "AzERP on a desktop in the dark mode: the register with the Preview, the File tab (the location), and the rail. Pictures: 1 the register, 2 the "
     "rail, 3 the reports.",
-    start("desktop", *d[1:], mode="dark") + first_start() + sample() + shot()
+    start(*d[1:], mode="dark") + first_start() + sample() + shot()
     + click(TOGGLE) + shot()
     + [op("azerp_open", path="/assets/reports")] + settle() + shot(), DESKTOPS)
 
 add("erp_text_sizes_desktop", "azerp_the_window_follows_the_system_text_size_desktop",
     "AzERP on a desktop under the system's text size 1.0, 1.3 and 2.0: the text grows engine-wide, the table's rows and columns grow with it (whole "
     "rows of px: the window hands the table rows as tall as the text), the chrome's rail caps at 1.3. Pictures: 1 at 1.0, 2 at 1.3, 3 at 2.0.",
-    start("desktop", *d[1:]) + first_start() + sample() + [op("set_system_accessibility", text_scale=1.0)] + frames(3) + shot()
+    start(*d[1:]) + first_start() + sample() + [op("set_system_accessibility", text_scale=1.0)] + frames(3) + shot()
     + [op("set_system_accessibility", text_scale=1.3)] + frames(3) + shot()
     + [op("set_system_accessibility", text_scale=2.0)] + frames(3) + [op("assert_exists", selector=TABLE)] + shot()
     + [op("set_system_accessibility", reset=True)] + frames(3), DESKTOPS)
@@ -245,7 +245,7 @@ def phone_register(size):
             op("assert_layout", selector=RAIL, property="width", expected=18, tolerance=0.6),
             op("assert_layout", selector=".__azul-native-app-frame-body", property="x", expected=18, tolerance=1.0),
             op("assert_exists", selector=TABLE), op("assert_exists", selector=".__azul-native-preview-bottom")]
-    return (start("phone", width, height, preset) + first_start() + sample() + band + shot())
+    return (start(width, height, preset) + first_start() + sample() + band + shot())
 
 
 for size in (PIXEL8, IPHONE, SMALL):
@@ -259,14 +259,14 @@ for size in (PIXEL8, IPHONE, SMALL):
 add("erp_register_phone_landscape_host", "azerp_the_register_on_a_phone_on_its_side_host",
     "AzERP on a phone on its side, 914 x 411: from 600 dp a touch platform builds the desktop's frame (text headers, the Preview docked at the right) "
     "with the sidebar at its 18 px rail, as a tablet gets it; the window is low, so the table shows few rows and scrolls. Picture: 1 the register.",
-    start("desktop", *LANDSCAPE[1:]) + first_start() + sample() + click(TOGGLE)
+    start(*LANDSCAPE[1:]) + first_start() + sample() + click(TOGGLE)
     + [op("assert_not_exists", selector=".__azul-native-app-frame-phone"), op("assert_exists", selector=RAIL),
        op("assert_exists", selector=TABLE), op("assert_exists", selector=".__azul-native-preview-right")] + shot(), DESKTOPS)
 
 add("erp_first_launch_phone_host", "azerp_first_launch_on_a_phone_host",
     "AzERP with the phone's layout in a 411 x 914 window on a FIRST LAUNCH: the designed empty state fits the width (three buttons wrap), the rail stands "
     "below the tab row, no Preview pane. Pictures: 1 the empty first launch, 2 after Load sample data: the register with the bottom pane.",
-    start("phone", *PIXEL8[1:]) + first_start()
+    start(*PIXEL8[1:]) + first_start()
     + [op("assert_exists", selector=".__azul-native-app-frame-phone"), op("assert_exists", selector=LOAD_SAMPLE), op("assert_not_exists", selector=PANE)]
     + shot() + sample() + [op("assert_exists", selector=TABLE), op("assert_exists", selector=".__azul-native-preview-bottom")] + shot(), DESKTOPS)
 
@@ -274,7 +274,7 @@ add("erp_drawer_phone_host", "azerp_the_drawer_pushes_the_view_aside_and_a_choic
     "AzERP with the phone's layout: the toggle at the foot of the rail opens the sidebar as a drawer that PUSHES the whole view aside (the tab row with it), "
     "it lists the module's pages with their counts; choosing a page shows it and closes the drawer. Pictures: 1 the rail, 2 the drawer open, 3 the page "
     "chosen (Categories).",
-    start("phone", *PIXEL8[1:]) + first_start() + sample() + shot()
+    start(*PIXEL8[1:]) + first_start() + sample() + shot()
     + click(TOGGLE) + [op("assert_exists", selector=EXPANDED), op("assert_exists", selector=".__azul-native-app-frame-catcher")] + has_text("Categories") + shot()
     + click_text("Categories") + [op("assert_not_exists", selector=EXPANDED), op("assert_exists", selector=RAIL)] + shot(), DESKTOPS)
 
@@ -282,7 +282,7 @@ add("erp_tabs_phone_host", "azerp_the_tabs_are_icon_squares_and_the_band_has_the
     "AzERP with the phone's layout: the four tabs are icon squares (File, Home, Reports, View: a button shows its icon OR its words), the one chevron at "
     "the left end hides and shows the band, the band scrolls sideways where it does not fit. Pictures: 1 File (the location), 2 Home, 3 Reports, 4 View, "
     "5 the band folded away by the chevron.",
-    start("phone", *PIXEL8[1:]) + first_start() + sample()
+    start(*PIXEL8[1:]) + first_start() + sample()
     + [op("assert_node_count", selector=".__azul-native-tabs-icon-pill", expected=4)] + shot()
     + [op("azerp_tab", index=1)] + settle() + shot()
     + [op("azerp_tab", index=2)] + settle() + shot()
@@ -292,7 +292,7 @@ add("erp_tabs_phone_host", "azerp_the_tabs_are_icon_squares_and_the_band_has_the
 add("erp_form_phone_host", "azerp_a_form_fits_a_phone_phone_host",
     "AzERP with the phone's layout: the new-asset form is the body of the window (no 360 px pane beside the page): one column, every field the width of "
     "the window less the rail, the amount fields, the date picker and the drop-downs inside it. Pictures: 1 the new-asset form, 2 the edit form of an asset.",
-    start("phone", *PIXEL8[1:]) + first_start() + sample()
+    start(*PIXEL8[1:]) + first_start() + sample()
     + [op("azerp_open", path="/accounting/assets/new")] + settle()
     + [op("assert_exists", selector="#__azerp_form"), op("assert_exists", selector="#__azerp_form-save")] + shot()
     + [op("key_down", key="Escape"), op("key_up", key="Escape")] + frames(2)
@@ -301,20 +301,20 @@ add("erp_form_phone_host", "azerp_a_form_fits_a_phone_phone_host",
 add("erp_record_phone_host", "azerp_a_record_page_on_a_phone_phone_host",
     "AzERP with the phone's layout: an asset's own page (the number and the status in a slim line, the tabs, the schedule as three columns and its chart), "
     "its commands in the Home tab as icons. Pictures: 1 the overview, 2 the schedule, 3 Home.",
-    start("phone", *PIXEL8[1:]) + first_start() + sample()
+    start(*PIXEL8[1:]) + first_start() + sample()
     + [op("azerp_open", path="/accounting/assets/:id", number="A-0003")] + settle() + shot()
     + click_text("Depreciation schedule") + shot()
     + [op("azerp_tab", index=1)] + settle() + shot(), DESKTOPS)
 
 add("erp_dark_phone_host", "azerp_the_window_in_the_dark_mode_phone_host",
     "AzERP with the phone's layout in the dark mode: the register with the bottom pane, the drawer. Pictures: 1 the register, 2 the drawer.",
-    start("phone", *PIXEL8[1:], mode="dark") + first_start() + sample() + shot()
+    start(*PIXEL8[1:], mode="dark") + first_start() + sample() + shot()
     + click(TOGGLE) + shot(), DESKTOPS)
 
 add("erp_text_sizes_phone_host", "azerp_the_window_follows_the_system_text_size_phone_host",
     "AzERP with the phone's layout under the system's text size 1.0, 1.3 and 2.0: the rows are min-height (the table's rows grow with the text), the "
     "rail and the tab row cap at 1.3, the Preview's pane grows. Pictures: 1 at 1.0, 2 at 1.3, 3 at 2.0.",
-    start("phone", *PIXEL8[1:]) + first_start() + sample() + [op("set_system_accessibility", text_scale=1.0)] + frames(3) + shot()
+    start(*PIXEL8[1:]) + first_start() + sample() + [op("set_system_accessibility", text_scale=1.0)] + frames(3) + shot()
     + [op("set_system_accessibility", text_scale=1.3)] + frames(3) + shot()
     + [op("set_system_accessibility", text_scale=2.0)] + frames(3) + [op("assert_exists", selector=TABLE)] + shot()
     + [op("set_system_accessibility", reset=True)] + frames(3), DESKTOPS)
@@ -322,7 +322,7 @@ add("erp_text_sizes_phone_host", "azerp_the_window_follows_the_system_text_size_
 add("erp_tablet_host", "azerp_a_tablet_gets_the_desktop_layout_with_the_rail_host",
     "AzERP in a 834 x 1112 window (a tablet, 600 dp and more): the desktop's frame - the rail beside the tab row's text headers, the Preview docked at the "
     "right - and the table with all its columns. Picture: 1 the register.",
-    start("desktop", *TABLET[1:]) + first_start() + sample() + click(TOGGLE)
+    start(*TABLET[1:]) + first_start() + sample() + click(TOGGLE)
     + [op("assert_not_exists", selector=".__azul-native-app-frame-phone"), op("assert_exists", selector=RAIL),
        op("assert_exists", selector=".__azul-native-preview-right")] + shot(), DESKTOPS)
 

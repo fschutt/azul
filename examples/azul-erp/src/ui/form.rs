@@ -48,22 +48,17 @@ fn open_view(s: &Erp, kind: ViewKind) -> Option<(&View, &FormDraft)> {
     (view.kind == kind).then_some((view, draft))
 }
 
-/// The page of an open `form` view: the form fills the body (the location says which form it is),
-/// its fields scroll, and the room the soft keyboard takes (`keyboard` px, 0 while none is up) is
-/// kept under the last field so that it can be scrolled into view.
+/// The page of an open `form` view: the form fills the body (the location says which form it is)
+/// and its fields scroll. The room the soft keyboard takes is not the page's to keep: the kit's
+/// shell lifts the whole frame by it, so the body is as short as what the keyboard leaves and the
+/// last field can be scrolled into view.
 #[must_use]
-pub fn page(s: &Erp, app: &RefAny, keyboard: f32) -> Option<Dom> {
+pub fn page(s: &Erp, app: &RefAny) -> Option<Dom> {
     let (view, draft) = open_view(s, ViewKind::Form)?;
-    let lift = if keyboard.is_finite() && keyboard > 0.0 {
-        keyboard.min(2_000.0)
-    } else {
-        0.0
-    };
-    Some(form_dom(s, app, view, draft).with_css(format!(
+    Some(form_dom(s, app, view, draft).with_css(
         "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; max-width: 44rem; \
-         padding: 12px 14px {}px 14px; overflow-y: auto;",
-        12.0 + lift
-    )))
+         padding: 12px 14px 12px 14px; overflow-y: auto;",
+    ))
 }
 
 /// The modal of an open `form_modal` view.

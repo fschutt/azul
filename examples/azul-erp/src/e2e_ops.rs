@@ -1,24 +1,23 @@
 //! AzERP's ops for the scenario files and the debug server: a first start (no record, the register,
-//! the window as it opens) and the form factor (a phone's layout or a desktop's, whatever the window
-//! is). A phone has no command line for `--sample` and keeps its data folder between the files of one
-//! run; a desktop host is no touch platform, so a narrow window stays a desktop's. The same file runs
-//! on every platform. They exist only where the debug server does.
+//! the window as it opens), a tab of the ribbon and a page of the views. A phone has no command line
+//! for `--sample` and keeps its data folder between the files of one run. The phone's layout is not
+//! an op: the engine's one rule (a touch platform, or a window that sits on a simulated phone -
+//! `set_display_preset` - narrower than 600 dp) decides it, on a host and on the phone itself. The
+//! same file runs on every platform. They exist only where the debug server does.
 
 use azul::{
     error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString,
-    time::SystemTimeDiff, widgets::FormFactor,
+    time::SystemTimeDiff,
 };
 
 use crate::{
     store::Book,
-    ui::{frame, run_action, with_erp},
+    ui::{run_action, with_erp},
     views::{spec::ActionKind, Params},
 };
 
 /// Back to a first start: every record's file deleted, the register shown.
 pub const OP_RESET: &str = "azerp_reset";
-/// The form factor: `phone`, `desktop`, or `auto` (the window and the platform decide).
-pub const OP_FORM: &str = "azerp_form";
 /// Shows a tab of the ribbon (0 is File, 1 Home, 2 Reports, 3 View), as a click on its pill does.
 pub const OP_TAB: &str = "azerp_tab";
 /// Goes to a page as a link of the views does: `{"path": "/assets/categories"}`, or a record's page
@@ -47,11 +46,6 @@ pub fn register_ops(config: &mut AppConfig) {
             serde_json::json!([]),
         ),
         (
-            OP_FORM,
-            "lay the window out as a phone's, a desktop's or as the platform decides",
-            serde_json::json!([{ "name": "form", "type": "string" }]),
-        ),
-        (
             OP_TAB,
             "show a tab of the ribbon (0 File, 1 Home, 2 Reports, 3 View)",
             serde_json::json!([{ "name": "index", "type": "number" }]),
@@ -71,19 +65,6 @@ pub fn register_ops(config: &mut AppConfig) {
             .unwrap_or_else(|_| Json::null());
         config.add_e2e_command(AzString::from(*name), json, on_op);
     }
-}
-
-/// The form an `azerp_form` step names (`phone`, `desktop`; anything else: `auto`).
-#[must_use]
-pub fn form_asked(args: &str) -> FormFactor {
-    let named = serde_json::from_str::<serde_json::Value>(args)
-        .ok()
-        .and_then(|v| {
-            v.get("form")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        });
-    frame::form_of(named.as_deref())
 }
 
 /// The tab an `azerp_tab` step names, held to the four there are (none: File).
@@ -128,14 +109,6 @@ extern "C" fn on_op(
             let _ = with_erp(&mut data, &mut info, |s, _| s.fresh());
             answer(serde_json::json!({ "success": true }))
         }
-        OP_FORM => {
-            let form = form_asked(args.as_str());
-            let _ = with_erp(&mut data, &mut info, |s, _| {
-                s.form = form;
-                s.sidebar = frame::initial_sidebar(form, frame::touch_platform());
-            });
-            answer(serde_json::json!({ "success": true }))
-        }
         OP_TAB => {
             let index = tab_asked(args.as_str());
             let _ = with_erp(&mut data, &mut info, |s, _| s.ribbon_tab = index);
@@ -143,10 +116,10 @@ extern "C" fn on_op(
         }
         OP_OPEN => {
             let mut asked = None;
-            let _ = with_erp(&mut data, &mut info, |s, _| {
+            let _ = with_erp(&mut data, &mut info, |s, info| {
                 asked = open_asked(args.as_str(), &s.state.book);
                 if let Some((path, params)) = &asked {
-                    run_action(s, &ActionKind::Link(path.clone()), params);
+                    run_action(s, info, &ActionKind::Link(path.clone()), params);
                 }
             });
             match asked {

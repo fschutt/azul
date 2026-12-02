@@ -2,48 +2,33 @@
 
 use super::*;
 
-fn desktop() -> Room {
-    Room {
-        root_width: 1280.0,
-        phone: false,
-        sidebar: 240.0,
-        preview: 320.0,
-    }
-}
-
 #[test]
-fn a_desktop_pane_has_the_window_less_the_sidebar_the_preview_and_the_hairlines() {
-    assert_eq!(pane_width(&desktop()), 1280.0 - 240.0 - 320.0 - 4.0);
+fn a_desktop_pane_has_the_main_region_less_the_preview_and_the_hairlines() {
+    // 1280 px window, the 240 px sidebar: 1040 px of main region
+    assert_eq!(pane_width(1040.0, 0.0, 320.0), 1040.0 - 320.0 - 4.0);
 }
 
 #[test]
 fn a_phone_pane_has_the_rail_beside_it() {
-    let room = Room {
-        root_width: 411.0,
-        phone: true,
-        sidebar: 0.0,
-        preview: 0.0,
-    };
-    assert_eq!(pane_width(&room), 411.0 - RAIL - 4.0);
+    assert_eq!(pane_width(411.0, 18.0, 0.0), 411.0 - 18.0 - 4.0);
 }
 
 #[test]
-fn without_a_preview_the_pane_has_the_room_it_would_have_taken() {
-    let mut room = desktop();
-    room.preview = 0.0;
-    assert_eq!(pane_width(&room), 1280.0 - 240.0 - 4.0);
+fn the_preview_is_docked_at_the_right_of_a_desktop_only() {
+    assert_eq!(preview_width(0.0, true, false), PREVIEW_WIDTH, "the widget's default");
+    assert_eq!(preview_width(400.0, true, false), 400.0, "as dragged");
+    assert_eq!(preview_width(400.0, false, false), 0.0, "no Preview");
+    assert_eq!(preview_width(400.0, true, true), 0.0, "a phone's pane lies under the table");
+    for bad in [-1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let width = preview_width(bad, true, false);
+        assert!(width > 0.0 && width <= MAX_PX, "{bad}: {width}");
+    }
 }
 
 #[test]
 fn a_window_that_is_no_size_still_lays_a_pane_out() {
     for bad in [0.0, -5.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let room = Room {
-            root_width: bad,
-            phone: false,
-            sidebar: bad,
-            preview: bad,
-        };
-        assert_eq!(pane_width(&room), MIN_WIDTH, "{bad}");
+        assert_eq!(pane_width(bad, bad, bad), MIN_WIDTH, "{bad}");
     }
 }
 
@@ -53,25 +38,13 @@ fn a_size_beyond_the_cap_is_held_to_it() {
     assert_eq!(clean(f32::NAN), 0.0);
     assert_eq!(clean(-1.0), 0.0);
     assert_eq!(clean(12.5), 12.5);
-    let room = Room {
-        root_width: 1.0e12,
-        phone: false,
-        sidebar: 0.0,
-        preview: 0.0,
-    };
-    assert!(pane_width(&room) <= MAX_PX, "{}", pane_width(&room));
+    assert!(pane_width(1.0e12, 0.0, 0.0) <= MAX_PX);
 }
 
 #[test]
 fn a_small_phone_keeps_a_pane_a_finger_can_use() {
     // 360 px wide: the rail beside the pane, the hairlines around it
-    let room = Room {
-        root_width: 360.0,
-        phone: true,
-        sidebar: 0.0,
-        preview: 0.0,
-    };
-    assert_eq!(pane_width(&room), 338.0);
+    assert_eq!(pane_width(360.0, 18.0, 0.0), 338.0);
 }
 
 #[test]

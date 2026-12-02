@@ -43,7 +43,7 @@ use azul::{
     str::String as AzString,
     widgets::{
         Button, ButtonType, CloseGuardDocumentState, CloseGuardEvent, CloseGuardEventKind,
-        DataTableView, FormFactor, MessageBox, MessageBoxKind, Modal, ModalState, SidebarState,
+        DataTableView, MessageBox, MessageBoxKind, Modal, ModalState, SidebarState,
         StandardDialogEvent, StandardDialogEventKind, StatusBar, StatusBarSegment,
     },
 };
@@ -105,8 +105,11 @@ pub struct Erp {
     /// What is typed in a record field of the open form (its ReferencePicker
     /// filters by it): `(field, text)`.
     pub reference_query: Option<(String, String)>,
-    /// Desktop or phone: `AZERP_FORM`, else the window decides.
-    pub form: FormFactor,
+    /// Whether the window is a phone's, as the last layout pass read the kit's rule
+    /// (`azul_appkit::shell::is_phone`, which is only given while a DOM is built).
+    pub phone: bool,
+    /// Whether a layout pass has run: the first one sets where the sidebar starts for the form.
+    pub laid_out: bool,
     /// The sidebar: the rail, expanded, or the 16 px handle.
     pub sidebar: SidebarState,
     /// Whether the module's section of the sidebar is open.
@@ -133,7 +136,6 @@ impl Erp {
     #[must_use]
     pub fn new(kit: RefAny, state: State, sample: bool, window: (f32, f32)) -> Erp {
         let page = state.page.clone();
-        let form = frame::form_of(std::env::var(frame::FORM_VAR).ok().as_deref());
         Erp {
             kit,
             state,
@@ -150,8 +152,10 @@ impl Erp {
             pending_import: None,
             asking: false,
             reference_query: None,
-            form,
-            sidebar: frame::initial_sidebar(form, frame::touch_platform()),
+            phone: false,
+            laid_out: false,
+            // a touch platform starts as a phone does until the window is measured
+            sidebar: azul_appkit::shell::initial_sidebar(azul_appkit::shell::draws_under_the_bars()),
             module_open: true,
             preview_open: true,
             preview_size: 0.0,
@@ -172,7 +176,7 @@ impl Erp {
         self.row_ids.clear();
         self.row_paths.clear();
         self.follow.reset();
-        self.sidebar = frame::initial_sidebar(self.form, frame::touch_platform());
+        self.sidebar = azul_appkit::shell::initial_sidebar(self.phone);
         self.module_open = true;
         self.preview_open = true;
         self.preview_size = 0.0;
@@ -189,32 +193,6 @@ impl Erp {
         kit.downcast_ref::<Kit>()
             .map(|k| k.data_root.clone())
             .unwrap_or_default()
-    }
-}
-
-/// What the window is made of beside the page's pane, as far as its WIDTH goes (`metrics`): the
-/// root, the sidebar's column and, on a desktop, the Preview docked at the right.
-#[must_use]
-pub(crate) fn metrics_room(
-    s: &Erp,
-    root_width: f32,
-    phone: bool,
-    sidebar: f32,
-    with_preview: bool,
-) -> metrics::Room {
-    let dragged = preview::clamped_size(s.preview_size);
-    let preview_px = if !with_preview || phone {
-        0.0
-    } else if dragged > 0.0 {
-        dragged
-    } else {
-        metrics::PREVIEW_WIDTH
-    };
-    metrics::Room {
-        root_width,
-        phone,
-        sidebar,
-        preview: preview_px,
     }
 }
 
@@ -389,12 +367,12 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 }
 
 /// The page: the routed view.
-fn page(s: &mut Erp, app: &RefAny, phone: bool, keyboard: f32) -> Dom {
+fn page(s: &mut Erp, app: &RefAny, phone: bool) -> Dom {
     if !s.state.loaded {
         return states::loading();
     }
     // an open `form` view is the body itself
-    if let Some(form) = form::page(s, app, keyboard) {
+    if let Some(form) = form::page(s, app) {
         return form;
     }
     let Some((view, params)) = s.state.route().map(|r| (r.view.clone(), r.params.clone())) else {
@@ -553,8 +531,22 @@ pub fn action_button(app: &RefAny, action: &spec::ActionSpec, params: &Params) -
         .with_css("margin-left: 6px;")
 }
 
-/// Runs a view action.
-pub(crate) fn run_action(s: &mut Erp, kind: &ActionKind, params: &Params) {
+/// Runs a view action: what it does to the state ([`apply_action`]), and an export's file handed on
+/// through the kit's share (`info`: the share sheet of a phone needs the window).
+pub(crate) fn run_action(
+    s: &mut Erp,
+    info: &mut CallbackInfo,
+    kind: &ActionKind,
+    params: &Params,
+) {
+    if let Some(key) = apply_action(s, kind, params) {
+        share::share_out(s, info, &key);
+    }
+}
+
+/// What a view action does to the state; the key of the file an export wrote, when it was one
+/// (the caller hands it on, [`share::share_out`]).
+pub(crate) fn apply_action(s: &mut Erp, kind: &ActionKind, params: &Params) -> Option<String> {
     match kind {
         ActionKind::Link(pattern) => {
             let path = fill_path(pattern, params);
@@ -563,19 +555,13 @@ pub(crate) fn run_action(s: &mut Erp, kind: &ActionKind, params: &Params) {
                 Some(draft) => println!("AZERP_FORM {}", draft.view),
                 None => println!("AZERP_PAGE {}", s.state.page),
             }
+            None
         }
         ActionKind::Named(name) => {
             let id = params.get("id").cloned().unwrap_or_default();
             match name.as_str() {
-                "export_csv" => {
-                    let key = s.state.export_register();
-                    share::share_out(&key);
-                }
-                "export_schedule" => {
-                    if let Some(key) = s.state.export_schedule(&id) {
-                        share::share_out(&key);
-                    }
-                }
+                "export_csv" => return Some(s.state.export_register()),
+                "export_schedule" => return s.state.export_schedule(&id),
                 "check_in" => s.state.check_in(&id),
                 "delete" => {
                     s.state.ask_delete(&id);
@@ -583,6 +569,7 @@ pub(crate) fn run_action(s: &mut Erp, kind: &ActionKind, params: &Params) {
                 }
                 _ => s.state.notice = t_args("azerp-not-built", &[("name", Arg::from(name))]),
             }
+            None
         }
         ActionKind::Submit => {
             let mut new_id = mint;
@@ -593,8 +580,12 @@ pub(crate) fn run_action(s: &mut Erp, kind: &ActionKind, params: &Params) {
                     println!("AZERP_REFUSED {field}: {why}");
                 }
             }
+            None
         }
-        ActionKind::Cancel => s.state.cancel_form(),
+        ActionKind::Cancel => {
+            s.state.cancel_form();
+            None
+        }
     }
 }
 
@@ -605,8 +596,8 @@ extern "C" fn on_action(mut data: RefAny, mut info: CallbackInfo) -> Update {
     else {
         return Update::DoNothing;
     };
-    with_erp(&mut app, &mut info, |s, _info| {
-        run_action(s, &kind, &params)
+    with_erp(&mut app, &mut info, |s, info| {
+        run_action(s, info, &kind, &params)
     })
 }
 

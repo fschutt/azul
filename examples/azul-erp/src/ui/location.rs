@@ -80,7 +80,7 @@ pub(crate) fn location(s: &Erp, app: &RefAny) -> Dom {
     let mut bar = LocationBar::create(place.name.as_str())
         .with_editable(false)
         .with_more(true)
-        .with_form(s.form)
+        .with_form(super::frame::form_for(s.phone))
         .with_on_event(app.clone(), on_location as LocationOnEventCallbackType);
     for (words, tag) in &place.parents {
         bar = bar.with_parent(LocationCrumb::create(words.as_str(), *tag));

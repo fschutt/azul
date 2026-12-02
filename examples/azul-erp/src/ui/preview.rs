@@ -475,7 +475,7 @@ pub(crate) fn preview(s: &Erp, app: &RefAny) -> Preview {
     let mut preview = Preview::create(Dom::create_div(), pane(record.as_ref()))
         .with_title(title.as_str())
         .with_size(clamped_size(s.preview_size))
-        .with_form(s.form)
+        .with_form(super::frame::form_for(s.phone))
         .with_dom_id(crate::ids::PREVIEW)
         .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType);
     if let Some(card) = &record {
@@ -526,7 +526,7 @@ extern "C" fn on_preview(mut data: RefAny, _info: CallbackInfo, event: PreviewEv
 
 /// Open: the record's page.
 extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_erp(&mut data, &mut info, |s, _| {
+    with_erp(&mut data, &mut info, |s, info| {
         let Some(sel) = s.state.selected.clone() else {
             return;
         };
@@ -534,7 +534,7 @@ extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
             return;
         };
         if let Some(path) = s.state.row_path(&view, sel.kind, &sel.id) {
-            super::run_action(s, &ActionKind::Link(path), &Params::new());
+            super::run_action(s, info, &ActionKind::Link(path), &Params::new());
         }
     })
 }

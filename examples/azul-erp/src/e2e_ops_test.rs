@@ -1,19 +1,7 @@
 //! The scenario ops: what a step's arguments ask for, and what a reset leaves.
 
-use azul::widgets::FormFactor;
-
 use super::*;
 use crate::fixtures_test::erp;
-
-#[test]
-fn the_form_a_step_names_is_the_form_and_anything_else_leaves_it_to_the_window() {
-    assert_eq!(form_asked(r#"{"form":"phone"}"#), FormFactor::Phone);
-    assert_eq!(form_asked(r#"{"form":"Desktop"}"#), FormFactor::Desktop);
-    assert_eq!(form_asked(r#"{"form":"auto"}"#), FormFactor::Auto);
-    assert_eq!(form_asked(r#"{"form":3}"#), FormFactor::Auto);
-    assert_eq!(form_asked("{}"), FormFactor::Auto);
-    assert_eq!(form_asked("not json"), FormFactor::Auto);
-}
 
 #[test]
 fn a_step_that_opens_a_page_names_the_path_and_may_name_an_asset_by_its_number() {

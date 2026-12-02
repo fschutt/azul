@@ -145,23 +145,24 @@ pub(crate) fn empty_list(s: &Erp, app: &RefAny, title: &str, actions: &[ActionSp
 
 /// The page's primary action (a new record).
 extern "C" fn on_new(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_erp(&mut data, &mut info, |s, _| {
+    with_erp(&mut data, &mut info, |s, info| {
         let actions = super::page_actions(s);
         if let Some(action) = actions
             .iter()
             .find(|a| a.primary && matches!(a.kind, ActionKind::Link(_)))
         {
             let kind = action.kind.clone();
-            run_action(s, &kind, &Params::new());
+            run_action(s, info, &kind, &Params::new());
         }
     })
 }
 
 /// The CSV import's page.
 extern "C" fn on_import(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_erp(&mut data, &mut info, |s, _| {
+    with_erp(&mut data, &mut info, |s, info| {
         run_action(
             s,
+            info,
             &ActionKind::Link(crate::app::IMPORT.to_string()),
             &Params::new(),
         );
