@@ -30,7 +30,9 @@ import mobile_qa as q  # noqa: E402
 LOW_FROM = 0.74          # the field's centre is "low" from this share of the screen's height down ...
 LOW_TO = 0.90            # ... to this one: under the keyboard of a phone (the keyboard is about 36 % of the screen), above the bar at the bottom
 BAND = 0.5 * (LOW_FROM + LOW_TO)
-SCROLL_TRIES = 30
+SCROLL_TRIES = 80        # the widgets showcase is about 25 screens long and its form is the second to last section
+SWIPE_X = 0.96           # a swipe goes down the page's right margin: no widget of a card (a slider, a text area) takes it, no scrollbar is grabbed
+HUNT_FROM, HUNT_TO = 0.78, 0.26   # one swipe up while the field is below the fold: about half a screen, slowly (less fling), so no part of the page is skipped
 
 
 def node_attrs(xml_text):
@@ -133,7 +135,7 @@ class Lab:
             box = self.field()
             if box is None:
                 # below the fold: the page moves up under the finger
-                self.dev.swipe(w * 0.5, h * 0.72, w * 0.5, h * 0.40, 700)
+                self.dev.swipe(w * SWIPE_X, h * HUNT_FROM, w * SWIPE_X, h * HUNT_TO, 900)
                 self.dev.settle(0.8)
                 continue
             move = swipe_for(centre(box)[1], h)
@@ -141,7 +143,7 @@ class Lab:
                 return box, n
             start = h * 0.30 if move > 0 else h * 0.70
             end = max(0.05 * h, min(0.95 * h, start + move))     # a swipe stays on the screen; the next round measures again
-            self.dev.swipe(w * 0.5, start, w * 0.5, end, 800)
+            self.dev.swipe(w * SWIPE_X, start, w * SWIPE_X, end, 800)
             self.dev.settle(0.8)
         return self.field(), SCROLL_TRIES
 
