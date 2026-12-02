@@ -584,6 +584,45 @@ fn a_text_field_in_the_drawer_keeps_its_first_escape_and_the_second_closes_the_d
     assert_eq!(asked_states(&told), vec![SidebarState::Rail], "the second Escape: {}", told_text(&told));
 }
 
+/// `(scroll_y, max_scroll_y)` of the scroll container `node_id` in the response of the `get_scroll_states` step `step`.
+fn scroll_state_of(result: &E2eTestResult, step: usize, node_id: u64) -> (f64, f64) {
+    let response = result.steps.get(step).and_then(|s| s.response.as_ref()).expect("the step has a response");
+    let states = find(response, "scroll_states").and_then(serde_json::Value::as_array).expect("the response lists scroll states");
+    let state = states
+        .iter()
+        .find(|s| s.get("node_id").and_then(serde_json::Value::as_u64) == Some(node_id))
+        .unwrap_or_else(|| panic!("node {node_id} is no scroll container: {response}"));
+    let number = |key: &str| state.get(key).and_then(serde_json::Value::as_f64).unwrap_or_else(|| panic!("no {key} in {state}"));
+    (number("scroll_y"), number("max_scroll_y"))
+}
+
+#[test]
+fn the_open_drawers_rows_scroll_when_the_text_size_makes_them_taller_than_the_window() {
+    // 360 x 640 at twice the text size (AzMail's frame, 2026-12-02: the drawer's last rows were out of the picture): the list is a
+    // scroll container with a range, and the last row can be scrolled into view
+    let steps = [
+        frame(),
+        serde_json::json!({ "op": "set_system_accessibility", "text_scale": 2.0 }),
+        frame(),
+        serde_json::json!({ "op": "wait_settled", "timeout_ms": 3000 }),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-list" }),
+        serde_json::json!({ "op": "get_scroll_states" }),
+        serde_json::json!({ "op": "scroll_into_view", "text": "Row 11", "block": "end", "behavior": "instant" }),
+        frame(),
+        serde_json::json!({ "op": "get_scroll_states" }),
+    ];
+    let (result, told) = run_page("drawer_text_scroll", (360, 640), &steps, |t| {
+        page_of(t, FormFactor::Phone, SidebarState::Expanded, (360.0, 640.0), 12, None)
+    });
+    assert_passes(&result, &told);
+    let list = result.steps[4].response.as_ref().and_then(|r| find(r, "node_id")).and_then(serde_json::Value::as_u64).expect("the list has a node id");
+    let (before, range) = scroll_state_of(&result, 5, list);
+    assert!(range > 1.0, "the rows outgrow the list, which scrolls: range {range}");
+    assert!(before.abs() < 0.5, "the list starts at its top: {before}");
+    let (after, _) = scroll_state_of(&result, 8, list);
+    assert!(after > 1.0, "the last row was scrolled into view: offset {after} of {range}");
+}
+
 // ---- the location block's field ----
 
 /// The field takes the keyboard: the wrapper's mount does it for an app that opens the field by a rebuild (the pen's click), the
