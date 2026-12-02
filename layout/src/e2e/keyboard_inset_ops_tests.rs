@@ -202,12 +202,13 @@ fn the_display_features_tell_the_keyboard() {
         serde_json::json!([
             { "op": "wait_frame" },
             { "op": "get_display_features" },
-            { "op": "assert_response", "path": "keyboard", "equals": null },
+            { "op": "assert_response", "contains": "\"keyboard\":null" },
             { "op": "set_keyboard_inset", "height": 120 },
             { "op": "wait_frame" },
             { "op": "get_display_features" },
-            { "op": "assert_response", "path": "keyboard.top", "equals": 180 },
-            { "op": "assert_response", "path": "keyboard.height", "equals": 120 },
+            { "op": "assert_response", "contains": "\"keyboard\":{" },
+            { "op": "assert_response", "contains": "\"top\":180.0" },
+            { "op": "assert_response", "contains": "\"height\":120.0" },
         ]),
     );
     assert!(result.status == "pass" && result.steps_failed == 0, "scenario failed:\n{}", failures(&result));
