@@ -142238,7 +142238,10 @@
                                     "type": "f32",
                                     "doc": [
                                         "The px the table fills (header, filter row and scroll bars",
-                                        "included): how many rows and columns it builds."
+                                        "included): a HINT for the builds that have no layout (a headless",
+                                        "test, the handlers before the first render). The table's",
+                                        "`VirtualView` renders the rows into the box the layout really gives",
+                                        "it, so an app has no number to compute."
                                     ]
                                 },
                                 "viewport_height": {
@@ -142352,7 +142355,11 @@
                         "functions": {
                             "dom": {
                                 "doc": [
-                                    "Builds the virtualized data table DOM, querying row/cell callbacks once per visible row."
+                                    "Builds the table's node: one focus stop with the keys, the pointer and the accessibility",
+                                    "of a grid, holding a `VirtualView` that renders the rows in view - the header, the filter",
+                                    "row and the rows, queried once per visible row - into the box the LAYOUT gives the node",
+                                    "(the room the chrome around it leaves, at any text size). `with_viewport` is a hint for",
+                                    "the builds that have no layout (a headless test), not a size the app has to know."
                                 ],
                                 "fn_args": [
                                     {
@@ -142586,7 +142593,8 @@
                             },
                             "set_viewport": {
                                 "doc": [
-                                    "The px the table fills."
+                                    "The px the table fills until its `VirtualView` knows the box the layout gives it (a hint:",
+                                    "see `viewport_width`)."
                                 ],
                                 "fn_args": [
                                     {
