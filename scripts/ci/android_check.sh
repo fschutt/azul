@@ -12,7 +12,8 @@ target="${1:-aarch64-linux-android}"
 export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 sdkm="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 yes | "$sdkm" --licenses >/dev/null 2>&1 || true
-"$sdkm" --install "ndk;27.0.12077973" >/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/sdk_install.sh"
+az_sdk_install "$sdkm" "ndk;27.0.12077973" || { echo "SDK INSTALL FAILED"; exit 3; }
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
 rustup target add "$target"
 ndkbin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"

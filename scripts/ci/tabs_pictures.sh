@@ -52,6 +52,11 @@ step scenarios_toggle env AZ_E2E_SHOT_DIR="$PWD/demo-out/tabs-shots/toggle" $mat
 # the desktop's row of buttons that is longer than its box: a fixed box on the leather with the row inside, which scrolls
 mkdir -p demo-out/tabs-shots/desktop-row
 step scenarios_desktop_row env AZ_E2E_SHOT_DIR="$PWD/demo-out/tabs-shots/desktop-row" $matrix --only tab_desktop_row --out demo-out/e2e-tabs/desktop-row
+# the ribbon's own row of buttons that is longer than its box (between the application button and the end of its row), and the
+# ribbon in the status bar's band on a Pixel 8: a tab clicked keeps its row laid out
+mkdir -p demo-out/tabs-shots/ribbon-row demo-out/tabs-shots/ribbon-band
+step scenarios_ribbon_row env AZ_E2E_SHOT_DIR="$PWD/demo-out/tabs-shots/ribbon-row" $matrix --only tab_ribbon_row --out demo-out/e2e-tabs/ribbon-row
+step scenarios_ribbon_band env AZ_E2E_SHOT_DIR="$PWD/demo-out/tabs-shots/ribbon-band" $matrix --only tab_ribbon_band --out demo-out/e2e-tabs/ribbon-band
 # a button that changes kind, frame by frame (the label must read at every one)
 mkdir -p demo-out/tabs-shots/label-frames
 step scenarios_label_frames env AZ_E2E_SHOT_DIR="$PWD/demo-out/tabs-shots/label-frames" $matrix --only tab_label_frames --out demo-out/e2e-tabs/label-frames

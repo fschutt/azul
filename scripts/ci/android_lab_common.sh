@@ -2,6 +2,8 @@
 # The emulator is the QA's (scripts/ci/android_qa.sh): API 34 AOSP image, Pixel 6 profile, swiftshader_indirect, 3 GB, 3 cores; AZ_ANDROID_IMAGE,
 # AZ_ANDROID_DEVICE and AZ_LAB_GPU change it. Needs a runner with KVM.
 
+. "$(dirname "${BASH_SOURCE[0]}")/sdk_install.sh"
+
 lab_sdk() {   # lab_sdk <out dir>: the SDK on the PATH, the packages installed, ANDROID_NDK_HOME set
   local out="$1"
   : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -14,8 +16,8 @@ lab_sdk() {   # lab_sdk <out dir>: the SDK on the PATH, the packages installed, 
   LAB_DEVICE="${AZ_ANDROID_DEVICE:-pixel_6}"
   LAB_GPU="${AZ_LAB_GPU:-swiftshader_indirect}"
   yes | sdkmanager --licenses >/dev/null 2>&1 || true
-  sdkmanager --install "emulator" "platform-tools" "build-tools;34.0.0" "platforms;android-34" "ndk;27.0.12077973" "$LAB_IMAGE" >"$out/sdkmanager.log" 2>&1 \
-    || { echo "sdkmanager failed:"; tail -n 20 "$out/sdkmanager.log"; return 2; }
+  AZ_SDK_LOG="$out/sdkmanager.log" az_sdk_install sdkmanager "emulator" "platform-tools" "build-tools;34.0.0" "platforms;android-34" "ndk;27.0.12077973" "$LAB_IMAGE" \
+    || { echo "sdkmanager failed (the lines of the failed tries are above and in $out/sdkmanager.log)"; return 2; }
   export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
   emulator -version 2>&1 | head -n 3 | tee "$out/emulator-version.txt"
 }

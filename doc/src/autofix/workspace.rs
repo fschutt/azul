@@ -1844,7 +1844,7 @@ pub fn convert_type_info_to_class_patch(type_info: &ParsedTypeInfo) -> ClassPatc
             // For type aliases, use existing doc or create one
             class_patch.doc = doc
                 .clone()
-                .or_else(|| Some(vec![format!("Type alias for {}", target)]));
+                .or_else(|| Some(vec![type_alias_doc(target)]));
 
             // Store type alias information
             // For generic instantiations: CssPropertyValue<LayoutZIndex>
@@ -2248,3 +2248,20 @@ fn to_snake_case(s: &str) -> String {
     }
     result
 }
+
+/// The first doc line of a type alias that has no doc yet: the target as ONE code span.
+///
+/// `target` comes from a token stream (`CssPropertyValue < X >`); written into a doc comment as prose that spelling made
+/// clippy's `doc_markdown` fail on every alias (141 lines in `css/src/props/property.rs`), so the spacing around the
+/// angle brackets and commas is removed and the whole type goes between backticks.
+pub(crate) fn type_alias_doc(target: &str) -> String {
+    let mut spelling = target.trim().to_string();
+    for (from, to) in [(" < ", "<"), ("< ", "<"), (" <", "<"), (" >", ">"), (" ,", ","), (" :: ", "::"), (":: ", "::"), (" ::", "::")] {
+        spelling = spelling.replace(from, to);
+    }
+    format!("Type alias for `{spelling}`")
+}
+
+#[cfg(test)]
+#[path = "workspace_alias_doc_test.rs"]
+mod workspace_alias_doc_test;
