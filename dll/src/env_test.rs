@@ -67,10 +67,9 @@ fn the_reader_of_a_desktop_has_no_properties() {
     }
 }
 
-/// The entries the property area gives (a name and a value each) become the same variables the text of
-/// `getprop` did: the reader that asks bionic and the parser of a listing agree.
+/// Property-area entries map to the same variables as `getprop` text output (bionic reader matches listing parser).
 ///
-/// Mutation: a prefix other than `debug.az.`; the env property parsed as a named one; an empty value kept.
+/// Mutation: wrong `debug.az.` prefix, env property parsed as named variable, or empty values kept.
 #[test]
 fn the_entries_of_the_property_area_become_variables_like_a_listing_does() {
     let entries = [
@@ -93,11 +92,9 @@ fn the_entries_of_the_property_area_become_variables_like_a_listing_does() {
     );
 }
 
-/// The start spawns no process to read its environment: `getprop` forked and executed a binary that
-/// listed every property of the phone, once per reader, and a start makes several. The reader of Android
-/// asks bionic. (A source gate in the manner of the others of this tree: the file is read as text.)
+/// Verifies `dll/src/env.rs` reads Android properties via bionic without spawning `getprop` subprocesses.
 ///
-/// Mutation: the old `Command::new("getprop")` in the reader.
+/// Mutation: calling `Command::new("getprop")` in the reader.
 #[test]
 fn the_reader_of_the_environment_spawns_no_process() {
     let source = include_str!("env.rs");
@@ -117,8 +114,7 @@ fn a_name_nobody_sets_is_unset_and_the_pairs_override_what_the_process_has() {
     let never = "AZ_THE_ENV_TEST_NEVER_SETS_THIS";
     assert_eq!(env.var(never), None);
     assert!(!env.is_set(never));
-    // `debug.az.e2e` answers where the process has nothing (the test environment has no AZ_E2E
-    // unless a harness set one: then the process wins, which is the rule)
+    // `debug.az.e2e` supplies a default if `AZ_E2E` is unset in the process environment.
     match std::env::var("AZ_E2E") {
         Ok(real) => assert_eq!(env.var("AZ_E2E"), Some(real)),
         Err(_) => assert_eq!(env.var("AZ_E2E").as_deref(), Some("/data/local/tmp/x.json")),

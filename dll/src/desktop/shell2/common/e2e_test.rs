@@ -1,16 +1,8 @@
-//! `AZ_E2E_TEST` — deterministic resize/tick scenario runner.
+//! `AZ_E2E_TEST` -- deterministic headless resize/tick scenario runner (feature `e2e-test`).
 //!
-//! Reads a JSON scenario file from the `AZ_E2E_TEST` env var, constructs a
-//! [`HeadlessWindow`], scripts resize/tick/sleep steps against it, probes
-//! RSS via [`azul_layout::probe::current_rss_bytes`], and exits with code 0
-//! (RSS stayed under the configured ceiling) or 1 (growth or absolute
-//! breach). Designed to reproduce the calc.c 18 MiB → 100+ MiB resize leak.
-//!
-//! This is separate from `AZ_E2E=` (debug-server-dispatched assertion
-//! scenarios) — this harness takes over `main()` instead of running
-//! alongside a normal window.
-//!
-//! Gated behind the `e2e-test` cargo feature.
+//! Reads a JSON scenario from `AZ_E2E_TEST`, drives a [`HeadlessWindow`], samples RSS via
+//! [`azul_layout::probe::current_rss_bytes`], and exits 0 if RSS stays within bounds or 1 on
+//! growth/absolute breach. Takes over `main()` separately from `AZ_E2E=`.
 
 #![cfg(feature = "e2e-test")]
 
@@ -28,9 +20,7 @@ use super::{
     super::headless::HeadlessWindow, app_shared::AppShared, event::PlatformWindow, WindowError,
 };
 
-// ---------------------------------------------------------------------------
 // JSON schema
-// ---------------------------------------------------------------------------
 
 #[derive(serde::Deserialize, Debug, Clone, Copy)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -41,7 +31,7 @@ pub enum Step {
         width: f32,
         height: f32,
     },
-    /// Full rebuild — calls `regenerate_layout` (user layout callback
+    /// Full rebuild -- calls `regenerate_layout` (user layout callback
     /// fires, StyledDom is recreated from scratch).
     Tick,
     /// Cold path resize: updates dimensions AND calls regenerate_layout.
@@ -74,10 +64,8 @@ pub struct RssProbes {
     pub assert_growth_mib_max: Option<f64>,
     #[serde(default)]
     pub assert_absolute_mib_max: Option<f64>,
-    /// Emit per-probe `memory_report()` dumps for StyledDom,
-    /// Solver3LayoutCache, TextLayoutCache, and selected managers as a
-    /// structured `mem` JSONL event alongside the `probe` event.  Used to
-    /// attribute RSS growth to a specific field.
+    /// Emits flat `mem` JSONL events with `memory_report()` breakdowns alongside `probe`
+    /// events to attribute RSS growth across caches and managers.
     #[serde(default)]
     pub memory_breakdown: bool,
 }
@@ -121,16 +109,12 @@ pub struct Scenario {
     pub output: Output,
 }
 
-// ---------------------------------------------------------------------------
 // Main entry point
-// ---------------------------------------------------------------------------
 
-/// Run the scenario, print JSONL events to stderr, exit process.
+/// Runs the JSON scenario, writes JSONL events, and exits the process.
 ///
-/// Called from `run.rs` startup dispatch when `AZ_E2E_TEST` is set
-/// (`ShellSettings::e2e_scenario`). This bypasses `NSApplication` entirely and takes over the
-/// thread. The window it builds belongs to the app that is run (`app_shared`), so it sees the
-/// settings the app's environment asked for.
+/// Invoked from `run.rs` when `AZ_E2E_TEST` is set (`ShellSettings::e2e_scenario`), bypassing
+/// `NSApplication` while reusing `app_shared` settings.
 pub fn run_e2e_scenario(
     path: &str,
     app_data: RefAny,
@@ -221,11 +205,8 @@ pub fn run_e2e_scenario(
         if iter <= 3 || iter % 50 == 0 {
             eprintln!("[E2E-TRACE] iter {} start", iter);
         }
-        // Drain the per-thread Probe buffer so its growth doesn't pollute
-        // our RSS measurements. The buffer is only meaningful when
-        // `AZ_PROFILE=cpu` is actually draining it, which this harness
-        // is not. Without this the buffer grows unboundedly at ~dozens of
-        // events per layout and masquerades as a resize leak.
+        // Drain the thread-local Probe buffer so unconsumed events (when `AZ_PROFILE=cpu`
+        // is inactive) do not grow unboundedly and skew RSS measurements.
         azul_layout::probe::Probe::drop_events();
 
         for step in &scenario.steps[range.0..range.1] {
@@ -402,12 +383,8 @@ fn set_size(window: &mut HeadlessWindow, width: f32, height: f32) {
     );
 }
 
-/// Emit one flat `mem` event that attributes every byte we can measure.
-///
-/// The flat-field shape (no nesting) is what the Python analyzer in
-/// `research/calc-regression-triage/leak-deep-dive/scripts/` expects:
-/// it fits a linear model `field_bytes = a * iter + b` to every key and
-/// ranks by slope. Anything with a positive slope is a leak suspect.
+/// Emits a flat (unnested) `mem` JSONL event attributing measured bytes per field so leak-triage
+/// regression scripts can fit linear slopes per key.
 fn breakdown_line(iter: u32, window: &HeadlessWindow) -> Option<String> {
     let lw = window.common.layout_window.as_ref()?;
 

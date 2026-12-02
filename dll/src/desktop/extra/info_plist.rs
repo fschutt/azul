@@ -1,16 +1,10 @@
-//! What the app's own `Info.plist` says, for the APIs that stop the process when it does not.
+//! `Info.plist` purpose-string checks for Apple protected APIs.
 //!
-//! A bundled app that asks the system for a protected resource without the matching purpose
-//! string in its `Info.plist` is not refused politely: the system terminates it (Apple, "Requesting
-//! access to protected resources": the request fails "and might cause your app to crash"; for
-//! motion data "your app will crash when it attempts to access motion data"). The engine's
-//! contract for those APIs is "permission unavailable, with the reason", never a crash and never
-//! a silent no-op, so each of them asks [`usage_key_blocks_request`] BEFORE it asks the system:
-//! the answer names the missing key, and the diagnostic ([`missing_key_message`]) says what to add.
-//!
-//! An UNBUNDLED binary (a demo started from a terminal, no `.app`) has no `Info.plist` of its own:
-//! on macOS the system attributes the request to the terminal, which can hold the permission, so
-//! the key is only demanded of a bundle.
+//! macOS and iOS terminate bundled apps that request protected resources (camera,
+//! microphone, motion, speech recognition) without the corresponding `Info.plist` key.
+//! Backends check [`usage_key_blocks_request`] before calling into the OS so missing
+//! keys return an unavailable permission error with [`missing_key_message`].
+//! Unbundled terminal binaries inherit permissions from the host terminal.
 
 /// The keys the engine's protected APIs need (the purpose strings).
 pub mod keys {
@@ -20,8 +14,7 @@ pub mod keys {
     pub const CAMERA: &str = "NSCameraUsageDescription";
     /// `AVCaptureDevice requestAccess` for audio.
     pub const MICROPHONE: &str = "NSMicrophoneUsageDescription";
-    /// `CLLocationManager requestWhenInUseAuthorization`: without it the request shows nothing and the status never
-    /// leaves "not determined" (no crash).
+    /// `CLLocationManager requestWhenInUseAuthorization`: silently stays undetermined if missing.
     pub const LOCATION_WHEN_IN_USE: &str = "NSLocationWhenInUseUsageDescription";
     /// `LAContext` with Face ID: without it Face ID is not used.
     pub const FACE_ID: &str = "NSFaceIDUsageDescription";
@@ -145,9 +138,8 @@ pub fn string_value(key: &str) -> Option<String> {
     }
 }
 
-/// The text of a user-check sheet: `reason` when the caller gave one, else "Unlock <the app's name>". LocalAuthentication
-/// refuses an EMPTY reason (`evaluatePolicy:localizedReason:reply:` raises `NSInvalidArgumentException`, an abort through
-/// Rust frames), so a sheet is never started with one.
+/// Returns `reason` if non-empty, or `"Unlock <app name>"`.
+/// Prevents passing an empty string to `evaluatePolicy:localizedReason:reply:`, which raises `NSInvalidArgumentException`.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 #[must_use]
 pub fn prompt_reason_or_default(reason: &str) -> String {

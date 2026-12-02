@@ -1,20 +1,10 @@
-//! Wayland tooltip: an `xdg_popup` without a grab, placed by the compositor.
+//! Wayland tooltip window implemented as an ungrabbed `xdg_popup`.
 //!
-//! A Wayland client never learns where its window is on the screen, so it
-//! cannot keep a tooltip on the screen itself. An `xdg_popup` can: its
-//! positioner is handed the tooltip's anchor box on the parent surface and the
-//! rule every floating surface follows (`azul_layout::placement`), and the
-//! compositor flips it above the anchor or slides it back on where the screen
-//! has no room. Without a grab the popup takes neither the pointer nor the
-//! keyboard - and its input region is empty, so the pointer passes through it.
-//! (A `wl_subsurface` is placed by the client in parent coordinates and is
-//! never constrained to the screen at all.)
-//!
-//! Text rendering: Wayland has no text drawing of its own, so the text is
-//! shaped, wrapped at the tooltip width and rasterized by Azul's CPU text path
-//! (`azul_layout::cpurender::render_wrapped_text_to_pixmap`) into an ARGB8888
-//! `wl_shm` buffer at device resolution; a `wp_viewport` maps it back to its
-//! logical size. Runtime verification needs a real Wayland compositor.
+//! Uses `xdg_popup` (rather than `wl_subsurface`) so the compositor constrains placement to the
+//! screen via [`FloatingPlacement`] without knowing window screen coordinates. The popup takes no
+//! pointer/keyboard grab and sets an empty input region so pointer events pass through. Text is
+//! rasterized into a device-resolution ARGB8888 `wl_shm` buffer and scaled to logical size via
+//! `wp_viewport`.
 
 use std::{cell::Cell, ffi::c_void, rc::Rc, sync::Arc};
 
@@ -33,14 +23,14 @@ const TOOLTIP_PADDING_PX: f32 = 4.0;
 /// The tallest a tooltip's text grows when no output's size is known, in
 /// logical pixels.
 const FALLBACK_MAX_TEXT_HEIGHT_PX: f32 = 1000.0;
-/// Tooltip background colour (light yellow), matching the X11 backend.
+/// Tooltip background color (light yellow), matching the X11 backend.
 const TOOLTIP_BG_COLOR: ColorU = ColorU {
     r: 0xFF,
     g: 0xFF,
     b: 0xF0,
     a: 0xFF,
 };
-/// Tooltip text colour (black), matching the X11 backend.
+/// Tooltip text color (black), matching the X11 backend.
 const TOOLTIP_TEXT_COLOR: ColorU = ColorU {
     r: 0x00,
     g: 0x00,
@@ -98,16 +88,14 @@ pub struct TooltipWindow {
     /// 256 bytes) - never `width * 4`.
     stride: i32,
 
-    /// Font cache used to resolve + shape the tooltip text (Wayland has no
-    /// native server-side text drawing, so glyphs are rasterized client-side).
+    /// Font cache for client-side tooltip text shaping and rasterization.
     fc_cache: Arc<FcFontCache>,
     /// Whether the tooltip is currently mapped/visible.
     is_visible: bool,
 }
 
 impl TooltipWindow {
-    /// Create the tooltip for the window whose `xdg_surface` is
-    /// `parent_xdg_surface`; nothing is shown until [`Self::show`].
+    /// Create a tooltip window anchored to `parent_xdg_surface` (hidden until [`Self::show`]).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         wayland: Rc<Wayland>,
@@ -149,10 +137,8 @@ impl TooltipWindow {
         })
     }
 
-    /// Show the tooltip with `text` for `anchor`, the box it explains on the
-    /// parent surface (logical coordinates), at `dpi_factor`. The popup is
-    /// recreated for every show: an `xdg_popup` is placed once, when it is
-    /// created.
+    /// Show `text` anchored to `anchor` (parent-local logical coordinates) at `dpi_factor`.
+    /// Recreates the popup on each call because `xdg_popup` placement is fixed at creation.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_possible_wrap,
@@ -418,10 +404,8 @@ impl TooltipWindow {
         Ok(())
     }
 
-    /// Copy a shaped, rasterized [`AzulPixmap`] (RGBA8) into the `wl_shm` buffer
-    /// (ARGB8888 little-endian = BGRA byte order) at the buffer's own row pitch,
-    /// through the one pitched upload. The pixmap already contains the tooltip
-    /// background + shaped glyphs at device resolution.
+    /// Copy an RGBA8 [`AzulPixmap`] into the little-endian ARGB8888 (BGRA byte order) `wl_shm`
+    /// buffer using the pool's padded row stride.
     fn blit_pixmap(
         data: *mut u8,
         mapped_size: usize,
@@ -503,9 +487,8 @@ extern "C" fn tooltip_surface_configure(
         let state = &*(data as *const PopupState);
         (state.wayland.xdg_surface_ack_configure)(xdg_surface, serial);
         (state.wayland.wl_surface_attach)(state.surface, state.buffer, 0, 0);
-        // The buffer is at DEVICE resolution; the viewport maps it to the
-        // logical size so scaled outputs (integer and fractional) do not show
-        // it dpi times oversized. Without viewporter the 1:1 behaviour is kept.
+        // Buffer is at device resolution; `wp_viewport` scales it to logical size for HiDPI
+        // outputs (falls back to 1:1 behavior when viewporter is unavailable).
         if let Some(vp) = state.viewport {
             super::wp_viewport_set_destination(
                 &state.wayland,

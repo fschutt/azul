@@ -1,20 +1,6 @@
-//! org.gtk.Actions Protocol Implementation
-//!
-//! Implements the DBus interface for action dispatch.
-//!
-//! ## Interface Methods
-//!
-//! - `List() → as`
-//!   - Return array of action names
-//!
-//! - `Describe(action: s) → (bsav)`
-//!   - Return (enabled, param_type, state) for an action
-//!
-//! - `DescribeAll() → a{s(bsav)}`
-//!   - Return all actions with descriptions
-//!
-//! - `Activate(action: s, parameter: av, platform_data: a{sv})`
-//!   - Invoke action callback
+//! `org.gtk.Actions` D-Bus protocol implementation (`List() -> as`,
+//! `Describe(action: s) -> (bsav)`, `DescribeAll() -> a{s(bsav)}`,
+//! `Activate(action: s, parameter: av, platform_data: a{sv})`).
 
 use std::sync::{Arc, Mutex};
 
@@ -35,10 +21,7 @@ pub struct PendingMenuCallback {
     pub menu_callback: CoreMenuCallback,
 }
 
-/// Global queue for pending menu callbacks.
-///
-/// DBus handlers add to this queue, and the X11/Wayland event loop drains it.
-/// Using a lazy_static mutex for thread-safe access from DBus callback context.
+/// Global queue of pending menu callbacks written by D-Bus handlers and drained by the event loop.
 static PENDING_MENU_CALLBACKS: std::sync::LazyLock<Mutex<Vec<PendingMenuCallback>>> =
     std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 

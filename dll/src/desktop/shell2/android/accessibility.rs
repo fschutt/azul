@@ -1,51 +1,15 @@
-//! Android accessibility bridge — `AccessibilityNodeProvider` ↔ Azul.
+//! Android accessibility bridge (`AccessibilityNodeProvider` <-> Azul).
 //!
-//! `accesskit` has adapters for Windows, macOS and Unix; it has NONE for
-//! Android. Android's own model is a **virtual view hierarchy**: a single real
-//! `View` implements `getAccessibilityNodeProvider()` and vends
-//! `AccessibilityNodeInfo`s for virtual children addressed by `int` id. That is
-//! exactly the situation a self-drawing UI toolkit is in, so it is what this
-//! bridge implements.
+//! Android lacks an `accesskit` adapter and uses a virtual view hierarchy where a single `View`
+//! implements `getAccessibilityNodeProvider()` and exposes virtual children by `i32` ID.
 //!
-//! ```text
-//!  TalkBack ── AccessibilityNodeProvider (Java, AzulAccessibilityBridge)
-//!                   │ nativeGetNodeCount / nativeDescribeNode
-//!                   │ nativePerformAction
-//!                   ▼
-//!             AndroidAccessibilityAdapter (this file)
-//!                   │ A11ySnapshot (labels/bounds/actions)
-//!                   │ A11yActionQueue (inbound actions)
-//!                   ▼
-//!             AndroidWindow::process_accessibility_actions()  (loop thread)
-//! ```
-//!
-//! # Threading
-//!
-//! `performAction` and `createAccessibilityNodeInfo` are called on the Java UI
-//! thread (or on the accessibility thread), while `android_main` drives the
-//! `LayoutWindow` on its own native thread. Nothing here touches the
-//! `LayoutWindow`: reads answer from an owned [`A11ySnapshot`] behind a lock,
-//! and actions are pushed onto the `Arc<Mutex<..>>`-backed [`A11yActionQueue`]
-//! for the loop thread to drain. Calling into the layout window from the JNI
-//! upcall would be a data race with the frame loop.
-//!
-//! # Wire format
-//!
-//! `nativeDescribeNode` returns ONE `String` per node rather than a dozen
-//! accessor natives, because every extra JNI round trip is paid on the UI
-//! thread while TalkBack waits. Fields are separated by `\u{1}` (a codepoint no
-//! label can contain — `AccessibilityNodeInfo` text is human-readable):
-//!
-//! ```text
-//! label ⟂ value ⟂ className ⟂ left ⟂ top ⟂ right ⟂ bottom ⟂ actions ⟂ flags ⟂ childIds
-//! ```
-//!
-//! Bounds are PHYSICAL pixels, view-local; the Java side adds the view's screen
-//! offset for `setBoundsInScreen`. `actions` and `flags` are the bitmasks
-//! declared below — deliberately Azul's own, NOT
-//! `AccessibilityNodeInfo.ACTION_*`. The Java side translates. Neither half
-//! then hard-codes the other platform's numbers, so a framework constant
-//! changing value cannot silently retarget an action.
+//! - Threading: JNI upcalls run on the Java UI/accessibility thread while `android_main` drives
+//!   `LayoutWindow`. Reads use a mutex-protected [`A11ySnapshot`] and inbound actions push to
+//!   [`A11yActionQueue`] for the loop thread, avoiding data races with layout.
+//! - Wire format: `nativeDescribeNode` packs one `\u{1}`-separated `String` per node to avoid
+//!   multiple JNI round trips (`label|value|className|left|top|right|bottom|actions|flags|childIds`).
+//!   Bounds are view-local physical pixels (Java adds screen offsets). `actions` and `flags` use
+//!   Azul bitmasks translated by Java so Android constant changes cannot silently shift them.
 
 #[cfg(feature = "a11y")]
 use std::sync::Mutex;
@@ -63,10 +27,7 @@ pub const FIELD_SEP: char = '\u{1}';
 /// (`AccessibilityNodeProvider.HOST_VIEW_ID`, which is `-1`.)
 pub const HOST_VIEW_ID: i32 = -1;
 
-// ─── Action bitmask (Rust → Java) ─────────────────────────────────────
-//
-// Azul's own bits. `AzulAccessibilityBridge.java` maps each onto the matching
-// `AccessibilityNodeInfo.ACTION_*` constant.
+// Action bitmask (Rust -> Java), mapped by `AzulAccessibilityBridge.java` to `ACTION_*`.
 
 pub const ACT_CLICK: i32 = 1 << 0;
 pub const ACT_FOCUS: i32 = 1 << 1;
@@ -74,7 +35,7 @@ pub const ACT_CLEAR_FOCUS: i32 = 1 << 2;
 pub const ACT_SCROLL_FORWARD: i32 = 1 << 3;
 pub const ACT_SCROLL_BACKWARD: i32 = 1 << 4;
 
-// ─── Node flags (Rust → Java) ─────────────────────────────────────────
+// Node flags (Rust -> Java)
 
 pub const FLAG_FOCUSABLE: i32 = 1 << 0;
 pub const FLAG_FOCUSED: i32 = 1 << 1;
@@ -85,10 +46,7 @@ pub const FLAG_EDITABLE: i32 = 1 << 5;
 pub const FLAG_CLICKABLE: i32 = 1 << 6;
 pub const FLAG_SCROLLABLE: i32 = 1 << 7;
 
-// ─── Verb ids (Java → Rust) ───────────────────────────────────────────
-//
-// What `performAction` was asked to do, already translated out of Android's
-// constants by the Java side.
+// Verb IDs (Java -> Rust), already translated from Android constants by Java.
 
 pub const VERB_CLICK: i32 = 0;
 pub const VERB_FOCUS: i32 = 1;
@@ -98,17 +56,13 @@ pub const VERB_SCROLL_BACKWARD: i32 = 4;
 pub const VERB_A11Y_FOCUS: i32 = 5;
 pub const VERB_CLEAR_A11Y_FOCUS: i32 = 6;
 
-/// The Android side of the accessibility bridge.
-///
-/// Shared with the JNI upcalls through a `Mutex` on the shown tree, since
-/// those run on a different thread from the frame loop that replaces it.
+/// Android accessibility bridge shared with JNI upcalls via a `Mutex` over the shown snapshot.
 #[cfg(feature = "a11y")]
 pub struct AndroidAccessibilityAdapter {
     /// Actions TalkBack requested, drained by the frame loop.
     queue: A11yActionQueue,
-    /// What the Java side is currently being shown, with the logical -> physical scale it is shown at.
-    /// Behind ONE `Mutex` because the reader is the UI thread and the writer is the loop thread: the
-    /// scale used to sit beside it as a plain field the loop wrote while the UI thread read it.
+    /// Active snapshot and logical-to-physical scale, paired under one `Mutex` so UI-thread reads
+    /// and loop-thread updates stay synchronized.
     state: Mutex<Shown>,
 }
 
@@ -162,15 +116,11 @@ impl AndroidAccessibilityAdapter {
             .map_or(0, |s| i32::try_from(s.snapshot.len()).unwrap_or(i32::MAX))
     }
 
-    /// Serialise one node for `createAccessibilityNodeInfo`.
+    /// Serialize one node for `createAccessibilityNodeInfo`.
     ///
-    /// `virtual_view_id == HOST_VIEW_ID` describes the host View: no label of
-    /// its own, children are the snapshot roots. TalkBack needs that node to
-    /// exist or the whole subtree is unreachable.
-    ///
-    /// Returns `None` for an id that is not in the current snapshot — a stale
-    /// id from before the last layout. Java answers `null`, which is the
-    /// documented way to say "that virtual view is gone".
+    /// `HOST_VIEW_ID` describes the host `View` with the snapshot roots as children (required for
+    /// TalkBack to reach the subtree). Returns `None` for stale IDs absent from the current snapshot
+    /// so Java returns `null`.
     #[must_use]
     pub fn describe_node(&self, virtual_view_id: i32) -> Option<String> {
         let shown = self.state.lock().ok()?;
@@ -277,17 +227,9 @@ impl AndroidAccessibilityAdapter {
         ]))
     }
 
-    /// Translate a `performAction` verb into an Azul action and queue it.
-    ///
-    /// Returns whether the action was accepted; Java returns that straight to
-    /// the framework, which is how TalkBack knows whether to announce a
-    /// failure. Answering `true` for something the engine will drop would tell
-    /// the user an action happened when none did.
-    ///
-    /// The scroll verbs are direction-agnostic in Android (`SCROLL_FORWARD` /
-    /// `SCROLL_BACKWARD`), so they resolve against the element's own declared
-    /// axis: a vertically scrollable node scrolls down, a horizontally
-    /// scrollable one scrolls right.
+    /// Translate a `performAction` verb into an Azul action and queue it, returning whether it was
+    /// accepted so TalkBack only hears success for supported actions. Direction-agnostic scroll
+    /// verbs (`SCROLL_FORWARD`/`SCROLL_BACKWARD`) resolve against the node's scrollable axis.
     pub fn perform_action(&self, virtual_view_id: i32, verb: i32) -> bool {
         let Ok(shown) = self.state.lock() else {
             return false;
@@ -303,10 +245,7 @@ impl AndroidAccessibilityAdapter {
 
         let action = match verb {
             VERB_CLICK => AccessibilityAction::Default,
-            // Android's "accessibility focus" (the green TalkBack cursor) is a
-            // separate concept from input focus, but azul has one focus model,
-            // and a screen-reader user expects the focused node to be the one
-            // the engine considers focused. Both map to Focus.
+            // Map both input focus and TalkBack's accessibility focus to Azul's unified Focus model.
             VERB_FOCUS | VERB_A11Y_FOCUS => AccessibilityAction::Focus,
             VERB_CLEAR_FOCUS | VERB_CLEAR_A11Y_FOCUS => AccessibilityAction::Blur,
             VERB_SCROLL_FORWARD => {
@@ -341,11 +280,8 @@ impl Default for AndroidAccessibilityAdapter {
     }
 }
 
-/// The Android widget class name TalkBack announces for an element.
-///
-/// TalkBack derives most of its phrasing from this string ("Button",
-/// "double-tap to activate"), so it is not cosmetic — a `<button>` announced as
-/// `android.view.View` gets no activation hint at all.
+/// Android widget class name reported to TalkBack (e.g., `android.widget.Button`), which
+/// determines spoken hints like "double-tap to activate".
 #[cfg(feature = "a11y")]
 fn class_name_for(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> &'static str {
     use azul_core::dom::AccessibilityRole;
@@ -367,13 +303,8 @@ fn class_name_for(element: &azul_layout::managers::a11y_snapshot::A11yElement) -
     }
 }
 
-/// Strip the field separator (and control characters that would confuse the
-/// Java parser) out of user-controlled text.
-///
-/// The DOM's text is app data, and an app that puts `\u{1}` in a label must not
-/// be able to shift every later field of the record — that would misreport
-/// bounds and actions for the node, which is a correctness bug, not a
-/// formatting one.
+/// Replace control characters (including the `\u{1}` field separator) in user text with spaces
+/// so app labels cannot split fields in the wire record.
 #[cfg(feature = "a11y")]
 fn sanitize(s: &str) -> String {
     s.chars()
@@ -386,7 +317,7 @@ fn join_fields(fields: &[String]) -> String {
     fields.join(&FIELD_SEP.to_string())
 }
 
-// ─── Stub when the `a11y` feature is off ──────────────────────────────
+// Stub when the `a11y` feature is disabled
 
 #[cfg(not(feature = "a11y"))]
 pub struct AndroidAccessibilityAdapter {
@@ -425,23 +356,16 @@ impl Default for AndroidAccessibilityAdapter {
     }
 }
 
-// ─── JNI bridge — AzulAccessibilityBridge.java → Rust ─────────────────
-//
-// Same contract as `jni_bridge` in `android/mod.rs`: the Java side holds the
-// `AndroidWindow*` as a `jlong` cookie and passes it back on every call, so
-// there is no static state on either side.
+// JNI bridge (AzulAccessibilityBridge.java -> Rust): Java passes the `AndroidWindow*` cookie as a
+// `jlong` on every call so neither side holds static state.
 
 #[cfg(all(target_os = "android", feature = "android-activity"))]
 mod jni_bridge {
     use super::HOST_VIEW_ID;
 
-    /// Reach the accessibility adapter behind the cookie Java holds.
-    ///
-    /// THREADING: these upcalls run on the Java UI thread (or the accessibility thread) while the loop
-    /// thread drives the window. The cookie is the address of the leaked `UiBridge` (`android/bridge.rs`),
-    /// never of the window, and the adapter's state is behind a lock, so nothing here can race the loop
-    /// or outlive it: after `android_main` returned the bridge is still there (closed adapters answer
-    /// the empty tree).
+    /// Access the accessibility adapter behind Java's `UiBridge` cookie (`android/bridge.rs`).
+    /// Runs on the Java UI/accessibility thread; state is mutex-guarded and the leaked bridge
+    /// outlives `android_main` (closed adapters expose an empty tree).
     unsafe fn with_adapter<R>(
         native_ptr: i64,
         default: R,

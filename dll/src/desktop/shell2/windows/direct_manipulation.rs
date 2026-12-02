@@ -1,48 +1,10 @@
-//! Precision-touchpad pinch and pan via DirectManipulation (7c-i-a).
+//! Precision-touchpad pinch and pan via Windows DirectManipulation.
 //!
-//! # Why this exists alongside the Ctrl+wheel synthesis
-//!
-//! 7c-i made pinch WORK on Windows laptops by synthesizing it from Ctrl+wheel,
-//! which is how a precision touchpad reports zoom to an app that has not opted
-//! into anything else. That is correct and it is what browsers do, but it is
-//! quantised: every notch is a fixed 10% step, there is no pan, and a real
-//! mouse with Ctrl held is indistinguishable from a touchpad.
-//!
-//! DirectManipulation is the API that gives the actual two-finger geometry: a
-//! continuous scale factor and a translation, from the touchpad only. It is
-//! also the only Win32 path that reports touchpad PAN as a gesture rather than
-//! as wheel deltas.
-//!
-//! # The sequence
-//!
-//! Established from Microsoft's docs and Firefox's `DirectManipulationOwner`:
-//!
-//! ```text
-//!   CoCreateInstance(DirectManipulationManager)   -> IDirectManipulationManager
-//!   GetUpdateManager()                            -> IDirectManipulationUpdateManager
-//!   CreateViewport(None, hwnd)                    -> IDirectManipulationViewport
-//!   ActivateConfiguration(INTERACTION | SCALING | TRANSLATION_X | TRANSLATION_Y)
-//!   SetViewportOptions(MANUALUPDATE)
-//!   AddEventHandler(hwnd, handler)                -> cookie
-//!   SetViewportRect(client rect)
-//!   manager.Activate(hwnd)  +  viewport.Enable()
-//!   ... WM_POINTERDOWN -> viewport.SetContact(pointerId)
-//!   ... each frame     -> update_manager.Update()
-//!   ... OnContentUpdated -> GetContentTransform(&mut [f32; 6])[0] is the scale
-//! ```
-//!
-//! `MANUALUPDATE` is deliberate: without it DirectManipulation drives its own
-//! clock and delivers content updates on a thread of its choosing, which is
-//! wrong for an engine that already has a frame loop. With it, `Update()` is
-//! pumped from the same place everything else is.
-//!
-//! # Failure is normal, not exceptional
-//!
-//! DirectManipulation is absent on Server SKUs without the desktop experience,
-//! and `CoCreateInstance` fails on a machine with no touchpad stack. Every
-//! entry point here returns quietly in that case and the Ctrl+wheel path
-//! carries on working - which is why the two coexist rather than one replacing
-//! the other.
+//! Coexists with Ctrl+wheel pinch synthesis: DirectManipulation provides continuous two-finger
+//! scale and pan deltas exclusively from touchpads (Ctrl+wheel is quantized to 10% steps and
+//! indistinguishable from Ctrl+mouse-wheel). Uses `MANUALUPDATE` so the shell's frame loop pumps
+//! `Update()` rather than DirectManipulation driving its own clock/thread. Returns `None`/no-ops
+//! quietly on Server SKUs or hardware without DirectManipulation so Ctrl+wheel continues working.
 
 use windows::{
     core::{implement, Interface, Ref, Result as WinResult},
@@ -63,15 +25,9 @@ use windows::{
 
 use crate::{desktop::shell2::common::debug_server::LogCategory, log_debug};
 
-/// The absolute scale DirectManipulation last reported for the gesture in
-/// flight, or 0.0 between gestures. The transform is absolute since the gesture
-/// began - exactly what `DetectedPinch::scale` is (cumulative) - so it is
-/// forwarded as is; this only tells the gesture's first update (`began`) and
-/// the settling noise apart.
-///
-/// Process-global rather than per-window: DirectManipulation drives one gesture
-/// at a time across the desktop, and the handler has no path back to its owner
-/// beyond the HWND it was built with.
+/// Cumulative scale last reported for the active gesture, or `0.0` between gestures (distinguishes
+/// the initial `began` update from settling noise). Process-global because DirectManipulation
+/// drives one desktop gesture at a time and callbacks only receive the window `HWND`.
 static LAST_SCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0); // 0.0f32 bits
 
 /// `Some(began)` for an absolute scale worth reporting; `None` for a change
@@ -108,8 +64,7 @@ impl IDirectManipulationViewportEventHandler_Impl for DmEventHandler_Impl {
         current: DIRECTMANIPULATION_STATUS,
         _previous: DIRECTMANIPULATION_STATUS,
     ) -> WinResult<()> {
-        // Any transition out of RUNNING ends the gesture, so the next update
-        // begins a new one.
+        // Any transition out of `RUNNING` ends the gesture so the next update starts a new one.
         const RUNNING: i32 = 4;
         if current.0 != RUNNING {
             reset_scale();
@@ -147,10 +102,7 @@ impl IDirectManipulationViewportEventHandler_Impl for DmEventHandler_Impl {
     }
 }
 
-/// Everything one window needs to keep DirectManipulation alive.
-///
-/// Dropping it releases the COM objects, which is what detaches the viewport -
-/// there is no explicit teardown call to forget.
+/// Per-window DirectManipulation COM state; dropping detaches and releases the viewport.
 pub struct DirectManipulationOwner {
     manager: IDirectManipulationManager,
     update_manager: IDirectManipulationUpdateManager,
@@ -160,12 +112,8 @@ pub struct DirectManipulationOwner {
 }
 
 impl DirectManipulationOwner {
-    /// Build and enable a viewport for `hwnd`, or `None` where
-    /// DirectManipulation is unavailable.
-    ///
-    /// `None` is a normal outcome, not an error: the API is absent on Server
-    /// SKUs without the desktop experience, and `CoCreateInstance` fails on a
-    /// machine with no touchpad stack. The Ctrl+wheel path keeps working.
+    /// Creates and enables a viewport for `hwnd`, returning `None` on systems without
+    /// DirectManipulation (e.g. Server SKUs or no touchpad stack) so Ctrl+wheel remains active.
     pub fn new(hwnd: isize, width: i32, height: i32) -> Option<Self> {
         let hwnd_t = HWND(hwnd as *mut core::ffi::c_void);
         unsafe {
@@ -173,8 +121,7 @@ impl DirectManipulationOwner {
                 CoCreateInstance(&DirectManipulationManager, None, CLSCTX_INPROC_SERVER).ok()?;
             let update_manager: IDirectManipulationUpdateManager =
                 manager.GetUpdateManager().ok()?;
-            // `None` frame info: MANUALUPDATE means we drive the clock, so
-            // there is no frame-info provider for DM to call back into.
+            // `MANUALUPDATE` drives the clock manually, so no frame-info provider is needed.
             let viewport: IDirectManipulationViewport =
                 manager.CreateViewport(None, hwnd_t).ok()?;
 
@@ -217,26 +164,22 @@ impl DirectManipulationOwner {
         }
     }
 
-    /// Hand a pointer to DirectManipulation, from `WM_POINTERDOWN`.
-    ///
-    /// This is what makes the gesture BEGIN: without a contact the viewport
-    /// stays idle no matter how many fingers are on the pad.
+    /// Registers a `WM_POINTERDOWN` contact ID so the viewport begins tracking the gesture.
     pub fn set_contact(&self, pointer_id: u32) {
         unsafe {
             let _ = self.viewport.SetContact(pointer_id);
         }
     }
 
-    /// Pump the state machine. MANUALUPDATE means nothing moves without this.
+    /// Advances the DirectManipulation state machine (required each frame under `MANUALUPDATE`).
     pub fn update(&self) {
         unsafe {
-            // `None`: MANUALUPDATE means we own the clock, so there is no
-            // frame-info provider for DM to consult.
+            // `MANUALUPDATE` drives the clock manually, so pass `None` frame info.
             let _ = self.update_manager.Update(None);
         }
     }
 
-    /// Follow a resize, or the viewport keeps hit-testing the old client area.
+    /// Updates the viewport hit-test bounds after a window resize.
     pub fn resize(&self, width: i32, height: i32) {
         let rect = RECT {
             left: 0,
@@ -261,9 +204,8 @@ impl Drop for DirectManipulationOwner {
     }
 }
 
-/// Push one pinch into the engine, resolving the window from the HWND the same
-/// way `dnd.rs` does - a COM object outlives any borrow the shell could hand it,
-/// so the registry lookup happens per callback rather than being captured.
+/// Dispatches a pinch event to the window looked up from `hwnd` (COM objects outlive shell
+/// borrows, matching `dnd.rs`).
 fn emit_pinch(hwnd: isize, scale: f32, began: bool) {
     use azul_layout::managers::gesture::{DetectedPinch, NativeGestureEvent};
 
@@ -275,12 +217,8 @@ fn emit_pinch(hwnd: isize, scale: f32, began: bool) {
     // window, which is how every other callback in this shell reaches it.
     let window: &mut super::Win32Window = unsafe { &mut *window_ptr };
 
-    // The gesture centre: DirectManipulation reports the transform, not the
-    // contact point, so the current cursor position is the honest centre -
-    // it tracks the pad and is where the user is looking.
-    // `get_position()` is an Option - the cursor can be outside the window, and
-    // a touchpad gesture does not require it to be inside. The window origin is
-    // the honest fallback rather than a fabricated centre.
+    // DirectManipulation reports only the transform, so use the cursor position (or window origin
+    // if outside the window) as the pinch center.
     let center = window
         .common
         .current_window_state()

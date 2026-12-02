@@ -1,19 +1,13 @@
-//! The Android sound player is a Rust call into a Java helper, and what can go wrong between the two
-//! only shows on a phone, pinned here in source (the JVM cannot run where the tests run):
+//! Source-level JNI contract tests between `dll/src/desktop/shell2/android/sounds.rs` and
+//! `scripts/android/AzulSounds.java` (which cannot execute in host unit tests):
 //!
-//! * a JNI signature that does not match the Java method is a `NoSuchMethodError` at the first
-//!   sound, on the device only: every `public static` method of `AzulSounds.java` has the name and
-//!   the descriptor `dll/src/desktop/shell2/android/sounds.rs` calls it by;
-//! * the effect is played with the ONE-argument `AudioManager.playSoundEffect(int)`, which applies
-//!   the user's "Touch sounds" switch; the overload with a volume is for apps with a panel of their
-//!   own and does not look at the switch (AOSP `AudioService.playSoundEffectVolume`), so using it
-//!   would play a click for a user who turned clicks off;
-//! * an exception that escapes the helper ends the app (it runs on the native thread), so every
-//!   public method catches `Throwable` and answers with a line of text;
-//! * the notification tone is made from the application's context: a static `Ringtone` keeps what it
-//!   was made with alive, and an activity must not be what it keeps.
+//! - Every `public static` method name and JNI descriptor in `AzulSounds.java` matches `sounds.rs`.
+//! - Effects use the 1-arg `AudioManager.playSoundEffect(int)` overload so the system "Touch sounds"
+//!   setting is respected (the volume overload bypasses it in AOSP `AudioService`).
+//! - Every helper method catches `Throwable` and returns status text so exceptions never abort the native thread.
+//! - Notification ringtones use `getApplicationContext()` so static `Ringtone` instances do not leak an `Activity`.
 //!
-//!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_sounds_java_glue_contract.rs -o /tmp/t && /tmp/t
+//! Run: `CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_sounds_java_glue_contract.rs -o /tmp/t && /tmp/t`
 
 use std::{fs, path::Path};
 

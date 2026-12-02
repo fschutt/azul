@@ -1,6 +1,5 @@
-//! Which recognizer is asked first: by the language, by what the vocabulary holds, by what the app
-//! asked for. The rule is a pure function of four facts, so the numbers behind it are tested here
-//! and the chain only does what it says.
+//! Tests for recognizer selection order (`choose`) by preference, language, vocabulary identifiers,
+//! and built-in model readiness.
 
 use super::{choose, Preference};
 use super::super::recognizer::Kind;

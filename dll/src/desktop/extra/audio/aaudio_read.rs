@@ -1,19 +1,13 @@
-//! What a read of an AAudio input stream means, and how long the microphone worker is patient: pure, compiled
-//! on every host (the NDK calls are in `aaudio.rs`).
+//! Pure AAudio stream-read retry and reconnect state machine (compiled on all hosts; NDK calls live in `aaudio.rs`).
 //!
-//! `AAudioStream_read` answers the number of frames read (0 when nothing arrived within the timeout) or a
-//! negative `AAUDIO_ERROR_*`. The worker of the microphone tile treats a read of `0` frames as the END of the
-//! stream (the capture vtable's contract: "0 on error / EOF"), and the read was a 100 ms one: an input stream that
-//! needs more than 100 ms to deliver its first buffer (it does, right after it starts, and after the system moved
-//! the microphone to another app and back) stopped the microphone for good. An empty read now means "wait for the
-//! microphone", for a bounded time, and a stream the system disconnected (`AAUDIO_ERROR_DISCONNECTED`: a headset
-//! plugged in or out, another app took the microphone) is opened again instead of being given up.
+//! Empty 100 ms reads (`0` frames) retry up to `MAX_EMPTY_READS` rather than stopping immediately, since
+//! newly started or rerouted input streams can delay their first buffer beyond 100 ms. Stream
+//! disconnects (`AAUDIO_ERROR_DISCONNECTED`) reopen up to `MAX_REOPENS` before stopping.
 
 /// `AAUDIO_ERROR_DISCONNECTED`: the device behind the stream went away.
 pub const ERROR_DISCONNECTED: i32 = -899;
 
-/// Reads of 100 ms with nothing in them before the stream is given up: 5 s. The first buffer of a started input
-/// stream takes tens of milliseconds, a busy phone some hundred.
+/// Consecutive empty 100 ms reads before stopping (5 s total, covering slow first-buffer startup).
 pub const MAX_EMPTY_READS: u32 = 50;
 
 /// Times a disconnected stream is opened again before the microphone is given up.
@@ -24,11 +18,11 @@ pub const MAX_REOPENS: u32 = 3;
 pub enum Action {
     /// `frames` frames arrived: deliver them.
     Deliver(u32),
-    /// Nothing yet: read again.
+    /// No frames ready yet: read again.
     Retry,
     /// The system disconnected the stream: open a new one, then read again.
     Reopen,
-    /// Nothing will come: the stream is dead (an error, or too long silent), end the microphone.
+    /// Stream dead (error or prolonged silence): stop microphone capture.
     Stop,
 }
 

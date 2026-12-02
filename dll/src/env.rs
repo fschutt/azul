@@ -1,50 +1,27 @@
-//! The ONE reader of the process environment in azul-dll (and, with a tool's `main`, in the
-//! whole workspace).
+//! Process environment reader for `azul-dll` implementing [`azul_css::env::EnvSource`].
 //!
-//! Every library crate (azul-css, azul-core, azul-layout, webrender) takes a typed settings value
-//! built by a pure `from_lookup(&dyn azul_css::env::EnvSource)`. This module is the source that
-//! reads the real process: construct a [`ProcessEnv`], build the settings once at the start
-//! (`App::create`), and hand the values down. A change of the environment after that is not seen.
+//! Construct [`ProcessEnv::new`] once at startup (e.g., `App::create`) and pass it down to
+//! settings `from_lookup` builders. `examples/azul-srcgate/tests/env_gate.rs` enforces that
+//! no other file in `azul-dll` calls `std::env::var` or `var_os`.
 //!
-//! Nothing else in the dll calls `std::env::var` or `var_os`; the gate
-//! `examples/azul-srcgate/tests/env_gate.rs` counts the reads per file and the count of this file
-//! is its two.
-//!
-//! # Android
-//!
-//! An Android activity cannot be handed environment variables (`am start` builds an Intent, and
-//! the process inherits the zygote's environment, not the shell's), so on Android the reader also
-//! answers from the system properties, read ONCE when the reader is made ([`ProcessEnv::new`]):
-//!
-//! ```text
-//! adb shell setprop debug.az.e2e /data/local/tmp/x.json      # the variable AZ_E2E
-//! adb shell setprop debug.az.present 1                       # the variable AZ_PRESENT
-//! adb shell setprop debug.az.env 'AZ_E2E=/data/local/tmp/x.json;AZ_LOG=debug'
-//! ```
-//!
-//! `debug.az.<name>` is the variable `AZ_<NAME>`; `debug.az.env` carries `KEY=VALUE` pairs
-//! separated by `;`, for the variables with no property of their own. The pairs override the real
-//! environment (as the `set_var` of the old start-up did), the real environment overrides a
-//! `debug.az.<name>` property. An empty value is no value. On every other target there are no
-//! properties and the reader is the process environment alone.
+//! On Android, [`ProcessEnv::new`] also reads `debug.az.*` system properties once via bionic:
+//! - `debug.az.env`: semicolon-separated `KEY=VALUE` pairs (overrides process env).
+//! - `debug.az.<name>`: mapped to `AZ_<NAME>` (fallback when process env is unset; empty values ignored).
 
 use std::collections::BTreeMap;
 
 use azul_css::env::EnvSource;
 
-/// The process environment (and on Android the `debug.az.*` system properties, read once when the
-/// reader is made), read at the moment of the call.
+/// Process environment reader (plus Android `debug.az.*` system properties captured at creation).
 ///
-/// Make ONE with [`ProcessEnv::new`] at the start and pass it as an `&dyn EnvSource` to every
-/// `from_lookup`; do not make one per question (on Android making one spawns `getprop`).
+/// Create once via [`ProcessEnv::new`] and pass as `&dyn EnvSource` to `from_lookup` builders.
 #[derive(Debug, Clone)]
 pub struct ProcessEnv {
     properties: AndroidProperties,
 }
 
 impl ProcessEnv {
-    /// The reader of this process. On Android it runs `getprop` once for the `debug.az.*`
-    /// properties; everywhere else it reads nothing until it is asked.
+    /// Creates a process environment reader (reads Android `debug.az.*` properties once on Android).
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -77,12 +54,9 @@ impl EnvSource for ProcessEnv {
     }
 }
 
-/// `AppConfig::create` of the C API and of the `azul` crate (api.json names this function).
+/// Creates an `AppConfig` for the `azul` crate and C API, initializing `text_antialiasing` from `AZ_TEXT_AA` and `AZ_LCD_*` via [`ProcessEnv::new`].
 ///
-/// The config of `azul_core::resources::AppConfig::create`, which reads no environment, with the
-/// default text anti-aliasing replaced by what `AZ_TEXT_AA` and the `AZ_LCD_*` variables of the
-/// process environment ask for. An app that sets it afterwards decides for itself. It runs
-/// before `App::create`, so it makes a reader of its own ([`ProcessEnv::new`]).
+/// - Unlike `azul_core::resources::AppConfig::create` (which reads no environment variables), reads process environment variables once before `App::create`; caller overrides applied afterward take precedence.
 #[must_use]
 pub fn app_config_create() -> azul_core::resources::AppConfig {
     let mut config = azul_core::resources::AppConfig::create();
@@ -91,10 +65,7 @@ pub fn app_config_create() -> azul_core::resources::AppConfig {
     config
 }
 
-/// The `debug.az.*` system properties of an Android process, as variables.
-///
-/// Plain data, so the parsing is tested on every target; only [`AndroidProperties::read`], which
-/// runs `getprop`, is Android's.
+/// Parsed Android `debug.az.*` system properties as environment-variable maps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AndroidProperties {
     /// `debug.az.env`: the `KEY=VALUE` pairs. They override the process environment.
@@ -104,11 +75,7 @@ pub struct AndroidProperties {
 }
 
 impl AndroidProperties {
-    /// The properties of this process: the `debug.az.*` entries of the system's property area, read
-    /// through bionic on Android, none elsewhere. No process is spawned: this used to run `getprop`
-    /// (which forks, executes a binary and lists every property of the phone), once per reader, and
-    /// a start makes several readers (`AppConfig::create`, `App::create`, the services that have no
-    /// app): the startup timeline counted them (2026-11-26).
+    /// Reads `debug.az.*` system properties directly through bionic without spawning `getprop`.
     #[cfg(target_os = "android")]
     #[must_use]
     pub fn read() -> Self {
@@ -130,9 +97,7 @@ impl AndroidProperties {
         Self::from_entries(listing.lines().filter_map(split_property))
     }
 
-    /// The `debug.az.*` entries of `(name, value)` pairs, as the system's property area gives them
-    /// ([`Self::from_listing`] is the same for the text of `getprop`): every other name, an entry
-    /// with an empty value and a name that is only the prefix are skipped.
+    /// Builds [`AndroidProperties`] from `(name, value)` pairs, keeping only non-empty `debug.az.*` entries.
     #[must_use]
     pub fn from_entries<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
         let mut properties = Self::default();
@@ -184,11 +149,9 @@ fn parse_pairs(raw: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The system's property area on Android, read through bionic (`<sys/system_properties.h>`):
-/// `__system_property_foreach` passes every property to a callback and `__system_property_read`
-/// copies its name and value out. Both exist at every API level (the NDK header marks only the
-/// callback-based reader as API 26); the name buffer is `PROP_NAME_MAX` (32) bytes, which holds
-/// `debug.az.<name>`, and the value buffer `PROP_VALUE_MAX` (92): the limit of `setprop` itself.
+/// Reads Android system properties via bionic (`<sys/system_properties.h>`) using
+/// `__system_property_foreach` and `__system_property_read` (buffers: `PROP_NAME_MAX` = 32,
+/// `PROP_VALUE_MAX` = 92).
 #[cfg(target_os = "android")]
 mod bionic {
     use core::ffi::{c_char, c_int, c_void, CStr};

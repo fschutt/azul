@@ -1,32 +1,12 @@
-//! iOS clipboard transport: `UIPasteboard` ⇄ [`ClipboardPayload`].
+//! iOS clipboard transport: `UIPasteboard` <-> [`ClipboardPayload`].
 //!
-//! iOS shares macOS's **UTI vocabulary** — `public.utf8-plain-text`,
-//! `public.rtf`, `public.html`, `public.png`, `public.file-url` — so this
-//! reuses `Platform::MacOs` for flavor naming rather than introducing an iOS
-//! table. The two differ in the *object model*, not the type names.
-//!
-//! # Four ways `UIPasteboard` is not `NSPasteboard`
-//!
-//! * **There are no item OBJECTS.** macOS allocates `NSPasteboardItem`s and calls
-//!   `setData:forType:` on each; iOS models the whole pasteboard as `[[String: Any]]` — an array of
-//!   dictionaries keyed by UTI. So a write builds `NSArray<NSDictionary<NSString, NSData>>` and
-//!   hands it over in one `setItems:` call.
-//!
-//! * **`setItems:` REPLACES everything.** There is no `clearContents` / `declareTypes:` two-step to
-//!   get wrong; the array you pass is the pasteboard afterwards.
-//!
-//! * **Nothing is a promise.** The macOS caveat that `dataForType:` may return nil for an
-//!   advertised type does not apply — every value in `items` is already materialised, so a key that
-//!   is present has data.
-//!
-//! * **Reading is user-visible.** Since iOS 14 a paste raises a system banner ("… pasted from …"),
-//!   which is why this does NOT read the pasteboard speculatively — only in response to an actual
-//!   paste. `detectPatterns` is the API for probing without the banner, and is deliberately not
-//!   used here: azul pastes what the user asked for, it does not sniff.
-//!
-//! The convenience properties (`string`, `image`, `url`) are avoided on
-//! purpose: each collapses the payload to a single flavor, which is exactly
-//! the flattening the typed-payload layer exists to prevent.
+//! Reuses macOS UTI flavor names (`Platform::MacOs`) while adapting to `UIPasteboard`'s model:
+//! - Items are dictionaries (`NSArray<NSDictionary<NSString, NSData>>`) passed in one `setItems:`
+//!   call (no `NSPasteboardItem` objects or `clearContents`/`declareTypes:`).
+//! - Values are materialized eagerly (no promised types).
+//! - Reads are triggered only by explicit paste actions (never speculative) to avoid iOS 14+
+//!   paste banners; convenience properties (`string`, `image`, `url`) are avoided so multi-flavor
+//!   payloads are preserved.
 
 use objc::{class, msg_send, runtime::Object, sel, sel_impl};
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Platform};
@@ -69,10 +49,8 @@ pub fn read_payload() -> Option<ClipboardPayload> {
         if pb.is_null() {
             return None;
         }
-        // `items` is the array of per-item dictionaries. One item with three
-        // keys is one thing offered three ways; three items with one key each
-        // is three things — the same distinction the macOS transport draws
-        // between `pasteboardItems` and the flattened `types` union.
+        // `items` holds one dictionary per pasteboard item (matching macOS `pasteboardItems`
+        // rather than flattened `types`).
         let items: *mut Object = msg_send![pb, items];
         if items.is_null() {
             return None;
@@ -105,11 +83,8 @@ pub fn read_payload() -> Option<ClipboardPayload> {
                 if value.is_null() {
                     continue;
                 }
-                // A value can be any plist type; only NSData carries bytes.
-                // A string value (which UIPasteboard produces for the
-                // convenience setters) is converted rather than skipped, or a
-                // paste from an app that used `pasteboard.string = …` would
-                // come back empty.
+                // Convert `NSString` values alongside `NSData` so convenience `pasteboard.string`
+                // writes from other apps still decode.
                 let is_data: bool = msg_send![value, isKindOfClass: class!(NSData)];
                 let bytes: Vec<u8> = if is_data {
                     let len: usize = msg_send![value, length];
@@ -153,10 +128,7 @@ pub fn write_payload(payload: &ClipboardPayload) -> bool {
             return false;
         }
 
-        // Group the flat entry list by pasteboard item, exactly as the macOS
-        // transport does — `encode` emits best-flavor-first and a reader is
-        // entitled to take the first type it recognises, so order matters
-        // within a group.
+        // Group entries by pasteboard item preserving `encode` preference order.
         let mut groups: Vec<Vec<&ClipboardItem>> = Vec::new();
         for entry in payload.items() {
             if groups.len() <= entry.item {
@@ -188,9 +160,7 @@ pub fn write_payload(payload: &ClipboardPayload) -> bool {
                 wrote_any = true;
             }
 
-            // An item with no representable flavor is dropped rather than
-            // published empty: an empty dictionary advertises nothing, and a
-            // reader would see a phantom entry.
+            // Skip items with no representable flavors to avoid advertising empty dictionaries.
             if wrote_any {
                 let _: () = msg_send![items, addObject: dict];
             }
@@ -205,24 +175,11 @@ pub fn write_payload(payload: &ClipboardPayload) -> bool {
     }
 }
 
-/// Plain-text convenience read, for callers that only want a string.
-/// Is there anything on the pasteboard worth offering a Paste item for (U2)?
+/// Returns `true` if the general pasteboard contains string data (`UIPasteboard.hasStrings`).
 ///
-/// Asked by `canPerformAction:` before UIKit draws the edit menu, so a wrong
-/// answer here is a Paste button that does nothing - or a missing one when
-/// there IS something to paste.
-///
-/// Asks the pasteboard rather than caching: another app can put something
-/// there while this one is in the background, and a cached answer would be
-/// stale exactly when the user came back to paste it.
-///
-/// `hasStrings`, NOT a read of `string`: UIKit validates the edit menu's actions (and key
-/// commands) over and over, and every one of those validations read the whole pasteboard
-/// contents - a copy of whatever is on it, possibly megabytes, and the read that iOS 14+
-/// reports to the user as "pasted from" (and iOS 16+ asks permission for) when it comes from
-/// another app, with no paste in sight. Apple's own words for `UIPasteboard.hasStrings`: "Do not
-/// use the `string` or `strings` properties to determine whether a pasteboard contains string
-/// data, because doing so consumes resources needlessly."
+/// Uses `hasStrings` rather than reading `string` (avoiding copying megabytes or triggering iOS 14+
+/// paste banners / iOS 16+ permission prompts during `canPerformAction:` menu validation), and
+/// queries live instead of caching so background changes are seen.
 #[must_use]
 pub fn has_text() -> bool {
     unsafe {

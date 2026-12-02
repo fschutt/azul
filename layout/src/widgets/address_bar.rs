@@ -136,7 +136,7 @@ pub enum AddressBarEventKind {
     /// The Refresh button.
     Refresh,
     /// A segment of the trail (`index`, in the whole trail - a folded one
-    /// picked from the « menu too): go there.
+    /// picked from the << menu too): go there.
     Crumb,
     /// The chevron after a segment (`index`): the app opens a menu of that
     /// folder's subfolders, at the hit node
@@ -171,6 +171,16 @@ pub struct AddressBarEvent {
 }
 
 /// Callback invoked for every action on the bar.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `AddressBarEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type AddressBarOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, AddressBarEvent) -> Update;
 impl_widget_callback!(
@@ -209,11 +219,9 @@ pub struct AddressBar {
     pub search_placeholder: AzString,
     /// Hears every action on the bar.
     pub on_event: OptionAddressBarOnEvent,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
-    /// Whether Back does anything (a history behind); an arrow that cannot
-    /// go reports nothing.
+    /// Whether back navigation is available; when `false`, clicking the Back button is a no-op.
     pub can_go_back: bool,
     /// Whether Forward does anything.
     pub can_go_forward: bool,
@@ -222,17 +230,17 @@ pub struct AddressBar {
     /// Show the path as an editable field instead of the trail.
     pub editing: bool,
     /// Show Explorer's "Recent locations" chevron right of Forward, which
-    /// reports [`AddressBarEventKind::Recent`].
+    /// reports `AddressBarEventKind::Recent`.
     pub show_recent: bool,
     /// The location's icon at the start of the breadcrumb box, a Material
     /// icon name ("folder", "computer", "cloud"); empty draws none.
     pub icon: AzString,
     /// How wide the bar is, in px: what the trail's segments may take is
     /// estimated from it, and the leading ones that do not fit fold into the
-    /// « menu. 0 (the default) never folds.
+    /// << menu. 0 (the default) never folds.
     pub available_width: f32,
     /// The key that jumps to the search box, shown at the field's end while
-    /// it is empty and not focused ("⌘F", "Ctrl+F"); empty shows none. The
+    /// it is empty and not focused (`"CmdF"`, `"Ctrl+F"`); empty shows none. The
     /// app names the key it binds, in the platform's spelling.
     pub search_shortcut: AzString,
 }
@@ -479,8 +487,15 @@ pub(crate) fn folded_crumbs(labels: &[&str], room_px: f32) -> usize {
 }
 
 impl AddressBar {
-    /// A bar showing `crumbs`, nothing to go back, forward or up to, no
-    /// search text.
+    /// Creates an address bar displaying `crumbs` with empty search text and back/forward/up navigation disabled.
+    ///
+    /// # Arguments
+    ///
+    /// * `crumbs` - Crumbs parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AddressBar` instance ready for configuration or use.
     #[must_use]
     pub fn create(crumbs: StringVec) -> Self {
         Self {
@@ -506,7 +521,7 @@ impl AddressBar {
         self.path = path;
     }
 
-    /// [`Self::set_path`] for the builder chain.
+    /// Builder method for `set_path`.
     #[must_use]
     pub fn with_path(mut self, path: AzString) -> Self {
         self.set_path(path);
@@ -518,7 +533,7 @@ impl AddressBar {
         self.search = search;
     }
 
-    /// [`Self::set_search`] for the builder chain.
+    /// Builder method for `set_search`.
     #[must_use]
     pub fn with_search(mut self, search: AzString) -> Self {
         self.set_search(search);
@@ -530,7 +545,7 @@ impl AddressBar {
         self.search_shortcut = shortcut;
     }
 
-    /// [`Self::set_search_shortcut`] for the builder chain.
+    /// Builder method for `set_search_shortcut`.
     #[must_use]
     pub fn with_search_shortcut(mut self, shortcut: AzString) -> Self {
         self.set_search_shortcut(shortcut);
@@ -542,7 +557,7 @@ impl AddressBar {
         self.search_placeholder = placeholder;
     }
 
-    /// [`Self::set_search_placeholder`] for the builder chain.
+    /// Builder method for `set_search_placeholder`.
     #[must_use]
     pub fn with_search_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_search_placeholder(placeholder);
@@ -556,7 +571,7 @@ impl AddressBar {
         self.can_go_up = up;
     }
 
-    /// [`Self::set_can_go`] for the builder chain.
+    /// Builder method for `set_can_go`.
     #[must_use]
     pub const fn with_can_go(mut self, back: bool, forward: bool, up: bool) -> Self {
         self.set_can_go(back, forward, up);
@@ -568,7 +583,7 @@ impl AddressBar {
         self.editing = editing;
     }
 
-    /// [`Self::set_editing`] for the builder chain.
+    /// Builder method for `set_editing`.
     #[must_use]
     pub const fn with_editing(mut self, editing: bool) -> Self {
         self.set_editing(editing);
@@ -580,34 +595,31 @@ impl AddressBar {
         self.show_recent = show_recent;
     }
 
-    /// [`Self::set_recent`] for the builder chain.
+    /// Builder method for `set_recent`.
     #[must_use]
     pub const fn with_recent(mut self, show_recent: bool) -> Self {
         self.set_recent(show_recent);
         self
     }
 
-    /// The location's icon at the start of the breadcrumb box (a Material
-    /// icon name; empty draws none) - see [`Self::icon`].
+    /// Sets the leading Material icon name shown in the breadcrumb bar (empty hides the icon; see `icon`).
     pub fn set_icon(&mut self, icon: AzString) {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
         self
     }
 
-    /// How wide the bar is, in px: the trail's leading segments that do not
-    /// fit fold into the overflow menu at its start (0 never folds) - see
-    /// [`Self::available_width`].
+    /// Sets available width in pixels so leading breadcrumb segments fold into an overflow menu (`0` disables folding; see `available_width`).
     pub const fn set_available_width(&mut self, px: f32) {
         self.available_width = px;
     }
 
-    /// [`Self::set_available_width`] for the builder chain.
+    /// Builder method for `set_available_width`.
     #[must_use]
     pub const fn with_available_width(mut self, px: f32) -> Self {
         self.set_available_width(px);
@@ -631,7 +643,7 @@ impl AddressBar {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -639,6 +651,11 @@ impl AddressBar {
     }
 
     /// The callback that hears every action on the bar.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `AddressBarOnEventCallback` invoked by `AddressBar::set_on_event` (`AddressBarOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<AddressBarOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = Some(AddressBarOnEvent {
             callback: callback.into(),
@@ -647,7 +664,16 @@ impl AddressBar {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `AddressBarOnEventCallback` invoked by `AddressBar::with_on_event` (`AddressBarOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AddressBar` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<AddressBarOnEventCallback>>(
         mut self,
@@ -666,10 +692,11 @@ impl AddressBar {
         s
     }
 
-    /// The bar's DOM. The look comes from the theme module
-    /// (`themes::flat::address_bar` / `themes::flora::address_bar`); `None`
-    /// carries both looks, each in its `@theme(<name>)` block, and the app
-    /// theme picks.
+    /// Builds the address bar DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `AddressBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match self.theme.into_option() {

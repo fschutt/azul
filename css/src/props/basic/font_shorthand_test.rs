@@ -23,9 +23,7 @@ use crate::{
     system::SystemFontType,
 };
 
-// ---------------------------------------------------------------------------------------------
 // helpers
-// ---------------------------------------------------------------------------------------------
 
 /// A `font` value that must parse.
 #[cfg(feature = "parser")]
@@ -196,9 +194,7 @@ fn synthesis_expansion(
     ]
 }
 
-// ---------------------------------------------------------------------------------------------
 // font: the expansion
-// ---------------------------------------------------------------------------------------------
 
 #[cfg(feature = "parser")]
 #[test]
@@ -308,9 +304,7 @@ fn the_value_is_trimmed_and_any_ascii_white_space_separates_the_tokens() {
     assert_eq!(font("\nbold\n12px\n/\n1.5\n\"A B\",\nc\n"), expected);
 }
 
-// ---------------------------------------------------------------------------------------------
 // font: the prefix
-// ---------------------------------------------------------------------------------------------
 
 #[cfg(feature = "parser")]
 #[test]
@@ -646,9 +640,7 @@ fn a_property_given_twice_is_an_error() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// font: the size and the line height
-// ---------------------------------------------------------------------------------------------
+// font: size and line-height
 
 #[cfg(feature = "parser")]
 #[test]
@@ -780,9 +772,7 @@ fn a_broken_line_height_is_an_error() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
 // font: the family list
-// ---------------------------------------------------------------------------------------------
 
 #[cfg(feature = "parser")]
 #[test]
@@ -853,9 +843,7 @@ fn a_family_list_must_name_every_family() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// font: what is no value, and system fonts
-// ---------------------------------------------------------------------------------------------
+// font: unset values and system fonts
 
 #[cfg(feature = "parser")]
 #[test]
@@ -982,9 +970,7 @@ fn a_system_font_keyword_with_anything_else_is_no_system_font() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
 // font-variant
-// ---------------------------------------------------------------------------------------------
 
 #[cfg(feature = "parser")]
 #[test]
@@ -1481,9 +1467,7 @@ fn a_font_variant_error_carries_the_trimmed_value() {
     assert_eq!(parse_font_variant_shorthand("  "), Err(InvalidValueErr("")));
 }
 
-// ---------------------------------------------------------------------------------------------
 // font-synthesis
-// ---------------------------------------------------------------------------------------------
 
 #[cfg(feature = "parser")]
 #[test]
@@ -1607,9 +1591,7 @@ fn a_font_synthesis_error_carries_the_trimmed_value() {
     assert_eq!(parse_font_synthesis_shorthand(""), Err(InvalidValueErr("")));
 }
 
-// ---------------------------------------------------------------------------------------------
-// every shorthand: odd input is an error, never a panic
-// ---------------------------------------------------------------------------------------------
+// All shorthands: invalid input returns an error without panicking
 
 #[cfg(feature = "parser")]
 #[test]

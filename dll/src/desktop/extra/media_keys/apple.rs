@@ -1,54 +1,22 @@
-//! Apple media keys and media session via `MPRemoteCommandCenter` +
-//! `MPNowPlayingInfoCenter`. ONE FILE FOR macOS AND iOS, because it is one
-//! API: both classes, every selector used here, and the framework path are
-//! identical, and `playbackState` is iOS 13 / macOS 10.12.
+//! Apple media keys and media session via `MPRemoteCommandCenter` and `MPNowPlayingInfoCenter`.
 //!
-//! # The iOS-only prerequisite this does NOT do
+//! Shared across macOS and iOS (`playbackState` is iOS 13+ / macOS 10.12+). Uses
+//! `MPRemoteCommandCenter` instead of a `CGEventTap` so no Accessibility permission is required
+//! and other apps are unaffected.
 //!
-//! On iOS the remote command centre only delivers to an app with an ACTIVE
-//! AUDIO SESSION whose category allows playback, and the now-playing info only
-//! reaches the lock screen for the app the system considers to be playing.
-//! Neither the category nor the activation is set here, and that is deliberate
-//! rather than missing: the audio session is the APP's own policy - it decides
-//! whether the app ducks other audio, respects the silent switch, or records -
-//! and a UI toolkit silently setting `.playback` and activating it would
-//! interrupt whatever the user was listening to before the app ever played a
-//! note. An app that plays audio activates its own session, at which point
-//! everything here starts working. See 9h-i-a-i-d-i.
-//!
-//! # Why not a CGEventTap
-//!
-//! The 9h-i note offered two routes: `NSEventTypeSystemDefined` through a
-//! `CGEventTap`, or the MediaPlayer framework's remote-command centre. The tap
-//! is the wrong one. It needs the ACCESSIBILITY permission - the same TCC gate
-//! that lets an app read every keystroke system-wide - which is a heavy thing
-//! to ask for a play button, and it intercepts the keys from every other app.
-//! `MPRemoteCommandCenter` needs no permission at all and is the sanctioned
-//! API; Firefox uses it for exactly this.
-//!
-//! # It is the same bargain as MPRIS, under a different name
-//!
-//! macOS only delivers media keys to the app it considers "now playing", and
-//! an app becomes that by setting `MPNowPlayingInfoCenter.playbackState`. So
-//! registering here puts the app in Control Center and the Now Playing widget,
-//! exactly as registering on the session bus puts it in GNOME's media applet.
-//! Both are therefore behind the one `AppConfig::expose_system_media_controls`
-//! flag, off by default: right for a music app, wrong for a text editor.
-//!
-//! # Handlers are blocks
-//!
-//! `addTargetWithHandler:` takes an Objective-C block returning an
-//! `MPRemoteCommandHandlerStatus`. `RcBlock` is what the camera-authorisation
-//! and audio-sink backends already use for the same purpose.
+//! - Both `MPRemoteCommandCenter` and `MPNowPlayingInfoCenter` are gated by
+//!   `AppConfig::expose_system_media_controls` (macOS only routes media keys to an app marked
+//!   "now playing").
+//! - On iOS, receiving remote commands requires the app to activate its own `AVAudioSession`
+//!   for playback; this module does not override the app's audio-session policy.
+//! - Command handlers use `RcBlock` callbacks returning `MPRemoteCommandHandlerStatus`.
 
 use azul_core::{
     media_session::{MediaPlaybackState, NowPlayingInfo},
     window::VirtualKeyCode,
 };
 
-/// `CGSize` / `NSSize`: two `CGFloat`s, which are `f64` on every 64-bit Apple
-/// target. Declared here rather than pulled from a crate for the same reason
-/// the gamepad backend declares `GcVector3` - the surface needed is one struct.
+/// Local `CGSize` / `NSSize` (`f64` width and height on 64-bit Apple targets) to avoid pulling in a graphics crate.
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
 struct CgSize {
@@ -68,13 +36,9 @@ unsafe impl objc2::encode::Encode for CgSize {
     );
 }
 
-/// The image the current artwork's request handler hands back, retained.
+/// Single-slot retained artwork image returned by the `MPMediaItemArtwork` request block.
 ///
-/// ONE SLOT, replaced on each publish, because the handler block is copied by
-/// `MPMediaItemArtwork` and outlives this call - so the image it returns has to
-/// outlive it too. Releasing the PREVIOUS image when a new one is published
-/// bounds this at one retained image rather than one per track, which is what a
-/// plain leak would give a player that changes tracks all day.
+/// Replaced on each publish so the image outlives `publish()` without leaking per-track images.
 static CURRENT_ARTWORK_IMAGE: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 use azul_core::media_session::{MediaControlKind, MediaControlRequest};
 use azul_css::AzString;
@@ -82,18 +46,12 @@ use azul_layout::managers::media_keys::MediaKeyQueues;
 
 /// `MPRemoteCommandHandlerStatus.success`.
 const HANDLER_STATUS_SUCCESS: isize = 0;
-/// `MPNowPlayingPlaybackState`. The two azul does not use - `unknown` (0) and
-/// `interrupted` (4) - are things the SYSTEM asserts about a player, not things
-/// a player asserts about itself.
+/// `MPNowPlayingPlaybackState` values (`unknown` (0) and `interrupted` (4) are system-assigned only).
 const PLAYBACK_STATE_PLAYING: isize = 1;
 const PLAYBACK_STATE_PAUSED: isize = 2;
 const PLAYBACK_STATE_STOPPED: isize = 3;
 
-/// Load MediaPlayer.framework. `false` where it is absent.
-///
-/// dlopen'd rather than linked, like ScreenCaptureKit and IOKit beside it: an
-/// app that never turns this on pays nothing, and a missing framework degrades
-/// instead of failing to launch.
+/// Lazily `dlopen`s `MediaPlayer.framework`, returning `None` if unavailable.
 fn library() -> Option<&'static libloading::Library> {
     static LIB: std::sync::OnceLock<Option<libloading::Library>> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
@@ -109,28 +67,13 @@ fn ensure_loaded() -> bool {
     library().is_some()
 }
 
-/// Read one of MediaPlayer.framework's `NSString * const` dictionary keys.
+/// Looks up an exported `NSString * const` key from `MediaPlayer.framework`.
 ///
-/// These are EXPORTED SYMBOLS, not literals, and their string values are not
-/// documented - `MPMediaItemPropertyTitle` is not guaranteed to be `"title"`,
-/// so hardcoding a guess would silently produce a dictionary the framework
-/// ignores. Since the framework is dlopen'd rather than linked, each one has to
-/// be looked up by name: `dlsym` gives the ADDRESS OF THE VARIABLE, and the
-/// variable holds the `NSString *` - which is what `Symbol<*mut AnyObject>`
-/// dereferences to.
-///
-/// A missing key means that one field is dropped, not that publishing fails -
-/// a future macOS renaming one constant should cost a subtitle, not the widget.
+/// Key string values are undocumented, so symbols are resolved via `dlsym` (double-dereferenced
+/// from `*mut *mut AnyObject` to `*mut AnyObject`). Missing keys omit only that metadata field.
 unsafe fn info_key(symbol: &[u8]) -> Option<*mut objc2::runtime::AnyObject> {
     let lib = library()?;
-    // `Symbol<T>` derefs to the symbol's ADDRESS typed as `T` (libloading's
-    // own example is `**awesome_variable = 42.0`), so for a variable holding
-    // an `NSString *` that is `*mut *mut AnyObject`, and the string is one
-    // more dereference away. This used to be `Symbol<*mut AnyObject>` with a
-    // single `*`, which handed the framework the ADDRESS OF THE VARIABLE as
-    // the dictionary key - a pointer into MediaPlayer's data segment posing
-    // as an object. Found while writing the CoreHaptics constants lookup
-    // (9g-i-d-a-i), which is the same shape.
+    // `libloading::Symbol<*mut *mut AnyObject>` yields the address of the exported `NSString *` global.
     let sym: libloading::Symbol<'_, *mut *mut objc2::runtime::AnyObject> =
         unsafe { lib.get(symbol) }.ok()?;
     let slot: *mut *mut objc2::runtime::AnyObject = *sym;
@@ -145,12 +88,7 @@ unsafe fn info_key(symbol: &[u8]) -> Option<*mut objc2::runtime::AnyObject> {
     }
 }
 
-/// Register for the transport commands.
-///
-/// Idempotent and quiet: no MediaPlayer framework, or a system that refuses
-/// the registration, simply means no media keys - the app still runs.
-///
-/// The command handlers hold a clone of the app's `queues` and park the keys and seeks there.
+/// Registers `MPRemoteCommandCenter` command handlers (no-op if `MediaPlayer.framework` is unavailable); handlers enqueue events onto `queues`.
 pub fn start(queues: &MediaKeyQueues) {
     static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if STARTED.set(()).is_err() {
@@ -183,8 +121,7 @@ pub fn start(queues: &MediaKeyQueues) {
             let Ok(name) = std::ffi::CString::new(selector) else {
                 return;
             };
-            // The commands are PROPERTIES on the shared centre, so each is
-            // fetched by its own getter selector rather than by a common call.
+            // Commands are properties on the shared command center, fetched by getter selector.
             let sel = objc2::runtime::Sel::register(&name);
             let command: *mut AnyObject = msg_send![center, performSelector: sel];
             if command.is_null() {
@@ -192,18 +129,13 @@ pub fn start(queues: &MediaKeyQueues) {
             }
             let keys = queues.clone();
             let handler = RcBlock::new(move |_event: *mut AnyObject| -> isize {
-                // Parked, not handled here: this runs on whatever thread the
-                // media daemon calls on, and the engine's key pass belongs to
-                // the main thread. Same channel the MPRIS backend uses.
+                // Enqueue onto the shared channel because media daemon callbacks do not run on the main thread.
                 keys.push_media_key(key);
                 HANDLER_STATUS_SUCCESS
             });
             let _: () = msg_send![command, setEnabled: true];
             let _: *mut AnyObject = msg_send![command, addTargetWithHandler: &*handler];
-            // The block must OUTLIVE this scope - the command centre holds it
-            // and calls it later - so it is leaked deliberately. There is one
-            // per command for the life of the process, and unregistering is
-            // not something this backend ever does.
+            // Leak one handler block per command for the process lifetime so MPRemoteCommandCenter retains a valid callback.
             core::mem::forget(handler);
         };
 
@@ -216,13 +148,7 @@ pub fn start(queues: &MediaKeyQueues) {
         register("nextTrackCommand", VirtualKeyCode::NextTrack);
         register("previousTrackCommand", VirtualKeyCode::PrevTrack);
 
-        // THE SCRUBBER (9h-i-a-i-a-i). `changePlaybackPositionCommand` is the
-        // one command whose event carries a value: an
-        // `MPChangePlaybackPositionCommandEvent` with `positionTime`, an
-        // `NSTimeInterval` in SECONDS (macOS 10.12.2+ / iOS 8+). Enabling it
-        // is what turns the Now Playing progress bar draggable; a handler
-        // that pushes a key could not carry the position, hence its own
-        // block onto the seek queue.
+        // Enable scrubbing (`changePlaybackPositionCommand`, macOS 10.12.2+ / iOS 8+), delivering `positionTime` in seconds.
         if let Ok(name) = std::ffi::CString::new("changePlaybackPositionCommand") {
             let sel = objc2::runtime::Sel::register(&name);
             let command: *mut AnyObject = msg_send![center, performSelector: sel];
@@ -249,11 +175,7 @@ pub fn start(queues: &MediaKeyQueues) {
             }
         }
 
-        // WITHOUT THIS THE COMMANDS NEVER FIRE. macOS delivers media keys only
-        // to the app it considers "now playing", and an app becomes that by
-        // declaring a playback state - it cannot be inferred from an audio
-        // session the way it is on iOS. Firefox does the same thing for the
-        // same reason.
+        // Set an initial playback state so macOS considers the app eligible for media keys.
         let info_name = std::ffi::CString::new("MPNowPlayingInfoCenter").ok();
         if let Some(info_cls) = info_name.as_deref().and_then(objc2::runtime::AnyClass::get) {
             let info: *mut AnyObject = msg_send![info_cls, defaultCenter];
@@ -265,23 +187,9 @@ pub fn start(queues: &MediaKeyQueues) {
     }
 }
 
-/// Publish the app's session into `MPNowPlayingInfoCenter`.
+/// Publishes metadata and playback state to `MPNowPlayingInfoCenter`.
 ///
-/// # Why this is the same object as the command centre
-///
-/// macOS only delivers media keys to the app it considers "now playing", and
-/// that is decided by this very centre. So publishing is not a cosmetic extra
-/// on top of `start` - it is what keeps the app eligible for the keys it
-/// registered for, and a player that goes `Stopped` correctly stops receiving
-/// them.
-///
-/// # Artwork is dropped
-///
-/// `MPMediaItemPropertyArtwork` wants an `MPMediaItemArtwork`, which wraps a
-/// decoded `NSImage`. `NowPlayingInfo::artwork_url` is a URI, because that is
-/// what MPRIS takes, and turning it into pixels means fetching a URL and
-/// decoding an image from inside a UI toolkit's event loop. That is a real
-/// feature, not a line of glue - logged as 9h-i-a-i-d.
+/// Publishing keeps the app eligible for macOS media keys (`Stopped` clears eligibility).
 pub fn publish(info: &NowPlayingInfo) {
     if !ensure_loaded() {
         return;
@@ -302,9 +210,7 @@ pub fn publish(info: &NowPlayingInfo) {
             return;
         }
 
-        // A DICTIONARY, replaced wholesale on every publish. Mutating the one
-        // the centre already holds is not an option: `nowPlayingInfo` returns a
-        // COPY, so writes to it would go nowhere.
+        // Replace the entire dictionary; `nowPlayingInfo` returns a copy.
         let Some(dict_cls) = std::ffi::CString::new("NSMutableDictionary")
             .ok()
             .as_deref()
@@ -342,9 +248,7 @@ pub fn publish(info: &NowPlayingInfo) {
             );
         }
         if info.duration_ms != 0 {
-            // SECONDS as a double here, where MPRIS wants microseconds as an
-            // integer. Publishing milliseconds would make every track look
-            // 1000x too long and the scrubber never move.
+            // Apple expects seconds as f64 (unlike MPRIS microseconds).
             put(
                 b"MPMediaItemPropertyPlaybackDuration\0",
                 nsnumber(info.duration_ms as f64 / 1000.0),
@@ -354,10 +258,7 @@ pub fn publish(info: &NowPlayingInfo) {
             b"MPNowPlayingInfoPropertyElapsedPlaybackTime\0",
             nsnumber(info.position_ms as f64 / 1000.0),
         );
-        // WITHOUT A RATE THE TIME DOES NOT MOVE. Control Center advances the
-        // elapsed time itself by extrapolating from the rate; a paused player
-        // publishes 0.0 so the display holds, and a playing one publishes 1.0
-        // so it ticks between publishes instead of freezing.
+        // Control Center extrapolates elapsed time from playback rate (1.0 playing, 0.0 paused).
         let rate = if info.state == MediaPlaybackState::Playing {
             1.0
         } else {
@@ -382,17 +283,10 @@ pub fn publish(info: &NowPlayingInfo) {
     }
 }
 
-/// Bytes for an artwork URI, fetched through the shared resolver.
+/// Fetches artwork bytes for a URI via the shared resolver.
 ///
-/// LOCAL URIs are read on this thread - a disk read on the event loop is
-/// cheap and a player only changes tracks occasionally. A REMOTE one is
-/// fetched on a thread of its own and cached; the publish that asked for it
-/// goes out without a cover, and the NEXT one picks it up. A player publishes
-/// its position continuously, so "the next one" is a frame away - which is why
-/// this needs no re-publish machinery of its own.
-///
-/// One fetch per URL: an in-flight entry blocks a second attempt, or a player
-/// publishing at 60 Hz would open sixty connections for one cover.
+/// Local paths load synchronously; remote URLs fetch asynchronously once per URL (in-flight
+/// `None` entries deduplicate concurrent 60 Hz publishes) and populate subsequent publishes.
 fn artwork_bytes(uri: &str) -> Option<Vec<u8>> {
     use azul_layout::fetch::{route_of, UriRoute};
 
@@ -440,11 +334,7 @@ fn artwork_bytes(uri: &str) -> Option<Vec<u8>> {
 static ARTWORK_CACHE: std::sync::Mutex<std::collections::BTreeMap<String, Option<Vec<u8>>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// Build an `MPMediaItemArtwork` from an artwork URI, or null.
-///
-/// FROM BYTES, not from a path: `initWithData:` covers a downloaded cover and a
-/// local file alike, where `initWithContentsOfFile:` covers only the second and
-/// left every remote URL unhandled.
+/// Builds an `MPMediaItemArtwork` from `url` via `initWithData:` (supports both local and remote bytes), or null.
 unsafe fn artwork_for_url(url: &str) -> *mut objc2::runtime::AnyObject {
     let null = core::ptr::null_mut();
     let Some(bytes) = artwork_bytes(url) else {
@@ -461,7 +351,7 @@ unsafe fn artwork_for_url(url: &str) -> *mut objc2::runtime::AnyObject {
     else {
         return null;
     };
-    // COPIES the bytes, so the Vec may drop when this returns.
+    // `dataWithBytes:length:` copies the buffer, so `bytes` may drop after.
     let data: *mut objc2::runtime::AnyObject = objc2::msg_send![
         data_cls,
         dataWithBytes: bytes.as_ptr().cast::<core::ffi::c_void>(),
@@ -500,8 +390,7 @@ unsafe fn artwork_for_url(url: &str) -> *mut objc2::runtime::AnyObject {
         return null;
     }
 
-    // RETAIN, because the handler block below outlives this function: the
-    // artwork object copies the block and calls it later, off this stack.
+    // Retain the decoded image so the outliving requestHandler block can return it safely.
     let retained: *mut objc2::runtime::AnyObject = objc2::msg_send![image, retain];
     let previous = {
         let mut slot = CURRENT_ARTWORK_IMAGE
@@ -523,15 +412,11 @@ unsafe fn artwork_for_url(url: &str) -> *mut objc2::runtime::AnyObject {
     else {
         return null;
     };
-    // `initWithBoundsSize:requestHandler:` is the ONLY initialiser on macOS -
-    // `initWithImage:` is iPhone-only and deprecated - so there is no simpler
-    // route to weigh up. The handler ignores the requested size and returns the
-    // full image; the system scales.
+    // `initWithBoundsSize:requestHandler:` is required on macOS (`initWithImage:` is iOS-only/deprecated); system scales the returned image.
     let handler =
         block2::RcBlock::new(move |_size: CgSize| -> *mut objc2::runtime::AnyObject { retained });
     let alloc: *mut objc2::runtime::AnyObject = objc2::msg_send![artwork_cls, alloc];
-    // The block is COPIED by the initialiser, so `handler` may drop here; the
-    // image it returns is what needed the retain above.
+    // `initWithBoundsSize:requestHandler:` copies the block, so `handler` may drop here.
     objc2::msg_send![
         alloc,
         initWithBoundsSize: size,
@@ -539,19 +424,9 @@ unsafe fn artwork_for_url(url: &str) -> *mut objc2::runtime::AnyObject {
     ]
 }
 
-/// An autoreleased `NSString` from a Rust string, or null if it contains an
-/// interior NUL.
-/// AVFAudio, dlopen'd like MediaPlayer above: `AVAudioSession` lives there
-/// (iOS 14.5+, re-exported by AVFoundation), and the constants this needs
-/// are exported NSString globals - read with the same double dereference as
-/// [`info_key`], because `dlsym` hands back the address OF the global.
+/// Lazily `dlopen`s `AVFAudio` (or `AVFoundation`) for `AVAudioSession` on iOS and macOS 11+.
 ///
-/// macOS TOO (9h-i-a-i-d-i-a): `AVAudioSession` exists on macOS since 11 and
-/// the framework sits at the same path there. Nothing links it, so a Mac
-/// without the framework, the class, a constant, or one of the selectors
-/// (several `AVAudioSession` methods are `API_UNAVAILABLE(macos)` in the
-/// headers and the runtime class may simply not respond) degrades to the
-/// no-op the desktop always had - see [`AVF_ABSENT`].
+/// Missing frameworks or macOS-unavailable selectors degrade to [`AVF_ABSENT`].
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 fn avfaudio() -> Option<&'static libloading::Library> {
     static LIB: std::sync::OnceLock<Option<libloading::Library>> = std::sync::OnceLock::new();
@@ -597,26 +472,15 @@ const INTERRUPTION_BEGAN: usize = 1;
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 const INTERRUPTION_SHOULD_RESUME: usize = 1;
 
-/// What the takeover answers when there is no session to take
-/// (9h-i-a-i-d-i-a): on iOS "refused", because a phone's remote command
-/// centre delivers nothing without an active session; on macOS "owned",
-/// because the desktop mixer shares and the command centre works without
-/// one - the answer `media_keys::set_system_audio_takeover` gave before
-/// macOS took this path at all. Every guard below returns this, so a Mac
-/// missing any piece of AVFAudio behaves exactly as it did.
+/// Fallback takeover result when `AVAudioSession` is unavailable: `false` on iOS (session required
+/// for remote commands) and `true` on macOS (desktop mixer shares by default).
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 const AVF_ABSENT: Option<bool> = Some(cfg!(target_os = "macos"));
 
-/// Activate (or deactivate) the shared `AVAudioSession` with the playback
-/// category (9h-i-a-i-d-i). Activation is what makes the remote command
-/// centre deliver anything - and what interrupts other apps' audio, which is
-/// why it is a runtime call around playback rather than a config flag.
+/// Activates or deactivates the shared `AVAudioSession` with the playback category.
 ///
-/// On macOS (9h-i-a-i-d-i-a, USER RULING 2026-09-04: implement blindly) the
-/// same dlopen path runs; every step that a Mac may lack is guarded with a
-/// debug log and falls back to [`AVF_ABSENT`]. `respondsToSelector:` guards
-/// the three session methods because they are declared for iOS in the
-/// headers and a macOS class that exists may still not implement them.
+/// Guarded with `respondsToSelector:` because some `AVAudioSession` methods are unavailable on
+/// macOS; unsupported configurations fall back to [`AVF_ABSENT`].
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 pub fn set_system_audio_takeover(active: bool, queues: &MediaKeyQueues) -> Option<bool> {
     use objc2::{msg_send, runtime::AnyObject};
@@ -657,10 +521,7 @@ pub fn set_system_audio_takeover(active: bool, queues: &MediaKeyQueues) -> Optio
                 crate::plog_debug!("[media-session] AVAudioSessionCategoryPlayback missing");
                 return AVF_ABSENT;
             };
-            // Explicit out-pointers rather than objc2's `error: _` shorthand:
-            // that one wants a typed `NSError` class, and this file works on
-            // untyped objects from a dlopen'd framework. The error object is
-            // autoreleased; only the BOOL is read.
+            // Pass explicit `*mut AnyObject` out-pointers instead of typed `NSError` because symbols are resolved dynamically.
             let mut err: *mut AnyObject = core::ptr::null_mut();
             let set: bool = msg_send![session, setCategory: category, error: &mut err];
             if !set {
@@ -694,11 +555,7 @@ pub fn set_system_audio_takeover(active: bool, queues: &MediaKeyQueues) -> Optio
     }
 }
 
-/// Observe `AVAudioSessionInterruptionNotification` once, for the lifetime
-/// of the process, and turn each one into a [`SystemAudioChange`]: began =
-/// `Interrupted`; ended = `Resumed` with the should-resume hint, `Ended`
-/// without it (Apple: do not resume on your own then). The observer holds a clone of the app's
-/// `queues` and parks each change there.
+/// Registers a once-per-process `AVAudioSessionInterruptionNotification` observer forwarding [`SystemAudioChange`] events to `queues`.
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 fn install_interruption_observer(queues: &MediaKeyQueues) {
     use azul_core::media_session::SystemAudioChange;

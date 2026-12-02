@@ -1,38 +1,15 @@
-//! Apple **VideoToolbox** H.264 encode/decode for `VideoEncoder` /
-//! `VideoDecoder` (macOS 10.8+ / iOS 8+; hardware-accelerated on every Apple
-//! Silicon + Intel QuickSync Mac).
+//! Apple VideoToolbox H.264 hardware-accelerated encode/decode backend (macOS 10.8+ / iOS 8+).
 //!
-//! ALL symbols are `dlopen`ed at runtime (VideoToolbox, CoreMedia, CoreVideo,
-//! CoreFoundation) — no build-time framework link, same rule as the Linux
-//! v4l2/PipeWire backends, so the dylib loads on any macOS version and the
-//! backend degrades to `None` (stub) if a symbol is missing.
+//! Resolves VideoToolbox, CoreMedia, CoreVideo, and CoreFoundation symbols via runtime `dlopen`
+//! so the library loads on any macOS version and degrades to `None` if unavailable.
 //!
-//! Wire format: the azul pipeline speaks **Annex-B** (start-code-delimited,
-//! what `demux.rs` emits and what goes over UDP in azul-meet); VideoToolbox
-//! speaks **AVCC** (4-byte big-endian length prefixes, out-of-band parameter
-//! sets). This module converts both directions:
-//!   - encode: SPS/PPS pulled from the output format description and emitted in-band ahead of every
-//!     keyframe; each length-prefixed NAL rewritten with `00 00 00 01` start codes.
-//!   - decode: SPS(7)/PPS(8) NALs collected from the Annex-B stream feed
-//!     `CMVideoFormatDescriptionCreateFromH264ParameterSets`; VCL NALs are re-prefixed with 4-byte
-//!     lengths and wrapped in a `CMSampleBuffer`.
-//!
-//! Frames go in as they come: an NV12 frame (the camera's '420v' / '420f') is
-//! copied plane by plane into a buffer of the session's own pixel-buffer pool
-//! (IOSurface-backed, in the frame's own range - the codec's 4:2:0, so
-//! VideoToolbox converts nothing); a BGRA frame into a BGRA buffer; only an
-//! RGBA frame is swizzled. The session's source buffers and colour tags
-//! (Rec.601 / Rec.709) follow the frames: a frame in another matrix or range
-//! gets a session made for it. The session is created for HARDWARE encode
-//! (required where the OS knows the key) with low-latency rate control where
-//! available (macOS 11.3+), realtime, no frame reordering, no frame delay;
-//! `settings()` says what it got. Decode hands out what `set_output_format`
-//! asked for (NV12 for a YUV tile, BGRA, or RGBA) at the size
-//! `set_output_size` asked for: the decompression session decodes at the
-//! stream's own size and a pixel transfer session scales and converts on the
-//! GPU, so a change applies at the next picture. H.265 is not wired yet (the
-//! demos are H.264, same scope as the Vulkan backend) — `open(h265=true)`
-//! yields the stub.
+//! - **Wire conversion**: accepts and emits Annex-B (`00 00 00 01` start-coded NALs with in-band
+//!   SPS/PPS ahead of keyframes) and converts to/from VideoToolbox's length-prefixed AVCC samples.
+//! - **Pixel formats**: uploads NV12 (`420v`/`420f`) or BGRA directly into IOSurface-backed pools
+//!   (swizzling RGBA8 inputs), propagating Rec.601/Rec.709 color tags per session.
+//! - **Encode / Decode**: configures realtime hardware encoding with low-latency rate control
+//!   (macOS 11.3+) without frame reordering; decoding outputs RGBA8, BGRA8, or NV12 scaled via
+//!   `VTPixelTransferSession`. H.265 (`open(h265=true)`) returns `None`.
 
 use std::{
     collections::VecDeque,
@@ -46,9 +23,7 @@ use azul_core::{
 };
 use azul_css::U8Vec;
 
-// ---------------------------------------------------------------------------
 // Minimal CF/CM ABI types
-// ---------------------------------------------------------------------------
 
 type CFTypeRef = *const c_void;
 type CFStringRef = *const c_void;
@@ -109,7 +84,7 @@ struct VTDecompressionOutputCallbackRecord {
     refcon: *mut c_void,
 }
 
-/// 'avc1' — kCMVideoCodecType_H264.
+/// 'avc1' -- kCMVideoCodecType_H264.
 const CODEC_H264: u32 = 0x61766331;
 // 'BGRA', '420v' (NV12, video range), '420f' (NV12, full range), and the one
 // RawImageFormat -> pixel format rule the capture outputs use too.
@@ -119,9 +94,7 @@ use crate::desktop::extra::capture_slot::{
 /// kCFNumberSInt32Type.
 const CF_NUMBER_SINT32: isize = 3;
 
-// ---------------------------------------------------------------------------
 // dlopen'd function table
-// ---------------------------------------------------------------------------
 
 macro_rules! vt_symbols {
     ($(($field:ident, $sym:literal, $ty:ty)),* $(,)?) => {
@@ -151,10 +124,8 @@ macro_rules! vt_symbols {
             kCVPixelBufferIOSurfacePropertiesKey: CFStringRef,
             kCVImageBufferYCbCrMatrixKey: CFStringRef,
             kCVImageBufferYCbCrMatrix_ITU_R_601_4: CFStringRef,
-            // OPTIONAL constants (null where this OS does not have them):
-            // the encoder specification keys (macOS only; low-latency rate
-            // control since 11.3), the hardware query, the High profile, and
-            // the colour tags.
+            // Optional constants (null on older OSes): encoder specification keys (macOS 11.3+
+            // low-latency), hardware query, High profile, and color tags.
             kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: CFStringRef,
             kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: CFStringRef,
             kVTVideoEncoderSpecification_EnableLowLatencyRateControl: CFStringRef,
@@ -170,9 +141,7 @@ macro_rules! vt_symbols {
             kCFBooleanFalse: CFTypeRef,
             kCFTypeDictionaryKeyCallBacks: *const c_void,
             kCFTypeDictionaryValueCallBacks: *const c_void,
-            // OPTIONAL functions (None where this OS lacks them): the pixel
-            // transfer session (macOS 10.8+, iOS 16+), which converts and
-            // scales a decoded picture to the output the app asked for.
+            // Optional functions (None on older OSes): pixel transfer session for scaling/conversion.
             VTPixelTransferSessionCreate:
                 Option<unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> OSStatus>,
             VTPixelTransferSessionTransferImage:
@@ -183,7 +152,7 @@ macro_rules! vt_symbols {
 }
 
 vt_symbols!(
-    // -- VideoToolbox ------------------------------------------------------
+    // VideoToolbox
     (VTCompressionSessionCreate, b"VTCompressionSessionCreate",
         unsafe extern "C" fn(*const c_void, i32, i32, u32, CFDictionaryRef, CFDictionaryRef,
             *const c_void,
@@ -211,7 +180,7 @@ vt_symbols!(
         unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut c_void, *mut u32) -> OSStatus),
     (VTDecompressionSessionInvalidate, b"VTDecompressionSessionInvalidate",
         unsafe extern "C" fn(*mut c_void)),
-    // -- CoreMedia ---------------------------------------------------------
+    // CoreMedia
     (CMVideoFormatDescriptionCreateFromH264ParameterSets,
         b"CMVideoFormatDescriptionCreateFromH264ParameterSets",
         unsafe extern "C" fn(*const c_void, usize, *const *const u8, *const usize, i32,
@@ -239,7 +208,7 @@ vt_symbols!(
         unsafe extern "C" fn(*mut c_void) -> *const c_void),
     (CMSampleBufferGetSampleAttachmentsArray, b"CMSampleBufferGetSampleAttachmentsArray",
         unsafe extern "C" fn(*mut c_void, u8) -> CFArrayRef),
-    // -- CoreVideo ---------------------------------------------------------
+    // CoreVideo
     (CVPixelBufferCreate, b"CVPixelBufferCreate",
         unsafe extern "C" fn(*const c_void, usize, usize, u32, CFDictionaryRef,
             *mut *mut c_void) -> i32),
@@ -272,7 +241,7 @@ vt_symbols!(
             *mut *mut c_void) -> i32),
     (CVPixelBufferGetIOSurface, b"CVPixelBufferGetIOSurface",
         unsafe extern "C" fn(*mut c_void) -> *mut c_void),
-    // -- CoreFoundation ----------------------------------------------------
+    // CoreFoundation
     (CFRelease, b"CFRelease", unsafe extern "C" fn(CFTypeRef)),
     (CFRetain, b"CFRetain", unsafe extern "C" fn(CFTypeRef) -> CFTypeRef),
     (CFEqual, b"CFEqual", unsafe extern "C" fn(CFTypeRef, CFTypeRef) -> u8),
@@ -300,9 +269,7 @@ static VT: OnceLock<Option<VtLib>> = OnceLock::new();
 impl VtLib {
     fn get() -> Option<&'static VtLib> {
         VT.get_or_init(|| unsafe {
-            // dlopen failures must be as loud as the missing-symbol paths
-            // below — otherwise "framework not loadable" silently degrades to
-            // the no-frames stub.
+            // Log dlopen failures explicitly so missing frameworks do not degrade silently.
             let open = |p: &str| match libloading::Library::new(p) {
                 Ok(l) => Some(l),
                 Err(e) => {
@@ -319,7 +286,7 @@ impl VtLib {
             let cv = open("/System/Library/Frameworks/CoreVideo.framework/CoreVideo")?;
             let cf = open("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")?;
 
-            // fn symbol, from the right library (VT fns in vt, CM in cm, …).
+            // Resolve fn symbol from the matching framework (VT, CM, CV, CF).
             macro_rules! f {
                 ($lib:expr, $sym:literal) => {
                     match $lib.get($sym) {
@@ -351,8 +318,7 @@ impl VtLib {
                     **p
                 }};
             }
-            // OPTIONAL data symbol: null when this OS does not export it
-            // (a newer key), instead of disabling the whole backend.
+            // Optional data symbol: null when not exported on the current OS.
             macro_rules! od {
                 ($lib:expr, $sym:literal) => {{
                     match $lib.get::<*const *const c_void>($sym) {
@@ -361,7 +327,7 @@ impl VtLib {
                     }
                 }};
             }
-            // OPTIONAL function symbol: None when this OS does not export it.
+            // Optional function symbol: None when not exported on the current OS.
             macro_rules! of {
                 ($lib:expr, $sym:literal) => {
                     match $lib.get($sym) {
@@ -370,8 +336,7 @@ impl VtLib {
                     }
                 };
             }
-            // callback-table address (kCFTypeDictionary*CallBacks are structs,
-            // we need their ADDRESS, not their first word).
+            // Callback-table struct address (kCFTypeDictionary*CallBacks), not its first word.
             macro_rules! a {
                 ($lib:expr, $sym:literal) => {{
                     let p: libloading::Symbol<'_, *const c_void> = match $lib.get($sym) {
@@ -557,28 +522,21 @@ pub(crate) fn is_available() -> bool {
     VtLib::get().is_some()
 }
 
-// ---------------------------------------------------------------------------
 // Annex-B helpers
-// ---------------------------------------------------------------------------
 
-// The NAL splitter is the container module's (`container::annexb_nals`): one
-// splitter for the decoder here, the MP4 muxer and the demuxer's tests.
 use super::container::{annexb_nals, append_avcc_as_annexb};
 
-// ---------------------------------------------------------------------------
 // Encoder
-// ---------------------------------------------------------------------------
 
 /// Chunks produced by the VT output callback (Annex-B, ready for the wire).
 struct EncShared {
     chunks: Mutex<VecDeque<Vec<u8>>>,
-    /// The last status a frame came back with that was not a frame (0: none): what a session
-    /// that gives nothing back says about it.
+    /// Last non-zero callback status or framing error (`0` if none).
     failure: std::sync::atomic::AtomicI32,
 }
 
-/// VTCompressionOutputCallback: convert each AVCC sample to Annex-B (SPS/PPS
-/// in-band ahead of keyframes) and queue it. Runs on a VT-internal thread.
+/// `VTCompressionOutputCallback`: converts each AVCC sample to Annex-B (prepending SPS/PPS
+/// on keyframes) and queues it on a VT-internal thread.
 extern "C" fn enc_output(
     refcon: *mut c_void,
     _src: *mut c_void,
@@ -640,7 +598,7 @@ extern "C" fn enc_output(
             }
         }
 
-        // AVCC → Annex-B: rewrite 4-byte BE lengths as start codes.
+        // AVCC -> Annex-B: rewrite 4-byte big-endian lengths as start codes.
         let bb = (lib.CMSampleBufferGetDataBuffer)(sample);
         if bb.is_null() {
             return;
@@ -692,10 +650,8 @@ enum Hardware {
 /// line a report quotes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct EncoderSettings {
-    /// `Some(true)`: VideoToolbox says the session encodes in hardware (or
-    /// it was created with hardware REQUIRED); `Some(false)`: in software;
-    /// `None`: this OS cannot say (the query is refused while low-latency
-    /// rate control is on, and hardware was not required).
+    /// Hardware acceleration status: `Some(true)` if hardware-accelerated or required,
+    /// `Some(false)` if software, `None` if unavailable (query fails under low-latency rate control).
     pub hardware: Option<bool>,
     /// Low-latency rate control (macOS 11.3+): one frame in, one frame out.
     pub low_latency: bool,
@@ -714,10 +670,7 @@ pub(super) struct VtEncoder {
     width: u32,
     height: u32,
     bitrate_kbps: u32,
-    /// The frames the session was made for (`session_source`): its source
-    /// buffers' pixel format ('420v', '420f' or BGRA) and its colour tags
-    /// (Rec.601 or Rec.709) come from them. A frame in another matrix or
-    /// range gets a session of its own.
+    /// Input pixel format and color tags (`420v`/`420f`/BGRA, Rec.601/Rec.709) the session expects.
     source: RawImageFormat,
     /// The encoder's clock: presentation times are real elapsed time, so a
     /// dropped frame is visible to rate control (not a fixed 1/30 s step).
@@ -784,11 +737,8 @@ unsafe fn cf_dict(lib: &VtLib) -> *mut c_void {
     }
 }
 
-/// `{ PixelFormatType: pixel_format, IOSurfaceProperties: {} }` plus the
-/// width and height when given: the buffers a session hands out (the
-/// encoder's source pool) or its decoder produces. IOSurface-backed, so
-/// VideoToolbox, the GPU and the display can share them without a copy. The
-/// caller releases the dictionary (null on failure).
+/// Creates an IOSurface-backed pixel-buffer attributes dictionary (`None`-sized for decoder outputs);
+/// caller releases the returned dictionary.
 unsafe fn buffer_attributes(
     lib: &VtLib,
     pixel_format: u32,
@@ -821,15 +771,8 @@ unsafe fn buffer_attributes(
 }
 
 impl VtEncoder {
-    /// Open a realtime H.264 VTCompressionSession, strongest settings first:
-    /// hardware REQUIRED with low-latency rate control, hardware required
-    /// alone, then whatever the OS picks (on every Mac VideoToolbox knows,
-    /// that is hardware too), then the software encoder - each kind only if
-    /// a session of it gave a probe frame back on this machine. `None` if
-    /// VideoToolbox is unavailable or no session encodes here (the caller
-    /// keeps the stub). The session starts out for
-    /// Rec.709 video-range NV12 (a camera's HD format); the first frame in
-    /// another format gets a session made for it (`encode`).
+    /// Opens a realtime H.264 `VTCompressionSession` (trying hardware-required + low-latency down
+    /// to software, verifying each tier with a probe frame). Defaults to Rec.709 video-range NV12.
     pub(super) fn open(width: u32, height: u32, bitrate_kbps: u32) -> Option<VtEncoder> {
         Self::open_for(width, height, bitrate_kbps, RawImageFormat::NV12Rec709Video)
     }
@@ -859,9 +802,7 @@ impl VtEncoder {
             {
                 continue;
             }
-            // VideoToolbox may make a session that gives no frame back (a virtual Mac takes the
-            // hardware session and returns nothing): only a kind of session that encoded a
-            // probe frame on this machine is opened.
+            // Probe each tier because virtual Macs may accept session creation yet emit no frames.
             if !Self::encodes_here(lib, hardware, low_latency) {
                 continue;
             }
@@ -980,10 +921,7 @@ impl VtEncoder {
                     );
                 }
             }
-            // The source buffers: the frames' own form ('420v' / '420f', the
-            // codec's 4:2:0, so an NV12 camera frame is not converted, in
-            // its own range; BGRA for RGB frames), IOSurface-backed, from
-            // the session's pool.
+            // Use IOSurface-backed buffers matching the frame's native format (420v/420f or BGRA).
             let source_attributes =
                 buffer_attributes(lib, cv_pixel_format_for(source), Some((width, height)));
 
@@ -1053,12 +991,8 @@ impl VtEncoder {
             set_i32_property(lib, session, lib.kVTCompressionPropertyKey_MaxKeyFrameInterval, 60);
             set_i32_property(lib, session, lib.kVTCompressionPropertyKey_ExpectedFrameRate, 30);
             set_i32_property(lib, session, lib.kVTCompressionPropertyKey_MaxFrameDelayCount, 0);
-            // Colour tags from the frames: the matrix they are in (Rec.601
-            // for an SD camera, Rec.709 for HD and for RGB frames, which
-            // VideoToolbox converts with this matrix), Rec.709 primaries and
-            // transfer (what webcams use either way). The decoder's NV12 then
-            // says which matrix it is in; the range travels in the stream's
-            // full-range flag, set from the '420v' / '420f' source buffers.
+            // Tag stream color matrix (Rec.601 for SD NV12, Rec.709 for HD NV12 and converted RGB)
+            // with Rec.709 primaries and transfer characteristics.
             let matrix = if source.is_nv12() && !source.is_rec709() {
                 lib.kCVImageBufferYCbCrMatrix_ITU_R_601_4
             } else {
@@ -1081,8 +1015,7 @@ impl VtEncoder {
             }
             let _ = (lib.VTCompressionSessionPrepareToEncodeFrames)(session);
 
-            // What did it get? The hardware query is refused (-12900) while
-            // low-latency rate control is on; hardware REQUIRED answers it.
+            // Query hardware status (`-12900` is expected when low-latency rate control is enabled).
             let mut runs_in_hardware = match hardware {
                 Hardware::Required => Some(true),
                 Hardware::Preferred => None,
@@ -1135,10 +1068,7 @@ impl VtEncoder {
         self.bitrate_kbps
     }
 
-    /// Spend `kbps` from the next frame on: the live session's average
-    /// bitrate (VideoToolbox's rate control takes a new one mid-stream - the
-    /// session, its reference frames and the stream go on), and the rate a
-    /// session re-made for frames in another format starts at.
+    /// Updates the target average bitrate (`kbps`) on the live session.
     pub(super) fn set_bitrate(&mut self, kbps: u32) {
         self.bitrate_kbps = kbps;
         if let Some(lib) = VtLib::get() {
@@ -1153,10 +1083,7 @@ impl VtEncoder {
         }
     }
 
-    /// An empty source buffer for this session's frames: from the session's
-    /// own pool (IOSurface-backed, in the pixel format the session was made
-    /// for - what VideoToolbox encodes without a copy of its own), else a
-    /// plain one in that format. The caller releases it.
+    /// Acquires an empty pixel buffer from the session pool (or allocates one); caller releases.
     unsafe fn source_buffer(&self, lib: &VtLib) -> Option<*mut c_void> {
         let (w, h) = (self.width as usize, self.height as usize);
         let pixel_format = cv_pixel_format_for(self.source);
@@ -1269,18 +1196,13 @@ impl VtEncoder {
         }
     }
 
-    /// Encode one frame (NV12, BGRA8 or RGBA8, at the session's size) →
-    /// Annex-B chunk(s), stamped with the wall clock (a live call). Empty
-    /// while VT buffers, or for a frame of the wrong size.
+    /// Encodes one frame (`NV12`, `BGRA8`, or `RGBA8`) into Annex-B chunks using wall-clock PTS.
     pub(super) fn encode(&mut self, frame: &VideoFrame, force_keyframe: bool) -> Vec<u8> {
         let micros = i64::try_from(self.started.elapsed().as_micros()).unwrap_or(i64::MAX);
         self.encode_at(frame, force_keyframe, micros)
     }
 
-    /// [`Self::encode`] with the frame's own presentation time, in
-    /// microseconds: an export renders frames far faster than they play,
-    /// and the rate control spends bits by the time between the stamps.
-    /// One session takes one kind of stamp (they must rise).
+    /// Encodes one frame with an explicit monotonically increasing presentation timestamp (`micros`).
     pub(super) fn encode_at(&mut self, frame: &VideoFrame, force_keyframe: bool, micros: i64) -> Vec<u8> {
         let lib = match VtLib::get() {
             Some(l) => l,
@@ -1291,9 +1213,7 @@ impl VtEncoder {
         }
         let wanted = session_source(frame.format);
         if wanted != self.source {
-            // Frames in another matrix, range or pixel family than the
-            // session was made for: a session made for them (its source
-            // buffers and colour tags), whose first frame is a keyframe.
+            // Recreate session if frame matrix, range, or pixel family changed.
             match Self::open_for(self.width, self.height, self.bitrate_kbps, wanted) {
                 Some(next) => *self = next,
                 None => return Vec::new(),
@@ -1369,9 +1289,7 @@ impl Drop for VtEncoder {
 }
 
 
-// ---------------------------------------------------------------------------
 // Decoder
-// ---------------------------------------------------------------------------
 
 /// Frames produced by the VT decode callback, in the asked-for output.
 struct DecShared {
@@ -1392,14 +1310,9 @@ struct DecoderOutput {
     size: Option<(u32, u32)>,
 }
 
-/// The decoder's output stage. The decompression session decodes at the
-/// stream's own size into one pixel format, fixed when the session is made;
-/// a picture that must come out at another size or in another format goes
-/// through a `VTPixelTransferSession` (scaling and conversion on the GPU,
-/// what a decompression session with a destination size does inside) into a
-/// buffer of a pool at the asked size. So an output change needs no new
-/// decompression session, and no reference frames are lost: it applies at
-/// the next picture, not at the next IDR.
+/// Manages decoder output scaling/conversion via `VTPixelTransferSession` and a destination
+/// `CVPixelBufferPool` so output format/size changes apply on the next frame without recreating
+/// the decompression session.
 struct OutputStage {
     output: DecoderOutput,
     /// Pictures stay where they are (`NativePicture`s in
@@ -1427,11 +1340,8 @@ impl OutputStage {
         }
     }
 
-    /// The picture in `image` (a decoded CVPixelBuffer) in the asked output,
-    /// kept where it is: the decoded buffer itself, retained, when it
-    /// already is that format and size, else a transferred one. Without a
-    /// pixel transfer session on this OS, the picture as it was decoded (its
-    /// frame says its format and size).
+    /// Returns `image` in the requested format/size (retaining directly if matching, else converting
+    /// via `VTPixelTransferSession` when available).
     unsafe fn native(&mut self, lib: &VtLib, image: *mut c_void) -> NativePicture {
         unsafe {
             let (w, h) = (
@@ -1454,8 +1364,7 @@ impl OutputStage {
         }
     }
 
-    /// The app asked for RGBA8 (the old contract): a BGRA picture is
-    /// swizzled when it is copied out.
+    /// Returns `true` when RGBA8 output was requested (requires BGRA -> RGBA swizzle on copy).
     fn want_rgba(&self) -> bool {
         self.output.format == RawImageFormat::RGBA8
     }
@@ -1510,8 +1419,7 @@ impl OutputStage {
                 (lib.CFRelease)(out);
                 return None;
             }
-            // The colour tags (the YCbCr matrix the frame reports) travel
-            // with the picture.
+            // Propagate color tags (e.g. YCbCr matrix) onto the transferred buffer.
             (lib.CVBufferPropagateAttachments)(image, out);
             Some(out)
         }
@@ -1543,10 +1451,7 @@ impl Drop for OutputStage {
     }
 }
 
-/// A decoded picture as VideoToolbox handed it out: a retained, IOSurface-
-/// backed CVPixelBuffer that the GPU can sample without a copy - the first
-/// step of the zero-copy display path (scripts/VIDEO_PATH_2026_09_30.md,
-/// "Zero copy"). Released when dropped.
+/// Retained IOSurface-backed `CVPixelBuffer` for zero-copy GPU sampling; released on drop.
 pub(super) struct NativePicture {
     buffer: *mut c_void,
 }
@@ -1604,10 +1509,7 @@ pub(super) struct VtDecoder {
 
 unsafe impl Send for VtDecoder {}
 
-/// VTDecompressionOutputCallback: the decoded CVPixelBuffer → a `VideoFrame`
-/// in the asked output (`OutputStage::picture`) - NV12 plane by plane ('420v'
-/// / '420f', its matrix from the buffer's YCbCr attachment), BGRA rows as
-/// they are, or (asked for RGBA8) swizzled.
+/// `VTDecompressionOutputCallback`: converts or retains decoded `CVPixelBuffer`s per `OutputStage`.
 extern "C" fn dec_output(
     refcon: *mut c_void,
     _src: *mut c_void,
@@ -1688,8 +1590,7 @@ unsafe fn copy_decoded(lib: &VtLib, image: *mut c_void, want_rgba: bool) -> Opti
                 lib.kCVImageBufferYCbCrMatrixKey,
                 core::ptr::null_mut(),
             );
-            // By VALUE: the attachment comes from the format description
-            // (CoreMedia's "same string"), not CoreVideo's constant itself.
+            // Compare attachments by CFEqual value because CoreMedia strings may not alias CoreVideo globals.
             let rec601 = if matrix.is_null() {
                 h < 720
             } else {
@@ -1756,10 +1657,7 @@ impl VtDecoder {
         })
     }
 
-    /// Hand frames out in `format`: an NV12 variant (the decoder's own 4:2:0,
-    /// no conversion - for a YUV tile or the CPU's fused convert), BGRA8 (as
-    /// VideoToolbox renders it) or RGBA8 (swizzled; the default). Applies
-    /// from the next picture.
+    /// Sets the output pixel format (`NV12`, `BGRA8`, or `RGBA8`); applies from the next picture.
     pub(super) fn set_output_format(&mut self, format: RawImageFormat) {
         if let Ok(mut stage) = self.shared.stage.lock() {
             stage.output.format = format;
@@ -1841,8 +1739,7 @@ impl VtDecoder {
         }
     }
 
-    /// Feed one Annex-B chunk; decoded frames appear via the callback
-    /// (synchronous decode → typically before this returns).
+    /// Feeds one Annex-B chunk and returns synchronously decoded frames.
     pub(super) fn decode(&mut self, data: &[u8]) -> Vec<VideoFrame> {
         let lib = match VtLib::get() {
             Some(l) => l,
@@ -1858,7 +1755,7 @@ impl VtDecoder {
                 7 => {
                     if self.sps.as_deref() != Some(nal) {
                         self.sps = Some(nal.to_vec());
-                        // New parameter sets → session must be rebuilt.
+                        // New parameter sets -> session must be rebuilt.
                         self.reset_session();
                     }
                 }
@@ -1920,7 +1817,7 @@ impl VtDecoder {
                 &mut sample,
             );
             if st == 0 && !sample.is_null() {
-                // flags = 0 → synchronous decode (callback fires inline).
+                // flags = 0 -> synchronous decode (callback fires inline).
                 let st = (lib.VTDecompressionSessionDecodeFrame)(
                     self.session,
                     sample,
@@ -1938,8 +1835,7 @@ impl VtDecoder {
         self.drain()
     }
 
-    /// End-of-stream: nothing is held back (synchronous decode, no B-frame
-    /// delay in this profile) — just drain the queue.
+    /// Drains any remaining decoded frames (synchronous decode holds no B-frame backlog).
     pub(super) fn flush(&mut self) -> Vec<VideoFrame> {
         self.drain()
     }
@@ -1994,16 +1890,13 @@ impl Drop for VtDecoder {
 }
 
 
-// ---------------------------------------------------------------------------
-// Tests — a real encode → decode roundtrip on Apple hardware (no TCC needed).
-// ---------------------------------------------------------------------------
+// Tests: hardware encode -> decode roundtrip (no TCC permissions needed)
 
 #[cfg(test)]
 mod vt_tests {
     use super::*;
 
-    /// Encode 30 synthetic RGBA frames → Annex-B → decode them back. Verifies
-    /// the whole VT session + Annex-B/AVCC conversion works on this machine.
+    /// Encodes 30 synthetic RGBA frames to Annex-B and decodes them back.
     #[test]
     fn videotoolbox_roundtrip() {
         if VtLib::get().is_none() {
@@ -2152,24 +2045,14 @@ mod vt_tests {
         VideoFrame::new(w, h, U8Vec::from_vec(rgba))
     }
 
-    /// An EXPORT submits frames as fast as it renders them, far faster than
-    /// they play. Stamped with the wall clock (what `encode` does for a
-    /// live call), sixty frames rendered in a fraction of a second are a
-    /// fraction of a second of video to the rate control, which then gives
-    /// them a fraction of the bitrate; stamped with the frames' own times
-    /// (`encode_at`), they are two seconds of video and get two seconds'
-    /// worth of bits.
+    /// Verifies `encode_at` uses caller timestamps for bitrate control rather than wall-clock time.
     #[test]
     fn frames_stamped_with_their_own_times_get_the_bitrate_of_their_duration() {
         if VtLib::get().is_none() {
             eprintln!("VideoToolbox unavailable — skipping");
             return;
         }
-        // A bitrate the rate control can actually bind at: at 1000 kbps these
-        // incompressible noise frames sit on the quality floor (~450 KB for
-        // either stamping, both far over the 250 KB that two seconds would
-        // get), so the stamps could not show. At 8000 kbps two seconds are
-        // 2 MB, the floor is what the wall-clock run gets.
+        // Test at 8000 kbps because 1000 kbps saturates the quality floor on incompressible noise.
         let (w, h, kbps) = (320u32, 240u32, 8000u32);
         let mut live = VtEncoder::open(w, h, kbps).expect("encoder open");
         let mut offline = VtEncoder::open(w, h, kbps).expect("encoder open");
@@ -2194,12 +2077,7 @@ mod vt_tests {
         );
     }
 
-    /// A call's encoder follows its network: told a lower bitrate in the
-    /// middle of a stream, it spends that rate from then on - the same
-    /// stream, nothing re-opened. Noise frames stamped 1/30 s apart (the rate
-    /// control spends bits by the stamps): two seconds at 8000 kbps, then
-    /// the change to 3000 kbps; the first second after it is the rate
-    /// control settling and is not counted, the two seconds after that are.
+    /// Verifies `set_bitrate` updates bitrate mid-stream without reopening the session.
     #[test]
     fn an_encoder_told_a_lower_bitrate_mid_stream_spends_it_from_then_on() {
         use azul_css::corety::OptionU8Vec;
@@ -2265,10 +2143,7 @@ mod vt_tests {
         frame
     }
 
-    /// A Rec.601 camera (the SD presets, many external cameras) is encoded
-    /// as Rec.601: the session's colour tags come from the frames, not a
-    /// fixed Rec.709, and the decoder reads the stream's matrix by value
-    /// (`CFEqual`), so the receiver converts with the sender's matrix.
+    /// Verifies Rec.601 NV12 inputs retain Rec.601 color tags through encode and decode.
     #[test]
     fn a_rec601_frame_is_tagged_rec601_and_decodes_back_as_rec601() {
         if VtLib::get().is_none() {
@@ -2292,11 +2167,7 @@ mod vt_tests {
         }
     }
 
-    /// A full-range frame ('420f': a camera or a screen share opened with a
-    /// full-range config) is encoded from a full-range buffer: its levels
-    /// arrive as they left. Copied into the fixed video-range ('420v') pool,
-    /// the encoder read 0..255 as 16..235 and a receiver asking for full
-    /// range got every level moved (64 came back near 56).
+    /// Verifies full-range NV12 (`420f`) preserves luma levels instead of clamping to video range.
     #[test]
     fn a_full_range_frame_keeps_its_levels_through_the_codec() {
         if VtLib::get().is_none() {
@@ -2325,11 +2196,7 @@ mod vt_tests {
         );
     }
 
-    /// The tile a stream shows in changes size mid-stream (a window resize,
-    /// a switch to the speaker view): the next picture comes out at the new
-    /// size. The change used to wait for the next IDR - two seconds of
-    /// pictures at the old size in AzMeet, and never for a stream whose
-    /// random-access points are not IDRs or that stopped sending.
+    /// Verifies mid-stream `set_output_size` changes apply on the next frame without waiting for an IDR.
     #[test]
     fn an_output_size_change_mid_stream_takes_effect_at_the_next_picture() {
         if VtLib::get().is_none() {
@@ -2407,12 +2274,7 @@ mod vt_tests {
         }
     }
 
-    /// A decoded picture can stay where VideoToolbox put it: an
-    /// IOSurface-backed buffer the decoder hands over retained, with no copy
-    /// into CPU memory - what a GPU window samples directly (the next step:
-    /// an external image bound with `CGLTexImageIOSurface2D`). Copied out, it
-    /// is the frame the byte path gives; and while pictures stay native, no
-    /// byte frame is made.
+    /// Verifies `set_native_output(true)` retains IOSurface-backed buffers without CPU copies.
     #[test]
     fn a_decoded_picture_can_stay_in_its_iosurface() {
         if VtLib::get().is_none() {

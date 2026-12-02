@@ -1,6 +1,5 @@
-//! The engine's `DisplayFeatures` of an iOS display: the answer of `ios_display` (points, the table of the display class and
-//! what UIKit measured) in the shapes the layout window takes (`LayoutWindow::report_display_features`). Host-compiled and tested
-//! (the shell that calls it, `shell2/ios/system_ui.rs`, only exists for an iOS target).
+//! Converts `IosDisplay` geometry (UIKit measurements and device-class lookup) into `DisplayFeatures`
+//! for `LayoutWindow::report_display_features`. Host-compiled so tests run without an iOS target.
 
 use azul_core::{
     display_features::{
@@ -19,9 +18,8 @@ fn logical(rect: &IosRect) -> LogicalRect {
     )
 }
 
-/// The engine's `DisplayFeatures` of an iOS display: the cutout `approximate` (it is from a table), the corners, the
-/// status bar with the rect it has when shown and whether it is on screen, the home indicator and the fingerprint
-/// sensor (never with a place on the glass).
+/// Builds `DisplayFeatures` from `IosDisplay` (approximate cutout, corner radii, status/home bars,
+/// and fingerprint sensor kind without glass coordinates).
 #[must_use]
 pub fn features_of(display: &IosDisplay, status_visible: bool, navigation_visible: bool) -> DisplayFeatures {
     let cutouts = display.cutout.map_or_else(Vec::new, |(rect, kind)| {

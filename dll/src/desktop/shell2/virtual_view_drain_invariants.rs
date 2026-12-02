@@ -1,10 +1,8 @@
-//! The phone shells re-invoke the VirtualViews whose content arrived later BEFORE they raster a CPU frame, pinned in their source (a test
-//! binary on one host cannot run them).
+//! Source-level contract test verifying that mobile shells (Android, iOS) drain
+//! `pending_virtual_view_updates` before every CPU `render_frame`.
 //!
-//! The GPU path drains the queue (`pending_virtual_view_updates`, filled by `trigger_all_virtual_view_rerender`) inside `generate_frame`; the
-//! CPU path has no `generate_frame`, so every shell that rasters on the CPU drains it itself, right before `render_frame` (macOS, X11, Wayland,
-//! Windows and the headless shell all do). The Android and the iOS shell did not: AzMaps showed no tile on the CPU renderer of either phone (its
-//! controls and its attribution drew, the map did not) while the same app drew them on the GPU path (the iOS Simulator run of 2026-11-28).
+//! Unlike the GPU path (which drains inside `generate_frame`), the CPU path has no
+//! `generate_frame` hook and must drain explicitly before rasterizing.
 
 const SHELLS: &[(&str, &str)] = &[
     ("android", include_str!("android/mod.rs")),

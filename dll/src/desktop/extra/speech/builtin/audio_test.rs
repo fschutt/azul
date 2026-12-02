@@ -1,6 +1,5 @@
-//! The resampler (a tone keeps its pitch and loudness, what is above the target band does not
-//! fold back into it) and the end-pointer (one utterance out of a room with noise, clicks and
-//! pauses), on synthetic signals that are the same every run.
+//! Unit tests for the resampler (pitch/loudness preservation, anti-aliasing) and end-pointer
+//! (speech segmentation against synthetic noise and pauses).
 
 use super::{Endpointer, Progress, Resampler, Vad, MODEL_RATE};
 

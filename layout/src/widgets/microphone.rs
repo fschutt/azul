@@ -40,12 +40,18 @@ use crate::{
 
 // --- User hook: on_frame (backreference DI, FFI-exposed) ---
 
-/// User hook fired once per captured audio chunk.
+/// User hook fired once per captured audio chunk (`AudioFrame`) so the application can save,
+/// process, or stream it (`MicrophoneWidget::with_on_frame`).
 ///
-/// The widget's private writeback invokes it with each
-/// [`AudioFrame`] so application code can save it, apply effects, or send it
-/// over the network (azul-meet). Returns `Update` like any callback. Wired via
-/// [`MicrophoneWidget::with_on_frame`].
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Captured or decoded media payload `AudioFrame` produced for this frame.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnAudioFrameCallbackType = extern "C" fn(RefAny, CallbackInfo, AudioFrame) -> Update;
 impl_widget_callback!(
     OnAudioFrame,
@@ -114,6 +120,14 @@ pub struct MicrophoneWidget {
 
 impl MicrophoneWidget {
     /// Create a microphone widget for the given capture config.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`AudioConfig`, passed as `AudioConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MicrophoneWidget` instance ready for configuration or use.
     #[must_use]
     pub const fn create(config: AudioConfig) -> Self {
         Self {
@@ -122,9 +136,12 @@ impl MicrophoneWidget {
         }
     }
 
-    /// Set a hook invoked with every captured audio chunk - for saving,
-    /// effects, or sending over the network (azul-meet). The backreference DI
-    /// pattern (see `architecture.md`).
+    /// Sets a callback invoked with each captured audio chunk.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_frame` - Callback of type `OnAudioFrameCallback` invoked by `MicrophoneWidget::set_on_frame` (`OnAudioFrameCallback` callback wrapper).
     pub fn set_on_frame<C: Into<OnAudioFrameCallback>>(&mut self, data: RefAny, on_frame: C) {
         self.on_frame = Some(OnAudioFrame {
             refany: data,
@@ -133,7 +150,16 @@ impl MicrophoneWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_frame`](Self::set_on_frame).
+    /// Builder form of `set_on_frame`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_frame` - Callback of type `OnAudioFrameCallback` invoked by `MicrophoneWidget::with_on_frame` (`OnAudioFrameCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MicrophoneWidget` with `on frame` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_frame<C: Into<OnAudioFrameCallback>>(
         mut self,
@@ -144,9 +170,11 @@ impl MicrophoneWidget {
         self
     }
 
-    /// Build the widget's DOM: a single invisible node, fed by a background
-    /// capture thread started on mount. Place it anywhere in your tree - the
-    /// capture lives as long as the node is mounted (unmount stops it).
+    /// Builds an invisible mount node that runs background microphone capture while present in the DOM.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `MicrophoneWidget::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let state = MicrophoneWidgetState {

@@ -1,10 +1,7 @@
-//! Source-text invariants for notification platform code that a host test
-//! binary cannot run: it is `#[cfg(target_os = ...)]` code of another OS, or
-//! Java in the APK. What it decides that a host CAN check lives in
-//! `azul_layout::managers::notification::wire` and is tested there
-//! (`layout/tests/native_notifications.rs`); these pin the SHAPES whose
-//! absence was the defect, the way `loop_wakeup_invariants` does for the run
-//! loops.
+//! Source-level invariants for cross-OS notification code that host tests cannot execute directly.
+//!
+//! Cross-platform decision logic is tested in `azul_layout::managers::notification::wire`; these
+//! tests pin structural contracts across `#[cfg(target_os = ...)]` Rust code and Android Java glue.
 
 use crate::desktop::loop_wakeup_invariants::top_level_fn_body;
 
@@ -65,15 +62,11 @@ fn every_linux_notify_is_sent_without_waiting() {
     );
 }
 
-/// `Activity.requestPermissions` starts the system dialog's activity and must
-/// run on the UI thread. `CallbackInfo::request_notification_permission` (and
-/// every other runtime permission) is dispatched on `android_main`'s thread,
-/// which is not it - the permission backend called it from there directly
-/// ("works in theory"). It must hop to the UI thread through the Java helper.
+/// `Activity.requestPermissions` must run on the Android UI thread via the Java helper rather than
+/// directly from `android_main`'s thread.
 #[test]
 fn the_android_permission_dialog_is_requested_on_the_ui_thread() {
-    // The plural: ONE request for all the permissions of a capability (the Android shell review renamed
-    // `request_permission` to `request_permissions` when it took a list).
+    // Batch all permissions for a capability into one `request_permissions` call.
     let rust = top_level_fn_body(PERMISSION_ANDROID_RS, "fn request_permissions(");
     assert!(
         !rust.contains("\"requestPermissions\""),
@@ -108,11 +101,8 @@ fn the_android_permission_dialog_is_requested_on_the_ui_thread() {
     assert!(next.contains("requestPermissions("), "{next}");
 }
 
-/// `AppConfig::app_id` names the app on every run path - the windowed run,
-/// the tray-only run, the crash reporter, iOS's `UIApplicationMain` - and
-/// the toast activator, the launch hooks and the first window read the
-/// identity. The one place the AppConfig is in hand before all of them is
-/// `App::create`, so it declares the id there.
+/// `App::create` must register `AppConfig::app_id` before any run path (windowed, tray, crash
+/// reporter, iOS `UIApplicationMain`, toast activator, or launch hooks) reads it.
 #[test]
 fn the_app_declares_its_app_id_when_it_is_created() {
     let start = APP_RS

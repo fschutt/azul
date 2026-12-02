@@ -1,28 +1,11 @@
-//! Bring a window to the front, per platform (9h-i-a-ii).
+//! Per-platform window raising (`raise_window`), drained from `azul_layout::managers::window_activation`.
 //!
-//! The request comes from off the event loop - a desktop's media widget
-//! clicking MPRIS `Raise` - and is parked in
-//! `azul_layout::managers::window_activation` until the owning window's pass
-//! drains it. This is what happens then.
-//!
-//! # Every platform disagrees about whether an app may do this at all
-//!
-//! Focus stealing is a real problem, and each platform has taken a different
-//! position on it. That is why this is per-backend rather than one call:
-//!
-//! - **macOS** allows it outright (`activateIgnoringOtherApps:`).
-//! - **Windows** allows it only for the app that already owns the foreground, and silently does
-//!   nothing otherwise - so the documented fallback is to flash the taskbar button instead of
-//!   pretending it worked.
-//! - **X11** has no permission model at all: `_NET_ACTIVE_WINDOW` asks the window manager, and
-//!   every mainstream WM honours it.
-//! - **Wayland** refuses BY DESIGN, and cannot be worked around - see below.
+//! - macOS: `activateIgnoringOtherApps:` + `makeKeyAndOrderFront:`.
+//! - Windows: `SetForegroundWindow` (only succeeds if already foreground; returns `false` otherwise).
+//! - X11: `_NET_ACTIVE_WINDOW` EWMH client message (honored by mainstream WMs).
+//! - Wayland: unsupported (`xdg_activation_v1` requires a recent input serial unavailable to background callers).
 
-/// Raise the window this handle names.
-///
-/// Returns `false` when the platform declined or has no way to do it, which
-/// the caller logs rather than retries: a refusal is a policy answer, not a
-/// transient failure.
+/// Raises the window named by `handle`, returning `false` if the platform policy disallows it.
 pub fn raise_window(handle: azul_core::window::RawWindowHandle) -> bool {
     use azul_core::window::RawWindowHandle;
 
@@ -35,15 +18,8 @@ pub fn raise_window(handle: azul_core::window::RawWindowHandle) -> bool {
         RawWindowHandle::Xlib(h) => raise_x11(h.display, h.window),
         #[cfg(target_os = "linux")]
         RawWindowHandle::Wayland(_) => {
-            // NOT A GAP. `xdg_activation_v1` needs a token minted from a
-            // recent INPUT SERIAL, and a request arriving on a D-Bus thread
-            // has no serial - by construction, because the whole point of the
-            // protocol is that only an app the user just interacted with may
-            // take focus. A compositor that let this through would be broken.
-            // The honest answer is "no", and an app that wants attention on
-            // Wayland asks for it through the compositor's own affordances
-            // (an urgency hint on the taskbar entry), which is a different
-            // feature.
+            // `xdg_activation_v1` requires a token from a recent input serial, which background/D-Bus
+            // callers cannot obtain; callers needing attention on Wayland must use an urgency hint instead.
             static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
             if WARNED.set(()).is_ok() {
                 crate::plog_info!(
@@ -57,11 +33,7 @@ pub fn raise_window(handle: azul_core::window::RawWindowHandle) -> bool {
     }
 }
 
-/// `[NSApp activateIgnoringOtherApps:YES]` then `[window makeKeyAndOrderFront:]`.
-///
-/// BOTH are needed and neither is enough: activating brings the APPLICATION
-/// forward but leaves whichever window was key still key, and ordering a window
-/// front inside a background app puts it above that app's own windows only.
+/// Activates the app and orders `ns_window` front; both calls are required so background apps also raise.
 #[cfg(target_os = "macos")]
 fn raise_macos(ns_window: *mut core::ffi::c_void) -> bool {
     if ns_window.is_null() {
@@ -87,16 +59,9 @@ fn raise_macos(ns_window: *mut core::ffi::c_void) -> bool {
     }
 }
 
-/// `SetForegroundWindow`, after un-minimising.
+/// Restores a minimized window via `ShowWindow(SW_RESTORE)` and calls `SetForegroundWindow`.
 ///
-/// A MINIMISED window cannot be foreground, so `SetForegroundWindow` on one
-/// succeeds and leaves it in the taskbar - which looks exactly like the raise
-/// being ignored. `ShowWindow(SW_RESTORE)` first is what makes it visible.
-///
-/// Windows REFUSES the call outright unless this process already owns the
-/// foreground (or the user just interacted with it), and it reports that by
-/// returning false rather than by an error. Passing that back is what lets the
-/// caller say so instead of claiming success.
+/// Windows rejects foreground focus changes unless the process already owns focus, returning `false`.
 #[cfg(target_os = "windows")]
 fn raise_windows(hwnd: *mut core::ffi::c_void) -> bool {
     use crate::desktop::shell2::windows::dlopen::Win32Libraries;
@@ -117,16 +82,7 @@ fn raise_windows(hwnd: *mut core::ffi::c_void) -> bool {
     }
 }
 
-/// `_NET_ACTIVE_WINDOW`, the EWMH way to ask the window manager.
-///
-/// A CLIENT MESSAGE TO THE ROOT WINDOW, not `XRaiseWindow`: raising restacks
-/// the window without giving it focus, so it comes to the front and then
-/// ignores the keyboard. Every mainstream WM implements this message, and one
-/// that does not simply drops it.
-///
-/// `data[0] = 2` is the source indication for "a pager or another application
-/// asked", which is exactly what this is - claiming `1` ("the application
-/// itself, from user action") would be a lie some window managers check.
+/// Sends an EWMH `_NET_ACTIVE_WINDOW` client message (`data[0] = 2`, external/pager source) to the root window.
 #[cfg(target_os = "linux")]
 fn raise_x11(display: *mut core::ffi::c_void, window: u64) -> bool {
     use crate::desktop::shell2::linux::x11::{
@@ -159,10 +115,7 @@ fn raise_x11(display: *mut core::ffi::c_void, window: u64) -> bool {
         let root = (xlib.XRootWindow)(display, screen);
 
         let mut data = XClientMessageData { l: [0; 5] };
-        // `data[0]` is the SOURCE INDICATION. `2` is "a pager or another
-        // application asked", which is exactly what this is; claiming `1`
-        // ("the application itself, from a user action") would be a lie, and
-        // some window managers treat the two differently on purpose.
+        // `data[0]` = 2 indicates a pager/external request rather than direct user interaction (1).
         data.l[0] = 2;
         let mut event = XEvent {
             client_message: XClientMessageEvent {
@@ -174,15 +127,12 @@ fn raise_x11(display: *mut core::ffi::c_void, window: u64) -> bool {
                 // narrows here (an XID never exceeds 32 bits anyway).
                 window: window as _,
                 message_type: atom,
-                // 32-BIT ITEMS. The EWMH message is five longs; declaring 8 or
-                // 16 makes the WM read the payload as bytes and ignore it.
+                // EWMH specifies 32-bit longs (five elements).
                 format: 32,
                 data,
             },
         };
-        // The mask the WM listens on for root-window messages. A message sent
-        // with any other mask is delivered nowhere and looks exactly like the
-        // WM ignoring the request.
+        // Root window WM event mask required for EWMH client message delivery.
         (xlib.XSendEvent)(
             display,
             root,

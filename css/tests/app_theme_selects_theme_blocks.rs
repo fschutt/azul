@@ -1,15 +1,8 @@
-//! `@theme(<name>)` is a block of the APP THEME (`flat`, `flora`, later `native` and user themes),
-//! live exactly while that theme is the app's; `@theme(light)` / `@theme(dark)` keep meaning the
-//! COLOUR SCHEME.
+//! Tests that `@theme(<name>)` selects application themes while `@theme(light)` /
+//! `@theme(dark)` select the color scheme.
 //!
-//! The mechanism the widget migration rests on: every widget carries ALL its theme blocks (a flat
-//! one and a flora one, as const statics), and the dynamic-condition matching - the same machinery
-//! as `@media`, `@os` and dark mode - keeps only the active theme's. So an app does not write
-//! `with_theme` on every widget, and a widget cannot be forgotten in the other theme.
-//!
-//! Every check pins BOTH directions: a block that "works" by applying unconditionally would pass
-//! a one-sided assertion (and that is exactly what `@theme(flora)` did before: the unknown name
-//! parsed to NO condition, so its rules applied in every theme).
+//! Checks both inclusion and exclusion directions for static widget theme blocks
+//! so an unrecognized theme name cannot silently apply unconditionally.
 
 use azul_css::{
     dynamic_selector::{
@@ -30,8 +23,7 @@ const fn ink(c: ColorU) -> CssProperty {
     CssProperty::const_text_color(StyleTextColor { inner: c })
 }
 
-/// The shape a migrated widget ships: its theme blocks as const statics, each declaration
-/// conditioned on its theme (and, for a dark twin, on the colour scheme as well).
+/// Example migrated widget declaration table with per-theme (and dark-mode) conditions.
 static WIDGET_INK: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::with_single_condition(
         ink(FLAT_INK),
@@ -99,16 +91,14 @@ fn a_named_theme_block_parses_as_that_app_theme() {
             "{css} must be ONE rule block conditioned on the app theme `flora`"
         );
     }
-    // A spin-off name survives whole: the theme chain (scripts/ideas/RICING_LAYERS_... §7)
-    // expands `xyz:pink` later; the parser must not cut it.
+    // Keep the full spin-off name (`xyz:pink`) intact for theme-chain expansion.
     assert_eq!(
         conditions_of("@theme(xyz:pink) { div { color: red; } }"),
         vec![vec![named("xyz:pink")]]
     );
 }
 
-/// The regression this whole step starts from: `@theme(flora)` parsed to NO condition, so a
-/// widget's flora block painted in every app.
+/// Regression test: `@theme(flora)` previously parsed with no condition and applied globally.
 #[test]
 fn a_flora_block_does_not_apply_in_an_app_that_did_not_choose_flora() {
     let conditions = conditions_of("@theme(flora) { div { color: red; } }");
@@ -177,7 +167,7 @@ fn light_and_dark_still_match_the_colour_scheme_whatever_the_app_theme() {
     assert!(!live(&light[0], &ctx("flora", azul_css::system::DarkLightMode::Dark)));
 }
 
-/// A theme's dark sub-mode is a colour-scheme block NESTED in the theme block: it needs both.
+/// A dark sub-mode is a color-scheme block nested inside a theme block and requires both.
 #[test]
 fn a_dark_block_nested_in_a_theme_block_needs_the_theme_and_the_dark_scheme() {
     let blocks = conditions_of("@theme(flora) { @theme(dark) { div { color: red; } } }");
@@ -197,10 +187,8 @@ fn names(chain: &StringVec) -> Vec<&str> {
     chain.as_ref().iter().map(AzString::as_str).collect()
 }
 
-/// The context holds the active theme as a CHAIN, most specific first, built by the one chain
-/// builder (`theme_chain::expand_chain`): the app theme, its `:` prefixes, and the default theme
-/// as the floor every chain ends in (design §7.1). Which of two compiled-in themes' blocks
-/// apply when both are in the chain is the matcher's decision, not the chain's.
+/// Verifies that the active theme chain orders the app theme, its `:` prefixes,
+/// and the default fallback theme most-specific-first (`theme_chain::expand_chain`).
 #[test]
 fn the_theme_chain_is_the_app_theme_over_the_default_theme() {
     assert_eq!(names(&app_theme_chain("flora")), ["flora", "flat"]);
@@ -216,9 +204,8 @@ fn the_theme_chain_is_the_app_theme_over_the_default_theme() {
     );
 }
 
-/// `AZ_THEME=xyz:pink` outranks the app's own choice and gives the context the spin-off's prefix
-/// chain over the default theme. Through the variable's VALUE (`ThemeEnv::from_values`), never
-/// the process environment, so no other test sees it.
+/// Verifies `AZ_THEME=xyz:pink` overrides the app theme via `ThemeEnv::from_values`
+/// without mutating the process environment.
 #[test]
 fn az_theme_xyz_pink_gives_the_context_the_chain_xyz_pink_xyz_flat() {
     let env = ThemeEnv::from_values(Some("xyz:pink"), None);
@@ -287,8 +274,7 @@ fn declaration_helpers_add_read_and_strip_the_theme_name() {
     assert!(hover.is_light_half());
     assert_eq!(hover.pseudo_state_conditions(), vec![PseudoStateType::Hover]);
 
-    // A widget pinned to one theme (`with_theme`) uses that theme's block WITHOUT the name, so
-    // it applies whatever the app theme is.
+    // A widget pinned via `with_theme` strips the theme name so its block applies regardless of app theme.
     let pinned = dark.without_theme_names();
     assert_eq!(
         pinned.apply_if.as_slice(),

@@ -1,41 +1,9 @@
-//! GNOME Native Menu Integration via DBus - Self-Contained Module
+//! Self-contained GNOME native menu integration over `libdbus-1` (`dlopen`'d).
 //!
-//! This module implements the complete GTK DBus menu protocol for GNOME Shell integration.
-//! It is designed to be completely independent and can be easily disabled or removed.
-//!
-//! ## Module Structure
-//!
-//! - `mod.rs` - Public API and detection logic (this file)
-//! - `menu_protocol.rs` - org.gtk.Menus interface implementation
-//! - `actions_protocol.rs` - org.gtk.Actions interface implementation
-//! - `menu_conversion.rs` - Menu → DBus format conversion
-//! - `x11_properties.rs` - X11 window property setting
-//! - `manager.rs` - dlopen-based menu manager
-//! - `protocol_impl.rs` - dlopen-based protocol implementation
-//! - `shared_dbus.rs` - Shared DBus library instance
-//!
-//! ## Environment Variables
-//!
-//! Read once at the start of the app (`LinuxSettings`), not here:
-//!
-//! - `AZ_DISABLE_GNOME_MENUS=1` - Force fallback to CSD menus
-//! - `AZ_GNOME_MENU_DEBUG=1` - Enable debug logging
-//!
-//! ## Architecture
-//!
-//! ```text
-//! GnomeMenuManager (manager.rs)
-//!     ├── SharedDbusLib (shared_dbus.rs)
-//!     │   └── dlopen'd libdbus-1 instance
-//!     ├── menu_protocol.rs
-//!     │   └── DbusMenuGroup / DbusMenuItem types
-//!     ├── actions_protocol.rs
-//!     │   └── org.gtk.Actions types and callback queue
-//!     ├── ProtocolImpl (protocol_impl.rs)
-//!     │   └── dlopen-based interface registration
-//!     └── MenuConversion (menu_conversion.rs)
-//!         └── Menu → DBus format
-//! ```
+//! Implements `org.gtk.Menus` and `org.gtk.Actions` for GNOME Shell via
+//! [`GnomeMenuManager`], converting Azul menus (`MenuConversion`) and setting X11 window
+//! properties (`X11Properties`). Controlled at startup via `LinuxSettings`
+//! (`AZ_DISABLE_GNOME_MENUS=1`, `AZ_GNOME_MENU_DEBUG=1`).
 
 mod actions_protocol;
 mod manager;
@@ -66,7 +34,7 @@ use crate::{desktop::platform_settings::PlatformEnv, log_debug};
 pub struct MenuTrace(bool);
 
 impl MenuTrace {
-    /// Logs nothing.
+    /// Disabled trace logger (no output).
     pub const OFF: Self = Self(false);
 
     /// A trace that logs when `on`.
@@ -83,14 +51,8 @@ impl MenuTrace {
     }
 }
 
-/// Check if GNOME native menus should be used
-///
-/// Returns `false` if:
-/// - `AZ_DISABLE_GNOME_MENUS=1` is set ([`LinuxSettings::disable_gnome_menus`])
-/// - Not running on GNOME desktop (checks `XDG_CURRENT_DESKTOP`)
-/// - DBus session bus not available (`DBUS_SESSION_BUS_ADDRESS`)
-///
-/// `linux` and `env` are what the app read at its start; the call reads nothing.
+/// Returns whether GNOME native menus should be enabled for the startup `linux` settings and
+/// `env` snapshot (requires GNOME desktop, D-Bus session bus, and `AZ_DISABLE_GNOME_MENUS` unset).
 pub fn should_use_gnome_menus(linux: &LinuxSettings, env: &PlatformEnv) -> bool {
     let trace = MenuTrace::new(linux.gnome_menu_debug);
 

@@ -1,24 +1,15 @@
-//! MP4 -> H.264 Annex-B demuxer for the video decoder.
+//! MP4 -> H.264 Annex-B demuxer for the video decoder (`video-native` feature).
 //!
-//! gpu-video (Vulkan Video) decodes raw H.264 *elementary streams* (the Annex-B
-//! byte-stream format) only — it does NOT parse MP4 containers. This module
-//! pulls the H.264 track out of an MP4, converts its AVCC (4-byte-length-
-//! prefixed NAL) samples into Annex-B (start-code-prefixed), and prepends the
-//! SPS/PPS (from the `avcC` box) before each keyframe so a decoder can start on
-//! any IDR. The output chunks feed straight into gpu-video's
-//! `EncodedInputChunk { data, pts }`.
-//!
-//! Pure Rust (`mp4` crate), behind the `video-native` feature — unit-testable
-//! on any machine, no GPU needed (which matters here: this box's NVK driver
-//! exposes no Vulkan Video decode, so the gpu-video decode step is gated, but
-//! the demux is fully verifiable).
+//! Extracts the H.264 track from an MP4 container, converts 4-byte length-prefixed AVCC samples
+//! into Annex-B start-code NAL streams, and prepends `avcC` SPS/PPS before each keyframe so
+//! `gpu-video` `EncodedInputChunk` decoding can start on any IDR. Pure Rust (`mp4` crate),
+//! testable without a GPU.
 
 use std::io::{Cursor, Read, Seek};
 
 use mp4::{MediaType, Mp4Reader};
 
-// AVCC -> Annex-B is the container module's (`container::append_avcc_as_annexb`):
-// one rewrite for this demuxer and the VideoToolbox encoder's output.
+// Shared AVCC -> Annex-B conversion used by both this demuxer and the VideoToolbox encoder.
 use super::container::append_avcc_as_annexb;
 use crate::desktop::extra::byte_source::{ByteSource, Wait};
 
@@ -43,11 +34,8 @@ pub(crate) enum ChunkError {
     Failed(String),
 }
 
-/// An MP4's H.264 track as an INDEX: the stream's parameters and where every
-/// access unit is, read from the container's header (`moov`, before or after
-/// the media data) alone - the access units stay in the file until
-/// [`chunk`](Self::chunk) reads one, so a player starts before a download
-/// ends and never holds a movie in memory.
+/// Header-only index of an MP4's H.264 track (`moov` parameters and sample offsets),
+/// allowing [`chunk`](Self::chunk) to read access units on demand without buffering the whole file.
 #[derive(Debug, Clone)]
 pub(crate) struct H264Index {
     pub width: u32,
@@ -62,10 +50,8 @@ pub(crate) struct H264Index {
 }
 
 impl H264Index {
-    /// The index of the H.264 track of the MP4 `reader` reads (`len` bytes).
-    /// Reads the boxes before the media data and the `moov` wherever it is -
-    /// never the media data itself (a fragmented MP4 is the exception: its
-    /// access units are read whole).
+    /// Indexes the H.264 track from `reader` (`len` bytes) without reading media data
+    /// (except fragmented MP4s, whose `moof` access units are read eagerly).
     pub(crate) fn read<R: Read + Seek>(reader: R, len: u64) -> Result<H264Index, String> {
         let mut reader = Mp4Reader::read_header(reader, len)
             .map_err(|e| format!("mp4 header parse failed: {e}"))?;
@@ -223,8 +209,7 @@ impl H264Index {
     }
 }
 
-/// One AVCC sample as an Annex-B access unit: the parameter sets in front of a
-/// keyframe, so a decoder can start on it.
+/// Converts one AVCC sample to Annex-B, prepending SPS/PPS before keyframes.
 fn annexb_access_unit(avcc: &[u8], keyframe: bool, sps: &[u8], pps: &[u8]) -> Vec<u8> {
     let mut annexb = Vec::with_capacity(avcc.len() + 16 + sps.len() + pps.len());
     if keyframe {
@@ -302,7 +287,7 @@ impl SampleTable {
             }
         }
         decode.resize(count, t);
-        // Composition offsets (`ctts`): when a decoded frame is SHOWN.
+        // Composition offsets (`ctts`) shift decode time to presentation time.
         let mut shown = vec![0i32; count];
         let mut i = 0usize;
         for &(n, offset) in &self.offsets {
@@ -369,11 +354,7 @@ pub struct DemuxedH264 {
     pub chunks: Vec<H264Chunk>,
 }
 
-/// Demux an in-memory MP4 into an Annex-B H.264 stream.
-///
-/// Returns an error if the bytes aren't a parseable MP4 or carry no H.264/AVC
-/// video track. Assumes the standard 4-byte NAL length prefix
-/// (`lengthSizeMinusOne == 3`), which every browser/ffmpeg-produced MP4 uses.
+/// Demuxes an in-memory MP4 into an Annex-B H.264 stream (assuming 4-byte NAL length prefixes).
 pub fn demux_mp4_h264(mp4_bytes: &[u8]) -> Result<DemuxedH264, String> {
     let size = mp4_bytes.len() as u64;
     let mut reader = Mp4Reader::read_header(Cursor::new(mp4_bytes), size)
@@ -448,8 +429,7 @@ pub fn demux_mp4_h264(mp4_bytes: &[u8]) -> Result<DemuxedH264, String> {
     })
 }
 
-/// When a sample is SHOWN, in milliseconds: its decode time `start_time` plus
-/// its composition offset (`ctts`), over the track's `timescale`.
+/// Computes presentation timestamp in milliseconds from decode time, `ctts` offset, and `timescale`.
 fn presentation_ms(start_time: u64, rendering_offset: i32, timescale: f64) -> f64 {
     (start_time as f64 + f64::from(rendering_offset)) * 1000.0 / timescale
 }
@@ -458,8 +438,7 @@ fn presentation_ms(start_time: u64, rendering_offset: i32, timescale: f64) -> f6
 mod demux_tests {
     use super::*;
 
-    /// Hand-built AVCC buffer (two NALs: lengths 3 and 2) converts to two
-    /// start-code-prefixed NALs, no SPS/PPS prepend at this layer.
+    /// Verifies splitting two length-prefixed AVCC NALs into Annex-B without prepending SPS/PPS.
     #[test]
     fn avcc_to_annexb_splits_length_prefixed_nals() {
         // [len=3][AA BB CC][len=2][DD EE]
@@ -475,9 +454,7 @@ mod demux_tests {
         );
     }
 
-    /// A stream with B-frames DECODES a frame before it SHOWS it: the `ctts`
-    /// offset is what moves it to its place. Big Buck Bunny's 360p clip has
-    /// 194 `ctts` entries; without them its frames play in decode order.
+    /// Verifies `ctts` composition offsets adjust presentation time relative to decode time for B-frames.
     #[test]
     fn a_presentation_time_includes_the_composition_offset() {
         // 15360 ticks per second (BBB's timescale), 512 ticks per frame.
@@ -533,7 +510,7 @@ mod demux_tests {
         assert!(keyframes >= 1, "at least one keyframe");
     }
 
-    // ---- the index: a track read from its header, its access units on demand ----
+    // Streaming index: header-only track metadata with on-demand chunk reads.
 
     use std::sync::{Arc, Mutex, PoisonError};
 
@@ -559,9 +536,7 @@ mod demux_tests {
         out
     }
 
-    /// Twelve frames at 25 fps, a keyframe every fourth, as azul's muxer writes
-    /// them: the index (`moov`) AFTER the media data, like a file nobody
-    /// prepared for streaming.
+    /// Builds 12 frames at 25 fps with a trailing `moov` box (keyframe every fourth frame).
     fn twelve_frames() -> Vec<u8> {
         let mut muxer = super::super::container::Mp4Muxer::create(320, 180, 25.0);
         for i in 0..12_u8 {
@@ -637,11 +612,8 @@ mod demux_tests {
         }
     }
 
-    /// A player starts on the header: the index comes from the `moov` (here at
-    /// the END of the file) while the media data has not arrived; an access
-    /// unit whose bytes are missing is "not yet", not a failure; once they
-    /// arrive it is the stream's access unit, exactly as the whole-file
-    /// demuxer hands it out.
+    /// Verifies streaming playback reads a trailing `moov` header, returns `NotYet` while
+    /// sample bytes are missing, and yields exact chunks once those bytes arrive.
     #[test]
     fn an_mp4_indexes_from_its_header_and_hands_a_chunk_out_only_when_its_bytes_are_here() {
         let file = twelve_frames();

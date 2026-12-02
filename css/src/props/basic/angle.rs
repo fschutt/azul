@@ -16,11 +16,16 @@ use crate::{
 #[repr(C)]
 #[derive(Default)]
 pub enum AngleMetric {
+    /// Degrees (`deg`, `360deg` = full circle).
     #[default]
     Degree,
+    /// Radians (`rad`, `2*pi rad` = full circle).
     Radians,
+    /// Gradians (`grad`, `400grad` = full circle).
     Grad,
+    /// Fractional turns (`turn`, `1turn` = full circle).
     Turn,
+    /// Percentage angle fraction (`%`, `100%` = full circle).
     Percent,
 }
 
@@ -41,7 +46,9 @@ impl fmt::Display for AngleMetric {
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AngleValue {
+    /// Unit metric (`Degree`, `Radians`, `Grad`, `Turn`, or `Percent`).
     pub metric: AngleMetric,
+    /// Fixed-point numeric angle magnitude.
     pub number: FloatValue,
 }
 
@@ -242,13 +249,17 @@ pub struct AngleNoValueGivenError {
     pub metric: AngleMetric,
 }
 
-/// Owned version of [`CssAngleValueParseError`] for FFI and storage.
+/// Owned version of `CssAngleValueParseError` for FFI and storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssAngleValueParseErrorOwned {
+    /// Parse error `empty string` while parsing `css angle value`.
     EmptyString,
+    /// Parse error `no value given` while parsing `css angle value`.
     NoValueGiven(AngleNoValueGivenError),
+    /// Parse error `value parse err` while parsing `css angle value`.
     ValueParseErr(ParseFloatErrorWithInput),
+    /// Parse error `invalid angle` while parsing `css angle value`.
     InvalidAngle(AzString),
 }
 
@@ -432,9 +443,7 @@ mod autotest_generated {
         AngleMetric::Percent,
     ];
 
-    // -------------------------------------------------------------------
     // serializers (Display / PrintAsCssValue)
-    // -------------------------------------------------------------------
 
     #[test]
     fn autotest_angle_metric_display_is_non_empty_and_exact() {
@@ -488,9 +497,7 @@ mod autotest_generated {
         assert_eq!(AngleValue::rad(f32::NAN).to_string(), "0rad");
     }
 
-    // -------------------------------------------------------------------
     // constructors
-    // -------------------------------------------------------------------
 
     #[test]
     fn autotest_zero_is_the_neutral_element() {
@@ -536,9 +543,7 @@ mod autotest_generated {
         );
     }
 
-    // -------------------------------------------------------------------
     // numeric: const constructors (isize -> fixed point)
-    // -------------------------------------------------------------------
 
     #[test]
     fn autotest_const_ctors_zero_negative_and_metric() {
@@ -595,10 +600,8 @@ mod autotest_generated {
 
     #[test]
     fn autotest_const_deg_isize_max_overflows_unchecked() {
-        // Documents (does not bless) the unchecked `value * 1000` in FloatValue::const_new:
-        // isize::MAX degrees panics on overflow in debug and wraps in release. Both are
-        // accepted here; what must NOT happen is a silently plausible-looking angle.
-        // black_box keeps const-propagation from turning this into a compile-time error.
+        // `isize::MAX` degrees overflows `value * 1000` in `FloatValue::const_new` (debug panic or
+        // release wrap); `black_box` prevents const-folding into a compile error.
         let huge = core::hint::black_box(isize::MAX);
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
@@ -646,17 +649,12 @@ mod autotest_generated {
         assert_eq!(deg(-1, 5), -1.5); // negative pre drags the fraction negative
         assert_eq!(deg(0, -5), -0.5); // negative post encodes a negative fraction
         assert_eq!(deg(-1, -5), -1.5); // both negative must not double-negate
-                                       // TRAP: isize has no -0, so `-0` is `0` and the sign is
-                                       // lost. -0.5deg is NOT
-                                       // expressible as (-0, 5); it yields +0.5deg. Callers must
-                                       // use (0, -5).
+        // Integer `-0` equals `0`, so `-0.5deg` must be passed as `(0, -5)`, not `(-0, 5)`.
         assert_eq!(deg(-0, 5), 0.5);
         assert_ne!(deg(-0, 5), -0.5);
     }
 
-    // -------------------------------------------------------------------
     // numeric: f32 constructors (saturation / NaN / sub-precision)
-    // -------------------------------------------------------------------
 
     #[test]
     fn autotest_f32_ctor_nan_collapses_to_zero() {
@@ -695,9 +693,7 @@ mod autotest_generated {
 
     #[test]
     fn autotest_f32_ctor_rounds_to_the_nearest_thousandth() {
-        // 3 decimal digits of precision; the 4th digit rounds to the nearest
-        // thousandth on both sides of 0 (A2-cpu-24: it used to be cut off,
-        // and this test pinned 1_999 and -1_999).
+        // 3 decimal digits of precision; the 4th digit rounds to nearest thousandth symmetrically.
         assert_eq!(AngleValue::deg(1.9999).number.number(), 2_000);
         assert_eq!(AngleValue::deg(-1.9999).number.number(), -2_000);
         assert_eq!(AngleValue::deg(0.0004).number.number(), 0);
@@ -709,9 +705,7 @@ mod autotest_generated {
         assert_eq!(AngleValue::deg(-0.0), AngleValue::deg(0.0));
     }
 
-    // -------------------------------------------------------------------
     // getters: to_degrees / to_degrees_raw
-    // -------------------------------------------------------------------
 
     #[test]
     fn autotest_to_degrees_known_conversions() {
@@ -774,8 +768,8 @@ mod autotest_generated {
 
     #[test]
     fn autotest_ord_is_metric_first_not_semantic_angle() {
-        // Ord derives on (metric, number): the unit dominates. 1000deg sorts BEFORE
-        // 0rad even though it is the larger angle -- do not use Ord to compare angles.
+        // `Ord` derives on `(metric, number)`: metric dominates (`1000deg < 0rad`), so do not use
+        // `Ord` for angular magnitude comparison.
         assert!(AngleValue::deg(1000.0) < AngleValue::rad(0.0));
         assert!(AngleValue::turn(0.0) < AngleValue::percent(0.0));
         // Within one metric the ordering is numeric, as expected.
@@ -793,9 +787,7 @@ mod autotest_generated {
         assert_ne!(AngleValue::deg(1.0), AngleValue::rad(1.0));
     }
 
-    // -------------------------------------------------------------------
     // parser (feature-gated, mirrors the #[cfg(feature = "parser")] on the fn)
-    // -------------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     #[test]
@@ -858,8 +850,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn autotest_parse_uppercase_units_are_rejected() {
-        // CSS units are ASCII case-insensitive; this parser is case-SENSITIVE.
-        // That is a spec deviation, but it fails closed (Err), never panics.
+        // CSS units are ASCII case-insensitive, but this parser is case-sensitive and fails closed.
         for input in ["90DEG", "1RAD", "0.5TURN", "100GRAD", "90Deg"] {
             assert!(
                 parse_angle_value(input).is_err(),
@@ -996,9 +987,7 @@ mod autotest_generated {
         assert_eq!(parse_angle_value("0").unwrap(), AngleValue::zero());
     }
 
-    // -------------------------------------------------------------------
     // round-trip: encode == decode
-    // -------------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1052,9 +1041,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------------------------------
     // error types: to_contained / to_shared
-    // -------------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     #[test]

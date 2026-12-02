@@ -1,10 +1,5 @@
-//! The language a phone reports, as the tag the engine translates and formats for.
-//!
-//! Neither phone shell read the language at all (the mobile style defaults say `en-US` for every
-//! phone), so a German phone showed English. The shells now hand what the platform delivers -
-//! Android's `Configuration` (`en` and `US`, or `Locale.toLanguageTag()`), iOS's
-//! `NSLocale.preferredLanguages` and `localeIdentifier` - to `SystemLanguage::from_platform_tag`,
-//! which says the tag the translation lookup finds a bundle for.
+//! Tests for normalizing platform-reported language tags (Android, iOS, POSIX)
+//! via `SystemLanguage::from_platform_tag`.
 
 use super::SystemLanguage;
 
@@ -78,7 +73,7 @@ fn the_identifiers_ios_and_posix_deliver_are_cleaned() {
 #[test]
 fn a_right_to_left_language_is_told_from_the_apps_known_ones() {
     let known = [SystemLanguage::new("en-US", false), SystemLanguage::new("he-IL", true)];
-    // The old Java code of Hebrew, as Android delivers it, is right-to-left.
+    // Legacy Java code for Hebrew (`iw`) as delivered by Android maps to RTL `he-IL`.
     let hebrew = SystemLanguage::from_platform_tag("iw-IL", &known).expect("a language");
     assert_eq!(hebrew, SystemLanguage::new("he-IL", true));
     let german = SystemLanguage::from_platform_tag("de_DE", &known).expect("a language");

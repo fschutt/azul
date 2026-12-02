@@ -905,14 +905,7 @@ impl LayoutWindow {
     }
 }
 
-/// How long this window's frames take, for the app itself: what
-/// `CallbackInfo::get_frame_timings` answers ([`LayoutWindow::frame_timings`]).
-///
-/// An app that adapts its own work to the frame rate (a map that draws fewer
-/// tiles while frames are slow, a list that renders fewer rows) had no clock
-/// for it: the per-phase spans of `AZ_PROFILE` are for a profiler, not for the
-/// app. Microseconds of the monotonic clock; `0` where there is nothing to
-/// report yet.
+/// Monotonic-clock frame timings (in microseconds, `0` when unmeasured) returned by `CallbackInfo::get_frame_timings` (`LayoutWindow::frame_timings`) for runtime work adaptation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct FrameTimings {
@@ -922,11 +915,7 @@ pub struct FrameTimings {
     /// rate while frames follow each other (an animation, a drag); long after
     /// an idle stretch. `0` before the second frame.
     pub frame_interval_us: u64,
-    /// The work of the last presented frame, from the start of its first
-    /// layout pass to its presentation: layout, display list, painting and
-    /// the hand-off to the renderer (not the callbacks that asked for it).
-    /// `0` for a frame that needed no layout pass (a scroll, a repaint of
-    /// the same display list).
+    /// Duration in microseconds from the start of the first layout pass to presentation (layout, display list, painting, and renderer hand-off, excluding callbacks); `0` when no layout pass ran.
     pub frame_work_us: u64,
     /// The last layout pass alone: style, layout and display list.
     pub layout_us: u64,
@@ -976,8 +965,7 @@ pub struct FrameTimings {
     pub gpu_frame_build_us: u64,
     /// GPU path, last frame: Time drawing the frame: texture uploads and draw calls (UI thread).
     pub gpu_render_us: u64,
-    /// GPU path, last frame: Picture cache tiles whose content the renderer drew again (a tile
-    /// that is only moved or scaled by the compositor is not one; whole process, like the glyphs).
+    /// Process-wide count of GPU picture-cache tiles whose content was re-rasterized last frame (excludes compositor-only moves and scales).
     pub gpu_tiles_drawn: u64,
 }
 
@@ -1351,6 +1339,14 @@ pub struct FrameReport {
     /// display list every frame), and a callback-API mutation runs a full
     /// relayout while the counter stays `0`.
     pub layout_passes: u32,
+    /// Layouts that went ON WITHOUT waiting for the font scan since the last counter reset: the registry's scan of the
+    /// system's fonts was not complete (a font cache MISS: the first start after an install, an OS update or a changed
+    /// font) and the faces registered in memory - the ones azul bundles, the ones the app ships - drew every character of
+    /// the DOM's text, so the layout needed nothing the scan was still looking for.
+    pub font_waits_skipped: u32,
+    /// Layouts that BLOCKED for the font scan since the last counter reset (the DOM named a system family, or held a
+    /// character no face in memory draws).
+    pub font_waits_blocked: u32,
     /// Number of FULL display-list builds through
     /// `regenerate_display_list_for_dom` since the last counter reset — the
     /// per-tick cost a paint-only transition avoids by PATCHING the DL in
@@ -1475,6 +1471,8 @@ impl FrameReport {
         self.relayout_iterations = 0;
         self.dom_regenerations = 0;
         self.layout_passes = 0;
+        self.font_waits_skipped = 0;
+        self.font_waits_blocked = 0;
         self.dl_rebuilds = 0;
         self.dl_node_patches = 0;
         self.font_shape_deficit = 0;
@@ -1867,6 +1865,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         recorded_size_queries: _,
         // A six-bit mask, keyed by nothing.
         recorded_style_dependencies: _,
+        // One flag.
+        system_style_notice: _,
         // Two flags, one language, and the app's language list - bounded by
         // the app's configuration, not by the document.
         depends_on_locale: _,
@@ -2413,6 +2413,9 @@ pub struct LayoutWindow {
     /// which is read conservatively - see
     /// `SystemStyleDependencies::dom_depends_on_change`.
     pub recorded_style_dependencies: azul_core::callbacks::SystemStyleDependencies,
+    /// The system's style changed since the last event pass: the dispatcher turns it into ONE
+    /// `SystemStyleChange` event, and clears it.
+    pub system_style_notice: crate::event_determination::SystemStyleNotice,
     /// This window's place in its App's global-hotkey manager: the shared
     /// handle and the window's sequence number. `regenerate_layout` hands
     /// every `layout()` pass's declarations (`LayoutCallbackInfo::
@@ -4618,6 +4621,7 @@ impl LayoutWindow {
             frame_report: FrameReport::default(),
             recorded_size_queries: (Vec::new(), false),
             recorded_style_dependencies: azul_core::callbacks::SystemStyleDependencies::empty(),
+            system_style_notice: crate::event_determination::SystemStyleNotice::default(),
             global_hotkeys: crate::managers::global_hotkey::WindowHotkeys::new(
                 app_services.hotkeys.clone(),
             ),
@@ -5987,28 +5991,11 @@ impl LayoutWindow {
         })
     }
 
-    /// Where a `VirtualView`'s materialized content sits inside its box:
-    /// `materialized_window_origin - current_scroll_offset`, both in virtual
-    /// space.
+    /// Returns the origin of `dom_id`'s 0-relative geometry in window space.
     ///
-    /// THE one definition of `VirtualView` placement — the display-list builder,
-    /// the scroll-only rebuild and the fallback path all call this, so they
-    /// cannot drift. Note what it does NOT read: the virtual document size.
-    /// That is what lets background pagination refine the estimate (growing or
-    /// shrinking the scrollbar) without moving a single pixel of content.
+    /// Resolves host `VirtualView` bounds, content offsets, scroll offsets, and ancestor transforms
+    /// via `headless::nested_dom_window_origin`, without depending on estimated virtual document size.
     #[must_use]
-    /// Where a dom's 0-relative geometry actually sits in WINDOW space.
-    ///
-    /// A `VirtualView`'s child dom builds its display list at origin zero; the
-    /// rasteriser composites it at the host `VirtualView` ITEM's
-    /// `bounds.origin + content_offset` under the host's scroll/reference
-    /// frames. This reads THAT record (`headless::nested_dom_window_origin`,
-    /// the same placement resolution the hit-tester uses) instead of
-    /// re-deriving from `calculated_positions` — the old walk knew nothing of
-    /// ancestor scroll frames or transforms in the host, so an IME candidate
-    /// window inside a scrolled/transformed host drifted off the caret while
-    /// clicks (placement-translated) still landed. One derivation, three
-    /// consumers: raster, hit-test, and this.
     pub fn window_space_offset_of_dom(&self, dom_id: DomId) -> LogicalPosition {
         let resolve_scroll = |d: DomId, n: NodeId| self.scroll_manager.get_current_offset(d, n);
         let resolve_transform = |d: DomId, n: NodeId| self.painted_transform_of(d, n);
@@ -10559,6 +10546,7 @@ impl LayoutWindow {
                                 &self.font_manager.fc_cache,
                                 self.font_manager.registry.as_deref(),
                                 &loaded,
+                                self.font_manager.system_fonts_gate.as_deref(),
                             );
                             for (key, faces) in additions {
                                 if let Some(chain) =
@@ -17267,13 +17255,28 @@ impl LayoutWindow {
     }
 
     /// The system-animation configuration this window runs with: the one it
-    /// was given (the app's, or a test's), else the defaults.
+    /// was given (the app's, or a test's), else the defaults - and, while the user
+    /// has asked the system for reduced motion, the same with every glide off: the
+    /// caret, the selection and the focus ring jump (a duration of 0), and the view
+    /// follows the caret without a spring. The app's interpolators are kept.
     #[must_use]
-    pub fn effective_system_animations(&self) -> &azul_core::resources::SystemAnimations {
-        self.system_animations_override.as_ref().unwrap_or_else(|| {
+    pub fn effective_system_animations(&self) -> std::borrow::Cow<'_, azul_core::resources::SystemAnimations> {
+        let configured = self.system_animations_override.as_ref().unwrap_or_else(|| {
             self.system_animations_default
                 .get_or_init(azul_core::resources::SystemAnimations::default)
-        })
+        });
+        let reduced = self.system_style.as_deref().is_some_and(|style| {
+            style.preferences.reduces_motion() || bool::from(style.prefers_reduced_motion)
+        });
+        if !reduced {
+            return std::borrow::Cow::Borrowed(configured);
+        }
+        let mut calm = configured.clone();
+        calm.caret_tween_duration_ms = 0;
+        calm.selection_tween_duration_ms = 0;
+        calm.focus_ring_duration_ms = 0;
+        calm.caret_scroll_glide = false;
+        std::borrow::Cow::Owned(calm)
     }
 
     /// Caret / selection tween post-pass over a freshly built display list.
@@ -17354,7 +17357,7 @@ impl LayoutWindow {
 
         use crate::managers::text_edit::{CaretTweenTrack, SelectionTweenTrack};
 
-        let cfg = self.effective_system_animations().clone();
+        let cfg = self.effective_system_animations().into_owned();
         let caret_ms = cfg.caret_tween_duration_ms;
         let sel_ms = cfg.selection_tween_duration_ms;
         let ring_ms = cfg.focus_ring_duration_ms;
@@ -20447,45 +20450,11 @@ impl LayoutWindow {
         (delay, duration)
     }
 
-    /// Synchronize scrollbar opacity values with the GPU value cache.
+    /// Synchronizes scrollbar transforms and fade opacity into the GPU value cache for CPU rendering.
     ///
-    /// This method updates GPU opacity keys for all scrollbars based on scroll activity
-    /// tracked by the `ScrollManager`. It enables smooth scrollbar fading without
-    /// requiring display list regeneration. Static method that takes individual
-    /// components instead of `&mut self` to avoid borrow conflicts.
-    ///
-    /// # Arguments
-    ///
-    /// * `dom_id` - The DOM to synchronize scrollbar opacity for
-    /// * `layout_tree` - The layout tree containing scrollbar information
-    /// * `now` - Current timestamp for calculating fade progress
-    /// * `fade_delay` - Delay before scrollbar starts fading (e.g., 500ms)
-    /// * `fade_duration` - Duration of the fade animation (e.g., 200ms)
-    ///
-    /// # Returns
-    ///
-    /// A vector of GPU scrollbar opacity change events
+    /// Returns `true` if any cached thumb transform or fade opacity value changed this frame,
+    /// allowing callers to detect when fade animations have settled.
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
-    /// MWA-C-gpu_state: per-frame scrollbar GPU-cache refresh for the CPU
-    /// render path. The `WebRender` transaction builders run
-    /// `update_scrollbar_transforms` + `synchronize_scrollbar_opacity` every
-    /// frame, but the CPU branches only ticked the scroll manager — overlay
-    /// scrollbar thumb transforms and fade opacity in the cache refreshed
-    /// only on full relayout, and `scrollbar_fade_active` could keep
-    /// requesting redraws that changed nothing. Call before
-    /// `CpuBackend::render_frame`. Uses the manager's own
-    /// `fade_delay`/`fade_duration` (the WR paths still pass literals — see
-    /// FOLLOW-UPS note).
-    ///
-    /// Returns `true` if the refresh MOVED the cache — a thumb transform or a
-    /// fade opacity actually changed value this frame. That is a strictly
-    /// stronger signal than [`GpuStateManager::scrollbar_fade_active`], which
-    /// only says "a fade is mid-flight RIGHT NOW": the frame that lands the
-    /// fade on its final value (opacity 1.0 -> 0.0) clears `scrollbar_fade_active`
-    /// and still repaints, so a loop that stops on the flag alone stops one
-    /// frame BEFORE the window is quiescent. Callers that need "keep presenting
-    /// until nothing moves" — the E2E host, which has to reach a fixpoint
-    /// before an idleness assertion reads the frame — want this.
     #[cfg(feature = "std")]
     pub fn refresh_scrollbar_gpu_cache_for_cpu_frame(&mut self) -> bool {
         let system_callbacks = ExternalSystemCallbacks::rust_internal();
@@ -26450,6 +26419,36 @@ impl LayoutWindow {
         current_window_state: &FullWindowState,
         renderer_resources: &RendererResources,
     ) -> (Vec<crate::callbacks::CallbackChange>, Update) {
+        let (changes, update, _) = self.run_all_threads_naming_the_asker(
+            data,
+            current_window_handle,
+            gl_context,
+            system_style,
+            system_callbacks,
+            previous_window_state,
+            current_window_state,
+            renderer_resources,
+        );
+        (changes, update)
+    }
+
+    /// [`Self::run_all_threads`], and which thread was the first to answer something other than `DoNothing` (a write-back
+    /// that returned `RefreshDom`, a worker that sent an update): the startup timeline names the thread's owner as the
+    /// producer of the layout pass that answer asks for.
+    #[cfg(feature = "std")]
+    // The same boundary as `run_all_threads`: every dll backend hands the style over as an `Arc`.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn run_all_threads_naming_the_asker(
+        &mut self,
+        data: &mut RefAny,
+        current_window_handle: &RawWindowHandle,
+        gl_context: &OptionGlContextPtr,
+        system_style: Arc<azul_css::system::SystemStyle>,
+        system_callbacks: &ExternalSystemCallbacks,
+        previous_window_state: &Option<FullWindowState>,
+        current_window_state: &FullWindowState,
+        renderer_resources: &RendererResources,
+    ) -> (Vec<crate::callbacks::CallbackChange>, Update, Option<ThreadId>) {
         use std::collections::BTreeSet;
 
         use crate::{
@@ -26463,6 +26462,7 @@ impl LayoutWindow {
 
         let mut update = Update::DoNothing;
         let mut all_changes = Vec::new();
+        let mut asker: Option<ThreadId> = None;
 
         let current_scroll_states = self.get_nested_scroll_states(DomId::ROOT_ID);
 
@@ -26566,6 +26566,9 @@ impl LayoutWindow {
                     callback,
                 } = match msg {
                     ThreadReceiveMsg::Update(update_screen) => {
+                        if update_screen != Update::DoNothing {
+                            asker.get_or_insert(thread_id);
+                        }
                         update.max_self(update_screen);
                         continue;
                     }
@@ -26607,6 +26610,9 @@ impl LayoutWindow {
                     callback_info,
                 );
                 drop(cb_span);
+                if callback_update != Update::DoNothing {
+                    asker.get_or_insert(thread_id);
+                }
                 update.max_self(callback_update);
 
                 let collected_changes = callback_changes
@@ -26618,7 +26624,7 @@ impl LayoutWindow {
             }
         }
 
-        (all_changes, update)
+        (all_changes, update, asker)
     }
 
     /// Deliver a batch of completed resumable-API requests (see
@@ -26913,6 +26919,20 @@ impl LayoutWindow {
                 None => &system_style.language.id,
             };
             self.icu_localizer = IcuLocalizerHandle::from_system_language(language);
+        }
+        // A style that differs from the one the window had (not the first one it takes, and not
+        // the same style handed in again by every layout pass) is an event of its own.
+        let changed = self.system_style.as_ref().is_some_and(|held| {
+            !Arc::ptr_eq(held, &system_style) && **held != *system_style
+        });
+        if changed {
+            // What was solved under the old style (the text sizes of a text scale, a palette, a
+            // weight) is not what the new one lays out: the incremental caches hold a solved tree
+            // that the DOM's own hashes cannot tell is stale, since the user's settings are applied
+            // where a node's style is READ, not in the cascade. (The shells drop them too, at their
+            // funnel; this is the one place every caller of the style passes.)
+            self.layout_cache.reset_incremental();
+            self.system_style_notice.raise();
         }
         self.system_style = Some(system_style);
     }
@@ -29146,22 +29166,10 @@ impl LayoutWindow {
         affected_nodes
     }
 
-    /// Apply the recorded text changeset to the text cache
+    /// Drains and applies all queued text changesets in FIFO order after user callbacks finish.
     ///
-    /// This is called AFTER user callbacks, if preventDefault was not set.
-    /// This is where we actually compute the new text and update the cache.
-    ///
-    /// Also updates the cursor position to reflect the edit.
-    ///
-    /// Returns the nodes that need to be marked dirty for re-layout,
-    /// and whether a full re-layout is needed (text size changed).
+    /// Updates cursor positions and returns dirty nodes along with whether a full relayout is needed.
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
-    /// Apply EVERY edit the input manager has queued, oldest first.
-    ///
-    /// `record_input` used to overwrite a single slot, so two keystrokes
-    /// arriving before one pass lost the first. It is a queue now — but a
-    /// queue drained one entry at a time and then cleared loses exactly the
-    /// same characters, so this drains it to empty and accumulates the result.
     pub fn apply_text_changeset(&mut self) -> TextChangesetResult {
         let mut dirty_nodes: Vec<DomNodeId> = Vec::new();
         let mut needs_relayout = false;
@@ -35309,6 +35317,8 @@ impl LayoutWindow {
             recorded_size_queries: _,
             // A six-bit mask, keyed by nothing.
             recorded_style_dependencies: _,
+            // One flag.
+            system_style_notice: _,
             // Keyed by ACCELERATOR (and the window's sequence number), never
             // by NodeId: a global hotkey belongs to the window, not a node.
             global_hotkeys: _,
@@ -41562,16 +41572,11 @@ pub fn compile_keyframes_track(
     track
 }
 
-/// Resolve a `-azul-animation-in/-out` name: stylesheet `@keyframes` first
-/// (author wins), then the builtin table. `None` = unknown name; the caller
-/// falls back to the default slide and logs.
+/// Resolves an `-azul-animation-in` or `-azul-animation-out` name into an animation track.
+///
+/// Looks up stylesheet `@keyframes` definitions (last definition wins) or per-node animation callbacks;
+/// returns `None` if no matching track is found.
 #[must_use]
-/// Resolve a `-azul-animation-in`/`-out` name into a track. There are NO
-/// engine builtins (USER ruling 2026-08-17): the WEB mechanism — stylesheet
-/// `@keyframes`, LAST definition of a name winning — is the only default
-/// name source, and beyond it a name can only mean a function the COMPONENT
-/// attached to its own node (`NodeData::add_animation_callback`). A name
-/// resolving nowhere animates nothing.
 pub fn resolve_named_track(
     anim: &azul_css::props::basic::animation::StyleAnimation,
     retained_css: &Css,

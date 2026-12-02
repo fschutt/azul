@@ -27,7 +27,7 @@ mod tests {
         assert_eq!((original.get(), copy.get()), (5, 6));
     }
 
-    /// The count is no part of what a struct is: structs that differ in nothing else are equal.
+    /// The count is excluded from equality: structs equal in all other fields compare equal.
     #[test]
     fn counts_never_make_two_structs_unequal() {
         #[derive(PartialEq, Eq, Debug)]

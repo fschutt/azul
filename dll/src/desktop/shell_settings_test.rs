@@ -269,11 +269,8 @@ fn a_scripted_run_and_the_colour_switch_are_on_when_the_variable_is_set_at_all()
     assert_eq!(settings.e2e_script, None);
 }
 
-/// Nobody answers a dialog in a scripted run (`AZ_E2E`) or in a headless one (`AZ_BACKEND=headless`: a
-/// harness talks to the app through the debug server): the fatal-panic modal is not shown there. Only
-/// `AZ_E2E` counted; a headless run that panicked in its layout pass (E22: a node id one past the end
-/// of the DOM) sat in the modal's `osascript` for good, so the app hung instead of ending with its
-/// message.
+/// Verifies `AZ_E2E` and `AZ_BACKEND=headless` are marked unattended so fatal-panic modals do not
+/// block automation.
 #[test]
 fn a_scripted_run_and_a_headless_one_are_unattended_and_no_other_is() {
     assert!(!ShellSettings::default().unattended(), "an empty environment: a person is there");
@@ -329,10 +326,8 @@ fn az_startup_turns_the_startup_timeline_on() {
     assert!(startup_from_value(Some("1")) && !startup_from_value(None));
 }
 
-/// `AZ_SOUNDS` picks what the shell does with the system sounds: unset and anything unknown play
-/// them, `off` and the negative words record and play none, `log` prints a line per request.
-///
-/// Mutation: the variable read under another name; `off` that plays; an empty value that mutes.
+/// Verifies `AZ_SOUNDS` parsing (`off`/negative words disable sounds, `log` logs requests, and
+/// unset/empty/unknown enables sounds).
 #[test]
 fn az_sounds_picks_what_the_shell_does_with_the_system_sounds() {
     assert_eq!(ShellSettings::from_lookup(&NoEnv).sounds, SoundsMode::On);

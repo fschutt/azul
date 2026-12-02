@@ -66,30 +66,23 @@
   <!-- FOOTER -->
 
   <script>document.querySelectorAll('.mobile-menu a, .nav-links a').forEach(function(a){a.addEventListener('click',function(){document.body.classList.remove('nav-open');});});</script>
+  <!-- LANG_PICKER_SCRIPT -->
   <script type="text/javascript">
     var examples = $$JAVASCRIPT_EXAMPLES$$;
     var installationConfig = $$JAVASCRIPT_INSTALLATION$$;
 
-    var currentLang = 'rust';
+    var currentLang = window.AzulLangPicker ? AzulLangPicker.getLang() : 'rust';
+    var currentCppVersion = window.AzulLangPicker ? AzulLangPicker.getCppVersion() : 'cpp23';
     var detectedOS = detectOS();
-    var currentCppVersion = 'cpp23';
     // The chosen install route per language group, by variant id
     // (e.g. {c: 'linux-apt', python: 'windows-pip'}).
     var currentVariant = {};
 
-    // Init from localStorage
     (function() {
-      var savedLang = localStorage.getItem('azul-lang');
-      var savedCpp = localStorage.getItem('azul-cpp-version');
       var savedVariants = localStorage.getItem('azul-install-variants');
-
-      if (savedLang) currentLang = savedLang;
-      if (savedCpp) currentCppVersion = savedCpp;
       if (savedVariants) {
         try { currentVariant = JSON.parse(savedVariants); } catch(e) {}
       }
-
-      // Check if savedLang is a dialect variant (will be validated after functions load)
     })();
 
     function detectOS() {
@@ -99,16 +92,12 @@
       return 'linux';
     }
 
-    function selectLanguage(lang) {
-      currentLang = lang;
-      localStorage.setItem('azul-lang', lang);
-      // If this is a dialect variant (e.g., cpp23), also update the dialect version
-      var langConfig = installationConfig.languages[lang];
-      if (langConfig && langConfig.dialectOf === 'cpp') {
-        currentCppVersion = lang;
-        localStorage.setItem('azul-cpp-version', lang);
-      }
-      updateAllUI();
+    if (window.AzulLangPicker) {
+      AzulLangPicker.onChange(function(lang, cppVer) {
+        currentLang = lang;
+        currentCppVersion = cppVer;
+        updateAllUI();
+      });
     }
 
     function selectInstallVariant(id) {
@@ -176,36 +165,6 @@
     }
 
     function updateAllUI() {
-      // Update language buttons and dialect dropdowns
-      document.querySelectorAll('.lang-grid button').forEach(function(btn) {
-        var lang = btn.getAttribute('data-lang');
-        btn.classList.remove('active');
-        if (lang === currentLang) {
-          btn.classList.add('active');
-        } else if (isDialect(currentLang) && lang === getBaseLang(currentLang)) {
-          // Highlight the dialect group button when a variant is selected
-          btn.classList.add('active');
-        }
-      });
-
-      // Update dialect dropdown tabs (e.g., C++ with version selector)
-      document.querySelectorAll('.lang-tab-dropdown').forEach(function(dropdown) {
-        var lang = dropdown.getAttribute('data-lang');
-        dropdown.classList.remove('active');
-        if (lang === currentLang || (isDialect(currentLang) && lang === getBaseLang(currentLang))) {
-          dropdown.classList.add('active');
-        }
-        // Update the dialect select value
-        var sel = dropdown.querySelector('.dialect-select');
-        if (sel && isDialect(currentLang) && lang === getBaseLang(currentLang)) {
-          sel.value = currentLang;
-        }
-      });
-
-      // Show/hide dialect version selects in install-controls (legacy, can be removed)
-      var dialectGroup = getBaseLang(currentLang);
-      var isCurrentDialect = isDialect(currentLang);
-
       document.querySelectorAll('select.cpp-version').forEach(function(sel) {
         // Hide these - dialect is now selected via the tab dropdown
         sel.style.display = 'none';

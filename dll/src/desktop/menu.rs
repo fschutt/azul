@@ -1,15 +1,8 @@
-//! Unified menu system using window-based approach
+//! Unified window-based menu system across desktop platforms (`WindowType::Menu`, `size_to_content`).
 //!
-//! Menus are implemented as regular Azul windows with:
-//! - `window_type == WindowType::Menu`
-//! - `size_to_content = true`
-//! - Custom layout callbacks that render StyledDom
-//! - RefAny data containing menu state and SystemStyle
-//!
-//! This approach works identically on all platforms (X11, Wayland, Windows, macOS).
-//!
-//! A menu window only SHOWS the menu: the item the user picks runs in the window that opened
-//! it, through that window's [`MenuPicks`] mailbox, as a native menu's item does.
+//! Menu windows render `StyledDom` via `RefAny` state; picked items are forwarded to the opening
+//! window's [`MenuPicks`] mailbox so callbacks execute in the owner's context rather than the
+//! closing menu window.
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 
@@ -34,19 +27,12 @@ use crate::{
     log_debug,
 };
 
-/// The items picked in window-drawn menus, on their way to the window that opened them.
+/// Mailbox of picked menu items forwarded to the opening window.
 ///
-/// A native menu runs an item's callback in the window that opened it (macOS
-/// `handle_menu_action`, Win32 `WM_COMMAND`, both through
-/// `PlatformWindow::invoke_menu_callback`): its DOM, its window state, its timers and threads.
-/// A window-drawn menu ([`show_menu`], on Wayland as an `xdg_popup`, the headless
-/// menus) is a window of its own, which closes as the item is picked - running the callback
-/// THERE set a text in a field the menu does not have, the menu's title, and timers and threads
-/// that died with it (AzDrive's Saved searches, 2026-10-10).
-///
-/// So the menu only posts the pick here ([`MenuPicks::post`]), and the window that opened the
-/// menu runs it as its own (`PlatformWindow::run_menu_picks`). One mailbox per window
-/// (`CommonWindowState::menu_picks`), shared by every menu it opens and by their submenus.
+/// Window-drawn menus ([`show_menu`], Wayland `xdg_popup`, headless) close immediately on
+/// selection, so callbacks must execute on the opening window (`PlatformWindow::run_menu_picks`)
+/// rather than the menu window itself. One mailbox per owner window (`CommonWindowState::menu_picks`),
+/// shared across its entire menu/submenu chain.
 #[derive(Debug, Clone, Default)]
 pub struct MenuPicks {
     picks: Arc<std::sync::Mutex<Vec<CoreMenuCallback>>>,
@@ -69,7 +55,7 @@ impl MenuPicks {
             .unwrap_or_default()
     }
 
-    /// Nothing was picked since the last [`Self::take`]: the owner's loop has nothing to run.
+    /// Returns `true` when no menu item has been picked since the last [`Self::take`].
     #[must_use]
     pub fn is_empty(&self) -> bool {
         match self.picks.lock() {
@@ -86,10 +72,8 @@ pub struct MenuWindowData {
     pub menu: Menu,
     /// System style for native look
     pub system_style: Arc<SystemStyle>,
-    /// How the window the menu was opened from lies on the screen: the menu is
-    /// placed in that window's logical px and reaches the screen through this.
-    /// `None` where the backend knows no screen coordinates (Wayland): the
-    /// compositor's positioner places the menu from [`Self::placement`] there.
+    /// Mapping from the opener window's logical px to screen coordinates; `None` on backends
+    /// without global coordinates (Wayland), where the compositor positions via [`Self::placement`].
     pub opener: Option<WindowToScreen>,
     /// The control the menu was opened for, in the opener's logical px
     pub trigger_rect: Option<LogicalRect>,
@@ -102,13 +86,8 @@ pub struct MenuWindowData {
     pub menu_window_id: Option<u64>,
     /// All child submenu IDs spawned from this menu
     pub child_menu_ids: Arc<std::sync::Mutex<Vec<u64>>>,
-    /// The index of the item whose submenu is currently on screen, if any.
-    ///
-    /// Opening a submenu creates an OS WINDOW, so it is not idempotent and
-    /// the menu has to remember it already did. Shared (not cloned) with
-    /// every item callback of this menu: the hover that opens a submenu and
-    /// the hover that must NOT open a second one are different items of the
-    /// same window. See [`should_open_submenu`].
+    /// Index of the item whose submenu is currently open, shared across all item callbacks of this
+    /// menu to avoid spawning duplicate submenu windows on repeated hover events (see [`should_open_submenu`]).
     pub open_submenu: Arc<std::sync::Mutex<Option<usize>>>,
     /// Where this menu's picks go: the mailbox of the window that opened it, which its
     /// submenus share. See [`MenuPicks`].
@@ -116,11 +95,8 @@ pub struct MenuWindowData {
 }
 
 impl MenuWindowData {
-    /// The rule this menu is placed by, in the opener's logical px: its strategy
-    /// against the pointer and the control it was opened from.
-    ///
-    /// A trigger rect with no size is a point - the pointer a context menu was
-    /// opened at - and opens the menu there, not below an invisible control.
+    /// Computes the [`FloatingPlacement`] in the opener's logical px from strategy, pointer, and trigger.
+    /// Zero-sized trigger rects are treated as point cursors rather than control bounds.
     pub(crate) fn placement(&self) -> FloatingPlacement {
         let (trigger, point) = match self.trigger_rect {
             Some(rect) if rect.size.width > 0.0 || rect.size.height > 0.0 => (Some(rect), None),
@@ -152,13 +128,8 @@ pub(crate) struct PlacedMenu {
     pub frame: ScreenRect,
 }
 
-/// A menu opens where it ASKED to: only the `Auto*` answers hand the choice
-/// back to the toolkit, and then a trigger rect means "anchor to the control"
-/// and its absence "at the pointer".
-///
-/// `show_menu` used to overwrite every strategy with `AutoHitRect` /
-/// `AutoCursor`, so a submenu's `RightOfHitRect` never survived and every
-/// submenu opened UNDER its item instead of beside it.
+/// Resolves `Auto*` menu strategies to `AutoHitRect` (with trigger rect) or `AutoCursor` (without),
+/// preserving explicit placement strategies such as `RightOfHitRect` for submenus.
 #[must_use]
 pub(crate) fn resolve_position_strategy(
     requested: MenuPopupPosition,
@@ -176,19 +147,11 @@ pub(crate) fn resolve_position_strategy(
     }
 }
 
-/// Where a menu a callback opened appears, in the window's logical
-/// coordinates: `requested` is the position the callback named
-/// (`open_menu_at`, `open_menu_for_node`), `None` for a bare `open_menu`.
+/// Resolves the anchor point in window-local logical px when a callback opens a menu.
 ///
-/// Without one the MENU's own strategy decides, as the `Menu` docs promise
-/// ("uses the position specified in the menu itself"): the cursor strategies
-/// - `AutoCursor`, the default, and the four `*OfCursor` - open at the
-/// pointer, the hit-rect ones off the `anchor`'s bottom-left corner (where
-/// `open_menu_for_node` puts a menu opened for a control), each falling back
-/// to the other, and the window's origin only when there is neither. The
-/// backend then places the menu's box against that point (and the anchor).
-/// The shell used to answer every bare `open_menu` with (0, 0): the menu
-/// sprang open in the window's top-left corner, wherever the user clicked.
+/// Uses `requested` if given (`open_menu_at`, `open_menu_for_node`); otherwise falls back by
+/// strategy (`*OfCursor` prefers `cursor` then `anchor`, `*OfHitRect` prefers `anchor` then `cursor`),
+/// defaulting to `(0, 0)` only if neither exists.
 #[must_use]
 pub(crate) fn resolve_open_menu_position(
     requested: Option<LogicalPosition>,
@@ -216,19 +179,12 @@ pub(crate) fn resolve_open_menu_position(
     point.unwrap_or(LogicalPosition::new(0.0, 0.0))
 }
 
-/// The rule a menu is placed by (`azul_layout::placement`), from the strategy it asked
-/// for. `cursor` is the pointer and `trigger` the control the menu was opened for, both in
-/// the space the menu is placed in - the screen for a window-drawn menu, the parent surface
-/// for a Wayland popup. A strategy that needs what the opener did not know falls back to
-/// the other (a hit-rect menu without a control opens at the pointer, a cursor menu without
-/// a pointer at the control's centre), and to `fallback` with neither.
+/// Translates a [`MenuPopupPosition`] into an `azul_layout::placement::FloatingPlacement`.
 ///
-/// The laws: a menu opened FOR A CONTROL hangs below it with the left edges lined up (the
-/// `<select>` law), flips above it with no room below and lines up the right edges with no
-/// room right; a submenu opens beside its item and flips to the other side; a context menu
-/// opens at the pointer and flips to its left or above it; the explicit `*OfCursor` answers
-/// are kept and only slid onto the screen. A menu taller than its screen is cut to it and
-/// scrolls.
+/// Missing `cursor` or `trigger` falls back to the other (or `fallback` if neither exists).
+/// Control-anchored menus align left edges below the control and flip above if clipped; submenus
+/// open beside their item and flip horizontally; context menus open at the pointer; explicit
+/// `*OfCursor` modes keep their requested corner and only clamp to screen bounds.
 #[must_use]
 pub(crate) fn menu_placement(
     strategy: MenuPopupPosition,
@@ -358,13 +314,8 @@ pub(crate) fn calculate_menu_position(
     frame_among(&placement, menu_size, &desktop_screens_as_is()).origin
 }
 
-/// Where a window-drawn menu goes once its content has been MEASURED (logical px): its
-/// frame by the rule it was opened with - flipped above its control when the real menu
-/// is taller than the room below, cut to the screen when it is taller than that.
-/// `show_menu` can only place a menu from an estimate of its size; the backend lays the
-/// menu out, then places it again through this, so the estimate never decides where a
-/// menu ends up. `None` when `ctx` is not a menu's, or its opener has no screen
-/// coordinates (a compositor-placed menu is not placed again).
+/// Re-places a window-drawn menu after layout using its measured size (in logical px), flipping
+/// or clamping to screen bounds; returns `None` for non-menus or compositor-positioned backends.
 #[must_use]
 pub(crate) fn place_measured_menu(
     ctx: &azul_core::refany::OptionRefAny,
@@ -400,10 +351,7 @@ fn measured_menu_frame(
 
 /// Layout callback for menu windows
 extern "C" fn menu_layout_callback(_data: RefAny, info: LayoutCallbackInfo) -> azul_core::dom::Dom {
-    // The menu's `MenuWindowData` is carried in the layout callback's `ctx` (set by
-    // `show_menu`), NOT in `data`: `data` is the shared app data, common to every
-    // window, so downcasting it to MenuWindowData always fails. Read the per-window
-    // menu data via `info.get_ctx()`.
+    // `MenuWindowData` lives in `info.get_ctx()`, whereas `data` holds the shared app state.
     let menu_refany = match info.get_ctx().into_option() {
         Some(r) => r,
         None => {
@@ -451,14 +399,8 @@ pub fn show_menu(
     parent_menu_id: Option<u64>,
     picks: MenuPicks,
 ) -> WindowCreateOptions {
-    // The window is created at an estimate of the menu's size, from the desktop's own
-    // metrics (the ones the menu stylesheet is built from), and placed by the menu's rule
-    // for that size. The backend then lays the menu out and places it again for its
-    // MEASURED size (`place_measured_menu`), so the estimate only decides where the menu
-    // shows for the instant before that. `cursor_position` and `trigger_rect` are in the
-    // logical px of the window `opener` maps onto the screen. Without a screen (Wayland)
-    // the compositor places the menu by its rule, which the window carries in its
-    // `MenuWindowData` like every other backend's menu.
+    // Create the menu using an estimated size; the backend re-places it with `place_measured_menu`
+    // after layout (on Wayland, the compositor uses `MenuWindowData::placement` directly).
     let estimated_size = crate::desktop::menu_renderer::MenuMetrics::from_system_style(
         &system_style,
     )
@@ -477,10 +419,7 @@ pub fn show_menu(
     };
     let frame = frame_among(&menu_data.placement(), estimated_size, &menu_data.screens());
 
-    // A menu is a popup window like any other (`<transient-window>` shares
-    // this builder): Menu-type, borderless, always on top, parent-relative:
-    // its offset from the opener's content origin, in screen units, which the
-    // backend re-resolves against the opener's live origin.
+    // Shared popup builder (also used by `<transient-window>`): borderless, topmost, parent-relative.
     let mut window_state = crate::desktop::shell2::common::transient::popup_window_state(
         "Menu",
         "azul-menu",
@@ -503,23 +442,9 @@ pub fn show_menu(
         create_callback: None.into(),
         hot_reload: false,
         owned: false,
-        // A menu opened FROM a menu is placed AGAINST that menu: the
-        // `RelativeToParentWindow` offset above is measured from the
-        // opener's content origin, and the backend needs to be told which
-        // window that was or it has nothing to add the offset to. X11 then
-        // fell back to the MONITOR origin and a submenu's parent-local offset
-        // (parent width, item y) became its screen position — measured live
-        // as 160x54+160+94 for a parent menu at +962+451.
-        //
-        // The parent id also decides whether the menu shares the opener's X
-        // display connection (`shared_parent_display`): a menu on a
-        // connection of its own is drained by nobody's pump, cannot nest its
-        // pointer grab inside its parent's, and puts a second connection's
-        // window ids into the one registry that routes X events by id.
-        //
-        // A TOP-LEVEL menu still names no parent here; its spawner
-        // (`show_window_based_context_menu` / `show_fallback_menu`) knows the
-        // opener's id and fills it in.
+        // Submenus must set `parent_window_id` to their parent menu so relative offsets resolve against
+        // the parent menu origin (not the monitor) and X11 shares the parent's display connection and
+        // pointer grab. Top-level menus receive their opener ID from the caller.
         parent_window_id: parent_menu_id.unwrap_or(0),
         background_color_light: azul_css::props::basic::OptionColorU::None,
         background_color_dark: azul_css::props::basic::OptionColorU::None,
@@ -670,11 +595,7 @@ mod placement_tests {
         floating_frame(&placement, size, work_area()).origin
     }
 
-    /// A menu opened FOR A CONTROL hangs off that control's LEFT edge, below
-    /// it - the `<select>` law, and what every menu bar on every desktop does.
-    /// Anchoring it at the trigger's bottom-RIGHT corner puts it one whole
-    /// trigger width to the right of the control it belongs to. One rule for
-    /// every backend, the compositor-placed Wayland path included.
+    /// Verifies control-anchored menus align with the control's left edge below it (matching `<select>`).
     #[test]
     fn a_menu_anchored_to_a_control_opens_below_its_left_edge() {
         let pos = menu_origin(
@@ -693,9 +614,7 @@ mod placement_tests {
         );
     }
 
-    /// A menu that will not fit below its trigger FLIPS above it. Sliding it
-    /// up instead parks it ON TOP of the control that opened it, which is the
-    /// one place a menu may never be.
+    /// Verifies a menu without room below flips above its trigger rather than sliding over it.
     #[test]
     fn a_menu_that_would_leave_the_bottom_flips_above_its_trigger() {
         let pos = menu_origin(
@@ -713,9 +632,7 @@ mod placement_tests {
         );
     }
 
-    /// A menu that SAID where it wants to be opens there. `Auto*` is the only
-    /// answer that hands the choice back to the toolkit - so a submenu, which
-    /// asks for `RightOfHitRect`, opens beside its item and not under it.
+    /// Verifies explicit strategies (e.g. `RightOfHitRect` for submenus) are preserved while `Auto*` adapts.
     #[test]
     fn a_menu_opens_where_it_asked_to() {
         assert_eq!(
@@ -750,11 +667,7 @@ mod placement_tests {
         assert_eq!((pos.x, pos.y), (1500.0, 100.0));
     }
 
-    /// A menu is placed once from an ESTIMATE of its size and again once it has
-    /// been laid out. Placed again by its rule, a menu that turned out taller
-    /// than the room below its control opens above the control. Only slid back
-    /// onto the screen from where the estimate had put it, it covered the
-    /// control that opened it.
+    /// Verifies post-layout placement (`measured_menu_frame`) flips above the control when taller than the initial estimate.
     #[test]
     fn a_menu_measured_taller_than_its_estimate_opens_above_its_control() {
         let screen = ScreenRects {
@@ -797,12 +710,7 @@ mod placement_tests {
         );
     }
 
-    /// A menu opened from a window is offset from that window's content in the
-    /// window's SCREEN units: from a window at twice the DPI a context menu at
-    /// (10, 20) logical opens 20, 40 pixels in. Given its logical numbers as
-    /// pixels (the Windows fallback menu) it opened at half the distance;
-    /// given a screen point as the window's (the Windows window-drawn context
-    /// menu) it opened a whole window position further away.
+    /// Verifies menu offsets from scaled windows convert logical coordinates into screen pixels.
     #[test]
     fn a_menu_opened_from_a_scaled_window_is_offset_in_its_screen_pixels() {
         let opener = WindowToScreen::new(ScreenPoint::new(500.0, 300.0), 2.0);
@@ -834,11 +742,7 @@ mod placement_tests {
     }
 }
 
-/// One live window as the platform's window registry knows it: its key, the
-/// key of the window it was opened from, and whether it is a menu.
-///
-/// A menu chain is not a list anywhere — it only exists as this parent link
-/// repeated, so tearing a chain down means walking it.
+/// Window registry entry tracking parent links used to walk and dismiss active menu chains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MenuChainLink {
     /// The registry key (X11: the window id; Windows: the HWND; macOS: the
@@ -851,29 +755,15 @@ pub(crate) struct MenuChainLink {
     pub is_menu: bool,
 }
 
-/// Every menu window that must close because the user left the menu at
-/// `from` — deepest first, so a teardown never orphans a submenu.
+/// Returns all menu window IDs to close when dismissing from `from`, ordered deepest-first.
 ///
-/// A menu chain lives only while the user is IN it. Clicking away, or the
-/// window that owns the chain losing focus, dismisses the WHOLE chain and not
-/// just the one window the event happened to reach: X11 never gives an
-/// override-redirect popup the input focus, so the owning toplevel's
-/// `FocusOut` is the only event that ever says "the user went somewhere
-/// else", and the popup the pointer grab delivered the click to is not
-/// necessarily the popup the user wants gone.
-///
-/// `from` may be any window of the chain — the owning toplevel, or a menu
-/// inside it. Either way the walk first climbs out of the chain to the window
-/// that owns it and then collects that window's menu descendants, so the
-/// answer does not depend on which end the dismissal arrived at.
+/// Climbs from `from` (either the owning toplevel or any menu in the chain) to the root window,
+/// then collects all descendant menu windows so click-away or focus loss tears down the entire chain.
 #[must_use]
 pub(crate) fn menus_to_dismiss(links: &[MenuChainLink], from: u64) -> Vec<u64> {
     let link_of = |id: u64| links.iter().find(|l| l.id == id).copied();
 
-    // Climb out of the chain: while the window we are standing on is a menu,
-    // step to the window that opened it. `seen` bounds the walk — a registry
-    // whose parent links have gone circular (a reused window id) must not
-    // spin here.
+    // Walk up to the owning non-menu window, using `seen` to guard against cycles.
     let mut root = from;
     let mut seen = Vec::new();
     while let Some(link) = link_of(root) {
@@ -884,9 +774,7 @@ pub(crate) fn menus_to_dismiss(links: &[MenuChainLink], from: u64) -> Vec<u64> {
         root = link.parent;
     }
 
-    // Then collect that window's menu descendants, breadth-first, and hand
-    // them back deepest LAST reversed — so a caller closing them in order
-    // closes a submenu before the menu it hangs off.
+    // Collect descendant menus breadth-first and reverse so submenus close before their parents.
     let mut out: Vec<u64> = Vec::new();
     let mut frontier = alloc::vec![root];
     while let Some(parent) = frontier.pop() {
@@ -902,25 +790,13 @@ pub(crate) fn menus_to_dismiss(links: &[MenuChainLink], from: u64) -> Vec<u64> {
     out
 }
 
-/// May a hover on item `item` open its submenu, given that the submenu of
-/// `open` is already on screen for this menu?
-///
-/// Opening a submenu is not idempotent — it creates an OS window — so the
-/// menu has to remember that it already did. `MouseOver` is the entry event,
-/// but a menu window that re-lays out (or whose hover set is rebuilt by the
-/// pointer grab re-entering it) fires the entry again, and every extra firing
-/// used to be another popup: one hover on a parent item produced THREE
-/// identical submenu windows on X11/XFCE, each of them live, each of them
-/// able to deliver its own activation for the single click the user made.
+/// Returns `true` if hovering `item` should open its submenu (guards against duplicate popups on re-hover).
 #[must_use]
 pub(crate) fn should_open_submenu(open: Option<usize>, item: usize) -> bool {
     open != Some(item)
 }
 
-/// The key a window is registered under, read from the handle a callback can
-/// see. The same mapping every backend's registry uses
-/// (`PlatformWindow::registry_window_id`), repeated here because a callback
-/// holds a `RawWindowHandle` and not the `PlatformWindow`.
+/// Extracts the window registry key from a `RawWindowHandle` (matching `PlatformWindow::registry_window_id`).
 #[must_use]
 pub(crate) fn registry_window_id(handle: &azul_core::window::RawWindowHandle) -> u64 {
     use azul_core::window::RawWindowHandle;
@@ -934,9 +810,7 @@ pub(crate) fn registry_window_id(handle: &azul_core::window::RawWindowHandle) ->
     }
 }
 
-/// The laws a menu CHAIN obeys: who a menu's parent window is, when a hover
-/// may open a second one, and what a dismissal takes down with it. Pure
-/// bookkeeping over the window registry's own facts, so these run headless.
+/// Headless tests for menu chain ownership, submenu deduplication, and dismissal ordering.
 #[cfg(test)]
 mod chain_tests {
     use alloc::vec;
@@ -948,8 +822,7 @@ mod chain_tests {
 
     use super::*;
 
-    /// The ids measured on the live X11/XFCE run (2026-09-21): the toplevel,
-    /// the right-click menu it opened, and the submenu that menu opened.
+    /// Representative X11/XFCE window IDs (toplevel, popup menu, submenu).
     const TOPLEVEL: u64 = 0x0420_0001;
     const MENU: u64 = 0x0420_1050;
     const SUBMENU: u64 = 0x0440_0002;
@@ -984,14 +857,7 @@ mod chain_tests {
         }
     }
 
-    /// A submenu is placed RELATIVE TO THE MENU THAT OPENED IT, so it has to
-    /// name that menu as its parent window — the offset it carries is
-    /// meaningless without it.
-    ///
-    /// On the live X11 run the parent menu sat at +962+451 and the submenu
-    /// opened at +160+94: the parent-local offset (parent menu width, item y)
-    /// used verbatim as a SCREEN position, because the backend had no parent
-    /// to resolve it against and fell back to the monitor origin.
+    /// Verifies submenus set `parent_window_id` to their opening menu so parent-relative offsets resolve properly.
     #[test]
     fn a_submenu_names_the_menu_it_was_opened_from_as_its_parent_window() {
         let opts = show_menu(
@@ -1013,9 +879,7 @@ mod chain_tests {
         );
     }
 
-    /// The item picked in a menu runs in the window that OPENED it: the menu window carries
-    /// that window's mailbox, not one of its own (a submenu is opened with its parent menu's,
-    /// so a whole chain posts to one window).
+    /// Verifies menu picks route to the owning window's shared mailbox across the entire chain.
     #[test]
     fn a_menus_picks_go_to_the_window_that_opened_it() {
         use azul_core::{callbacks::CoreCallback, refany::OptionRefAny};
@@ -1056,10 +920,7 @@ mod chain_tests {
         assert!(opener.is_empty(), "a pick is taken once");
     }
 
-    /// The other half, so the two cannot be confused: the ARITHMETIC is
-    /// right. Given the parent menu's own origin, a submenu lands at its
-    /// item's right edge, aligned with the item's top — (962+160, 451+94).
-    /// This is the value the live run should have produced.
+    /// Verifies `RightOfHitRect` places a submenu at the right edge of its parent item.
     #[test]
     fn a_submenu_opens_at_its_items_right_edge_in_screen_coordinates() {
         let parent_menu = WindowToScreen::new(ScreenPoint::new(962.0, 451.0), 1.0);
@@ -1082,10 +943,7 @@ mod chain_tests {
         assert_eq!((pos.x, pos.y), (1122.0, 545.0));
     }
 
-    /// Clicking away dismisses the CHAIN, deepest first — not only the one
-    /// window the pointer grab happened to deliver the click to. On the live
-    /// run a menu from an earlier right-click was still mapped alongside a
-    /// new one, because nothing ever took a chain down.
+    /// Verifies dismissing from the owning toplevel closes the entire menu chain deepest-first.
     #[test]
     fn dismissing_a_chain_takes_every_menu_in_it_deepest_first() {
         assert_eq!(
@@ -1095,19 +953,12 @@ mod chain_tests {
         );
     }
 
-    /// The same answer from either end: a click outside that reached the
-    /// SUBMENU dismisses its parent too, because the user left the menu, not
-    /// one window of it.
+    /// Verifies dismissing from a submenu also closes its parent menu.
     #[test]
     fn dismissing_from_inside_the_chain_still_takes_the_whole_chain() {
         assert_eq!(menus_to_dismiss(&chain(), SUBMENU), vec![SUBMENU, MENU]);
 
-        // …and the ACTIVATION path asks it. A menu item's click sets
-        // `close_requested` on the window the ITEM is in - the submenu - and
-        // the shell closes exactly that one, so the parent used to stay on
-        // screen, mapped and grabbed, after the user had already chosen.
-        // Measured live: the 160x133 parent was still there seconds after a
-        // click on "Delete" in its submenu.
+        // Close-requested menu windows must also dismiss their full chain via `dismiss_chain_if_menu`.
         let run = include_str!("shell2/run.rs");
         let close_site = run
             .split_once("if window.close_requested() {")
@@ -1120,9 +971,7 @@ mod chain_tests {
         );
     }
 
-    /// A dismissal never names the window that OWNS the chain: the toplevel
-    /// must survive its own menus. (The live run lost its toplevel while the
-    /// process stayed alive.)
+    /// Verifies chain dismissal never includes the owning toplevel window.
     #[test]
     fn a_dismissal_never_names_the_window_that_owns_the_chain() {
         for from in [TOPLEVEL, MENU, SUBMENU] {
@@ -1133,10 +982,7 @@ mod chain_tests {
         }
     }
 
-    /// Teardown is idempotent: once the chain is gone there is nothing left
-    /// to close, so a second dismissal (a double click, or the focus change
-    /// that follows the click) is a no-op rather than a second teardown of
-    /// already-freed windows.
+    /// Verifies dismissing an empty or non-menu chain is a no-op.
     #[test]
     fn dismissing_an_already_empty_chain_is_a_no_op() {
         let alone = vec![MenuChainLink {
@@ -1148,8 +994,7 @@ mod chain_tests {
         assert!(menus_to_dismiss(&[], TOPLEVEL).is_empty());
     }
 
-    /// A hover opens a submenu ONCE. Re-entering the same item while its
-    /// submenu is up opens nothing; moving to a different parent item does.
+    /// Verifies hovering the same parent item does not open a duplicate submenu while switching items does.
     #[test]
     fn a_hover_opens_one_submenu_and_re_hovering_the_same_item_opens_none() {
         assert!(
@@ -1178,9 +1023,7 @@ mod open_position_tests {
         Some(LogicalPosition::new(300.0, 200.0))
     }
 
-    /// `open_menu(menu)` with the menu's default strategy (`AutoCursor`):
-    /// the menu opens at the pointer. It used to open at the window's
-    /// top-left corner, (0, 0), wherever the user had clicked.
+    /// Verifies `open_menu` without an explicit position opens at the cursor for cursor-relative strategies.
     #[test]
     fn a_menu_opened_without_a_position_opens_at_the_cursor() {
         let pos =
@@ -1232,8 +1075,7 @@ mod open_position_tests {
         assert_eq!((pos.x, pos.y), (300.0, 200.0));
     }
 
-    /// No pointer in the window and nothing to anchor to: the corner is all
-    /// that is left.
+    /// Verifies menu placement falls back to `(0, 0)` when neither cursor nor anchor is available.
     #[test]
     fn a_menu_with_nothing_to_open_at_opens_at_the_origin() {
         let pos = resolve_open_menu_position(None, MenuPopupPosition::AutoCursor, None, None);

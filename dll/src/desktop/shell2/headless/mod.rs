@@ -1,51 +1,15 @@
 //! Headless backend for testing and CPU-only rendering (`AZ_BACKEND=headless`).
 //!
-//! This backend implements the full `PlatformWindow` trait without
-//! GPU / OpenGL. It behaves like a real platform window — DOM is laid out,
-//! callbacks fire, timers tick — but rendering goes through a **CpuBackend**
-//! instead of WebRender.
+//! Implements `PlatformWindow` without a GPU or OpenGL context: DOM layout, callbacks,
+//! and timers run identically to native desktop shells, while rendering uses `CpuBackend`
+//! (`cpurender`) for E2E tests and small ancillary windows (menus and tooltips).
 //!
-//! ## CpuBackend
+//! `HeadlessWindow::run()` parks on a `Condvar` (zero CPU when idle) woken by injected
+//! events, timer deadlines, background thread polling, or debug-server requests; if no
+//! wake source is active, it warns on stderr and blocks indefinitely.
 //!
-//! `CpuBackend` has a similar *purpose* to the WebRender pipeline
-//! (render-api, renderer, hit-tester) but is fully CPU-based and much
-//! simpler. It is intentionally less efficient — the target use-case is
-//! small, ancillary windows (Linux menu bars, tooltip popups) and headless
-//! E2E tests, not high-framerate rendering.
-//!
-//! ```text
-//! WebRender path:   DisplayList → WrRenderApi → Renderer (GPU) → swapBuffers
-//! CpuBackend path:  DisplayList → cpurender   → Pixmap  (CPU)  → (no-op / PNG)
-//! ```
-//!
-//! ## Headless Event Loop
-//!
-//! `HeadlessWindow::run()` blocks in an infinite loop just like every other
-//! platform's `run()`. Instead of busy-waiting or `thread::sleep`, it
-//! blocks on a **`Condvar`** that is signalled when:
-//!
-//! * An event is injected (via `inject_event` / debug server)
-//! * A timer fires (the earliest timer deadline is used as `wait_timeout`)
-//! * A background thread completes
-//!
-//! This means the headless loop consumes **zero CPU** when idle, just
-//! like the native `WaitMessage()` / `XNextEvent()` / `NSEvent` loops
-//! on real platforms.
-//!
-//! If nothing can wake the loop (no timers, no threads, no debug server)
-//! a warning is printed to stderr and the loop blocks indefinitely
-//! (the programme hangs). This is intentional — it is the same behaviour
-//! you would get from a real window that nobody interacts with.
-//!
-//! ## Architecture
-//!
-//! ```text
-//! HeadlessWindow
-//! ├── common: CommonWindowState        (shared with all platforms)
-//! ├── cpu_backend: CpuBackend          (replaces WebRender)
-//! ├── event_queue: VecDeque<HeadlessEvent> (programmatic event injection)
-//! └── pending_window_creates: Vec      (popup/dialog queue)
-//! ```
+//! Core state lives in `CommonWindowState`, `CpuBackend`, `event_queue`, and
+//! `pending_window_creates`.
 
 use std::{
     cell::RefCell,
@@ -112,39 +76,26 @@ pub enum HeadlessEvent {
     Resize { width: f32, height: f32 },
     /// Simulate scroll wheel
     Scroll { delta_x: f32, delta_y: f32 },
-    /// Simulate an OS file drag hovering the window at (x, y) (MWA-A4).
-    /// Mirrors the desktop ingress: XdndPosition / draggingUpdated /
-    /// IDropTarget::DragOver / wl_data_device.motion.
+    /// Simulate an OS file drag hovering the window at (x, y) (mirrors XdndPosition /
+    /// draggingUpdated / DragOver / wl_data_device.motion).
     FileHover { x: f32, y: f32, paths: Vec<String> },
-    /// Simulate an OS file drop at (x, y) (MWA-A4). Mirrors XdndDrop /
-    /// performDragOperation / IDropTarget::Drop / wl_data_device.drop.
+    /// Simulate an OS file drop at (x, y) (mirrors XdndDrop / performDragOperation / Drop /
+    /// wl_data_device.drop).
     FileDrop { x: f32, y: f32, paths: Vec<String> },
-    /// Simulate the OS file drag leaving the window without dropping
-    /// (MWA-A4). Mirrors XdndLeave / draggingExited / DragLeave.
+    /// Simulate an OS file drag leaving the window without dropping (mirrors XdndLeave /
+    /// draggingExited / DragLeave).
     FileHoverCancel,
 
-    // ── Added by the input-wiring arc ────────────────────────────────────
-    //
-    // Everything that arc wired needed a way in here, or it could not be
-    // regression-tested at all. The existing set could inject a scroll but
-    // not its PHASE, a touch but not a pen, and nothing device-shaped —
-    // which is exactly why several of these paths had gone stale unnoticed.
-    /// Scroll with an explicit phase source, so `ScrollStart` / `ScrollEnd`
-    /// can be pinned.
-    ///
-    /// The plain `Scroll` variant is always `WheelDiscrete`, which is why the
-    /// scroll-phase work could not be tested through it: a wheel has no
-    /// gesture boundaries to observe.
+    // Device-level, gesture, and IME input variants for headless E2E coverage.
+    /// Scroll with an explicit input source so gesture phases (`ScrollStart` / `ScrollEnd`) are
+    /// observable; plain `Scroll` is always `WheelDiscrete`.
     ScrollPhased {
         delta_x: f32,
         delta_y: f32,
         source: azul_layout::managers::scroll_state::ScrollInputSource,
     },
-    /// Move / press / release a pen, with the full sample the shells feed.
-    ///
-    /// `in_contact` is separate from `pressure` on purpose: a pen hovering at
-    /// zero pressure and a pen touching with zero pressure are different
-    /// states, and the pen event diff keys on the former.
+    /// Pen input sample; `in_contact` is tracked separately from `pressure` so hovering and
+    /// zero-pressure contact remain distinct.
     Pen {
         x: f32,
         y: f32,
@@ -156,10 +107,8 @@ pub enum HeadlessEvent {
     },
     /// A pen barrel gesture (Apple Pencil squeeze / double-tap).
     PenBarrel { squeeze: bool },
-    /// A native gesture, as the platform recognizers deliver it — pinch,
-    /// rotation, swipe, long-press. Bypasses the in-process detector, which
-    /// is the point: it is how macOS, iOS, Android and now Wayland/X11 feed
-    /// gestures, and the detector cannot produce a touchpad pinch at all.
+    /// Native platform gesture (pinch, rotation, swipe, long-press), bypassing the in-process
+    /// detector so touchpad pinches and OS gestures can be injected directly.
     Gesture {
         gesture: azul_layout::managers::gesture::NativeGestureEvent,
     },
@@ -171,16 +120,13 @@ pub enum HeadlessEvent {
     Sensor {
         reading: azul_core::sensors::SensorReading,
     },
-    /// IME composition: set the preedit, or commit it.
-    ///
-    /// `commit: true` ends the composition with `text` as the committed
-    /// string; `false` sets it as the in-progress preedit.
+    /// IME composition update: `commit: true` commits `text` and ends composition; `false` updates
+    /// the active preedit.
     Composition { text: String, commit: bool },
     /// A device or monitor was attached or detached.
     Hotplug { is_monitor: bool, connected: bool },
-    /// Raw, pre-acceleration pointer motion. Only observable while the
-    /// pointer is locked, which the harness must set first — the same gate
-    /// the real backends apply.
+    /// Raw, pre-acceleration pointer motion; only delivered while the pointer is locked, matching
+    /// desktop backends.
     RawMotion { dx: f64, dy: f64 },
     /// A rotary control turned.
     Dial { delta_rad: f32 },
@@ -195,12 +141,8 @@ pub enum HeadlessEvent {
     },
 }
 
-/// MWA-A4: feed the gesture manager's input sessions exactly like the
-/// desktop shells do (every OS mouse handler calls `record_input_sample`).
-/// Headless previously only mutated `mouse_state`, so `detect_drag`,
-/// `detect_double_click`, `detect_long_press`, swipes and node-DnD were
-/// structurally invisible to headless E2E — the entire gesture surface was
-/// untestable.
+/// Feeds the gesture manager's input sessions from headless mouse state, matching desktop pointer
+/// handlers.
 fn record_headless_input(window: &mut HeadlessWindow, is_button_down: bool, is_button_up: bool) {
     use crate::desktop::shell2::common::event::{
         BUTTON_STATE_LEFT, BUTTON_STATE_MIDDLE, BUTTON_STATE_NONE, BUTTON_STATE_RIGHT,
@@ -223,28 +165,18 @@ fn record_headless_input(window: &mut HeadlessWindow, is_button_down: bool, is_b
     window.record_input_sample(pos, button_state, is_button_down, is_button_up, None);
 }
 
-/// Outcome of a single `CpuBackend::render_frame` call.
-///
-/// MOVED to `azul_layout::window::FrameDamage` so that it can be stored on
-/// `LayoutWindow` (and therefore be reachable from `CallbackInfo`, i.e. from an
-/// E2E assertion). Re-exported here so that every existing
-/// `crate::desktop::shell2::headless::FrameDamage` path keeps working.
+/// Outcome of a single `CpuBackend::render_frame` call (re-exported from `azul_layout::window`).
 pub use azul_layout::window::{FrameDamage, FrameReport};
 
 // The CPU frame lives in `azul_layout::cpu_backend`: one implementation for the headless window,
 // the E2E runner and every shell.
 pub use azul_layout::cpu_backend::{frame_may_reuse_previous_pixels, CpuBackend};
 
-/// #27 native-backbuffer master switch, shared by every platform shell:
-/// `AZ_NATIVE_BACKBUFFER=0` forces the legacy owned-pixmap + copy present
-/// (also the automatic fallback when a platform's buffer can't take the
-/// renderer's RGBA byte order). NOTE: in native mode `CpuBackend.last_frame`
-/// stays `None` — tools that read the retained frame (live screenshot dumps)
-/// need `AZ_NATIVE_BACKBUFFER=0`.
-/// #32: in-place R<->B swizzle over `rects` (x, y, w, h in buffer px) of a
-/// tightly-packed 4-byte-per-pixel buffer - the ONE implementation lives in
-/// the renderer (`cpurender::swap_rb_in_rects`), where its overlap law is
-/// tested, and every shell converts through it.
+/// In-place R<->B channel swizzle over `rects` (x, y, w, h in buffer pixels) of a tightly packed
+/// 4-bpp buffer via `cpurender::swap_rb_in_rects`.
+///
+/// Desktop shells share `AZ_NATIVE_BACKBUFFER=0` to force owned-pixmap copy presentation; in
+/// native-backbuffer mode `CpuBackend.last_frame` stays `None`.
 pub(crate) fn swizzle_rb_in_rects(
     buf: &mut [u8],
     stride_bytes: usize,
@@ -254,14 +186,9 @@ pub(crate) fn swizzle_rb_in_rects(
     azul_layout::cpurender::swap_rb_in_rects(buf, stride_bytes, buf_height, rects);
 }
 
-/// Copy `rects` (x, y, w, h in buffer px) of the renderer's R,G,B,A frame
-/// (`src`, `src_pitch` bytes per row) into a platform buffer with its OWN row
-/// pitch (`dst`, `dst_pitch` bytes per row) at the same coordinates - the one
-/// damage-rect upload every CPU present shares (a Wayland `wl_shm` slot with
-/// 256-byte rows, an X11 MIT-SHM segment, a tooltip buffer). `swap_rb`
-/// converts to B,G,R,A on the way (ARGB8888 / the X visual's order). Rects are
-/// clipped to `width` x `height` and to both buffers; overlapping rects are
-/// harmless (a copy, not an in-place toggle). Returns the bytes written.
+/// Copy `rects` (x, y, w, h in buffer pixels) from an RGBA source (`src`, `src_pitch`) into `dst`
+/// (`dst_pitch`), clipping to `width` x `height` and both buffers. When `swap_rb` is true, converts
+/// to BGRA; returns bytes written.
 pub(crate) fn copy_rgba_rects_into(
     dst: &mut [u8],
     dst_pitch: usize,
@@ -315,27 +242,16 @@ pub fn native_backbuffer_enabled() -> bool {
     })
 }
 
-// ---------------------------------------------------------------------------
 // HeadlessWindow
-// ---------------------------------------------------------------------------
 
-/// Shared wake-up state for the condvar-based event loop.
-///
-/// The `Condvar` is signalled whenever new work is available (event
-/// injected, timer registered, thread completed).  This lets the
-/// blocking loop sleep with zero CPU usage when idle.
+/// Shared wake-up state for the condvar loop, signaled when events, timers, or thread completions
+/// arrive.
 struct WakeState {
     /// `true` when the loop should re-check for work.
     woken: bool,
 }
 
-/// Headless / CPU-only window implementing the full `PlatformWindow` trait.
-///
-/// Behaves identically to platform windows for layout, callbacks, and state
-/// management.  Instead of a GPU context it holds a [`CpuBackend`] for
-/// hit-testing and optional CPU rendering.
-/// The next headless window's [`HeadlessWindow::serial`]. It starts at 1 because an
-/// `owner_window_id` of 0 means "no owner".
+/// Next [`HeadlessWindow::serial`], starting at 1 because `owner_window_id == 0` means no owner.
 static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Names `creator` (a [`HeadlessWindow::serial`]) as the owner of an owned window that
@@ -347,7 +263,7 @@ fn stamp_owner(options: &mut WindowCreateOptions, creator: u64) {
 }
 
 pub struct HeadlessWindow {
-    /// Common window state (layout, resources, etc.) — shared with all platforms.
+    /// Common window state (layout, resources, etc.), shared with all platforms.
     pub common: CommonWindowState,
     /// CPU rendering backend (replaces WebRender).
     pub cpu_backend: CpuBackend,
@@ -366,9 +282,8 @@ pub struct HeadlessWindow {
     /// This window's id among the headless windows. Headless windows have no platform id,
     /// so an owned window records this number as its owner (`owner_window_id`).
     serial: u64,
-    /// "Rebuild every window": a generation the root and its children share
-    /// (`request_regeneration_all_windows` counts it up), and the generation this window has
-    /// rebuilt for - the headless twin of the OS backends' registry walk.
+    /// Shared root/child generation counter incremented by `request_regeneration_all_windows`, plus
+    /// the last generation this window rebuilt for.
     regenerate_all: Arc<std::sync::atomic::AtomicU64>,
     regenerate_all_seen: u64,
     /// Config snapshot (needed for spawning sub-windows).
@@ -377,31 +292,19 @@ pub struct HeadlessWindow {
     icon_provider: SharedIconProvider,
     /// Font registry (needed for spawning sub-windows).
     font_registry: Option<Arc<FcFontRegistry>>,
-    /// `WindowCreateOptions::create_callback`, deferred until `run()`.
-    ///
-    /// Every OS shell fires this after the window exists and before the
-    /// first layout; headless dropped it, so an app installing its startup
-    /// timer there idled forever under `AZ_BACKEND=headless`.
+    /// Deferred `WindowCreateOptions::create_callback`, invoked in `run()` after window creation
+    /// and before the first layout.
     create_callback: azul_layout::callbacks::OptionCallback,
     /// Condvar + mutex used to block the event loop until work arrives.
     wake_condvar: Arc<Condvar>,
     wake_mutex: Arc<Mutex<WakeState>>,
-    /// Accessibility actions waiting to be applied.
-    ///
-    /// Named to match the four desktop backends' `accessibility_adapter`
-    /// because it fills the same slot in the frame loop: headless has no OS
-    /// assistive technology to talk to, so instead of an `accesskit` adapter
-    /// this is a plain injectable queue. That is not a lesser thing here — it
-    /// is the ONLY way a11y behaviour is testable at all, since headless is
-    /// the backend the E2E corpus runs on. Fed by
-    /// [`HeadlessWindow::inject_accessibility_action`], drained by
-    /// [`HeadlessWindow::process_accessibility_actions`].
+    /// Queue of pending accessibility actions, matching the desktop backends'
+    /// `accessibility_adapter` slot; fed by [`HeadlessWindow::inject_accessibility_action`] and
+    /// drained by [`HeadlessWindow::process_accessibility_actions`].
     pub accessibility_adapter: A11yActionQueue,
-    /// Publish every painted frame's damage-driven framebuffer onto the
-    /// `LayoutWindow` (`debug_server::e2e_set_presented_frame`), for the E2E
-    /// `assert_damage_sound` `pixel_identity` check. On when a script can ask
-    /// - the debug server or `AZ_E2E` was on when the window opened - since
-    /// it copies every frame.
+    /// Publishes each frame's damage-driven framebuffer to `LayoutWindow`
+    /// (`debug_server::e2e_set_presented_frame`) for E2E pixel-identity checks when the debug
+    /// server or `AZ_E2E` is active.
     pub publish_presented_frame: bool,
     /// The `<webview>` backend: the shared recorder, no browser
     /// (`common::webview::HeadlessWebViews`).
@@ -416,18 +319,11 @@ impl HeadlessWindow {
         self.webviews.recorder()
     }
 
-    /// Create a new headless window with the given options.
+    /// Creates a standalone headless window with `LayoutWindow`, `CommonWindowState`, and
+    /// `CpuBackend` initialized (allocating no OS handle or GL context).
     ///
-    /// This constructor mirrors the real platform window constructors:
-    /// 1. Creates `LayoutWindow` with font cache
-    /// 2. Initialises `CommonWindowState`
-    /// 3. Sets up the `CpuBackend`
-    ///
-    /// No system resources (window handle, GL context) are allocated.
-    ///
-    /// The window is an app of its own: its mode starts as `config.mode` says, and a language or
-    /// a mode it chooses is its own (nothing is shared with another window - or another test -
-    /// of the process). The windows of ONE app share theirs through [`Self::with_app_shared`].
+    /// Windows created via `new()` isolate their mode and language state; use
+    /// [`Self::with_app_shared`] to share app state across windows.
     pub fn new(
         options: WindowCreateOptions,
         app_data: Arc<RefCell<RefAny>>,
@@ -490,17 +386,8 @@ impl HeadlessWindow {
         let wake_condvar = Arc::new(Condvar::new());
         let wake_mutex = Arc::new(Mutex::new(WakeState { woken: false }));
 
-        // The style comes from the CONFIG, which already carries one
-        // (`AppConfig::create()` discovers it once), exactly like
-        // `AppResources::new_with_font_manager` does.
-        //
-        // Re-discovering here read the DEVELOPER'S DESKTOP instead, which made
-        // every headless test non-hermetic: the layout-sensitive ones
-        // (ribbon tab geometry, caret pixels, display-list patch equality)
-        // silently depended on the ambient GTK/KDE font, so the same commit
-        // passed on one machine and failed on another. It also spawned ~20
-        // `gsettings`/`kreadconfig` processes per window construction, in a
-        // suite that builds thousands of them.
+        // Reuse the system style already discovered by AppConfig::create() so headless tests stay
+        // hermetic and avoid spawning desktop settings queries per window.
         let mut common = CommonWindowState::new(
             full_window_state,
             options.mode,
@@ -518,8 +405,8 @@ impl HeadlessWindow {
         Ok(Self {
             common,
             cpu_backend: CpuBackend {
-                // Offscreen output must be reproducible, so it keeps the plain
-                // white canvas rather than the host desktop's colour.
+                // Offscreen output must be reproducible, so it keeps the plain white canvas rather
+                // than the host desktop's color.
                 follow_system_background: false,
                 ..CpuBackend::for_config(&config)
             },
@@ -543,10 +430,8 @@ impl HeadlessWindow {
         })
     }
 
-    /// Makes this window draw with `registered_fonts`, the faces the app ships and the ones it
-    /// registers while it runs: those of the app that runs it (`AppInternal::font_manager`) or
-    /// of the window that opened it. A window made by [`Self::new`] has a registry of its own,
-    /// as the platform windows would without the app's font manager.
+    /// Attaches `registered_fonts` so this window shares the app's or opener's registered font
+    /// faces instead of keeping an isolated registry.
     pub fn share_registered_fonts(
         &mut self,
         registered_fonts: &Arc<azul_layout::text3::fontreg::RegisteredFonts>,
@@ -558,15 +443,12 @@ impl HeadlessWindow {
         }
     }
 
-    // === Lifecycle ===
+    // Lifecycle
 
-    /// One turn of this window's loop: the injected events, the virtual views, the
-    /// accessibility actions, (root only) the notifications and global hotkeys, the timers and
-    /// threads with the frames they ask for, a close the callbacks requested, and the frame a
-    /// raised regeneration flag still owes. `run()` turns it for the root window;
-    /// [`Self::pump_children`] for every child window.
+    /// Runs one loop turn: injected events, virtual views, accessibility actions, notifications and
+    /// hotkeys (root only), timers/threads, close requests, and any pending regeneration frame.
     pub fn pump_once(&mut self, is_root: bool) {
-        // ── Phase 0: another window asked every window to rebuild ─
+        // Phase 0: handle cross-window regeneration requests
         let generation = self
             .regenerate_all
             .load(std::sync::atomic::Ordering::SeqCst);
@@ -577,7 +459,7 @@ impl HeadlessWindow {
             self.service_frame(azul_core::events::ProcessEventResult::ShouldReRenderCurrentWindow);
         }
 
-        // ── Phase 1: Process injected events ─────────────────
+        // Phase 1: process injected events
         let mut events_need_redraw = false;
         // The strongest ProcessEventResult of this drain — decides whether
         // the frame below may rebuild the DOM or must keep it (see
@@ -586,10 +468,8 @@ impl HeadlessWindow {
         while let Some(event) = self.poll_event() {
             match event {
                 HeadlessEvent::Close => {
-                    // The window manager's close (the title-bar X) is a
-                    // REQUEST: the protocol runs, so the app's CloseRequested
-                    // callbacks ("Save changes?") can veto it. It used to
-                    // close outright.
+                    // Titlebar/WM close runs the close protocol so CloseRequested callbacks can
+                    // veto it.
                     let outcome = self.run_close_protocol("headless.close");
                     if outcome.confirmed {
                         self.close();
@@ -604,9 +484,8 @@ impl HeadlessWindow {
                     }
                 }
                 HeadlessEvent::FileHover { x, y, paths } => {
-                    // MWA-A4: same ingress the OS backends perform —
-                    // position + hit test + hovered-file into the manager,
-                    // then an event pass (dispatches HoveredFile).
+                    // Update cursor position, hit-test, and hovered files in file_drop_manager,
+                    // then dispatch HoveredFile.
                     use azul_core::window::CursorPosition;
                     self.snapshot_window_state_baseline("headless.run.file_hover");
                     let pos = LogicalPosition { x, y };
@@ -614,7 +493,7 @@ impl HeadlessWindow {
                         CursorPosition::InWindow(pos);
                     self.update_hit_test_at(pos);
                     if let Some(lw) = self.common.layout_window.as_mut() {
-                        // MWA-B7: full multi-file list, like the OS shells.
+                        // Forward the full multi-file list, matching desktop shells.
                         lw.file_drop_manager
                             .set_hovered_files(paths.into_iter().map(Into::into).collect());
                     }
@@ -771,10 +650,7 @@ impl HeadlessWindow {
                 }
                 HeadlessEvent::RawMotion { dx, dy } => {
                     self.snapshot_window_state_baseline("headless.run.raw_motion");
-                    // The real backends drop raw motion unless the pointer
-                    // is locked, so the harness applies the same gate —
-                    // a test that forgets to lock should see nothing,
-                    // exactly as the app would.
+                    // Gate raw pointer motion on pointer lock, matching desktop backends.
                     let locked = self
                         .common
                         .current_window_state()
@@ -836,11 +712,8 @@ impl HeadlessWindow {
                     let pos = LogicalPosition { x, y };
                     self.common.mouse_state_mut().cursor_position =
                         CursorPosition::InWindow(pos);
-                    // MWA-C-scroll: a held scrollbar thumb takes the motion
-                    // (the press router's other half, the same shared
-                    // helper every desktop backend calls). It records the
-                    // cursor and swallows the delta, so it does not surface
-                    // as a MouseMove event later.
+                    // Let an active scrollbar thumb drag consume pointer motion before dispatching
+                    // MouseMove.
                     let thumb_drag = PlatformWindow::route_pointer_move(
                         self,
                         pos,
@@ -853,7 +726,7 @@ impl HeadlessWindow {
                         }
                     } else {
                         self.update_hit_test_at(pos);
-                        record_headless_input(self, false, false); // MWA-A4
+                        record_headless_input(self, false, false);
                         let r = self.process_window_events(0);
                         events_result = events_result.max(r);
                         if !matches!(r, azul_core::events::ProcessEventResult::DoNothing) {
@@ -863,11 +736,8 @@ impl HeadlessWindow {
                 }
                 HeadlessEvent::MouseDown { button } => {
                     self.snapshot_window_state_baseline("headless.run.mouse_down");
-                    // MWA-C-scroll: the press router first, scrollbar then
-                    // content (the same shared helper every desktop
-                    // backend calls). A press a scrollbar takes is
-                    // recorded and swallowed: it must not surface as a
-                    // MouseDown event later.
+                    // Route presses through scrollbars first so a scrollbar hit consumes the press
+                    // before MouseDown dispatch.
                     let press_at = self
                         .common
                         .current_window_state()
@@ -901,7 +771,7 @@ impl HeadlessWindow {
                             }
                             _ => {}
                         }
-                        record_headless_input(self, true, false); // MWA-A4
+                        record_headless_input(self, true, false);
                         let r = self.process_window_events(0);
                         events_result = events_result.max(r);
                         if !matches!(r, azul_core::events::ProcessEventResult::DoNothing) {
@@ -911,12 +781,8 @@ impl HeadlessWindow {
                 }
                 HeadlessEvent::MouseUp { button } => {
                     self.snapshot_window_state_baseline("headless.run.mouse_up");
-                    // MWA-C-scroll: the primary release lets go of a held
-                    // thumb and clears the button its press latched (the
-                    // shared helper). The button event is not stopped
-                    // (`scrollbar_stops_the_button_event`): the pass below
-                    // still runs, and finds no delta left to turn into a
-                    // MouseUp.
+                    // Release any held scrollbar thumb; the event pass still runs so content sees
+                    // no spurious MouseUp delta.
                     let release_at = self
                         .common
                         .current_window_state()
@@ -947,7 +813,7 @@ impl HeadlessWindow {
                         }
                         _ => {}
                     }
-                    record_headless_input(self, false, true); // MWA-A4
+                    record_headless_input(self, false, true);
                     let r = self.process_window_events(0);
                     events_result = events_result.max(r);
                     if !matches!(r, azul_core::events::ProcessEventResult::DoNothing) {
@@ -983,9 +849,7 @@ impl HeadlessWindow {
                     }
                 }
                 HeadlessEvent::TextInput { text } => {
-                    // This arm used to be an empty stub, which silently
-                    // swallowed injected text (and made
-                    // `synthesize_character_input` a no-op end to end).
+                    // Apply injected text through the canonical text-input pipeline.
                     self.snapshot_window_state_baseline("headless.run.text_input");
                     let r = self.apply_text_input_event(&text);
                     events_result = events_result.max(r);
@@ -1000,20 +864,12 @@ impl HeadlessWindow {
                             ws.size.dimensions.width = width;
                             ws.size.dimensions.height = height;
                         });
-                    // Tag the upcoming regenerate_layout with the REAL
-                    // reason, same as `simulate_resize()` — the two
-                    // headless resize entry points used to disagree
-                    // (this one left the implicit RefreshDom), so the
-                    // user's LayoutCallback saw a phantom non-resize
-                    // relayout depending on which API drove the resize.
+                    // Tag the upcoming layout regeneration with RelayoutReason::Resize, matching
+                    // simulate_resize().
                     self.common
                         .request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
-                    // Same shape as the ten sibling arms: run the pass so
-                    // the size diff dispatches `WindowResize` — the one
-                    // backend CI runs used to be the one backend that
-                    // never fired it (the F4 class), and the un-passed
-                    // delta tripped the AZ_VALIDATE assertion at the next
-                    // `process_timers_and_threads()`.
+                    // Run the event pass so the size delta dispatches WindowResize and advances the
+                    // validation baseline.
                     let r = self.process_window_events(0);
                     events_result = events_result.max(r);
                     if !matches!(r, azul_core::events::ProcessEventResult::DoNothing) {
@@ -1033,15 +889,8 @@ impl HeadlessWindow {
         if events_result == azul_core::events::ProcessEventResult::ShouldRegenerateDomAllWindows {
             self.request_regeneration_all_windows();
         }
-        // MWA-C-virtual_view: drain queued VirtualView re-invocations
-        // FIRST so their queue-time reasons (EdgeScrolled/DomRecreated)
-        // reach the user callback — headless previously relied solely on
-        // the full regenerate below, which resets invocation flags and
-        // re-invokes everything as InitialRender (queue never drained,
-        // reasons untestable in E2E).
-        // One drain for every backend (re-invoke in place + CPU hit-tester
-        // rebuild). A non-empty queue owes a frame even if a view declined
-        // to rebuild, as before.
+        // Drain queued VirtualView re-invocations before full regeneration so queue-time reasons
+        // (EdgeScrolled/DomRecreated) reach callbacks; a non-empty queue still requests a frame.
         let had_virtual_view_updates = self
             .common
             .layout_window
@@ -1056,21 +905,11 @@ impl HeadlessWindow {
             self.service_frame(events_result);
         }
 
-        // ── Phase 1b: Apply queued accessibility actions ─────
-        // The same slot `run.rs` gives the four desktop backends: actions
-        // arrive off-loop (there, from an accesskit bus; here, from
-        // `inject_accessibility_action`) and are drained by the frame pump
-        // after input and before timers. Without this call the queue would
-        // fill and nothing would ever read it — which is exactly the state
-        // headless a11y was in.
+        // Phase 1b: drain queued accessibility actions after input and before timers.
         #[cfg(feature = "a11y")]
         self.process_accessibility_actions();
 
-        // ── Phase 1b': Web views ─────────────────────────────
-        // The recording backend gets this frame's placements and ops, and
-        // what it reported - or a test / the debug server simulated
-        // (`simulate_webview_*`) - runs the views' callbacks
-        // (`common::webview::pump`).
+        // Phase 1b': update virtual web views and run simulated callbacks.
         let webview_result = self.pump_webviews();
         if !matches!(
             webview_result,
@@ -1082,12 +921,7 @@ impl HeadlessWindow {
         // The notification mailbox and the global hotkeys belong to the process: the root
         // window pumps them, a child window must not take its parent's deliveries.
         if is_root {
-            // ── Phase 1c: Native notifications ───────────────────
-            // The slot the desktop loops give their notification pump. Here
-            // the backend RECORDS instead of showing (`AZ_BACKEND=headless`,
-            // see desktop/notifications), and any event queued into the
-            // mailbox - by a test - runs its notification's callback through
-            // the same `invoke_menu_callback` path the OS shells use.
+            // Phase 1c: drain recorded native notification actions and invoke their callbacks.
             let deliveries = crate::desktop::notifications::pump_notifications();
             if !deliveries.is_empty()
                 && crate::desktop::notifications::invoke_deliveries(self, deliveries)
@@ -1097,12 +931,8 @@ impl HeadlessWindow {
                 );
             }
 
-            // ── Phase 1c: Global hotkeys ─────────────────────────
-            // Presses parked by the simulated backend (`simulate`, the
-            // AZ_E2E `global_hotkey` op) run their callbacks against this
-            // window - the slot the desktop run loops give them, next to the
-            // tray pump - and a status change this window's `layout()` read
-            // asks for one more pass.
+            // Phase 1c: dispatch simulated global hotkey presses and request a pass if state
+            // changed.
             let hotkey_result = crate::desktop::global_hotkey::pump_headless(self);
             if !matches!(
                 hotkey_result,
@@ -1112,55 +942,24 @@ impl HeadlessWindow {
             }
         }
 
-        // ── Phase 2: Tick timers and threads ─────────────────
+        // Phase 2: tick timers and threads
         // Use the shared PlatformWindow trait method to invoke
         // expired timer callbacks and poll background threads.
         let needs_redraw = self.process_timers_and_threads();
 
-        // In the CPU-only path there is no GPU compositor that can
-        // handle scroll-offset-only or repaint-only updates.  Every
-        // visual change (including scroll) requires a full display
-        // list rebuild, so we re-render on any redraw signal — but
-        // the relayout-only request decides WHICH pass runs: an in-place DOM
-        // mutation (debug-server DOM ops, restyle, runtime text edit) must
-        // re-run layout on the EXISTING StyledDom. Sending it through the
-        // full `regenerate_layout()` is not a slower way to get the same
-        // answer: that path bails out on `is_layout_equivalent(old, new)`,
-        // which after an in-place mutation compares the DOM with itself,
-        // reports "unchanged", and skips layout — leaving the old shaped
-        // text and geometry on screen forever.
+        // CPU rendering has no GPU compositor, so every visual change triggers a render. In-place
+        // DOM mutations must lay out the existing StyledDom rather than calling full
+        // regenerate_layout(), which skips layout when old and new DOMs compare equivalent.
         if needs_redraw {
-            // process_timers_and_threads already routed the tier: it
-            // raised the regeneration request only for real RefreshDom
-            // returns and relayout-only for in-place mutations. Passing
-            // ShouldReRenderCurrentWindow here just says "a frame is
-            // owed"; service_frame consumes the flags to pick the pass.
+            // service_frame inspects pending flags (regeneration vs relayout-only) to choose the
+            // pass.
             self.service_frame(
                 azul_core::events::ProcessEventResult::ShouldReRenderCurrentWindow,
             );
         }
 
-        // ── Phase 2b: Honour `flags.close_requested` ─────────
-        // `CallbackChange::CloseWindow` — the cross-platform "quit" API a
-        // callback or timer uses — does not close anything itself: it sets
-        // `flags.close_requested` and relies on the shell's loop to consume
-        // it. Every desktop backend does (the Linux run loop's
-        // `close_requested() → close()` check, Windows' WM_PAINT/WndProc
-        // checks, macOS's sync_window_state) — headless did NOT, so an app
-        // whose exit path is `window.close()` from a callback kept its loop
-        // alive forever: the flag was set, `DoNothing` came back, and
-        // `while self.is_open()` never terminated. With an active timer the
-        // loop even kept polling at 60 Hz, which is exactly the
-        // "self-test never exits after the last window closes" hang.
-        // Checked here — after events (Phase 1), a11y actions (Phase 1b)
-        // and timers/threads (Phase 2), the three places a callback can
-        // run — so a close requested anywhere this iteration exits before
-        // the condvar wait instead of after a wake that may never come.
-        //
-        // A close the APP raised (`close_window`, the CSD titlebar's close
-        // button) is a request like the window manager's: the protocol runs
-        // first, against the DOM this iteration's frames built, and a
-        // CloseRequested callback that vetoes leaves the flag down.
+        // Phase 2b: honor flags.close_requested set by callbacks/timers after Phases 1, 1b, and 2,
+        // running the close protocol against the current DOM so CloseRequested can veto.
         if let Some(outcome) = self.confirm_app_close("headless.app_close") {
             if !outcome.confirmed
                 && !matches!(
@@ -1179,19 +978,8 @@ impl HeadlessWindow {
             self.close();
         }
 
-        // ── Phase 2c: the frame a raised flag still owes ─────
-        // Every desktop loop ends its turn with a gate that reads the
-        // window's FLAGS, not its phases' results: X11's render gate,
-        // Wayland's frame-callback re-arm, the Windows loop's
-        // `regeneration_pending()` sweep (run.rs), macOS's timer tick. This
-        // loop serviced a frame only when a phase REPORTED one, so a request
-        // raised as a flag alone sat until an unrelated event forced a frame:
-        // a screen reader's press (Phase 1b ends in `request_redraw`, which
-        // no later phase reads), a resume delivered in a pass whose result
-        // its caller drops, a request a frame's own lifecycle callbacks
-        // raised mid-flight. `service_frame` picks the pass from the flags
-        // (relayout-only first, so nothing is rebuilt that was not asked
-        // for). A closed window owes nothing.
+        // Phase 2c: service any pending regeneration or resize-relayout flags left by earlier
+        // phases while the window stays open.
         if self.is_open()
             && (self.common.regeneration_pending() || self.common.resize_relayout_pending())
         {
@@ -1207,11 +995,8 @@ impl HeadlessWindow {
             // children opened came up below with their owner already set.
             stamp_owner(&mut pending_create, self.serial);
             let owner = crate::desktop::shell2::common::owned_window::owner_of(&pending_create);
-            // Every menu window is `azul-menu` (`desktop::menu::show_menu`):
-            // one opened while another is open (a submenu, a second
-            // drop-down) gets an id of its own - the first free of
-            // `azul-menu-2`, `-3`, ... - or the debug server, which routes by
-            // id, could only reach the first.
+            // Assign unique menu window IDs (azul-menu, azul-menu-2, ...) so concurrent menus and
+            // submenus remain addressable by the debug server.
             if pending_create.window_state.flags.window_type
                 == azul_core::window::WindowType::Menu
             {
@@ -1311,18 +1096,12 @@ impl HeadlessWindow {
         if inherited_keyring_ops > 0 {
             PlatformWindow::sync_capability_pump_timer(self);
         }
-        // A menu that closed takes its chain with it (X11's
-        // `dismiss_chain_if_menu`): an item picked in a submenu, or an Escape
-        // in it, leaves the menu it hangs off too. Every menu of this window
-        // is one chain - a menu's own creates (its submenus) come up here.
+        // Dismissing one menu window closes the entire open menu chain, including submenus.
         if a_menu_closed {
             let _ = self.dismiss_menu_windows();
         }
-        // The items picked in those menus run in the windows that OPENED them (this one, or a
-        // popup child that opened a menu), as a native menu's item runs: the menu only posted
-        // the pick (`desktop::menu::MenuPicks`), so the text it sets, the title, its timers and
-        // threads are the opener's, not the closed menu's (AzDrive's Saved searches, its
-        // Refine). The frame they owe is the next turn's (`pump_once`'s Phase 2c).
+        // Execute picked menu callbacks in the opening window (this window or a popup child), not
+        // the closed menu; resulting frames are serviced on the next turn.
         let mut picked = false;
         for child in &mut self.children {
             if !child.common.menu_picks.is_empty() {
@@ -1341,10 +1120,8 @@ impl HeadlessWindow {
         self.close_owned_by(&closed);
     }
 
-    /// Asks every open child window owned by one of the windows `closed` to close, through its
-    /// own close guard (a window with unsaved work can still ask), as the desktop shells close
-    /// an owner's owned windows. A window that closes this way takes its own owned windows
-    /// with it on a later turn.
+    /// Requests close (via each window's close protocol) for every open child window owned by an ID
+    /// in `closed`.
     fn close_owned_by(&mut self, closed: &[u64]) {
         if closed.is_empty() {
             return;
@@ -1361,11 +1138,9 @@ impl HeadlessWindow {
         }
     }
 
-    /// The root window closed while other windows are open: the app goes on until its last
-    /// window closes, as on every desktop. Its menus close with it, and so do the windows it
-    /// owns (each through its close guard). Its threads and keyring work go on in the first
-    /// window that stays open, as a closing child's go on in the root. Returns whether a
-    /// window is left.
+    /// Transfers app lifetime work (threads and keyring state) from the closed root window to the
+    /// first remaining non-menu window after closing the root's menus and owned windows; returns
+    /// whether any window remains.
     fn hand_over_from_closed_root(&mut self) -> bool {
         let _ = self.dismiss_menu_windows();
         self.close_owned_by(&[self.serial]);
@@ -1389,13 +1164,8 @@ impl HeadlessWindow {
         true
     }
 
-    /// Is this window a window-based menu: a `WindowType::Menu` window with no
-    /// transient mailbox? Every `<transient-window>` popup (a modal, a
-    /// popover, a picker) is a Menu-type window too
-    /// (`transient::popup_window_state`); it closes through its own policy and
-    /// tells its node (`Dismissed`) - the owner closing it as a menu closed an
-    /// open modal on any Escape, silently (E2E-C, AzReview). The same rule as
-    /// `process_transient_dismissal`'s `is_window_menu`.
+    /// Returns whether this is a window-based menu (`WindowType::Menu` without a transient popup
+    /// mailbox); transient popups close via their own node-owned policy.
     fn is_menu_window(&self) -> bool {
         let state = self.common.current_window_state();
         state.flags.window_type == azul_core::window::WindowType::Menu
@@ -1451,9 +1221,8 @@ impl HeadlessWindow {
 
     /// Close the window.
     pub fn close(&mut self) {
-        // The popups this window opened close with it: a popup's own popup is
-        // one of the ROOT's children (`pump_children` hoists it), and nothing
-        // else would ever tell it.
+        // Close transient popups opened by this window (nested popups are hoisted into the root's
+        // children).
         PlatformWindow::close_transient_windows(self);
         // WebRender's Renderer must be deinit()'d, not dropped — texture
         // deletion has to happen inside a frame. Never doing so crashed debug
@@ -1462,18 +1231,8 @@ impl HeadlessWindow {
         self.is_open = false;
     }
 
-    /// Stop and join every live `Thread` BEFORE the process ends.
-    ///
-    /// `std::process::exit` runs no destructors at all, so without this the
-    /// workers are simply abandoned — which is what ThreadSanitizer reports as
-    /// `thread leak ... in pthread_create`.
-    ///
-    /// `StoppingWorkers::stop_all` (the app's, on `LayoutWindow::app_services`) tells EVERY worker
-    /// `TerminateThread` first and waits for them together on one grace period (detaching a
-    /// worker that never answers), then empties the map - clearing the map alone stopped them
-    /// one after the other, each destructor waiting for its own worker. Doing this from the
-    /// window rather than the loop keeps it correct for every exit path that ends the process
-    /// instead of unwinding.
+    /// Signals all live worker threads to stop and joins them together on one grace period before
+    /// `std::process::exit`, avoiding ThreadSanitizer leak reports when destructors do not run.
     fn shutdown_threads(&mut self) {
         let Some(lw) = self.get_layout_window_mut() else {
             return;
@@ -1505,20 +1264,15 @@ impl HeadlessWindow {
         }
     }
 
-    // === Layout ===
+    // Layout
 
-    /// Regenerate layout and rebuild CPU hit-tester.
-    ///
-    /// This is the HeadlessWindow equivalent of `MacOSWindow::regenerate_layout()` /
-    /// `WinWindow::regenerate_layout()` etc. It calls the shared
-    /// `common::layout::regenerate_layout()` (which no longer requires WebRender
-    /// types) and then rebuilds the `CpuHitTester` from the new layout results.
+    /// Regenerate layout via `common::layout::regenerate_layout()` and rebuild
+    /// `common.cpu_hit_tester` from the new layout.
     pub fn regenerate_layout_inner(
         &mut self,
     ) -> Result<crate::desktop::shell2::common::layout::LayoutRegenerateResult, String> {
-        // Consume the reason tag BEFORE borrowing the layout window: this is
-        // the regeneration this window asked for, and the tag travels with
-        // the request (see CommonWindowState::request_regeneration).
+        // Consume the reason tag before borrowing the layout window (see
+        // CommonWindowState::request_regeneration).
         let relayout_reason = self.common.take_relayout_reason();
 
         let borrows = self.common.layout_borrows();
@@ -1561,63 +1315,30 @@ impl HeadlessWindow {
             }
         }
 
-        // Rebuild the SHARED hit-tester that the common event-dispatch path
-        // reads (perform_hit_test → update_hit_test_at): pointer events (real
-        // or synthetic via the debug server) resolve their target node through
-        // `common.cpu_hit_tester`. Without this rebuild that tester stays
-        // empty, so every click hit-tests to nothing and widget callbacks (e.g.
-        // a button's on_click) never fire. It is the only one: the backend's
-        // own `cpu_backend.hit_tester` is read by nothing here, and rebuilding
-        // it too walked every laid-out node a second time per pass.
+        // Rebuild common.cpu_hit_tester so pointer and synthetic click events resolve targets;
+        // cpu_backend.hit_tester is unused here.
         self.common.rebuild_cpu_hit_tester_after(&result);
 
-        // Drain any lifecycle events produced by reconciliation (Mount/Unmount/
-        // Update/Resize) and dispatch them through the normal callback pipeline.
-        // Doing this inside regenerate_layout keeps the headless test harness
-        // self-contained: callers do not have to remember to pump lifecycle
-        // events separately to see `.with_callback(EventFilter::Component(_))`
-        // fire.
+        // Drain and dispatch reconciliation lifecycle events (Mount/Unmount/Update/Resize) inside
+        // regenerate_layout so callers do not need a separate pump.
 
         // CPU-render the frame (retained compositor handles efficient resize)
         self.paint_cpu_frame();
 
-        // Deliberately NO request_regeneration here. This ran at the end of
-        // every rendered frame ("mark that frame needs regeneration"), which
-        // turned the headless loop into a perpetual full-DOM-rebuild cycle:
-        // each frame re-invoked the user's layout() on the next tick, so every
-        // runtime CSS patch (a gallery panel toggled open, a combobox list
-        // shown) was silently reverted one frame later, incremental paths were
-        // never exercised in E2E, and "did this idle frame do any work?" was
-        // unanswerable. A frame is a RESPONSE to a request, never a producer
-        // of one — new frames come from real requests (events, timers,
-        // request_repaint, request_regeneration by callbacks).
+        // Do not call request_regeneration here: frames are responses to requests (events, timers,
+        // repaints), and re-requesting every frame would discard runtime CSS patches on the next
+        // tick.
 
         Ok(result)
     }
 
-    /// Service one owed frame according to the tier a pass reported plus the
-    /// pending regeneration / relayout-only requests — the same contract the
-    /// four desktop loops implement (X11 `render_and_present`, wayland
-    /// `generate_frame_if_needed`, windows `WM_PAINT`, macOS
-    /// `build_atomic_txn`): relayout-only is tested FIRST and both flags are
-    /// consumed, and the full `regenerate_layout()` — which re-invokes the
-    /// user's `layout()` and therefore DISCARDS runtime CSS patches — runs
-    /// ONLY when a DOM rebuild was actually requested. Headless used to map
-    /// every redraw signal to `regenerate_layout()`, so a `set_css_property`
-    /// patch (the gallery panel toggling open) survived exactly one frame.
+    /// Services one owed frame from the pass result and pending flags, checking relayout-only
+    /// before full `regenerate_layout()` so runtime CSS patches survive.
     fn service_frame(&mut self, tier: azul_core::events::ProcessEventResult) {
         use azul_core::events::ProcessEventResult as R;
 
-        // Mirror the desktop event-arm routing: a regenerate-tier result marks
-        // the DOM rebuild; an incremental-relayout result re-runs layout on the
-        // existing StyledDom HERE, as X11's `handle_event` / macOS's input arm
-        // do, and the frame then takes the relayout-only path, which PAINTS:
-        // every relayout-only request means "the layout already ran"
-        // (`process_timers_and_threads`, `adopt_system_style` and this arm
-        // all lay out before they raise it). Headless used to raise the flag
-        // here and lay out in the frame, so a request raised after a layout
-        // laid the window out twice - and the second build, with nothing left
-        // to patch, replaced the patched display list (e2e/dl-text-patch).
+        // Map regenerate-tier results to a DOM rebuild request; run incremental restyle layout
+        // immediately and mark relayout-only so the frame pass paints without re-laying out.
         if tier >= R::ShouldRegenerateDomCurrentWindow {
             self.common
                 .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
@@ -1642,31 +1363,18 @@ impl HeadlessWindow {
         }
 
         let relayout_only = self.common.take_relayout_only();
-        // The resize fast path, exactly as the desktop shells take it (macOS
-        // `build_atomic_txn`, X11, Wayland, Windows `WM_PAINT`): a latched
-        // resize with no DOM rebuild owed re-lays-out the EXISTING StyledDom
-        // with `IncrementalRelayout::Resize` - the retained tree, its warm
-        // per-node caches, a patched display list. A full regeneration
-        // (boundary crossed) lays out at the new size itself. Folding the
-        // latch into the RESTYLE relayout, as this did, laid out every
-        // headless resize (debug server, AZ_E2E) on a path no desktop window
-        // takes, so resize bugs of the shells never reproduced here.
+        // Handle latched resize fast paths (IncrementalRelayout::Resize) on the existing StyledDom
+        // rather than folding them into a restyle relayout.
         let resize_relayout = self.common.take_resize_relayout();
         let regen_requested = self.common.take_regeneration();
         let content_repaint = core::mem::take(&mut self.common.content_repaint_pending);
-        // A display list marked dirty (a css-id image registered, a caret
-        // blink): rebuilt from the layout as it stands by `repaint_only`, as
-        // macOS's `build_atomic_txn` consumes the flag. Headless had no
-        // consumer at all, so such a change re-laid-out the unchanged tree,
-        // kept the cached list and painted nothing
-        // (e2e/op-image-cache-id-repaints).
+        // Track dirty display lists (e.g. newly registered css-id images or caret blinks) so
+        // repaint_only rebuilds them.
         let display_list_dirty = self.common.display_list_dirty;
 
         let (res, what) = if relayout_only {
-            // The layout ran where the request was raised (see the top of
-            // this fn) and built the display list - patched where it could:
-            // paint it. Rebuilding the list for the dirty flag would replace
-            // that patch with a full build (macOS clears the flag here too).
+            // Layout already ran and patched the display list; clear the dirty flag rather than
+            // rebuilding over the patch.
             self.common.display_list_dirty = false;
             (self.paint_laid_out(), "relayout")
         } else if regen_requested {
@@ -1696,12 +1404,8 @@ impl HeadlessWindow {
             && !resize_relayout
             && tier <= R::ShouldUpdateDisplayListCurrentWindow
         {
-            // A content change patched the display list in place (a video
-            // frame on a visible tile), or marked it for a rebuild, and nothing
-            // else asked for more: paint the frame from the layout as it
-            // stands, the way the desktop frame paths do - no layout pass;
-            // `repaint_only` rebuilds a dirty list first. The display-list
-            // diff damages exactly the changed items.
+            // Paint a content-only update (or dirty display list) without re-running layout; the
+            // display-list diff damages changed items.
             (self.repaint_only(), "content repaint")
         } else if self
             .common
@@ -1709,17 +1413,12 @@ impl HeadlessWindow {
             .as_ref()
             .is_some_and(|lw| lw.pending_css_dirty.is_some())
         {
-            // A restyle staged its CSS dirt for a layout pass (a GPU-only
-            // restyle reports a plain repaint): re-lay-out the EXISTING
-            // StyledDom and render - it never re-invokes the user's layout(),
-            // so runtime patches survive.
+            // A restyle staged CSS dirt for a layout pass: re-lay-out the existing StyledDom and
+            // render without re-invoking layout().
             (self.relayout_only(), "repaint")
         } else {
-            // Pure repaint (a pointer move that changed nothing, a GPU-value
-            // frame of a transform tween, request_repaint): paint the layout
-            // as it stands, as the desktop frame paths do (macOS: a light
-            // transaction of scroll offsets and GPU values). A relayout here
-            // laid the whole window out for every pointer event.
+            // Repaint the existing layout (e.g. transform tweens, request_repaint, or pointer moves
+            // without layout impact).
             (self.paint_laid_out(), "repaint")
         };
         if let Err(e) = res {
@@ -1732,24 +1431,15 @@ impl HeadlessWindow {
         }
     }
 
-    /// Re-run layout on the EXISTING (already mutated) `StyledDom` and re-render —
-    /// the `ShouldIncrementalRelayout` path every other backend implements
-    /// (macOS `apply_incremental_relayout_result`, windows/wayland
-    /// `request_relayout_only`), and which headless was missing entirely.
-    ///
-    /// Headless used to answer *every* redraw signal with the full
-    /// `regenerate_layout()`. For an in-place DOM mutation that is not just the
-    /// slow path, it is the WRONG path: `regenerate_layout` short-circuits on
-    /// `is_layout_equivalent(old, new)`, and after an in-place mutation "old" and
-    /// "new" are the same DOM — so layout was skipped and the frame kept the
-    /// pre-mutation shaped text and geometry forever (the stale screen).
+    /// Re-runs layout on the existing mutated `StyledDom` and renders (`ShouldIncrementalRelayout`
+    /// path), avoiding `regenerate_layout()`'s equivalence short-circuit after in-place DOM
+    /// mutations.
     pub fn relayout_only(&mut self) -> Result<(), String> {
         self.relayout_existing_dom(event::IncrementalRelayout::Restyle)
     }
 
-    /// [`Self::relayout_only`] as `kind` asks: `Restyle` for a restyle /
-    /// runtime edit, `Resize` for the latched resize fast path (see
-    /// `service_frame`). Both re-lay-out the EXISTING StyledDom and render.
+    /// Runs [`Self::relayout_only`] with `IncrementalRelayout::Restyle` or `Resize` on the existing
+    /// `StyledDom` and renders.
     fn relayout_existing_dom(&mut self, kind: event::IncrementalRelayout) -> Result<(), String> {
         let debug_enabled =
             debug_server::layout_trace_enabled(&self.common.app.settings().shell);
@@ -1785,15 +1475,8 @@ impl HeadlessWindow {
         Ok(())
     }
 
-    /// Paint one frame from the layout as it stands - the repaint a content
-    /// change owes (a video frame on a tile, whose display-list item was
-    /// patched in place), exactly what a desktop frame path does for it: no
-    /// layout pass. A display list marked dirty in the same pass (a caret
-    /// blink) is regenerated from the existing layout first.
-    /// Paint the layout a relayout-only request says already ran (its raiser
-    /// laid the existing StyledDom out and rebuilt the shared hit tester):
-    /// the CPU frame - the finalize tail of [`Self::relayout_existing_dom`]
-    /// without its layout pass.
+    /// Paints one frame from the current layout without running a layout pass, rebuilding a dirty
+    /// display list first if needed.
     fn paint_laid_out(&mut self) -> Result<(), String> {
         self.paint_cpu_frame();
         Ok(())
@@ -1818,24 +1501,10 @@ impl HeadlessWindow {
             let width = ws.size.dimensions.width;
             let height = ws.size.dimensions.height;
             let dpi = ws.size.dpi as f32 / 96.0;
-            // MWA-C-gpu_state/MWA-D: deliberately NO per-frame scrollbar
-            // fade refresh here (unlike the interactive backends) — the
-            // audit rated the headless relayout-only cache update adequate
-            // for snapshot rendering, and the wall-clock fade advancing
-            // BETWEEN two renders broke the fast-scroll-vs-full-render
-            // pixel-identity golden tests (the two frames must share cache
-            // state to be comparable). Content preparation (image callbacks
-            // through the chokepoint + journal clock) still runs: a canvas
-            // is content, not animation — without it every callback image
-            // rendered as the announced grey placeholder on headless.
-            //
-            // The thumb TRANSFORMS are refreshed all the same: they read no
-            // clock (pure function of layout + the current scroll offsets),
-            // so they cannot desynchronise two renders, and without them a
-            // scroll that changes nothing else leaves every thumb parked at
-            // the position of the last full layout — mis-painted, and
-            // undamaged, because the display-list items compare equal and
-            // only the GPU value diff can raise the bar's rect.
+            // Skip per-frame scrollbar fade updates here so wall-clock animation does not break
+            // pixel-identity comparisons between fast-scroll and full-render frames. Prepare frame
+            // content (image callbacks) and refresh scrollbar thumb transforms, which are pure
+            // functions of layout and scroll offsets.
             if let Some(lw) = self.common.layout_window.as_mut() {
                 lw.prepare_frame_content();
                 lw.refresh_scrollbar_transforms();
@@ -1850,10 +1519,8 @@ impl HeadlessWindow {
                     dpi,
                 );
             }
-            // Publish the damage of the frame we just rendered onto the
-            // LayoutWindow, where `CallbackInfo::get_layout_window()` — and
-            // therefore an E2E assertion — can actually see it. Without this the
-            // damage machinery is invisible from outside the engine.
+            // Publish frame and present damage onto LayoutWindow so
+            // CallbackInfo::get_layout_window() exposes it to E2E assertions.
             let paint = self.cpu_backend.last_frame_damage.clone();
             let present = self.cpu_backend.last_present_damage.clone();
             if let Some(lw) = self.common.layout_window.as_mut() {
@@ -1870,11 +1537,8 @@ impl HeadlessWindow {
                 ) {
                     debug_server::e2e_set_presented_frame(lw, frame);
                 }
-                // This backend has no renderer either: nothing is registered in
-                // `RendererResources`, so the renderer-side resource counters of
-                // `assert_resource_counts` (`fonts`, `images`, ...) read what the
-                // display lists draw, as in the in-process runner. They were
-                // `0 == 0` here too.
+                // Mirror virtual renderer resource counters into debug_server for
+                // assert_resource_counts.
                 if let Some(lw) = self.common.layout_window.as_ref() {
                     debug_server::e2e_set_virtual_renderer(lw);
                 }
@@ -1882,7 +1546,7 @@ impl HeadlessWindow {
         }
     }
 
-    // === Event injection (for tests / debug server) ===
+    // Event injection (for tests and debug server)
 
     /// Inject an event into the queue for the next poll cycle.
     ///
@@ -1898,23 +1562,9 @@ impl HeadlessWindow {
         self.wake();
     }
 
-    /// Queue an accessibility action as if a screen reader had requested it.
-    ///
-    /// This is headless's substitute for AT-SPI `do_action` / UIA `Invoke` /
-    /// `NSAccessibility` press: the four desktop backends receive an
-    /// `accesskit::ActionRequest` on a bus and decode it to exactly this
-    /// triple, then hand it to `process_accessibility_actions()`. There is no
-    /// bus here, so the triple is the ingress.
-    ///
-    /// It exists so accessibility behaviour is *observable* — before it, no
-    /// backend could be driven through `LayoutWindow::process_accessibility_action`
-    /// from a test, which is why "screen-reader activation invokes no callback"
-    /// could ship and stay shipped.
-    ///
-    /// The action is applied on the next loop iteration (or on the next
-    /// explicit `process_accessibility_actions()` call), NOT synchronously —
-    /// same as every real adapter, whose actions arrive off-loop and are
-    /// drained by the frame pump.
+    /// Queues an accessibility action as if requested by a screen reader (substituting for
+    /// AT-SPI/UIA/NSAccessibility buses). Applied on the next loop turn or
+    /// `process_accessibility_actions()` call, not synchronously.
     pub fn inject_accessibility_action(
         &mut self,
         dom_id: azul_core::dom::DomId,
@@ -1925,29 +1575,9 @@ impl HeadlessWindow {
         self.wake();
     }
 
-    /// Tell this window the system light/dark preference changed.
-    ///
-    /// headless has no compositor to hear it from, so — exactly like
-    /// [`HeadlessWindow::inject_accessibility_action`] — the injection IS the
-    /// ingress. Without it no test could drive a theme switch on any backend,
-    /// and that is why "a runtime dark-mode toggle does nothing" survived on six
-    /// of the seven backends: the one backend CI can run had no way to express
-    /// the event.
-    ///
-    /// The real backends' shape is `windows/mod.rs`'s `WM_SETTINGCHANGE |
-    /// WM_THEMECHANGED` arm: re-read the system style, update the window state,
-    /// pump the events that fall out, then request a regeneration tagged
-    /// [`RelayoutReason::ModeChange`]. This does the same, minus the
-    /// re-discovery — the caller supplies the theme, since there is no system
-    /// setting here to read.
-    ///
-    /// Returns `false` if the WINDOW's theme did not move, in which case
-    /// nothing is dispatched and no frame is requested: the desktop was
-    /// already in `theme` (a no-op switch should not cost a relayout, and a
-    /// test asserting "N relayouts" should not have to know whether the theme
-    /// happened to differ), or the app pins its mode
-    /// (`CallbackInfo::set_mode`) - then the desktop's new light / dark is
-    /// only remembered, for when the app follows the desktop again.
+    /// Simulates a system light/dark mode change and triggers a `RelayoutReason::ModeChange`
+    /// regeneration when the window's effective theme changes. Returns `false` without dispatching
+    /// or requesting a frame if the desktop theme is unchanged or the app pins its mode.
     pub fn set_system_theme(&mut self, theme: azul_core::window::DarkLightMode) -> bool {
         let Some(theme) = self.common.adopt_desktop_theme(theme) else {
             return false;
@@ -1970,16 +1600,9 @@ impl HeadlessWindow {
         true
     }
 
-    /// Drain queued accessibility actions, apply them, and dispatch the
-    /// callbacks they map to.
-    ///
-    /// Mirrors `Win32Window::process_accessibility_actions` /
-    /// `X11Window::process_accessibility_actions` exactly: poll the action
-    /// source, route each through `LayoutWindow::process_accessibility_action`,
-    /// mark the display list dirty for a non-empty affected set, dispatch the
-    /// mapped callbacks and honour the `Update` they return. The shared body
-    /// lives in `PlatformWindow::dispatch_accessibility_actions` so all seven
-    /// backends cannot drift apart.
+    /// Drains queued accessibility actions, routes them through
+    /// `LayoutWindow::process_accessibility_action`, and dispatches mapped callbacks via
+    /// `PlatformWindow::dispatch_accessibility_actions`.
     #[cfg(feature = "a11y")]
     pub fn process_accessibility_actions(&mut self) {
         let mut actions = Vec::new();
@@ -1990,21 +1613,13 @@ impl HeadlessWindow {
             return;
         }
         self.dispatch_accessibility_actions(actions);
-        // UNCONDITIONAL, exactly like the four desktop backends. Half the
-        // actions (Focus, Blur, ScrollUp/Down/Left/Right, SetScrollOffset,
-        // ScrollIntoView, SetTextSelection) change manager state and return an
-        // EMPTY affected-node map, because they map to no callback. Gating the
-        // redraw on that map would mean a screen reader could move focus or
-        // scroll the view and the window would never repaint it.
+        // Request a redraw unconditionally: manager-only actions (focus, blur, scroll, selection)
+        // return an empty affected-node map and still require a repaint.
         self.request_redraw();
     }
 
-    /// Simulate a window resize. Updates `current_window_state.size` to the
-    /// new logical dimensions and tags the next `regenerate_layout()` call
-    /// with `RelayoutReason::Resize` so the user's `LayoutCallback` sees
-    /// the size change via `info.relayout_reason()` plus the live
-    /// `info.window_size`. The next `regenerate_layout()` call will
-    /// re-invoke `layout()` exactly the way the real platform handlers do.
+    /// Simulates a window resize, updating `current_window_state.size` and tagging the next
+    /// `regenerate_layout()` call with `RelayoutReason::Resize`.
     pub fn simulate_resize(&mut self, width: f32, height: f32) {
         use azul_core::geom::LogicalSize;
         // Contract shape (snapshot → mutate → pass): the size diff dispatches
@@ -2020,18 +1635,8 @@ impl HeadlessWindow {
         let _ = self.process_window_events(0);
     }
 
-    /// Simulate the window system answering the decoration request with a
-    /// different mode than the one the window asked for.
-    ///
-    /// This is the headless analogue of
-    /// `zxdg_toplevel_decoration_v1.configure` reporting `client_side` to a
-    /// window that requested `server_side` (KWin does exactly that): the shell
-    /// flips the window to frameless + CSD and asks for a regeneration, in
-    /// which the titlebar must appear. Same shape as
-    /// `wayland::events::toplevel_decoration_configure_handler` — an
-    /// OS-sourced flag write (the change is already true of the window, so the
-    /// OS-sync baseline advances with it and is never echoed back) followed by
-    /// a plain `RefreshDom` regeneration request.
+    /// Simulates the window system overriding the requested decoration mode (e.g. server-side ->
+    /// client-side), updating window flags/baseline and requesting a `RefreshDom` regeneration.
     pub fn simulate_decoration_change(
         &mut self,
         decorations: azul_core::window::WindowDecorations,
@@ -2054,11 +1659,8 @@ impl HeadlessWindow {
         self.common.regeneration_reason()
     }
 
-    /// A `TextInput` event: the SAME canonical text pipeline the debug server
-    /// and the platform IME paths use - record the input against the
-    /// focused/editable node, dispatch the synthetic Input events, apply the
-    /// changeset. Shared by `run()` and the tests' `step()`, so a scripted
-    /// keystroke in a test takes the event loop's path.
+    /// Applies a `TextInput` event through the canonical text-input pipeline
+    /// (`CallbackChange::CreateTextInput`) shared by `run()` and tests.
     fn apply_text_input_event(&mut self, text: &str) -> azul_core::events::ProcessEventResult {
         self.apply_user_change(&azul_layout::callbacks::CallbackChange::CreateTextInput {
             text: text.to_string().into(),
@@ -2072,16 +1674,9 @@ impl HeadlessWindow {
         delta_x: f32,
         delta_y: f32,
     ) -> azul_core::events::ProcessEventResult {
-        // Drive the SAME physics-timer scroll path the desktop
-        // backends use: record_scroll_from_hit_test queues the
-        // delta against the scroll node under the pointer and
-        // the SCROLL_MOMENTUM_TIMER applies it over time.
-        // delta_x/delta_y are RAW input deltas, same as a platform
-        // wheel/axis event — the direction sign (natural-scroll
-        // flag) is applied centrally in ScrollManager, not here. A
-        // prior MouseMove must have left the hover hit-test over a
-        // scrollable node — otherwise this is a no-op (just like
-        // wheeling over a non-scrollable area on the desktop).
+        // Drive the physics-timer scroll path: record raw deltas against the scroll node under the
+        // cursor (hover hit-test required) and let SCROLL_MOMENTUM_TIMER apply natural scrolling
+        // centrally.
         let queue = if let Some(lw) = self.common.layout_window.as_mut() {
             let now = azul_core::task::Instant::from(Instant::now());
             match lw.scroll_manager.record_scroll_from_hit_test(
@@ -2114,26 +1709,14 @@ impl HeadlessWindow {
             self.start_timer(azul_core::task::SCROLL_MOMENTUM_TIMER_ID.id, timer);
         }
 
-        // HARNESS PARITY: every native backend runs the event
-        // pass right after recording a wheel step (macOS
-        // `handle_scroll_wheel` → `process_window_events(0)`,
-        // the shared wheel arm). This path recorded and never
-        // ran it, so the `Scroll` event never fired here and
-        // a defect that only a wheel PASS triggers - the tail
-        // revealing the caret on a pass that typed nothing -
-        // could not be reproduced headlessly.
+        // Run the event pass immediately after queuing a wheel step so Scroll events and post-pass
+        // effects match native shells.
         self.snapshot_window_state_baseline("headless.run.scroll");
         self.process_window_events(0)
     }
 
-    /// Convert a `KeyDown` virtual keycode into the locale-independent character
-    /// fallback (delegating to [`VirtualKeyCode::get_lowercase`]) and, if a
-    /// character is available, queue a synthetic `TextInput` event for the next
-    /// poll cycle.
-    ///
-    /// This mirrors what platform IME paths do when no locale-specific composer
-    /// is active: latin keys still produce a typed character without going
-    /// through a full input-method round-trip.
+    /// Converts a `KeyDown` virtual keycode into its locale-independent character fallback via
+    /// `VirtualKeyCode::get_lowercase` and queues a synthetic `TextInput` event.
     pub fn synthesize_character_input(&mut self, vk: VirtualKeyCode) -> Option<char> {
         let c = vk.get_lowercase()?;
         self.inject_event(HeadlessEvent::TextInput {
@@ -2155,13 +1738,7 @@ impl HeadlessWindow {
         self.wake();
     }
 
-    /// Set the desired fullscreen-transition style on the current window state
-    /// flags. The next request to enter or leave fullscreen will honor this
-    /// value (slow vs. fast on macOS).
-    ///
-    /// On platforms that do not distinguish slow/fast transitions this is a
-    /// no-op for animation purposes but still recorded on the window state for
-    /// observation.
+    /// Sets the desired fullscreen transition style (slow vs. fast on macOS) on window state flags.
     pub fn set_fullscreen_mode(&mut self, mode: FullScreenMode) {
         self.common
             .update_window_state(event::WindowStateSource::App, |ws| {
@@ -2200,12 +1777,8 @@ impl HeadlessWindow {
         azul_core::window::process_system_scroll(delta, hit_scrollbar)
     }
 
-    /// Ask for another frame.
-    ///
-    /// The headless analogue of `XSendEvent(Expose)` / `InvalidateRect` /
-    /// `setNeedsDisplay`: there is no compositor that could handle a
-    /// repaint-only update in the CPU path (see the note in `run()`), so a
-    /// redraw request is a full regeneration request plus a loop wake-up.
+    /// Requests a frame regeneration and wakes the loop; headless CPU rendering has no compositor
+    /// repaint-only path.
     pub fn request_redraw(&mut self) {
         self.common
             .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
@@ -2233,16 +1806,8 @@ impl HeadlessWindow {
         self.pending_window_creates.len()
     }
 
-    /// Fire `WindowCreateOptions::create_callback` exactly once, before the
-    /// first layout.
-    ///
-    /// X11/Wayland/Windows/macOS all invoke it after the window exists and
-    /// BEFORE the first layout; headless is documented as behavior-parity
-    /// ("callbacks fire, timers tick"), so it must too — an app that installs
-    /// its startup timer here otherwise idles until killed under
-    /// `AZ_BACKEND=headless`. Public so the e2e harness (which drives frames
-    /// manually instead of calling the blocking `run()`) can fire it at the
-    /// same point in the lifecycle.
+    /// Invokes `WindowCreateOptions::create_callback` once after window creation and before the
+    /// first layout (public so manual E2E harnesses can call it at the same lifecycle point).
     pub fn invoke_create_callback(&mut self) {
         // take, not clone: fires exactly once per window lifetime.
         let taken = core::mem::replace(
@@ -2280,21 +1845,15 @@ impl HeadlessWindow {
         }
     }
 
-    // === Blocking event loop ===
+    // Blocking event loop
 
-    /// Run the headless event loop — **blocks** until the window closes.
+    /// Runs the headless event loop and blocks on a `Condvar` until the window closes:
     ///
-    /// This is the HeadlessWindow equivalent of `NSApplication.run()` / the
-    /// Win32 `GetMessage` loop / the X11 `XNextEvent` loop.
-    ///
-    /// The loop uses a `Condvar` for zero-CPU blocking:
-    /// * When timers are active it uses `wait_timeout` (16 ms / 60 Hz) so timers get ticked even
-    ///   without external events.
-    /// * When no timers are active it calls `wait` (indefinite) — the thread is parked until
-    ///   `inject_event()`, `start_timer()`, or another caller invokes `wake()`.
-    /// * If nothing can ever wake the loop (no timers, no threads, no debug server) a one-time
-    ///   warning is printed to stderr and the loop blocks forever — identical to a desktop window
-    ///   nobody interacts with.
+    /// - With active timers, waits at most one frame interval (`wait_timeout`) to tick them.
+    /// - Without timers, blocks indefinitely until `inject_event()`, `start_timer()`, or `wake()`
+    /// signals.
+    /// - If no wake source is active (no timers, threads, or debug server), logs a stderr warning
+    /// once.
     pub fn run(mut self) -> Result<(), WindowError> {
         let debug_enabled = debug_server::is_debug_enabled();
         let start = Instant::now();
@@ -2305,16 +1864,11 @@ impl HeadlessWindow {
             debug_enabled,
         );
 
-        // -- Invoke create_callback (behavior parity with the OS shells) --
+        // Invoke create_callback (matching desktop shells)
         self.invoke_create_callback();
 
-        // -- Perform initial layout (same as every platform) --
-        // It IS the frame the window was born owing
-        // (`RegenerationState::pending_initial`), with the create callback's
-        // asks already applied: it retires those requests, as every desktop
-        // backend's first frame does. Left raised, the first turn's frame
-        // gate (`pump_once`, Phase 2c) rebuilt the DOM again for nothing. A
-        // request the layout's own lifecycle callbacks raise stays.
+        // Initial layout satisfies the window's initial pending request after create_callback;
+        // clear that initial epoch unless lifecycle callbacks re-raised it.
         log_debug!(LogCategory::Layout, "[Headless] Performing initial layout");
         let initial = self.common.regen_epoch();
         if let Err(e) = self.regenerate_layout() {
@@ -2326,12 +1880,8 @@ impl HeadlessWindow {
         }
         self.common.clear_regeneration_unless_reraised(initial);
 
-        // -- Optional one-shot PNG snapshot --
-        // `AZ_HEADLESS_SNAPSHOT_PATH=/tmp/out.png` writes the very
-        // first rendered frame as PNG, then closes the window so the
-        // process exits with code 0. Enables CI golden-image testing
-        // without a full E2E harness: build the app, run with the env
-        // var set, diff against a checked-in reference.
+        // Optional one-shot PNG snapshot (AZ_HEADLESS_SNAPSHOT_PATH): write the first rendered
+        // frame and close the window.
         #[cfg(feature = "cpurender")]
         if let Some(path) = self
             .common
@@ -2368,30 +1918,9 @@ impl HeadlessWindow {
             self.close();
         }
 
-        // -- Exit once a frame has actually rendered --
-        // `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER=1` closes the window as soon as
-        // one frame exists, so the process exits 0 having PROVEN it rendered.
-        //
-        // This comment used to claim "windows, macos, x11 and wayland have
-        // honoured this for a while". Only WINDOWS did. macos, x11 and wayland
-        // never had it, so there was no non-interactive way to ask a real
-        // compositor whether it rendered — the process just kept running and a
-        // harness could only time out, which reads the same as a hang. wayland
-        // has it now (see linux/wayland/mod.rs, after the surface_committed
-        // guard); x11 and macos still do not — #56.
-        //
-        // headless did not honour it either, and that silently defeated the ASan gate. The CI
-        // step sets AZ_BACKEND=headless plus this variable and then runs
-        // `timeout 30 ./hello-world-asan || [ $? -eq 124 ]` — so the process
-        // ALWAYS ran to the 30s wall, was killed with rc 124, and the `|| [ $? -eq
-        // 124 ]` converted that into success. An app that rendered nothing, hung
-        // on first layout, or deadlocked was indistinguishable from the healthy
-        // path: all rc 124, all green. The gate still caught an ASan abort (rc
-        // 134), but it had never once verified a frame rendered, which is
-        // precisely what its own env var claims to check.
-        //
-        // Deliberately AFTER the snapshot block so both can be set together: the
-        // snapshot writes the frame, this exits on it.
+        // If AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER is set, close once a frame has rendered so callers
+        // can distinguish a rendered frame from a hang. Runs after the snapshot block so both flags
+        // compose.
         if self.common.app.settings().shell.exit_after_first_frame {
             #[cfg(feature = "cpurender")]
             let rendered = self.cpu_backend.last_frame.is_some();
@@ -2405,10 +1934,8 @@ impl HeadlessWindow {
                 );
                 self.close();
             } else {
-                // Do NOT close. Exiting 0 here would re-create the false green
-                // this exists to remove — the caller must be able to tell "no
-                // frame" apart from "frame rendered". Staying up means the
-                // caller's timeout fires, which is now a real failure signal.
+                // Do not close: keep the loop running so the caller's timeout signals that no frame
+                // rendered.
                 log_warn!(
                     LogCategory::Rendering,
                     "[Headless] AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER set but NO frame has rendered \
@@ -2440,11 +1967,7 @@ impl HeadlessWindow {
                 false,
             );
         }
-        // A request the debug server queues wakes this loop too: Phase 2
-        // (`process_timers_and_threads`) re-arms the debug poll at the busy
-        // rate, so the poll's idle period is a safety net, not a latency.
-        // So does an exit request (`common::process_exit`, the AZ_E2E verdict
-        // printer), which a script-only build (`e2e-scripting`) makes too.
+        // Attach wake callbacks for queued debug-server requests and worker exit requests (AZ_E2E).
         #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
         {
             let condvar = self.wake_condvar.clone();
@@ -2457,14 +1980,13 @@ impl HeadlessWindow {
             }));
         }
 
-        // This loop ends the process when a worker asks (the AZ_E2E verdict
-        // printer): on THIS thread, with the windows' threads joined - see
-        // `common::process_exit`.
+        // End the process on this UI thread after joining window threads when a worker requests
+        // exit.
         let exit_request = &crate::desktop::shell2::common::process_exit::EXIT_REQUEST;
         exit_request.loop_takes_requests();
 
-        // The app runs until its LAST window closes, as on every desktop: a window the
-        // root opened that it does not own (AzMail's compose window) outlives it.
+        // Keep the app alive until its last unowned window closes (unowned secondary windows
+        // outlive the root).
         let mut root_handed_over = false;
         loop {
             if exit_request.requested().is_some() {
@@ -2474,13 +1996,11 @@ impl HeadlessWindow {
                 self.pump_once(true);
             }
 
-            // ── Phase 3 + 4: spawn and pump the child windows ─────
+            // Phase 3 + 4: spawn and pump child windows
             self.pump_children();
 
-            // The root closed: its menus and owned windows close with it, its work goes
-            // on in a window that stays. With no window left the loop ends here: the
-            // wait below may have no wake source left, and the process would stay up
-            // with no window.
+            // Once the root closes, hand off shared work to a remaining window or exit if none
+            // remain.
             if !self.is_open() {
                 if !root_handed_over {
                     root_handed_over = true;
@@ -2496,7 +2016,7 @@ impl HeadlessWindow {
             }
             let root_open = self.is_open();
 
-            // ── Phase 5: Condvar-based wait ──────────────────────
+            // Phase 5: condvar-based wait
             let has_timers = root_open
                 && self
                     .common
@@ -2532,38 +2052,20 @@ impl HeadlessWindow {
             // Lock, then wait — but only if no wake is already pending.
             let mut guard = self.wake_mutex.lock().unwrap();
 
-            // Threads count as a wake source for the TIMED wait, not just for
-            // the no-wake-sources warning above: a background `Thread`'s
-            // completion is only ever OBSERVED by polling (`run_all_threads`
-            // inside `process_timers_and_threads`) — the worker has no handle
-            // to this condvar, so it cannot signal it. With threads in flight
-            // and no timers armed, the old `has_timers`-only split blocked
-            // indefinitely: the fetch worker finished, its writeback never
-            // ran, and the window froze — the headless twin of the X11/Wayland
-            // "threads have no fd in the poll set" 16 ms tick, which is
-            // exactly how those backends solve the same problem.
+            // Poll periodically while background threads are running because workers cannot signal
+            // this condvar directly.
             if guard.woken {
-                // A wake arrived DURING this iteration's processing — e.g. a
-                // timer callback injected an event after Phase 1 had already
-                // drained the queue, or requested a redraw after Phase 2. The
-                // old sequence cleared `woken` unconditionally and then
-                // waited, erasing that wake: the queued work sat there until
-                // the next unrelated wake (or forever, with no timer armed).
-                // Consume the flag and loop again WITHOUT waiting, so the
-                // work the wake announced is serviced now.
+                // If a wake arrived during this turn's processing (e.g. a timer callback injected
+                // an event or requested a redraw), clear the flag and loop again without waiting.
                 guard.woken = false;
             } else if has_timers
                 || root_threads
                 || has_hotkeys
                 || self.children.iter().any(HeadlessWindow::wants_polling)
             {
-                // Threads and simulated hotkeys are only seen by polling: once
-                // per frame. Timers alone: until the next one is due, never
-                // sooner than a frame - an idle debug poll (2 s) no longer
-                // wakes this loop 60 times a second, and anything that has
-                // work (a request, a timer change, an injected event)
-                // notifies the condvar. A child window with timers or threads
-                // (pumped by this loop) keeps the frame poll too.
+                // Poll once per frame when threads, simulated hotkeys, or polling child windows are
+                // active; otherwise wait until the next timer deadline (at least one frame
+                // interval) so idle debug polls do not wake at 60 Hz.
                 let children_poll = self.children.iter().any(HeadlessWindow::wants_polling);
                 let wait = if root_threads || has_hotkeys || children_poll {
                     poll_interval
@@ -2593,30 +2095,18 @@ impl HeadlessWindow {
             start.elapsed().as_secs_f64()
         );
 
-        // A worker asked to end the process with a code (the AZ_E2E verdict):
-        // whatever the termination behaviour, the process ends here, on the
-        // UI thread, after every window's threads are joined.
+        // Honor worker exit requests (e.g. AZ_E2E verdicts) on the UI thread after joining all
+        // window threads.
         if let Some(code) = exit_request.requested() {
             self.shutdown_all_threads();
             crate::desktop::shell2::run::exit_from_ui_thread(code);
         }
 
-        // Handle termination behaviour (same as every platform run())
+        // Handle termination behavior (same as every platform run()).
         match self.config.termination_behavior {
             AppTerminationBehavior::EndProcess => {
-                // `process::exit` does NOT run destructors, so every live
-                // `Thread` would skip its `Drop` — the one that sends
-                // TerminateThread, waits out the grace period and JOINS the
-                // worker. The threads simply vanish with the process, and
-                // ThreadSanitizer reports exactly that:
-                //
-                //   SUMMARY: ThreadSanitizer: thread leak in pthread_create
-                //
-                // The async example makes it visible because it spawns one
-                // worker per visible map tile and the harness exits after a
-                // single frame, with all of them still in flight. Dropping the
-                // registry here runs those destructors while the process is
-                // still alive.
+                // Shut down and join worker threads before exit_from_ui_thread() because
+                // process::exit skips destructors and would trigger ThreadSanitizer leak reports.
                 self.shutdown_all_threads();
                 // Through the run module's exit: the debug server's thread
                 // stops first and an instrumented build's profile is written.
@@ -2630,7 +2120,7 @@ impl HeadlessWindow {
     }
 }
 
-// === PlatformWindow Trait Implementation ===
+// PlatformWindow trait implementation
 
 impl PlatformWindow for HeadlessWindow {
     /// Headless has no window manager to hand a drag to.
@@ -2642,9 +2132,8 @@ impl PlatformWindow for HeadlessWindow {
         false
     }
 
-    /// Every OTHER window of this app (the root and its children share the generation) rebuilds
-    /// at its next turn ([`HeadlessWindow::pump_once`]); this one is rebuilt by the result that
-    /// asked.
+    /// Marks all other windows sharing this app's generation counter to rebuild on their next
+    /// `HeadlessWindow::pump_once` turn.
     fn request_regeneration_all_windows(&mut self) {
         self.regenerate_all_seen = self
             .regenerate_all
@@ -2748,14 +2237,8 @@ impl PlatformWindow for HeadlessWindow {
         self.pending_window_creates.push(options);
     }
 
-    /// A menu is what the X11 / Wayland fallback makes it: a window of its
-    /// own with the menu DOM (`desktop::menu::show_menu`), spawned and pumped
-    /// as a child of this window ([`HeadlessWindow::pump_children`]), so the
-    /// debug server reaches it by `window_id` (`azul-menu`; see
-    /// `list_windows`) and a script can read and click its items. A headless
-    /// window sits at the origin of no screen: the parent position is (0, 0).
-    /// The item picked in it runs HERE (`menu_picks`, drained by
-    /// `pump_children`), as on every backend.
+    /// Spawns a menu as a child `HeadlessWindow` (`azul-menu`) pumped by `pump_children` at origin
+    /// (0, 0); picked items execute in the opening window via `menu_picks`.
     fn show_menu_from_callback(
         &mut self,
         menu: &azul_core::menu::Menu,
@@ -2778,11 +2261,7 @@ impl PlatformWindow for HeadlessWindow {
         self.wake();
     }
 
-    /// The menus this window opened are its menu children - one chain: a
-    /// menu's own creates (its submenus) come up to this window
-    /// ([`HeadlessWindow::pump_children`]). There is no pointer grab headless
-    /// to close them when the user leaves them, so the owner does: all of
-    /// them, at once (EVENTS7).
+    /// Dismisses all open child menu windows in this window's menu chain (including submenus).
     fn dismiss_menu_windows(&mut self) -> bool {
         let mut any = false;
         for child in &mut self.children {
@@ -2795,10 +2274,8 @@ impl PlatformWindow for HeadlessWindow {
         any
     }
 
-    /// The popups are this window's children: run the pass of every one the
-    /// owner just forwarded a key to, right now, as X11, macOS and Win32 do -
-    /// headless makes no popup a key window, so a script's key always lands
-    /// in the owner, and nothing else would ever wake the popup to replay it.
+    /// Immediately runs event passes for child popups that received forwarded keys from this owner
+    /// window.
     fn deliver_forwarded_keys(&mut self) {
         use azul_core::events::ProcessEventResult as R;
         for child in &mut self.children {
@@ -2828,8 +2305,8 @@ impl PlatformWindow for HeadlessWindow {
     }
 
     fn window_follows_position_changes(&self) -> bool {
-        // Nothing moves headless: a tear-off drag tracks the pointer
-        // arithmetically, the same regime as a Wayland popup.
+        // Headless windows have no platform position; tear-off drags track the pointer
+        // arithmetically like a Wayland popup.
         false
     }
 
@@ -2839,9 +2316,7 @@ impl PlatformWindow for HeadlessWindow {
     }
 }
 
-// =========================================================================
 // Tests
-// =========================================================================
 
 #[cfg(test)]
 mod tests {
@@ -2870,14 +2345,8 @@ mod tests {
         assert!(window.is_open());
     }
 
-    // =====================================================================
-    // Damage harness — pure-Rust (no X11) simulation of the repaint path.
-    //
-    // Builds a HeadlessWindow with a controlled layout callback, drives state
-    // changes, and captures the calculated FrameDamage + the rendered
-    // display-list text. Uses println! to trace the architecture (run with
-    // `cargo test -p azul-dll damage_ -- --nocapture`).
-    // =====================================================================
+    // Pure-Rust damage harness driving HeadlessWindow state changes and checking FrameDamage and
+    // display-list output (`cargo test -p azul-dll damage_ -- --nocapture`).
 
     use azul_core::{
         callbacks::{LayoutCallback, LayoutCallbackInfo},
@@ -2893,10 +2362,8 @@ mod tests {
         label: String,
     }
 
-    /// Layout callback: `<body><div>{label}</div></body>`. The text content is
-    /// driven entirely by UiState, so a label change is a pure text-content
-    /// change at a stable DOM position — the cross-window stale-text repro,
-    /// headless.
+    /// Minimal layout callback (`<body><div>{label}</div></body>`) for stable-position text-change
+    /// tests.
     extern "C" fn harness_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         let label = data
             .downcast_ref::<UiState>()
@@ -2907,38 +2374,14 @@ mod tests {
         ))
     }
 
-    /// One embedded font for the whole harness. Using a bundled font instead of
-    /// `FcFontCache::build()` makes glyph metrics DETERMINISTIC (tests never
-    /// depend on which fonts the host has installed) and does ZERO disk access —
-    /// the system-font scan was both a flakiness source and a contributor to the
-    /// build-machine lockup (every test forking a full font enumeration).
+    /// Embedded test font avoiding system fontconfig scans so glyph metrics stay deterministic with
+    /// zero disk access.
     const HARNESS_FONT: &[u8] =
         include_bytes!("../../../../../assets/fonts/InstrumentSerif-Regular.ttf");
 
-    /// Parse [`HARNESS_FONT`] and insert it straight into the window's
-    /// `FontManager` so text shapes without any system-font scan.
-    ///
-    /// Why inject the parsed font rather than register it in the `FcFontCache`
-    /// (the obvious approach)? Because a single in-memory font CANNOT serve text
-    /// through an otherwise-empty fontconfig cache (the trail, #15):
-    /// - generic families ("serif", azul's default) are EXPANDED to a hardcoded OS list ("DejaVu
-    ///   Serif", …) and the generic is dropped, so a custom font is never matched by the generic
-    ///   name (the `web/eventloop.rs` "serif sans-serif monospace" trick silently does nothing);
-    /// - the Unicode-fallback path skips every codepoint < U+0400 (it assumes the CSS fallbacks'
-    ///   own glyphs cover Latin — i.e. that real system fonts exist), so ASCII resolves no fallback
-    ///   in an empty cache.
-    ///
-    /// The shaper's last resort, however, is a direct glyph probe over the
-    /// LOADED fonts (`split_text_by_font_coverage`'s `.or_else` →
-    /// `font.has_glyph`). With an empty `FcFontCache` every char misses
-    /// fontconfig and falls through to that probe — so a font present in the
-    /// `FontManager` is used by real cmap coverage, no font-family needed on the
-    /// DOM. We insert with interior mutability (`insert_font(&self, …)`), so this
-    /// runs before the test's first `regenerate_layout`.
-    ///
-    /// (The underlying gap — a bundled in-memory font can't serve generic
-    /// families / Latin via the cache — is a real rust-fontconfig footgun that
-    /// also breaks the web/wasm fallback; flagged for an upstream fix.)
+    /// Parses [`HARNESS_FONT`] directly into the window's `FontManager` so text shapes with an
+    /// empty `FcFontCache` and no system-font scan (generic family expansion and ASCII fallback
+    /// skip empty caches, whereas the loaded-font glyph probe finds the font).
     fn inject_harness_font(window: &HeadlessWindow) {
         use azul_layout::text3::default::font_ref_from_bytes;
         let font_ref = match font_ref_from_bytes(HARNESS_FONT, 0, false) {
@@ -2958,12 +2401,8 @@ mod tests {
         make_window_sized(state, cb, 400.0, 300.0)
     }
 
-    /// [`make_window_with`] at an explicit viewport.
-    ///
-    /// The 400x300 default is PHONE-sized: a widget with a responsive layout
-    /// (the ribbon collapses its tab strip into one mobile tab button)
-    /// renders its small-screen variant there, and a test aiming at desktop
-    /// chrome finds nodes that were never laid out.
+    /// Builds a headless window at an explicit viewport size (avoiding the 400x300 default that
+    /// triggers responsive mobile layouts).
     fn make_window_sized(
         state: &Arc<RefCell<RefAny>>,
         cb: azul_core::callbacks::LayoutCallbackType,
@@ -3059,10 +2498,8 @@ mod tests {
         )
     }
 
-    /// A ribbon-shaped row: LEFT-anchored group, a flex spacer, then two
-    /// RIGHT-anchored groups (they move by the FULL width delta on resize),
-    /// with a centered label underneath (moves by HALF the delta) — the
-    /// mover-diversity of the live miniword ribbon, in miniature.
+    /// Ribbon-like row layout with a left group, flex spacer, two right-aligned groups (moving by
+    /// the full width delta), and a centered label (moving by half).
     extern "C" fn harness_layout_ribbon(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_css::{
             dynamic_selector::CssPropertyWithConditions as C,
@@ -3127,12 +2564,8 @@ mod tests {
         Dom::create_body().with_child(row).with_child(centered)
     }
 
-    /// TASK #19 REPRO ATTEMPT: incremental resizes of a multi-mover row must
-    /// stay pixel-identical to a fresh render at every step. The live
-    /// symptom ("LAYOUT tab flapping, groups merging") is stale bands after
-    /// drag steps; if the defect is render-side (damage/blit), this goes red
-    /// with first-diff coordinates. If this stays green, the defect is in
-    /// the wayland PRESENT path (slots/timing), not the renderer.
+    /// Verifies that incremental resizes of a multi-mover row stay pixel-identical to fresh full
+    /// renders across odd step widths.
     #[test]
     fn ribbon_row_stays_pixel_true_across_incremental_resizes() {
         use azul_core::geom::LogicalSize;
@@ -3202,15 +2635,8 @@ mod tests {
         }
     }
 
-    /// #19 with the REAL ribbon widget (USER ask: "test the ribbon again
-    /// with the new damage-rect op" — this is the headless equivalent of
-    /// `assert_damage_sound`'s covers-changes law, applied at every drag
-    /// step): sweep the width in small odd steps across the group-tiling
-    /// thresholds; the incrementally presented frame must be bit-identical
-    /// to a fresh full render at every width. The earlier law used a
-    /// synthetic row (the "fixture can't express it" gap) — this one builds
-    /// `azul_layout::widgets::ribbon::Ribbon` itself: tabs + labeled groups
-    /// + the small-button columns whose group labels visually "merged" live.
+    /// Verifies that incremental resize sweeps across the `Ribbon` widget's tiling thresholds stay
+    /// bit-identical to fresh full renders at every width.
     #[test]
     fn real_ribbon_resize_sweep_matches_fresh_at_every_step() {
         use azul_core::geom::LogicalSize;
@@ -3339,10 +2765,8 @@ mod tests {
         }
     }
 
-    /// `make_window_sized` with the REAL system font cache instead of the
-    /// injected deterministic harness font — for laws that must reproduce
-    /// live glyph metrics ("Liberation Sans" fractional advances; the
-    /// fit-test epsilon is metric-dependent).
+    /// Like [`make_window_sized`], but keeps the system font cache for tests reproducing live font
+    /// metrics (e.g. Liberation Sans).
     fn make_window_sized_real_fonts(
         state: &Arc<RefCell<RefAny>>,
         cb: azul_core::callbacks::LayoutCallbackType,
@@ -3370,16 +2794,9 @@ mod tests {
         .unwrap()
     }
 
-    /// USER 2026-08-12 live report: resizing the azwriter window narrower
-    /// made "PAGE LAYOUT" — the only tab label with internal whitespace —
-    /// suddenly break onto a second line, and the group captions below
-    /// visibly de-centered. Fresh layout at every integer width 600..=1400
-    /// is clean (layout/tests/ribbon_tab_whitespace.rs), so this law walks
-    /// the INCREMENTAL resize path with azwriter parity (nine tabs,
-    /// desktop-only DOM, pinned "Liberation Sans"): 1px steps down and back
-    /// up, on the integer AND the half-pixel lattice. At every step, on the
-    /// live window's own layout: every tab label keeps one-line height and
-    /// every group caption stays centered on its footer.
+    /// Verifies that 1px and half-pixel incremental resize sweeps across a 9-tab ribbon with
+    /// Liberation Sans keep multi-word tab labels ("PAGE LAYOUT") on one line and group captions
+    /// centered.
     #[test]
     fn azwriter_ribbon_resize_sweep_keeps_tabs_one_line_and_captions_centered() {
         use azul_core::{
@@ -3455,9 +2872,7 @@ mod tests {
             }
             let mut ribbon = Ribbon::new(RibbonTabVec::from_vec(tabs))
                 .with_app_button(RibbonAppButton::new("FILE".into()));
-            // The style bundle's fields are `None` = "no opinion" since the
-            // theme migration; the resolver is the theme's answer, and the
-            // font is appended to THAT.
+            // Append the pinned font family onto the resolved theme container style.
             let mut v = ribbon.style.resolved_container_style().as_slice().to_vec();
             v.push(CssPropertyWithConditions::simple(
                 CssProperty::const_font_family(StyleFontFamilyVec::from_vec(vec![
@@ -3508,10 +2923,8 @@ mod tests {
         window.regenerate_layout().expect("initial layout");
         window.regenerate_layout().expect("settle");
 
-        // Box-level detectors (static screen text retains no UnifiedLayout —
-        // §3.2 drops it): a wrapped label doubles its `<p>` height; a
-        // de-centered caption is a `<p>` that failed to grow onto its footer.
-        // Both detectors are NC-proven in layout/tests/ribbon_tab_whitespace.rs.
+        // Box-level checks: a wrapped tab label doubles its <p> height, and a de-centered caption
+        // fails to span its footer.
         let base_h: Vec<f32> = TAB_LABELS
             .iter()
             .map(|l| {
@@ -3590,11 +3003,8 @@ mod tests {
         }
     }
 
-    /// Overlapping rects must still convert each pixel exactly ONCE. A
-    /// shift clip and the repaint strip inside it both arrive in the swizzle
-    /// set, and a per-rect loop swapped the overlap twice. That is a no-op,
-    /// leaving those pixels in RGBA order on an ARGB8888 buffer, so blue
-    /// chrome showed brown for a frame.
+    /// Verifies that overlapping rects in `swizzle_rb_in_rects` still convert each pixel once
+    /// instead of toggling R<->B back.
     #[test]
     fn overlapping_swizzle_rects_convert_each_pixel_exactly_once() {
         let (w, h) = (10usize, 6usize);
@@ -3631,11 +3041,8 @@ mod tests {
         }
     }
 
-    /// #32: the commit swizzle converts R↔B EXACTLY inside the given rects
-    /// and leaves every other pixel untouched. The pattern has R != B at
-    /// every pixel, so a no-op swizzle fails the inside assertions and an
-    /// overreaching swizzle fails the outside assertions — both failure
-    /// directions are expressible by this fixture.
+    /// Verifies that `swizzle_rb_in_rects` converts R<->B only inside `rects` and leaves every
+    /// outside pixel untouched.
     #[test]
     fn commit_swizzle_converts_rects_exactly_and_nothing_else() {
         let (w, h) = (8usize, 6usize);
@@ -3713,13 +3120,9 @@ mod tests {
         Dom::create_body()
     }
 
-    /// An app with a shipped face (`AppConfig::add_font`): a layout callback of its window makes
-    /// a font cache snapshot from its info - what an app paginates a document with - and the
-    /// family of the shipped face resolves in it to the face the window draws with, the very id,
-    /// because the window hands the app's registered fonts to its callbacks. A window that has
-    /// none of the app's fonts hands none over.
-    /// Mutation: `regenerate_layout` leaving `registered_fonts` out of the ref data it builds
-    /// fails the first block.
+    /// Verifies that a layout callback's font cache snapshot resolves a shipped
+    /// `AppConfig::add_font` family to the window's registered font ID, and omits it when
+    /// unregistered.
     #[test]
     fn a_layout_callbacks_snapshot_resolves_the_family_of_the_apps_shipped_face() {
         use azul_layout::text3::fontreg::RegisteredFonts;
@@ -3783,9 +3186,7 @@ mod tests {
         layouts: usize,
     }
 
-    /// The ribbon pattern in miniature: an inline conditional property that
-    /// flips the box color at viewport width <= 720 (a threshold that was
-    /// NOT on the old hardcoded CSS_BREAKPOINTS guess list).
+    /// Ribbon-style conditional box layout flipping color at viewport width <= 720px.
     extern "C" fn harness_layout_breakpoint(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_css::{
             dynamic_selector::{CssPropertyWithConditions, DynamicSelector, MinMaxRange},
@@ -3851,11 +3252,8 @@ mod tests {
         })
     }
 
-    /// THE HARVESTED-BREAKPOINT PIN (task #20). Shrinking across an inline
-    /// conditional threshold (the ribbon's 720px pattern) must re-invoke
-    /// `layout()` and flip the style; crossing a threshold that exists only
-    /// on the OLD hardcoded guess list (768) must NOT — that list fired a
-    /// ~66ms full regeneration on every drag across 640/768/1024/...
+    /// Verifies that window resizes trigger full regeneration only when crossing harvested inline
+    /// breakpoints (720px), not unreferenced widths (768px).
     #[test]
     fn resize_regenerates_exactly_at_harvested_breakpoints() {
         use azul_core::geom::LogicalSize;
@@ -3875,8 +3273,8 @@ mod tests {
             "desktop = blue"
         );
 
-        // 800 -> 750 crosses the old guess-list's 768 but NO threshold of
-        // THIS dom: stays incremental, layout() NOT re-invoked.
+        // 800 -> 750 crosses 768px, which is not a breakpoint in this DOM, so layout stays
+        // incremental.
         let full = window.common.request_regeneration_for_resize(
             LogicalSize::new(800.0, 600.0),
             LogicalSize::new(750.0, 600.0),
@@ -3890,8 +3288,7 @@ mod tests {
             !full,
             "768 is not a threshold of this DOM — the hardcoded guess list must not fire"
         );
-        // Mirror the shells' dispatch: not-full -> the INCREMENTAL entry
-        // (relayout_only), exactly what wayland's resize arm calls.
+        // Mirror desktop shells: non-full resizes dispatch through relayout_only().
         let _ = window.common.take_relayout_only();
         window.relayout_only().expect("relayout at 750");
         let after_750 = state
@@ -3992,30 +3389,13 @@ mod tests {
         }
     }
 
-    /// Damage must survive the cases that BREAK a naive item mapping.
+    /// Verifies that incremental damage matches a full repaint across box-moving layout cases:
     ///
-    /// The randomised text sequence covers glyphs moving inside a stable
-    /// box. These are the shapes that move the BOX, and each one breaks a
-    /// different naive assumption:
+    /// - `box-shadow`: visual bounds exceed the box (offset + blur + spread).
+    /// - Shrinking: vacated area lies outside the new bounds, requiring old bounds in damage.
+    /// - Anonymous layout boxes: inline text boxes lack DOM identities and shift on resize.
     ///
-    ///  * **box-shadow** — visual bounds deliberately EXCEED the item box (offset + blur + spread),
-    ///    so damage taken from the box alone leaves the shadow's fringe stale.
-    ///  * **shrinking** — the vacated area is outside the NEW bounds, so damage must include the
-    ///    OLD bounds or the old pixels survive.
-    ///  * **anonymous layout boxes** — the div holds inline text, so the layout tree carries boxes
-    ///    the DOM never had, and resizing moves them; any NodeId -> item mapping has to cope with
-    ///    items that have no DOM identity.
-    ///
-    /// Each step is compared pixel-for-pixel against a full repaint, the
-    /// same ground truth `damage_survives_a_randomised_edit_sequence` uses.
-    ///
-    /// THE ITEM COUNT IS HELD CONSTANT ON PURPOSE. `compute_display_list_
-    /// damage` returns `None` — full repaint — the moment the item count
-    /// changes, so a fixture that adds or removes a shadow or a child never
-    /// takes the incremental path at all. The first version of this test did
-    /// exactly that and passed with damage forcibly cleared, i.e. it proved
-    /// nothing. Everything here varies SIZE only, so the frame stays
-    /// incremental and the assertion has something to catch.
+    /// Item count is held constant (varying size only) so frames stay on the incremental path.
     #[test]
     fn damage_survives_shadow_shrink_and_anonymous_boxes() {
         #[derive(Debug, Clone)]
@@ -4090,10 +3470,8 @@ mod tests {
                 props.push(P::simple(CssProperty::box_shadow_bottom(shadow)));
             }
 
-            // A constant inline child: it forces the anonymous layout boxes
-            // an inline formatting context creates (which have no DOM node),
-            // while keeping the display-list item COUNT stable so the frame
-            // stays on the incremental path — see the note on the test.
+            // Keep a constant inline text child to force anonymous layout boxes while holding the
+            // display-list item count stable.
             let div = Dom::create_div().with_css_props(props.into()).with_child(
                 Dom::create_text_do_not_use_without_block_level_wrapper("one two three"),
             );
@@ -4151,15 +3529,8 @@ mod tests {
         }
     }
 
-    /// #27 native backbuffer: `render_frame` with an armed `native_target`
-    /// draws EXACTLY the pixels the owned path produces — first full frame
-    /// and every incremental follow-up — while retaining nothing: the frame
-    /// lives ONLY in the external buffer (`last_frame` stays `None`, the
-    /// target is consumed). The external buffer stands in for the Wayland shm
-    /// slot; a single buffer trivially satisfies the shell's catch-up
-    /// contract (it always holds frame N−1), so what this pins is the engine
-    /// half: incremental rendering on top of an externally-owned base is
-    /// bit-equal to rendering on the retained pixmap.
+    /// Verifies that `render_frame` with `native_target` writes exact owned-path pixels (full and
+    /// incremental) into the external buffer while leaving `last_frame` as `None`.
     #[test]
     fn native_target_render_matches_owned_and_retains_nothing() {
         #[derive(Debug, Clone)]
@@ -4189,8 +3560,8 @@ mod tests {
                 a: 255,
             })]
             .into();
-            // Sizes change per step, item count stays stable → the frames
-            // after the first take the INCREMENTAL path (asserted below).
+            // Vary sizes with a constant item count so frames after the first take the incremental
+            // path.
             let (w, h) = match v % 3 {
                 0 => (180.0, 90.0),
                 1 => (70.0, 40.0),
@@ -4236,9 +3607,8 @@ mod tests {
                     s.variant = step;
                 }
             }
-            // Arm: this frame renders DIRECTLY into the external buffer,
-            // which holds the frame the previous step rendered into it -
-            // which is exactly what makes the incremental path legal.
+            // Render directly into the external buffer holding the previous frame so incremental
+            // rendering is valid.
             nat.cpu_backend.native_target_holds_previous_frame = step > 1;
             nat.cpu_backend.native_target = unsafe {
                 azul_layout::cpurender::AzulPixmap::from_external(slot.as_mut_ptr(), pw, ph)
@@ -4385,13 +3755,8 @@ mod tests {
         assert_eq!(n, 6 * 2 * 4);
     }
 
-    /// WAYLAND8: a native target whose rows are PADDED - a Wayland `wl_shm`
-    /// slot whose pitch is rounded up to 256 bytes so the compositor's GPU can
-    /// sample it in place - is a pixmap `frame width + padding` pixels wide
-    /// (`AzulPixmap`'s width is its pitch). `render_frame` must draw into it
-    /// instead of refusing it as a size mismatch, and the first `frame width`
-    /// pixels of every row must equal the owned render, on the full first
-    /// frame and on every incremental frame after it.
+    /// Verifies that `render_frame` handles row-padded `native_target` pixmaps (e.g.
+    /// 256-byte-aligned `wl_shm` strides) on both full and incremental frames.
     #[test]
     fn a_row_padded_native_target_holds_the_owned_frame_in_every_row() {
         #[derive(Debug, Clone)]
@@ -4529,12 +3894,8 @@ mod tests {
         );
     }
 
-    /// #28: `LayoutWindow::query_pagination` — the speculative query must
-    /// (a) SHARE the window's shaped-text entries by pointer (fork law:
-    /// cloning the cache maps bumps Arcs, copies no shaped data — the
-    /// memory/speed claim), and (b) agree EXACTLY with the ground-truth
-    /// fresh-cache pagination the app side computes today (the correctness
-    /// claim: forked caches change nothing about the result).
+    /// Verifies that `LayoutWindow::query_pagination` shares shaped-text entries by pointer (`Arc`)
+    /// and matches fresh-cache pagination results.
     #[test]
     fn query_pagination_matches_fresh_and_shares_shaping() {
         fn doc_dom() -> Dom {
@@ -4630,16 +3991,11 @@ mod tests {
         );
     }
 
-    /// Cache GC must run on IDLE frames and not while the user is typing.
+    /// Verifies that `GlyphCache::gc()` runs only on idle frames, not during edits:
     ///
-    /// `GlyphCache::gc()` frees the previous generation — thousands of
-    /// vectors. Two ways to get this wrong, and this pins both:
-    ///
-    ///  * never calling it: the cold generation is held until a rotation overwrites it, so memory
-    ///    is retained long after the text changed.
-    ///  * calling it every present: `prev` never survives long enough for a rotated-out glyph to be
-    ///    promoted back, collapsing the two generations into one and reintroducing the rebuild
-    ///    storm the generational scheme exists to prevent.
+    /// - Never calling GC retains cold entries indefinitely after text changes.
+    /// - Calling GC on every present collapses generations and prevents promoting rotated-out
+    /// glyphs.
     #[test]
     fn glyph_cache_gc_runs_on_idle_frames_only() {
         let state = Arc::new(RefCell::new(RefAny::new(UiState {
@@ -4648,8 +4004,7 @@ mod tests {
         let mut window = make_harness_window(&state);
         window.regenerate_layout().expect("initial layout");
 
-        // A frame that CHANGES something must not GC — the caches have to
-        // stay warm across an edit.
+        // A changed frame must not GC so caches remain warm across edits.
         set_label(&state, "delta epsilon zeta");
         window.regenerate_layout().expect("changed frame");
         let after_change = window.cpu_backend.glyph_cache.paths_len();
@@ -4665,10 +4020,7 @@ mod tests {
              reached for the wrong reason"
         );
 
-        // Force a rotation so there IS a previous generation to collect.
-        // Without this the idle frame has nothing to free and the assertion
-        // below would pass whether or not GC is wired up — which is exactly
-        // how the first version of this test managed to be worthless.
+        // Force a generation rotation so the idle frame has prior entries to collect.
         for i in 0..(8192u64 + 1) {
             let _ = window
                 .cpu_backend
@@ -4680,7 +4032,7 @@ mod tests {
             "the fixture failed to rotate a generation, so the GC assertion below would be vacuous"
         );
 
-        // Now an IDLE frame: same content, nothing to paint.
+        // Idle frame with unchanged content.
         window.regenerate_layout().expect("idle frame");
         assert_eq!(
             window.cpu_backend.glyph_cache.prev_generation_len(),
@@ -4693,16 +4045,14 @@ mod tests {
             FrameDamage::None,
             "an unchanged relayout must be idle, or the GC hook never runs"
         );
-        // GC only frees the PREVIOUS generation, so the live entries stay.
-        // What must hold is that the cache is still usable and bounded.
+        // GC frees only the previous generation, leaving live entries bounded and usable.
         let after_idle = window.cpu_backend.glyph_cache.paths_len();
         assert!(
             after_idle <= after_change,
             "an idle frame must not GROW the glyph cache (was {after_change}, now {after_idle})"
         );
 
-        // And the cache must still serve: another edit reuses it rather than
-        // starting from nothing.
+        // Verify a subsequent edit still reuses the remaining cache entries.
         set_label(&state, "delta epsilon zeta eta");
         window.regenerate_layout().expect("second edit");
         assert!(
@@ -4712,25 +4062,9 @@ mod tests {
         );
     }
 
-    /// STRESS the damage diff with a long, varied edit sequence.
-    ///
-    /// `tight_text_damage_leaves_no_stale_pixels` proves one scripted edit
-    /// is safe. That is not enough to trust incremental painting: the
-    /// failure mode is a damage rect that misses something, and whether it
-    /// does depends on the SHAPE of the edit — append, insert in the middle,
-    /// delete, replace, shrink to empty, grow across a line break. Each
-    /// moves a different set of glyphs.
-    ///
-    /// This runs 40 such edits from a fixed seed and, after every one,
-    /// compares the incrementally-painted frame against a full repaint of
-    /// the same content. Any rect the diff failed to emit shows up as a
-    /// differing pixel at the step that caused it, so a regression names
-    /// its own repro.
-    ///
-    /// This is the guard the display-list PATCHING work needs before it
-    /// lands: patching items in place instead of regenerating them can
-    /// desync the list from the layout, and a desync is invisible to every
-    /// timing test but shows up here immediately.
+    /// Stress-tests display-list damage over 40 deterministic edits (append, middle insert, delete,
+    /// replace, empty shrink, line-wrap growth) by comparing every incremental frame against a full
+    /// repaint.
     #[test]
     fn damage_survives_a_randomised_edit_sequence() {
         const WORDS: [&str; 6] = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
@@ -4829,30 +4163,9 @@ mod tests {
         }
     }
 
-    /// MEASUREMENT: how tight is the damage for a one-character edit?
-    ///
-    /// The interactive budget is spent here. A `DisplayListItem::Text`
-    /// reports its `clip_rect` as its bounds (`display_list.rs` `bounds()`),
-    /// and the emission site sets that to the node's whole viewport-sized
-    /// content box — so damage for a text change can never be finer than the
-    /// enclosing text node, no matter how little of it changed.
-    ///
-    /// This prints the ratio for a paragraph wide enough to wrap to several
-    /// lines, and pins the CURRENT behaviour so the next change to
-    /// glyph-run splitting or `visual_bounds()` shows up as a number rather
-    /// than a surprise. It deliberately does NOT assert a tight bound yet —
-    /// asserting one now would just encode the defect as expected.
-    /// NEGATIVE CONTROL for the tightened text damage bounds.
-    ///
-    /// `DisplayListItem::Text::visual_bounds()` now reports the glyph ink
-    /// extent instead of the node's whole clip box, and glyph runs break at
-    /// line boundaries. Both make damage rects SMALLER, and a damage rect
-    /// that is too small leaves stale pixels on screen — a worse defect
-    /// than the coarseness it replaces, and one no timing test can see.
-    ///
-    /// This edits text and then compares the incrementally-painted frame
-    /// against a FULL repaint of the same content, pixel for pixel. Any
-    /// region the damage rects failed to cover shows up as a difference.
+    /// Negative control for tightened text damage bounds (`visual_bounds()` ink extent and
+    /// line-broken runs): edits text and verifies incremental frames match full repaints pixel for
+    /// pixel.
     #[test]
     fn tight_text_damage_leaves_no_stale_pixels() {
         let long = "the quick brown fox jumps over the lazy dog and keeps on running past the end \
@@ -4864,7 +4177,7 @@ mod tests {
         window.regenerate_layout().expect("initial layout");
         window.regenerate_layout().expect("settle");
 
-        // Edit, rendered INCREMENTALLY through the damage path.
+        // Edit, rendered incrementally through the damage path.
         set_label(&state, &format!("{long} tail"));
         window.regenerate_layout().expect("incremental relayout");
         let incremental = window
@@ -4994,9 +4307,8 @@ mod tests {
             before
         );
 
-        // HONEST ASSERTION — reproduces the stale-text bug (#11). The display
-        // list MUST reflect the new 8-char label. It currently stays at 3
-        // glyphs ("AAA"), so this FAILS until #11 is fixed (do NOT weaken it).
+        // Verify the display list reflects the updated 8-character label rather than the initial
+        // 3-glyph run.
         assert_eq!(
             after,
             vec![8],
@@ -5062,7 +4374,7 @@ mod tests {
         .unwrap();
         inject_harness_font(&window);
 
-        // Negative control: nothing fired at construction time.
+        // Negative control: no timer is active at construction time.
         assert!(
             !window.has_active_timers(),
             "no timer may exist before invoke_create_callback"
@@ -5107,9 +4419,8 @@ mod tests {
         );
     }
 
-    /// The function the phone shells call (`common::create_callback::invoke_create_callback`) does what the
-    /// headless method does: the callback runs with the APP's data and what it asked for (a timer) is applied;
-    /// a window with no callback is left alone. The phone shells dropped the callback altogether.
+    /// Verifies that `common::create_callback::invoke_create_callback` runs the callback with app
+    /// data, applies returned changes, and leaves missing callbacks unchanged.
     #[test]
     fn the_shared_create_callback_function_runs_the_callback_and_applies_its_changes() {
         use azul_core::icon::{IconProviderHandle, SharedIconProvider};
@@ -5171,15 +4482,13 @@ mod tests {
         let mut window = make_harness_window(&state);
 
         window.regenerate_layout().expect("initial layout");
-        // Relayout AGAIN with the SAME state — nothing changed at all.
+        // Relayout again with identical state (unchanged DOM).
         window.regenerate_layout().expect("no-op relayout");
         let damage = window.cpu_backend.last_frame_damage.clone();
         println!("[harness] no-op relayout: damage={:?}", damage);
 
-        // HONEST ASSERTION: relaying out an unchanged DOM must produce NO
-        // damage. Anything else is a false-positive (e.g. text re-shaping to
-        // glyphs at sub-pixel-different positions each pass), which makes the
-        // incremental path repaint the whole frame every time.
+        // Relaying out an unchanged DOM must produce FrameDamage::None (no false-positive glyph
+        // shifts).
         assert_eq!(
             damage,
             FrameDamage::None,
@@ -5201,10 +4510,7 @@ mod tests {
         let damage = window.cpu_backend.last_frame_damage.clone();
         println!("[harness] box recolor: damage={:?}", damage);
 
-        // HONEST: recoloring a 100x50 box must damage roughly the box, NOT the
-        // whole 400x300 window. This isolates the damage system from text
-        // generation — if THIS passes, the damage machinery is sound and the
-        // earlier failures are text-specific.
+        // Recoloring a 100x50 box must damage roughly that box rather than the full 400x300 window.
         let window_area = 400.0 * 300.0;
         match damage_area(&damage) {
             Some(a) if a > 0.0 => assert!(
@@ -5231,11 +4537,8 @@ mod tests {
         let damage = window.cpu_backend.last_frame_damage.clone();
         println!("[harness] box no-op: damage={:?}", damage);
 
-        // HONEST + diagnostic: a static colored box (no text) relaid out with
-        // no change must be FrameDamage::None. If this is None but the TEXT
-        // no-op test reports damage, the false-positive is text-shaping
-        // specific (non-deterministic glyphs); if this also reports damage,
-        // the false-positive is general.
+        // Unchanged non-text colored box must report FrameDamage::None, isolating general vs
+        // text-shaping false positives.
         assert_eq!(
             damage,
             FrameDamage::None,
@@ -5250,12 +4553,8 @@ mod tests {
         let mut window = make_window_with(&state, harness_layout_box);
         window.regenerate_layout().expect("initial layout");
 
-        // Measure in BATCHES and judge the FASTEST one: a wall-clock average
-        // under a parallel test run measures the scheduler, not the layout
-        // engine (this test flaked at ~3ms/relayout with the suite saturating
-        // every core while the isolated cost was a steady ~1ms). The batch
-        // MINIMUM is load-immune — a real caching regression raises the
-        // minimum too, so the budget still bites.
+        // Measure batches and take the fastest batch minimum so parallel test CPU scheduling does
+        // not cause flakes (~1ms isolated vs ~3ms under saturation).
         let batches: u32 = 5;
         let per_batch: u32 = 40;
         let mut best = std::time::Duration::MAX;
@@ -5271,23 +4570,8 @@ mod tests {
             batches, per_batch, best
         );
 
-        // PERF BUDGET: a no-op relayout of a trivial DOM should be cheap
-        // (cache hits, no re-render). If nothing caches and every frame fully
-        // re-lays-out + re-renders, this blows past it. A slow UI — especially
-        // scrolling at this cost per frame — is unusable.
-        //
-        // The budget is per-PROFILE because the same work costs ~20x more
-        // unoptimized: measured on this suite, an optimized build does a no-op
-        // relayout in ~117us, while the unoptimized build CI runs (`cd dll &&
-        // cargo test`, dev profile, shared runner) takes ~2.1-2.4ms. A single
-        // 2ms budget was therefore calibrated for release and could never pass
-        // in CI's dev profile — it failed every run, which is worse than no
-        // guard: a red test nobody can green teaches the team to ignore it.
-        //
-        // Both budgets still bite. The failure mode this guards is an
-        // ORDER-OF-MAGNITUDE regression (caching gone → full relayout + render
-        // every frame), not a few percent: release has ~17x headroom over the
-        // healthy number, debug ~8x.
+        // Guard against order-of-magnitude caching regressions: a no-op relayout of a trivial DOM
+        // takes ~117us in release (~17x headroom) and ~2.1-2.4ms in dev (~8x headroom).
         let budget = if cfg!(debug_assertions) {
             std::time::Duration::from_millis(20)
         } else {
@@ -5303,7 +4587,7 @@ mod tests {
         );
     }
 
-    // --- Reflow / structural tests via a stacked grid of colored boxes ---
+    // Reflow / structural tests via a stacked grid of colored boxes
 
     /// A vertical stack of colored boxes; each entry is (width, height). Lets
     /// tests drive size reflow, sibling shifts, and structural add/remove with
@@ -5311,7 +4595,7 @@ mod tests {
     #[derive(Debug, Clone)]
     struct GridState {
         boxes: Vec<(f32, f32)>,
-        /// Index of a box to paint a distinct colour (for local-paint tests).
+        /// Index of a box to paint a distinct color (for local-paint tests).
         highlight: Option<usize>,
     }
 
@@ -5416,8 +4700,8 @@ mod tests {
         let damage = window.cpu_backend.last_frame_damage.clone();
         println!("[harness] size reflow: damage={:?}", damage);
 
-        // HONEST: widening must damage the box region (old∪new ⊇ the 200x50
-        // box), bounded — not the whole 400x300 window, not empty.
+        // Widening must damage the bounded box region (old union new covering 200x50), neither
+        // empty nor the full 400x300 window.
         let window_area = 400.0 * 300.0;
         match damage_area(&damage) {
             Some(a) if a > 0.0 => assert!(
@@ -5435,12 +4719,8 @@ mod tests {
         }
     }
 
-    /// A window that gets narrower or shorter keeps its pixels: a shrink
-    /// exposes nothing new, so the frame repaints what the relayout changed,
-    /// and a mixed resize (wider but shorter) repaints that plus the strip it
-    /// gained - each frame equal to a full repaint. Every shrinking step of a
-    /// window-edge drag used to repaint the whole window (48 ms of raster at
-    /// 1x for AzDrive's window).
+    /// Verifies that shrinking or mixed-resizing a window repaints only changed regions (matching a
+    /// full repaint) instead of the whole window.
     #[test]
     fn a_window_that_shrinks_repaints_only_what_changed() {
         use azul_core::geom::LogicalSize;
@@ -5480,18 +4760,14 @@ mod tests {
         let mut window = make_window_with(&state, harness_layout_grid);
         window.regenerate_layout().expect("initial layout");
 
-        // Grow box1's height 50 -> 100. box2 (below it) shifts DOWN by 50.
+        // Grow box1 height 50 -> 100 so box2 below it shifts down by 50.
         set_grid(&state, vec![(100.0, 100.0), (100.0, 50.0)]);
         window.regenerate_layout().expect("reflow");
         let damage = window.cpu_backend.last_frame_damage.clone();
         println!("[harness] sibling shift: damage={:?}", damage);
 
-        // HONEST: box2 moved from y≈58..108 to y≈108..158. What reaches the
-        // screen MUST reach box2's new bottom (~158) — otherwise box2 leaves a
-        // ghost at its old position / never shows at its new one. Its pixels
-        // may be MOVED there (the layout move is presented as a blit: the
-        // PRESENT damage covers it, the paint damage only the strips), so the
-        // frame itself must also equal a full repaint.
+        // Present damage must cover box2's new bottom (~158) even when pixels shift via blit, and
+        // the rendered frame must match a full repaint.
         let present = window.cpu_backend.last_present_damage.clone();
         let max_y = damage_max_y(&present);
         assert!(
@@ -5525,11 +4801,8 @@ mod tests {
         let damage = window.cpu_backend.last_frame_damage.clone();
         println!("[harness] structural add: damage={:?}", damage);
 
-        // HONEST: a structural change (item count differs) can't be diffed
-        // item-by-item, so a conservative FULL repaint is correct (precise
-        // layout-level damage is a #10 goal). Either Full, or rects that at
-        // least reach the new box (~y 58..108). NOT None — the new box must
-        // paint.
+        // Structural changes (differing item count) expect either FrameDamage::Full or rects
+        // covering the new box (~y 58..108), never None.
         match &damage {
             FrameDamage::Full => {}
             FrameDamage::Rects(_) => {
@@ -5547,19 +4820,8 @@ mod tests {
         }
     }
 
-    // --- Event-driven harness: drive a HeadlessEvent through the same per-event
-    // path run() uses, relayout if it requested a redraw, and return the damage
-    // produced this step (None if the event caused no visual change). ---
-    // --- One physical release = ONE Hover(MouseUp) invocation ------------
-    //
-    // The regression this pins: `process_window_events` derives events from
-    // the previous->current window-state diff but never CONSUMED the delta at
-    // the end of a pass. Any later pass with no state change of its own (a
-    // redraw tick, a wait_frame pump, the regeneration pass after RefreshDom)
-    // re-detected the SAME down->up transition and re-invoked the callback -
-    // every toggle widget self-cancelled (the ribbon gallery "More" panel
-    // could never open). The wrapper now advances previous_window_state after
-    // every completed pass.
+    // Event-driven test harness and regression test ensuring one physical release fires
+    // Hover(MouseUp) once because previous_window_state advances after each pass.
 
     #[derive(Debug, Clone)]
     struct ClickCounterState {
@@ -5650,9 +4912,8 @@ mod tests {
             "one release fires the Hover(MouseUp) callback once"
         );
 
-        // The regression trigger: run extra passes WITHOUT any state change -
-        // exactly what a redraw tick or a wait_frame pump does. The consumed
-        // delta must not re-fire the callback.
+        // Extra passes without state changes (e.g. redraw ticks) must not re-fire the consumed
+        // click delta.
         for _ in 0..3 {
             use crate::desktop::shell2::common::event::PlatformWindow;
             let _ = window.process_window_events(0);
@@ -5683,14 +4944,8 @@ mod tests {
         );
     }
 
-    // --- Slider drag -----------------------------------------------------
-    //
-    // REPORTED: "dragging the slider leaves old thumbs on the track". The
-    // widget slides its thumb with `set_css_property(thumb, margin-left)` on
-    // every pointer move, and the AzWidgets demo's `on_value_change` bumps a
-    // RENDERED interactions counter and returns `RefreshDom` — so each move
-    // is an in-place relayout followed by a full DOM regeneration, through
-    // the same `headless::CpuBackend` every desktop shell presents with.
+    // Slider drag tests: moving thumb via set_css_property(margin-left) while on_value_change
+    // triggers RefreshDom.
 
     #[derive(Debug, Clone)]
     struct SliderUiState {
@@ -5763,9 +5018,8 @@ mod tests {
             )
     }
 
-    /// The slider's live `dragging` flag, read from the callback state on the
-    /// CURRENT DOM's track node — i.e. whatever the reconciler left there
-    /// after the app's last `RefreshDom`. `None` when no track node exists.
+    /// Reads the slider's `dragging` flag from the current DOM's track node after `RefreshDom`, or
+    /// `None` if absent.
     fn slider_dragging(window: &HeadlessWindow) -> Option<bool> {
         use azul_core::dom::{DomId, IdOrClass};
         use azul_layout::widgets::slider::SliderStateWrapper;
@@ -5787,9 +5041,8 @@ mod tests {
         None
     }
 
-    /// A full repaint of the window's CURRENT display list by a fresh backend
-    /// (no retained pixels, nothing to blit or skip): what the screen must
-    /// show, whatever path presented it.
+    /// Renders a full repaint of the window's current display list on a fresh backend with no
+    /// retained pixels.
     fn full_repaint_of(window: &mut HeadlessWindow) -> azul_layout::cpurender::AzulPixmap {
         let ws = window.common.current_window_state();
         let (w, h, dpi) = (
@@ -5810,9 +5063,8 @@ mod tests {
             .clone_pixmap()
     }
 
-    /// Pixel-diff the window's INCREMENTALLY presented frame against a full
-    /// repaint of the SAME display list by a fresh backend (no retained
-    /// pixels, nothing to blit or skip). Returns (differing px, first diff).
+    /// Pixel-diffs the window's incrementally presented frame against a fresh full repaint; returns
+    /// `(differing_pixels, first_diff)`.
     fn incremental_vs_full(window: &mut HeadlessWindow) -> (usize, Option<(u32, u32)>) {
         let incremental = window
             .cpu_backend
@@ -5905,14 +5157,8 @@ mod tests {
                 prev_thumb = *r;
             }
         }
-        // The drag must FOLLOW the pointer across the app's RefreshDom
-        // rebuilds, not die after the press. The widget maps the cursor's
-        // fraction of the track onto a travel of (track − thumb): for the
-        // last in-track cursor x that is where the thumb must sit. Before
-        // the slider carried its `dragging` flag across a rebuild (and
-        // before a bubbled MouseLeave from the thumb stopped ending the
-        // drag), it followed for exactly one move in any app that refreshes
-        // on change.
+        // Drag must continue tracking the pointer across RefreshDom rebuilds, mapping cursor
+        // fraction across (track - thumb) travel.
         let last_x = x0 + 96.0;
         let fraction = ((last_x - track.origin.x) / track.size.width).clamp(0.0, 1.0);
         let expected_x =
@@ -5928,9 +5174,8 @@ mod tests {
             "still dragging inside the track"
         );
 
-        // Leaving the TRACK ends the drag (the widget's rule); the thumb
-        // stays where the last in-track move put it, and the frame is still
-        // exact.
+        // Leaving the track ends the drag while keeping the thumb at its last in-track position and
+        // preserving exact frame output.
         let outside_x = track.origin.x + track.size.width + 2.0;
         step(&mut window, HeadlessEvent::MouseMove { x: outside_x, y });
         let (diffs, first) = incremental_vs_full(&mut window);
@@ -5958,19 +5203,8 @@ mod tests {
         assert_eq!(slider_dragging(&window), Some(false), "released");
     }
 
-    // --- A text selection survives a relayout ---------------------------
-    //
-    // REPORTED (demo test 2026-08-21): selecting from the heading into the
-    // subtitle "flickers" the subtitle but nothing stays selected. The
-    // selection was computed correctly; only the DISPLAY-LIST-ONLY rebuild
-    // painted `SelectionRect`s, while the layout path handed
-    // `layout_document` an empty selection map — so every relayout (a
-    // resize, a restyle, an app's RefreshDom, a css patch) erased the band
-    // until the next drag move repainted it, and the first relayout after the
-    // release erased it for good. The class: two builders of the same
-    // display list fed different inputs. This drags a selection across two
-    // paragraphs, forces the LAYOUT path with a resize, and expects the band
-    // to still be there.
+    // Text selection survival across relayout: layout_document must receive the active selection
+    // map so resize/restyle passes do not clear SelectionRects.
 
     extern "C" fn selection_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         Dom::create_body()
@@ -6068,7 +5302,7 @@ mod tests {
         let before = selection_rect_count(&window);
         assert!(before > 0, "the selection must be painted after the drag");
 
-        // Force the LAYOUT path: a resize is a relayout with the same DOM.
+        // Force the layout path via a resize with the same DOM.
         window.snapshot_window_state_baseline("headless.test.selection_resize");
         window
             .common
@@ -6098,19 +5332,8 @@ mod tests {
         );
     }
 
-    // --- A relayout-only pass keeps the hit-tester in sync ----------------
-    //
-    // REPORTED (demo test 2026-08-21): AzWidgets' scroll area stopped reacting
-    // to the wheel after a window resize and AzMap's "+" went dead, both
-    // "healing" on the next widget click. The class: a RELAYOUT-ONLY pass
-    // (the coalesced resize fast path, a restyle, a runtime edit) re-runs
-    // layout on the existing StyledDom, but the CPU hit-tester is a CACHE of
-    // that layout and was rebuilt only by the full `regenerate_layout()`. On
-    // macOS and X11 nothing else rebuilt it, so input over a node that had
-    // moved went to whatever used to be there. `CommonWindowState::
-    // incremental_relayout` now owns that finalize tail (and the bare layout
-    // function is private to `common`); this drives the resize path through
-    // it and asks the hit-tester where a right-aligned box went.
+    // Hit-tester synchronization on relayout-only passes: CommonWindowState::incremental_relayout
+    // rebuilds the CPU hit-tester so moved nodes remain clickable.
 
     extern "C" fn right_aligned_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         Dom::create_body()
@@ -6181,9 +5404,7 @@ mod tests {
             "after the full layout the hit-tester must find the box at its position"
         );
 
-        // Widen the window through the RELAYOUT-ONLY path: the coalesced
-        // resize fast path, no DOM rebuild — exactly what a live window does
-        // on every drag of the window edge.
+        // Widen the window through the coalesced resize relayout-only fast path (no DOM rebuild).
         window.snapshot_window_state_baseline("headless.test.relayout_only_hit_tester");
         window
             .common
@@ -6226,19 +5447,9 @@ mod tests {
         );
     }
 
-    /// A resize that crosses no breakpoint LATCHES the resize fast path
-    /// (`request_regeneration_for_resize`) - the debug server's `resize`, the
-    /// simulated OS resize, an app's `set_window_size`. The four desktop
-    /// shells answer the latch with `IncrementalRelayout::Resize`
-    /// (`resize_only_hint`: the retained tree, its warm per-node caches, a
-    /// PATCHED display list - macOS `build_atomic_txn`, X11, Wayland, Windows
-    /// `WM_PAINT`). Headless consumed the latch and ran the RESTYLE relayout
-    /// (a full reconcile whose clone drops every per-node measurement, and
-    /// no display-list patch), so no headless run - no debug-server probe, no
-    /// AZ_E2E scenario - ever laid out a resize the way a desktop window
-    /// does. AzMeet's "the input forgets to stretch" and "the statistics
-    /// break lines when I resize" showed on the Mac and nowhere in the
-    /// harness.
+    /// Verifies that a resize not crossing breakpoints takes `IncrementalRelayout::Resize`
+    /// (preserving per-node layout caches and patched display lists) rather than a full restyle
+    /// reconcile.
     #[test]
     fn a_resize_takes_the_fast_path_the_desktop_shells_take() {
         use azul_core::geom::LogicalSize;
@@ -6292,25 +5503,15 @@ mod tests {
         );
     }
 
-    // --- An unchanged RefreshDom still re-renders VirtualViews -------------
-    //
-    // REPORTED (AzMap "+" analysis, 2026-08-22): a RefreshDom whose only
-    // change lives inside a dataset or a VirtualView's refany rebuilds an
-    // IDENTICAL DOM, so regenerate_layout takes an unchanged exit — and the
-    // view that renders that data was never re-invoked. The full path
-    // re-invokes every view (reset_all_invocation_flags); the two unchanged
-    // exits re-invoked none. The class: "the DOM did not change" is not
-    // "the data did not change". Both exits now queue every view, and the
-    // one frame-path drain re-invokes them in place AND rebuilds the CPU
-    // hit-tester (macOS and headless used to skip that rebuild).
+    // VirtualView updates on unchanged DOMs: fingerprint-identical RefreshDom exits still queue
+    // views and rebuild the CPU hit-tester.
 
     /// What the VirtualView renders from: a model the app mutates in place.
     struct VvCounter {
         value: u32,
     }
 
-    /// The app state: holds the SAME RefAny across builds, the shape that
-    /// fingerprints equal (a map's tile cache, a virtual list's rows).
+    /// App state holding the same `RefAny` across builds so DOM fingerprints stay equal.
     struct VvAppState {
         content: RefAny,
     }
@@ -6354,7 +5555,7 @@ mod tests {
         )
     }
 
-    /// Every text node in every NESTED dom (a VirtualView's content), debug-formatted.
+    /// Returns debug-formatted text nodes across all nested `VirtualView` DOMs.
     fn nested_dom_texts(window: &HeadlessWindow) -> Vec<String> {
         use azul_core::dom::NodeType;
         let Some(lw) = window.common.layout_window.as_ref() else {
@@ -6459,13 +5660,8 @@ mod tests {
         );
     }
 
-    /// A view's re-render (`trigger_virtual_view_rerender`, `trigger_all_virtual_view_rerender`)
-    /// queues the view's callback for the frame's drain - every shell drains the queue
-    /// before it builds the frame - and asks for a REPAINT: the view's own list is what
-    /// changes, not the host's. The tier was `ShouldUpdateDisplayListCurrentWindow`, which
-    /// macOS answers by regenerating the root's list from the layout tree before the frame
-    /// and translating and sending it: every item of the window, each time a panned map
-    /// left its margin.
+    /// Verifies that `VirtualView` re-renders request a repaint rather than rebuilding the host
+    /// window's display list.
     #[test]
     fn a_views_re_render_is_a_repaint_and_not_a_rebuild_of_the_hosts_display_list() {
         use azul_core::events::ProcessEventResult;
@@ -6509,15 +5705,8 @@ mod tests {
         assert!(window.common.drain_virtual_view_updates());
     }
 
-    // --- A hover over a label's text is a repaint of the label -------------------------------
-    //
-    // The map editor's labels: spans with a text, placed absolutely in the child DOM of a
-    // `VirtualView`, each with a `:hover { background }` (paint only) and enter / leave
-    // callbacks, in a window whose sidebar holds thousands of items. A plain mouse move over
-    // them - no button, no pan - cost the headless window a layout pass of the WHOLE window for
-    // an enter or a leave (the staged CSS diff of a paint-only restyle was taken for a layout
-    // owed), and macOS a rebuild of the ROOT's list: P's editor scenario counted 1.3 layout
-    // passes and 0.4-0.7 display-list rebuilds a move, under every panel.
+    // Hovering paint-only text labels inside a VirtualView must not trigger full-window layout or
+    // rebuild the root display list.
 
     /// What the labels of the view saw: how often the pointer entered and left one.
     #[derive(Clone)]
@@ -6528,7 +5717,7 @@ mod tests {
         hover: &'static str,
     }
 
-    /// The hover of a label that changes PAINT only: a background.
+    /// Paint-only hover background style for labels.
     const LABEL_HOVER_PAINT: &str = "background: rgba(66, 134, 244, 0.35);";
 
     extern "C" fn label_entered(
@@ -6639,8 +5828,8 @@ mod tests {
         labels_window_under(hover, azul_layout::window::WindowSwitches::default())
     }
 
-    /// [`labels_window`] for a window that binds a state colour when a state first PAINTS it
-    /// (A3-window-50) and not from the build of the list (A3-window-55).
+    /// [`labels_window`] configured to bind state colors lazily when painted rather than during
+    /// display-list build.
     fn labels_window_bound_when_painted() -> (HeadlessWindow, LabelHovers) {
         let mut switches = azul_layout::window::WindowSwitches::default();
         switches.set_state_colors_from_the_build(Some(false));
@@ -6677,9 +5866,8 @@ mod tests {
         (window, hovers)
     }
 
-    /// The window's list and the view's, as weak references: they name the lists by their
-    /// allocation, and a weak reference keeps the allocation from being given to a list built
-    /// later (twenty rebuilds one after the other can hand the first one's address back).
+    /// Returns weak references to the window and view display lists to verify allocation identity
+    /// across rebuilds without pinning addresses.
     fn lists_of(
         window: &HeadlessWindow,
     ) -> (
@@ -6698,8 +5886,8 @@ mod tests {
         (weak(azul_core::dom::DomId::ROOT_ID), weak(child))
     }
 
-    /// How many pixels of the box `(x, y, w, h)` of the last frame are the hover colour over
-    /// white (`rgba(66, 134, 244, 0.35)`: a blue 60 above the red).
+    /// Counts pixels matching the hover color over white (`rgba(66, 134, 244, 0.35)`) inside `(x,
+    /// y, w, h)`.
     fn bluish_pixels(window: &HeadlessWindow, (x, y, w, h): (u32, u32, u32, u32)) -> usize {
         let frame = window
             .cpu_backend
@@ -6719,33 +5907,22 @@ mod tests {
         n
     }
 
-    /// 30 plain moves of 12 px along the first row of labels: the pointer enters and leaves
-    /// ten of them. No layout, no DOM, no rebuild of the window's list; the view's list is
-    /// what is rebuilt, at most once a move.
-    ///
-    /// With a state colour bound when a state first PAINTS it (A3-window-50: the decoration
-    /// patch shows the first enter of each label); the binding from the build of the list,
-    /// which is the default, is the test below.
+    /// Verifies that 30 pointer moves over 10 labels with lazy state-color binding run no layout,
+    /// no root list rebuild, and at most one view list patch/rebuild per move.
     #[test]
     fn a_mouse_move_over_the_text_of_labels_costs_no_layout_and_no_rebuild_of_the_windows_list() {
         a_sweep_over_the_labels(false);
     }
 
-    /// Audit A4-23, the eager binding (A3-window-55): the same sweep changes NO list. Every
-    /// label's background is bound to a colour key by the build of the view's list, so each
-    /// enter and each leave is that key's value: no layout, no build, no patch, and the
-    /// view's list is the allocation it was (to the GPU renderer a changed list is a
-    /// translation of every item of it and a scene build).
-    /// Mutation: `LayoutWindow::bind_state_colors` given no nodes (the first enter of each
-    /// label paints a run: the view's list is another list, `dl_node_patches` > 0).
+    /// Verifies that with eager state-color key binding (`bind_state_colors`), hovering labels
+    /// allocates no new view display list and emits zero `dl_node_patches`.
     #[test]
     fn a_mouse_move_over_the_text_of_labels_changes_no_list() {
         a_sweep_over_the_labels(true);
     }
 
-    /// The sweep of the two tests above; `by_value`: the labels' hover colour is a value
-    /// from the first enter (the view's list stays), else the first enter of a label is a
-    /// run painted into the view's list.
+    /// Runs the label hover sweep; when `by_value` is true, hover colors bind to keys eagerly so
+    /// the view display list allocation stays unchanged.
     fn a_sweep_over_the_labels(by_value: bool) {
         use std::sync::atomic::Ordering;
 
@@ -6815,9 +5992,8 @@ mod tests {
             !std::ptr::eq(child_after.as_ptr(), child_before.as_ptr()),
             "the view's list is what holds the label: it is another list now"
         );
-        // A3-window-07: a label's hover background is painted into the list the view has
-        // (`LayoutWindow::patch_restyled_decorations`), which builds no list; a restyle the
-        // patch cannot show still builds it. Either way a move costs one of the two at most.
+        // Hover backgrounds patch into the existing view list via patch_restyled_decorations or
+        // rebuild it; at most one operation per move.
         assert!(
             (1..=moves).contains(&((report.dl_rebuilds + report.dl_node_patches) as usize)),
             "one rebuild or one patch of the view's list a move at most, got {} + {}",
@@ -6826,15 +6002,14 @@ mod tests {
         );
     }
 
-    /// The label under the pointer is painted in its hover colour in the frame, and not any
-    /// more once the pointer has left it: the rebuilt list of the view is what the frame draws.
+    /// Verifies that the hovered label draws its hover color and clears it when the pointer leaves.
     #[test]
     fn the_label_under_the_pointer_is_drawn_with_its_hover_background() {
         let (mut window, _hovers) = labels_window();
         step(&mut window, HeadlessEvent::MouseMove { x: 300.0, y: 290.0 });
         // The first label of the first row: (10, 20) in the view, at (110, 20) in the window.
         let label = (110, 20, 24, 12);
-        // The glyphs' own colour fringes count too: the plain label is the baseline.
+        // Include glyph anti-aliasing fringes in the plain-label baseline.
         let plain = bluish_pixels(&window, label);
 
         step(&mut window, HeadlessEvent::MouseMove { x: 114.0, y: 26.0 });
@@ -6870,11 +6045,8 @@ mod tests {
             .count()
     }
 
-    /// A press on the text of a label places a collapsed cursor in text nobody can edit: it
-    /// paints nothing and changes nothing on screen, so no list is rebuilt - not the view's
-    /// (thousands of items in the editor) and not the window's. The press rebuilt the list of
-    /// the view where the cursor was placed, and the display-list tier it was answered with
-    /// made the frame rebuild the window's own on top: two rebuilds a press.
+    /// Verifies that clicking non-editable label text places a collapsed selection without
+    /// rebuilding either the view or window display list.
     #[test]
     fn a_press_on_the_text_of_a_label_rebuilds_no_display_list() {
         use azul_core::{events::MouseButton, selection::Selection};
@@ -6923,9 +6095,8 @@ mod tests {
         assert!(!lw.text_edit_manager.display_list_dirty, "no repaint is owed");
     }
 
-    /// The press is answered with a repaint, not the display-list tier: the layout window rebuilt
-    /// the lists the press changed itself, and the tier makes macOS rebuild the window's own on top
-    /// (the headless frame does not, so the tier is asked of the system change directly).
+    /// Verifies that `SystemChange::TextSelectionClick` returns a repaint tier rather than a
+    /// display-list rebuild tier.
     #[test]
     fn a_text_selection_press_asks_for_a_repaint_and_not_for_a_rebuild() {
         use azul_core::events::{ProcessEventResult, SystemChange};
@@ -6945,9 +6116,8 @@ mod tests {
         );
     }
 
-    /// A drag over the text of a label selects it: the highlight is in the view's list - the
-    /// DOM the selection is in - and the window's own list is not rebuilt for it (the
-    /// display-list tier the drag was answered with rebuilt it on every move).
+    /// Verifies that dragging a selection over label text rebuilds only the view's display list,
+    /// not the window's.
     #[test]
     fn a_drag_over_the_text_of_a_label_paints_its_highlight_in_the_views_list_alone() {
         use azul_core::events::MouseButton;
@@ -6981,8 +6151,8 @@ mod tests {
         step(&mut window, HeadlessEvent::MouseUp { button: MouseButton::Left });
     }
 
-    /// The caret of an editable field is painted by a press, as ever - the press that paints
-    /// nothing is the one in text nobody can edit.
+    /// Verifies that clicking inside an editable field still paints its caret (unlike non-editable
+    /// labels).
     #[test]
     fn a_press_in_an_editable_field_still_paints_its_caret() {
         use azul_core::events::MouseButton;
@@ -7016,9 +6186,8 @@ mod tests {
         );
     }
 
-    /// 30 plain moves along the first row of labels (the pointer enters and leaves ten of them)
-    /// with labels whose `:hover` rule declares `hover`: no layout, no rebuild of any list, no
-    /// diff left staged, and both lists the allocations they were.
+    /// Sweeps 30 pointer moves across 10 labels using `hover` CSS and asserts zero layout passes,
+    /// display-list rebuilds, or staged CSS diffs.
     fn assert_a_hover_rebuilds_nothing(hover: &'static str) {
         let (mut window, hovers) = labels_window_hovering(hover);
         step(&mut window, HeadlessEvent::MouseMove { x: 300.0, y: 290.0 });
@@ -7059,21 +6228,15 @@ mod tests {
         assert!(std::ptr::eq(child_after.as_ptr(), child_before.as_ptr()), "the view's list");
     }
 
-    /// A hover that moves a `transform` (or an `opacity`) of a node the list already binds by
-    /// key is a value: the new matrix is published under the key, no list is rebuilt and nothing
-    /// is laid out. The restyle STAGES its css diff (`pending_css_dirty`: scope `None`) before it
-    /// classifies the change, and the GPU-only answer left the entry standing - the headless
-    /// window took any staged diff for a layout owed (`service_frame`) and laid the whole window
-    /// out for every enter and leave.
+    /// Verifies that hovering a key-bound `transform` or `opacity` updates GPU values without
+    /// layout, list rebuilds, or leftover `pending_css_dirty` state.
     #[test]
     fn a_hover_that_moves_a_transform_costs_no_layout_and_no_rebuild() {
         assert_a_hover_rebuilds_nothing("transform: rotate(8deg);");
     }
 
-    /// A hover that only changes the pointer's shape (`cursor`) changes nothing the frame
-    /// draws: the shape is read by the OS, no display list holds it. The restyle asked for the
-    /// rebuild of the DOM's list all the same (a paint-scope change, as any other property that
-    /// is not layout), once per enter and per leave.
+    /// Verifies that hovering a `cursor`-only rule changes no rendered output and rebuilds no
+    /// display list.
     #[test]
     fn a_hover_that_only_changes_the_pointer_shape_rebuilds_no_list() {
         assert_a_hover_rebuilds_nothing("cursor: text;");
@@ -7108,8 +6271,7 @@ mod tests {
         let invocations_before = VV_INVOCATIONS.load(Ordering::SeqCst);
         assert!(invocations_before >= 1);
 
-        // The app mutates its model IN PLACE and asks for a RefreshDom. The
-        // rebuilt DOM is identical (same RefAny, same callback, same CSS).
+        // Mutate the model in place and request RefreshDom with an identical DOM.
         {
             let mut g = state.borrow_mut();
             let r: &mut RefAny = &mut g;
@@ -7166,20 +6328,10 @@ mod tests {
         );
     }
 
-    // --- An identical rebuild renders its views from the FRESH payload --------
-    //
-    // CODESCROLL13 (2026-10-08): when the fresh build fingerprints equal, the
-    // pre-cascade skip keeps the retained StyledDom and moves the fresh
-    // build's event callbacks, image callbacks and datasets onto it - but not
-    // its VirtualViews' callback and refany, which the fingerprint does not
-    // read. The retained view kept LAST build's refany. A widget that makes
-    // one RefAny per build and hands clones of it to its handlers and to its
-    // VirtualView (the code view: its view state) was split in two after any
-    // identical rebuild: the handlers wrote the fresh allocation, the view
-    // kept rendering the old one - a scroll was stored and nothing moved. The
-    // equivalence exit has always transferred the view's refany.
+    // Identical DOM rebuilds must still transfer fresh VirtualView callbacks and RefAny payloads
+    // onto the retained StyledDom.
 
-    /// The app state: the model's value, handed to a FRESH RefAny per build.
+    /// App state wrapping the model value in a fresh `RefAny` on each build.
     struct VvFreshState {
         value: u32,
     }
@@ -7241,21 +6393,12 @@ mod tests {
         );
     }
 
-    // --- A native pinch reaches the callbacks of its own pass --------------
-    //
-    // REPORTED (AzMap, 2026-08-21): a trackpad pinch over the map did nothing.
-    // The class: per-pass input that callbacks read LIVE from a manager
-    // (the wheel delta via get_scroll_delta, the injected native gesture via
-    // get_pinch) must be cleared AFTER dispatch. The native gesture was
-    // cleared with the other manager flags during determination, so the
-    // PinchIn/PinchOut event it produced was dispatched to a callback that
-    // read `None`. The clear now sits next to the wheel delta's, after
-    // dispatch; this injects a magnify the way macOS does and checks what
-    // the callback saw — and that it does not re-fire on the next pass.
+    // Native gesture dispatch: clear live manager gesture state after dispatch so callbacks observe
+    // it once without re-firing.
 
     #[derive(Debug, Clone)]
     struct PinchLog {
-        /// (callbacks invoked, callbacks that saw a pinch, last scale × 1000)
+        /// Tuple of `(callbacks_invoked, callbacks_that_saw_pinch, last_scale_milli)`.
         seen: Arc<core::sync::atomic::AtomicUsize>,
         invoked: Arc<core::sync::atomic::AtomicUsize>,
         scale_milli: Arc<core::sync::atomic::AtomicUsize>,
@@ -7364,8 +6507,7 @@ mod tests {
         );
         assert_eq!(log.scale_milli.load(Ordering::SeqCst), 1500);
 
-        // The gesture is consumed by its pass: a later pass with nothing new
-        // must not re-fire it.
+        // Gesture is consumed by its pass; subsequent idle passes must not re-fire it.
         window.snapshot_window_state_baseline("headless.test.magnify_idle");
         let _ = window.process_window_events(0);
         assert_eq!(
@@ -7375,16 +6517,8 @@ mod tests {
         );
     }
 
-    // --- A screen reader's default action clicks the node ------------------
-    //
-    // FOUND (AzCalendar's E2E, 2026-09-30): `accessibility_action default` on a
-    // Button did nothing. `LayoutWindow::process_accessibility_action` answers
-    // `AccessibilityAction::Default` with the node's `Click` filter (activation,
-    // the filter every widget listens on), but
-    // `PlatformWindow::dispatch_accessibility_events` only turned MouseUp /
-    // MouseDown filters into events and skipped the rest, so no event was
-    // dispatched: VoiceOver's / NVDA's "press" reached no callback on any
-    // backend. This drives the headless ingress every backend shares.
+    // Screen reader AccessibilityAction::Default triggers the node's Click filter across all
+    // backends.
 
     #[derive(Debug, Clone)]
     struct ClickLog {
@@ -7455,17 +6589,8 @@ mod tests {
         );
     }
 
-    // --- NodeResized fires when a node's box changes ----------------------
-    //
-    // REPORTED (AzPaint): "do we have a working 'node was resized' event?"
-    // `ComponentEventFilter::NodeResized` is public API (the video widget
-    // resizes its decoder target on it) and had NEVER fired in a running
-    // app: its only emitter compared layout maps production passed EMPTY,
-    // ran before the new tree was solved, and was not reached by a window
-    // resize at all. The class: a lifecycle event derived from layout must
-    // be derived from the SOLVED layout, after every pass — and the relayout
-    // paths must deliver it. This resizes through the fast path, through a
-    // no-op restyle, and through a full rebuild.
+    // NodeResized lifecycle events derive from solved layouts across fast-path resize, no-op
+    // restyle, and full rebuild.
 
     #[derive(Debug, Clone)]
     struct ResizeLog {
@@ -7540,8 +6665,8 @@ mod tests {
             "a mount is not a resize"
         );
 
-        // Widen through the RESIZE FAST PATH (no rebuild): 400 → 600 px grows
-        // the flex child from 300 to 500 px.
+        // Widen via the resize fast path (no DOM rebuild): 400 -> 600px grows the flex child from
+        // 300 to 500px.
         window.snapshot_window_state_baseline("headless.test.node_resized");
         window
             .common
@@ -7564,7 +6689,7 @@ mod tests {
             "the callback sees the NEW size"
         );
 
-        // A relayout that changes nothing is not a resize.
+        // An unchanged restyle must not emit a resize event.
         window
             .incremental_relayout_dispatching(IncrementalRelayout::Restyle, &mut debug_messages)
             .expect("restyle");
@@ -7574,8 +6699,8 @@ mod tests {
             "an unchanged box must not re-fire"
         );
 
-        // A FULL regeneration at yet another size fires too: the node keeps
-        // its identity across the rebuild, so its baseline follows it.
+        // Full regeneration at another size also preserves node identity and updates the resize
+        // baseline.
         window
             .common
             .update_window_state(event::WindowStateSource::Os, |ws| {
@@ -7593,17 +6718,8 @@ mod tests {
         assert_eq!(log.last_width.load(Ordering::SeqCst), 400);
     }
 
-    // --- A capture tile tells its worker its DEVICE size ---------------------
-    //
-    // REPORTED (AzMeet CPU, 2026-08-22): the camera captured at the device's
-    // 1080p default for a 300x200 tile, and nothing ever told the worker the
-    // tile's size. The class: a capture widget's size must come from LAYOUT
-    // (device pixels: the laid-out size times the hidpi factor), at mount and
-    // on every resize, so the worker captures at the covering size and cuts
-    // the preview to exactly the tile. This drives a CameraWidget (no backend
-    // in the test binary -> the test pattern, through the same loop) through
-    // mount + a resize + a DPI change and reads the size the widget recorded
-    // for its worker.
+    // Capture tiles report layout size in device pixels (logical size * HiDPI factor) across mount,
+    // resize, and DPI changes.
 
     extern "C" fn camera_tile_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_layout::widgets::camera::CameraWidget;
@@ -7674,12 +6790,8 @@ mod tests {
              so the camera is opened at the tile's size, not a 1080p default"
         );
 
-        // Widen the window through the resize fast path: the tile grows to
-        // 300 px and NodeResized must hand the worker the new size. Each
-        // mutation follows the shells' snapshot -> mutate -> PASS contract
-        // (the pass consumes the size delta and advances the event baseline;
-        // AZ_VALIDATE panics on the next snapshot otherwise), and the frame
-        // loop's reaction — the resize fast path — is then driven explicitly.
+        // Widen via the resize fast path to 300px while advancing the snapshot -> mutate -> pass
+        // baseline for AZ_VALIDATE.
         let mut debug_messages = None;
         window.snapshot_window_state_baseline("headless.test.capture_tile_size");
         window
@@ -7697,9 +6809,7 @@ mod tests {
             "NodeResized re-targets the worker"
         );
 
-        // A Retina display: the same 300x90 LOGICAL tile is 600x180 DEVICE
-        // pixels — the size the preview must be cut at (logical px undersized
-        // a Retina preview by 2x before).
+        // At 2x DPI, a 300x90 logical tile maps to 600x180 device pixels.
         window.snapshot_window_state_baseline("headless.test.capture_tile_dpi");
         window
             .common
@@ -7710,9 +6820,8 @@ mod tests {
         window
             .common
             .request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
-        // A DPI change is a FULL regeneration, and `regenerate_layout` runs
-        // the lifecycle loop itself: the NodeResized the DPI change queues
-        // (`resize_watch_dpi`) is dispatched before it returns.
+        // A DPI change triggers full regeneration, dispatching queued NodeResized events before
+        // returning.
         window.regenerate_layout().expect("full regeneration at 2x");
         assert_eq!(
             camera_state_of(&window).0,
@@ -7720,9 +6829,8 @@ mod tests {
             "the worker is told DEVICE pixels: logical 300x90 at 2x is 600x180"
         );
 
-        // And the resize FAST PATH still works after that full regeneration
-        // (a DPI change clears the caches; the next OS resize must not fail
-        // on the rebuilt tree): 700 wide -> a 350 px tile -> 700x180 device.
+        // Resize fast path continues working after a DPI regeneration (700px wide -> 350px tile ->
+        // 700x180 device).
         window.snapshot_window_state_baseline("headless.test.capture_tile_size_2x");
         window
             .common
@@ -7740,17 +6848,8 @@ mod tests {
         );
     }
 
-    // --- Menu accelerators fire on every backend ---------------------------
-    //
-    // REPORTED (AzPaint, 2026-08-21): the File menu's Ctrl+O / Ctrl+S chords
-    // did nothing outside the macOS menu bar — a menu item's accelerator was
-    // display-only everywhere else. The class: the chord -> item lookup and
-    // the item's invocation lived in AppKit alone. `PlatformWindow::
-    // dispatch_menu_accelerators` now runs in every event pass (the root
-    // menu bar unless the backend's bar is native, then the focused node's
-    // context menus), with `azul_core::menu::accelerator_matches` as the one
-    // chord rule. Headless has no native menus, so this exercises exactly the
-    // shared path Windows / X11 / Wayland use.
+    // Menu accelerators dispatch in every event pass via PlatformWindow::dispatch_menu_accelerators
+    // and accelerator_matches.
 
     struct AccelLog {
         saved: Arc<core::sync::atomic::AtomicUsize>,
@@ -7811,8 +6910,8 @@ mod tests {
             it.accelerator = Some(chord(keys)).into();
             MenuItem::String(it)
         };
-        // File > Save (primary+S) in the MENU BAR; Delete (Del) in the
-        // CONTEXT MENU of a focusable box.
+        // File > Save (primary+S) in the menu bar; Delete (Del) in the focusable box's context
+        // menu.
         let file = StringMenuItem::create("File".into())
             .with_children(vec![item("Save", accel_save, &[K::LWin, K::S])].into());
         let menu_bar = Menu::create(vec![MenuItem::String(file)].into());
@@ -7909,7 +7008,7 @@ mod tests {
                 virtual_keycode: primary,
             },
         );
-        // S alone is typing, not a chord; Shift+Ctrl+S is a DIFFERENT chord.
+        // S alone is text input, not a chord; Shift+Ctrl+S is a distinct chord.
         step(
             &mut window,
             HeadlessEvent::KeyDown {
@@ -8018,15 +7117,8 @@ mod tests {
         assert_eq!(saved.load(Ordering::SeqCst), 2, "…and nothing else fired");
     }
 
-    // --- A fired menu chord is the menu's: the DOM does not see its key ---
-    //
-    // AppKit runs a menu item's key equivalent INSTEAD of delivering the
-    // key-down to the view, and Win32's TranslateAccelerator turns it into
-    // a WM_COMMAND: the key never reaches the window's key handlers. The
-    // shared dispatch ran the item and then dispatched the key-down to the
-    // DOM as well, so an app that binds Mod+Z in its menu bar AND in its key
-    // handler undid twice on Windows / Linux / headless and once on macOS
-    // (AzPhoto's E2E, 2026-10-06: one Cmd+Z, History 3 -> 2 -> 1).
+    // Fired menu accelerators consume the key-down event so DOM key handlers do not fire a second
+    // action.
 
     struct ChordLog {
         saved: Arc<core::sync::atomic::AtomicUsize>,
@@ -8143,20 +7235,8 @@ mod tests {
         step(&mut window, HeadlessEvent::KeyUp { virtual_keycode: primary });
     }
 
-    // --- An empty, focused editable shows a caret --------------------------
-    //
-    // REPORTED (AzWidgets, 2026-08-21): "TextInput not working" — clicking
-    // the field hid the placeholder and painted no caret, so the focused
-    // field was a blank box. The class: the caret builder anchored the caret
-    // to a text cluster, and an editable with NO text has none; with the
-    // placeholder hidden on focus there was nothing to see at all.
-    //
-    // The FIX was the caret, not the prompt: an empty editable now gets the
-    // strut caret (content-box origin, one line tall), which is what marks the
-    // focused field. The prompt stays HIDDEN on focus — the 2026-08-31 ruling
-    // recorded on `focus_writes_no_placeholder_css_at_all`, and the rule
-    // TextArea always had. This clicks the real widget and looks for the caret
-    // item.
+    // Empty focused editables paint a strut caret (content-box origin, one line tall) while keeping
+    // placeholder text hidden.
 
     extern "C" fn empty_text_input_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_layout::widgets::text_input::TextInput;
@@ -8194,14 +7274,8 @@ mod tests {
         )
     }
 
-    /// Clicking into text puts the caret WHERE YOU CLICKED.
-    ///
-    /// `process_mouse_click_for_selection` is what resolves a click position to
-    /// a text cluster (and what does double-click word / triple-click line
-    /// select). It is reached only through `SystemChange::TextSelectionClick`,
-    /// so if nothing constructs that change the caret can only ever land at the
-    /// start of the field — which looks like "clicking does nothing" once the
-    /// field has more than a few characters.
+    /// Verifies that clicking inside text places the caret at the clicked cluster via
+    /// `SystemChange::TextSelectionClick`.
     #[test]
     fn clicking_into_text_places_the_caret_at_the_click() {
         use azul_core::events::MouseButton;
@@ -8255,8 +7329,7 @@ mod tests {
             .with_child(TextInput::create().with_text("krug".into()).dom())
     }
 
-    /// One Shift+Left from the end of a field selects ONE character. E2E-A (2026-10-06): it
-    /// selected two in AzContacts' search field (range 4..2 on "krug").
+    /// Verifies that a single Shift+Left from the end of a field selects one character.
     #[test]
     fn one_shift_left_selects_one_character() {
         use azul_core::events::MouseButton;
@@ -8410,9 +7483,8 @@ mod tests {
         )
     }
 
-    /// [`one_shift_left_pushed_by_a_callback_selects_one_character`] in a search field whose
-    /// text was TYPED and whose hook rebuilds it from the app's query - AzContacts' list
-    /// search, where the two characters were selected.
+    /// Like [`one_shift_left_pushed_by_a_callback_selects_one_character`], in a typed search field
+    /// whose callback rebuilds from the query.
     #[test]
     fn one_shift_left_in_a_typed_search_field_selects_one_character() {
         use azul_core::events::MouseButton;
@@ -8499,36 +7571,14 @@ mod tests {
             },
         );
 
-        // THE FIELD IS NOT BLANK ON FOCUS. Before, focus hid the placeholder
-        // and the empty editable painted no caret, so a focused empty field
-        // was a blank box — "the TextInput is not working". The placeholder
-        // now stays until the first character (it hides on insert, not on
-        // focus), the field keeps a line, and the caret is PAINTED: an empty
-        // IFC inside an editing host keeps a strut line box (fc.rs
-        // `editing_host_strut_height`), which is the line the caret stands
-        // on and the height the value `<p>` keeps.
+        // Focused empty TextInput retains line height via its editing-host strut box and paints its
+        // caret.
         assert!(
             c.size.height > 12.0,
             "an empty field keeps a line, not just its chrome: {c:?}"
         );
-        // The PROMPT IS HIDDEN ON FOCUS, and that is the current rule — see the
-        // 2026-08-31 ruling recorded on `focus_writes_no_placeholder_css_at_all`
-        // in widgets/text_input.rs: "focusing an empty field HIDES its
-        // placeholder - the rule TextArea always had. The empty-editable strut
-        // caret marks the focused field, so the old blank-field concern is
-        // gone." The engine implements exactly that
-        // (`maybe_paint_placeholder_prompt` paints for an "EMPTY, unfocused"
-        // host and returns early on `is_focus_within_or_above`).
-        //
-        // This assertion used to demand the opposite — the 2026-08-21 reading,
-        // from before the strut caret existed — and it looked for a
-        // `__azul-native-text-input-placeholder` NODE, which the
-        // placeholder-as-engine-attribute refactor deleted. That class now
-        // appears nowhere else in the workspace, so the check could only ever
-        // find an empty list, whatever the engine painted.
-        //
-        // What makes the field non-blank is the CARET, asserted below; the
-        // whole point of the report this test came from.
+        // Empty focused TextInput hides its placeholder prompt (`maybe_paint_placeholder_prompt`
+        // only paints when unfocused); the strut caret marks focus.
         assert!(
             dl_texts(&window).is_empty(),
             "a focused empty field paints no prompt text (2026-08-31 ruling): {:?}",
@@ -8556,19 +7606,8 @@ mod tests {
         );
     }
 
-    // --- A flex item is sized by one authority ------------------------------
-    //
-    // REPORTED (AzWidgets, 2026-08-21): "multi-line text area bleeding into
-    // Slider". The textarea is a flex item with `min-height: 64px`; its
-    // container reserved a slot from the item's content (~36 px) while the
-    // item itself, re-laid-out as a STANDALONE layout root on every
-    // RefreshDom (its fresh dataset allocation fingerprinted as a layout
-    // change), applied its min-height — 64 px painted into a 36 px slot,
-    // over the widget beneath. Two fixes, one test: the dataset is no longer
-    // layout, and a dirty flex item promotes its container to the layout
-    // root. The invariant is the class: a flex item's painted box never
-    // overlaps the sibling its container placed after it — on the first
-    // layout and after a rebuild.
+    // Flex item sizing invariant: dirty flex items promote their container and dataset changes do
+    // not trigger standalone relayout, preventing sibling overlap.
 
     extern "C" fn text_area_over_next_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_layout::widgets::text_area::TextArea;
@@ -8618,8 +7657,8 @@ mod tests {
         window.regenerate_layout().expect("initial layout");
         assert_text_area_does_not_overlap_its_next_sibling(&window, "first layout");
 
-        // Every RefreshDom rebuilds the widget with a FRESH dataset allocation;
-        // that must not make the item a standalone layout root.
+        // Rebuilding with a fresh dataset allocation on RefreshDom must not make the flex item a
+        // standalone layout root.
         for pass in 0..3 {
             window
                 .common
@@ -8632,16 +7671,7 @@ mod tests {
         }
     }
 
-    // --- The caret reveal does not fight the wheel ---------------------------
-    //
-    // REPORTED (AzWidgets, macOS, 2026-09-26/28): type several lines into a
-    // TextArea, then scroll up inside it - the view JITTERS back to the caret.
-    // The shell's post-callback tail revealed the caret on EVERY pass that was
-    // not `prevent_default`ed (`ApplyPendingTextInput` is pushed
-    // unconditionally), whether or not an edit landed: every wheel NSEvent,
-    // every momentum event and every mouse move. See
-    // scripts/TEXT_SCROLL_VS_CARET_REVEAL_ARCHITECTURE_2026_09_26.md §1 and
-    // §8 step 1.
+    // Caret reveal runs only when text edits occur, not on wheel, momentum, or mouse-move passes.
 
     extern "C" fn lone_text_area_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_layout::widgets::text_area::TextArea;
@@ -8710,8 +7740,7 @@ mod tests {
         // The hover hit test over the TextArea as it is NOW.
         step(&mut window, HeadlessEvent::MouseMove { x: cx, y: cy + 1.0 });
 
-        // THE WHEEL, the way every backend records it, then the physics
-        // timer's commit of 30px up.
+        // Apply wheel scroll input and commit a 30px upward step via the physics timer.
         let wanted = y_typed - 30.0;
         if let Some(lw) = window.common.layout_window.as_mut() {
             let now = azul_core::task::Instant::from(Instant::now());
@@ -8760,8 +7789,7 @@ mod tests {
             "no caret glide may be queued against the wheel: {queued:?}"
         );
 
-        // CONTROL (green before and after): the next keystroke is the last
-        // action, and it reveals the caret again.
+        // Control check: a subsequent keystroke lands an edit and reveals the caret again.
         type_line(&mut window, "x");
         let back_y = caret_scroll_box(&window).map_or(f32::NAN, |(_, y)| y);
         assert!(
@@ -8771,21 +7799,8 @@ mod tests {
         );
     }
 
-    // --- The patched display list equals the wholesale build -----------------
-    //
-    // REPORTED (AzWidgets, 2026-08-21): "the placeholder text jumps when I
-    // hover over the slider". Two builders produce a frame over the same
-    // tree: a PATCHED build (the previous list spliced, each node's items
-    // translated by its position delta — every structure-preserved
-    // RefreshDom) and a WHOLESALE build (a paint-only restyle such as a
-    // `:hover` re-emits everything from the layout results). They disagreed,
-    // so the SAME layout painted text in two places depending on which
-    // builder ran last. The class invariant is that the two builders agree
-    // item for item; `LayoutWindow::verify_patched_display_list` is the
-    // checker (also behind `AZ_PATCH_VERIFY=1` for every layout pass), and
-    // this drives the report's exact scene — TextArea with a placeholder
-    // (an absolutely positioned box whose interior is re-run every pass)
-    // plus a Slider — through the passes the report named.
+    // Patched and wholesale display-list builders must agree item for item (checked on TextArea
+    // with placeholder plus Slider).
 
     extern "C" fn text_area_and_slider_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_layout::widgets::{slider::Slider, text_area::TextArea};
@@ -8834,17 +7849,8 @@ mod tests {
         window: &HeadlessWindow,
         when: &str,
     ) -> (azul_core::geom::LogicalRect, azul_core::geom::LogicalRect) {
-        // The textarea's PROMPT is deliberately not watched here. It used to
-        // be the third rect, found by class — but the
-        // placeholder-as-engine-attribute refactor deleted that node, and
-        // `__azul-native-text-area-placeholder` now appears nowhere in the
-        // workspace, so the lookup could only ever return `[]`.
-        //
-        // Nothing is lost: the prompt is PAINTED by the engine, and
-        // `assert_builders_agree` compares the WHOLE display list between the
-        // patched and wholesale builders — so the prompt's own glyphs are
-        // checked directly, which is stronger than watching a box that used to
-        // contain them.
+        // Placeholder is engine-painted (no DOM node); `assert_builders_agree` checks its glyphs
+        // directly across the full display list.
         let ta = rects_by_class(window, "__azul-native-text-area-container");
         let cap = rects_by_class(window, "cap-slider");
         assert_eq!(ta.len(), 1, "{when}: {ta:?}");
@@ -8877,7 +7883,7 @@ mod tests {
         let mut window = make_window_sized(&state, text_area_and_slider_layout, 400.0, 400.0);
         window.regenerate_layout().expect("initial layout");
         let first = watched_rects(&window, "first layout");
-        // The second pass is the structure-preserved one: a PATCHED build.
+        // Second pass is structure-preserved (patched display-list build).
         window.regenerate_layout().expect("settle");
         let second = watched_rects(&window, "settle");
         assert_eq!(
@@ -8955,16 +7961,8 @@ mod tests {
         assert_builders_agree(&mut window, "after a RefreshDom under the textarea hover");
     }
 
-    // --- The pressed node gets its release ------------------------------------
-    //
-    // REPORTED (demo test 2026-08-21, the whole "stuck input" family): a
-    // slider drag that died off the thumb, a map pan cut at a tile edge, a
-    // paint stroke that kept painting on plain moves. Events are derived
-    // from window-state diffs and targeted at whatever is under the pointer
-    // NOW, so a widget that latched on MouseDown only saw its MouseUp if the
-    // pointer was still over it. Press-target capture: the pressed node gets
-    // the release wherever the pointer is — and its ancestors do not see it
-    // twice.
+    // Press-target capture delivers MouseUp to the node latched on MouseDown even if the pointer
+    // moves off it, without duplicating on ancestors.
 
     #[derive(Debug, Clone)]
     struct PressLog {
@@ -9097,15 +8095,8 @@ mod tests {
         assert_eq!(log.body_up.load(Ordering::SeqCst), 2);
     }
 
-    // --- Indicator marks are centred ------------------------------------
-    //
-    // REPORTED (demo test 2026-08-21): "CheckBox not centered" — the 8 px mark
-    // sat in the top-left of the box. The class: an indicator widget (check
-    // box, radio dot, switch knob) positions its mark with its CONTAINER's
-    // layout, and a container that is not a centring flex box parks the mark
-    // at its content origin. This lays the indicator widgets out for real
-    // and measures, so a container style edit that drops the centring fails
-    // here rather than in a screenshot.
+    // Indicator widgets (CheckBox, RadioGroup, Switch) center their marks via their container flex
+    // layout.
 
     extern "C" fn indicator_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_layout::widgets::{check_box::CheckBox, radio_group::RadioGroup, switch::Switch};
@@ -9130,9 +8121,8 @@ mod tests {
         window.regenerate_layout().expect("initial layout");
         window.regenerate_layout().expect("settle");
 
-        // (widget, container class, mark class, horizontally centred too?)
-        // A switch knob sits at one END of its track by design; only its
-        // vertical centring is a layout invariant.
+        // (widget, container class, mark class, horizontally centered); a switch knob sits at one
+        // end of its track, so only vertical centering applies.
         for (widget, container, mark, both_axes) in [
             (
                 "CheckBox",
@@ -9178,16 +8168,8 @@ mod tests {
         }
     }
 
-    // --- The CSS animation driver's frame rate ----------------------------
-    //
-    // REPORTED: "the toggle animates smooth on macOS but not on wayland or
-    // x11". The switch's knob (its `transform`) and track glide through a
-    // declared 150 ms `animation`, which the CPU renderer advances with the CSS animation
-    // driver (`CSS_ANIMATION_TIMER_ID`, 16 ms). Its callback is an inert
-    // marker, and `invoke_expired_timers` counts it as fired whenever it is
-    // REGISTERED. macOS and Windows reach `process_timers_and_threads` only
-    // when an OS timer fires; X11 and Wayland reach it on every pass through
-    // their loops as well, and there the knob stepped several times a frame.
+    // CSS animation driver (`CSS_ANIMATION_TIMER_ID`, 16ms) advances 150ms transitions once per
+    // timer tick rather than per loop pass.
 
     extern "C" fn switch_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_layout::widgets::switch::Switch;
@@ -9213,9 +8195,7 @@ mod tests {
             .map(NodeId::new)
     }
 
-    /// A switch whose knob was just toggled on - the write the switch's click
-    /// handler makes - with the driver armed, on a FROZEN test clock that the
-    /// caller resets.
+    /// Builds a toggled switch window with the animation driver armed on a frozen test clock.
     fn toggled_switch_window() -> HeadlessWindow {
         use azul_core::dom::DomId;
         use azul_css::props::{
@@ -9294,10 +8274,8 @@ mod tests {
         );
     }
 
-    /// The other half of the driver's frame rule: a LATE wake must not cost
-    /// the next frame. An OS timer keeps its schedule, so a wake delayed by a
-    /// slow frame is followed by an on-time one only a few ms later - an
-    /// `NSTimer` does exactly that behind a slow render - and both are frames.
+    /// Verifies that a late timer wake does not drop the subsequent on-time frame (matching NSTimer
+    /// behavior behind slow frames).
     #[test]
     fn css_driver_steps_on_an_on_time_wake_after_a_late_one() {
         // The driver paces at the window's monitor rate: 60 Hz here, one
@@ -9327,14 +8305,8 @@ mod tests {
         );
     }
 
-    /// A DOM rebuild is not animation time.
-    ///
-    /// In a real app the switch's toggle returns `RefreshDom`, and X11 runs
-    /// the timer pass at the top of its loop turn, BEFORE the frame path
-    /// rebuilds the DOM: the driver's first frame lands ahead of the rebuild,
-    /// the whole rebuild then falls inside the step of the second one, and the
-    /// knob jumps a large part of its glide at once. The rebuild's duration is
-    /// modelled by advancing the frozen clock ahead of it.
+    /// Verifies that a DOM rebuild between two CSS animation driver frames does not count as
+    /// animation elapsed time.
     #[test]
     fn a_dom_rebuild_between_two_driver_frames_is_not_animation_time() {
         let mut window = toggled_switch_window();
@@ -9372,18 +8344,8 @@ mod tests {
         );
     }
 
-    // --- The long-press wake-up -------------------------------------------
-    //
-    // A motionless press produces no input events, so a MouseDown arms a
-    // one-shot marker timer (`LONG_PRESS_TIMER_ID`, threshold + 15 ms) whose
-    // expiry runs the event pass that evaluates `detect_long_press` (MWA-B12).
-    // The marker was built with an INTERVAL and no delay, and `Timer::invoke`
-    // admits a timer that never ran at once unless it has a delay - so the
-    // first timer pass of any kind spent it, and `invoke_expired_timers` ran
-    // the long-press pass merely because the marker was registered. X11 and
-    // Wayland run a timer pass at the top of every loop turn: there the
-    // wake-up was spent on the turn right after the press, long before the
-    // threshold, and nothing woke the loop when the threshold came.
+    // Long-press wake-up timer (`LONG_PRESS_TIMER_ID`, threshold + 15 ms) must honor its initial
+    // delay so early timer passes do not consume it prematurely.
 
     #[derive(Debug, Clone)]
     struct LongPressLog {
@@ -9482,11 +8444,8 @@ mod tests {
         );
     }
 
-    /// A press held perfectly still fires `LongPress` once the wake-up comes,
-    /// and only once.
-    ///
-    /// The hold is REAL time, on a short threshold: every gesture sample is
-    /// stamped by the wall clock, not the test clock.
+    /// Verifies that a motionless press held past the short real-time threshold fires `LongPress`
+    /// once.
     #[test]
     fn a_motionless_press_fires_long_press_once_past_its_threshold() {
         use core::sync::atomic::Ordering;
@@ -9528,31 +8487,18 @@ mod tests {
         assert_eq!(later, 1, "a delivered long press must not fire again");
     }
 
-    // --- Ribbon tab switching -------------------------------------------
-    //
-    // REPORTED: "clicking on various tabs causes repaint / damage rect
-    // issues, i.e. it's as if the damage rects have a NodeID issue and take
-    // the damage rect from a different node (anonymous nodes?)".
-    //
-    // A tab click is the hardest case a real app hands the incremental
-    // path: the callback returns RefreshDom, the content band is REPLACED
-    // by a different tab's groups (a different node COUNT, so NodeIds
-    // shift), and two tab headers swap their active/inactive style.
-    //
-    // The harness puts a large, deliberately UNCHANGING document block
-    // below the ribbon as a control surface.
+    // Ribbon tab switching: clicking tabs triggers RefreshDom, replacing the content band (shifting
+    // NodeIds) and swapping active/inactive tab header styles above an unchanging document block.
 
     #[derive(Debug, Clone)]
     struct RibbonUiState {
         active_tab: usize,
-        /// Give every tab header its own border colour (`RibbonTab::style`).
-        /// Off for the damage tests so the strip stays uniform; on for the
-        /// test that pins what the aid exposed.
+        /// Gives each tab header a distinct border color (`RibbonTab::style`) when enabled.
         bordered: bool,
     }
 
-    /// Desktop viewport: at 400x300 the ribbon renders its MOBILE variant,
-    /// which has no tab strip to click.
+    /// Desktop viewport size (400x300 triggers the ribbon's mobile layout without a clickable tab
+    /// strip).
     const RIBBON_W: f32 = 1000.0;
     const RIBBON_H: f32 = 600.0;
 
@@ -9667,11 +8613,8 @@ mod tests {
             t
         };
 
-        // Each tab gets a DIFFERENT border colour (RibbonTab::style, the
-        // per-tab hook). This is the debug aid the reported artifact needed:
-        // with the strip painted in one colour, a rect attributed to the
-        // wrong tab is invisible, and telling two tabs apart in a frame dump
-        // meant reading their labels.
+        // Give each tab a distinct border color via RibbonTab::style so misattributed damage rects
+        // stand out in frame dumps.
         let ribbon = Ribbon::new(RibbonTabVec::from_vec(vec![
             tab("HOME", 3, 2).with_style(tab_border(255, 0, 0)),
             tab("INSERT", 1, 4).with_style(tab_border(0, 160, 0)),
@@ -9738,10 +8681,8 @@ mod tests {
                     node_id,
                 ))),
             };
-            // A tab header has a MouseUp callback, so it has a tag and a
-            // HitTestArea; the ribbon root does not, so fall back to the
-            // layout box. A node in the DOM but NOT in the layout (the
-            // mobile variant on a desktop viewport) yields neither.
+            // Tab headers expose HitTestArea bounds via their MouseUp callbacks; ribbon root falls
+            // back to its layout box (mobile variants yield neither).
             let bounds = lw.get_node_hit_test_bounds(dnid).or_else(|| {
                 Some(LogicalRect {
                     origin: lw.get_node_position(dnid)?,
@@ -9764,9 +8705,8 @@ mod tests {
         ))
     }
 
-    /// Bottom edge of the ribbon as LAID OUT; below it is the document area.
-    /// Measured, not hard-coded: a constant that drifts past the real edge
-    /// turns the control surface into a no-op.
+    /// Measures the laid-out bottom edge of the ribbon so the control surface stays strictly below
+    /// it.
     fn ribbon_bottom(window: &HeadlessWindow) -> f32 {
         rects_by_class(window, "__azul-native-ribbon")
             .iter()
@@ -9816,8 +8756,8 @@ mod tests {
             .collect()
     }
 
-    /// Build the pair the tab-switch tests compare: a window that reached
-    /// `active_tab = 1` by CLICKING, and a fresh one that started there.
+    /// Builds a pair of windows at `active_tab = 1`: one reached by clicking, and one initialized
+    /// directly there.
     fn switched_and_fresh() -> (HeadlessWindow, HeadlessWindow, f32, f32, FrameDamage) {
         let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
             active_tab: 0,
@@ -9839,11 +8779,8 @@ mod tests {
              would pass for the wrong reason"
         );
 
-        // The same state painted from scratch. The cursor has to sit where
-        // it sits in the window under test: the tab under the pointer draws
-        // in its hover style, so a fresh window with the mouse elsewhere is
-        // a DIFFERENT picture and the comparison would report hover as
-        // staleness.
+        // Place the cursor identically in the fresh reference window so hover styling matches the
+        // clicked window.
         let fresh_state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
             active_tab: 1,
             bordered: false,
@@ -9858,26 +8795,13 @@ mod tests {
         (window, fresh, x, y, damage)
     }
 
-    /// A tab click must not leave the layout tree describing a DOM that no
-    /// longer exists.
-    ///
-    /// This is the regression for the reconciliation identity bug: switching
-    /// from a 3-group tab to a 1-group tab SHRINKS the DOM, reconciliation
-    /// falls back to positional matching for the children whose ids moved,
-    /// and `clone_node_from_old` used to carry the OLD node's `dom_node_id`
-    /// into the new tree. `assert_dom_ids_are_in_range` (solver3::cache)
-    /// fires on the resulting tree; before the fix this panicked with
-    /// "index out of bounds: the len is 37 but the index is 52" inside
-    /// `compute_counters`.
-    ///
-    /// NEGATIVE CONTROL: reverting `clone_node_from_old` to copy
-    /// `old_node.dom_node_id` makes this panic - verified.
+    /// Verifies that shrinking and growing the DOM across ribbon tab switches updates `dom_node_id`
+    /// on cloned layout nodes instead of leaving out-of-range IDs.
     #[test]
     fn switching_ribbon_tabs_keeps_the_layout_tree_addressing_the_live_dom() {
         let (window, _fresh, _x, _y, _damage) = switched_and_fresh();
 
-        // Switch on to a tab that GROWS the tree again, then back: both
-        // directions of the size change go through the positional fallback.
+        // Switch to a larger tab and back to exercise positional fallback in both directions.
         let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
             active_tab: 1,
             bordered: false,
@@ -9909,20 +8833,9 @@ mod tests {
         }
     }
 
-    /// FIXED (was: KNOWN GAP) - a deactivated tab used to keep the text
-    /// colour it resolved while it was active.
-    ///
-    /// After clicking tab 1, tab 0's label painted the accent ACTIVE colour
-    /// where a fresh render paints #444444. The cascade was right in both
-    /// windows; the stale value was baked into the cached glyph runs
-    /// (`StyleProperties::layout_hash` deliberately excludes colour, so a
-    /// colour-only change never re-lays the IFC owner). The `<p>` label
-    /// wrapper widened the hole from "sometimes" to "always": the IFC owner
-    /// became the un-restyled `<p>`, so nothing ever re-laid it. FIX: the
-    /// display-list builder re-resolves each run's colour from the CURRENT
-    /// cascade via `CompactGlyphRun::source_node_id` at build time
-    /// (solver3/display_list.rs, the live_color read before push_text_run);
-    /// the baked colour only serves runs without a source node.
+    /// Verifies that switching ribbon tabs re-resolves deactivated tab label text colors from the
+    /// current cascade (`CompactGlyphRun::source_node_id`) rather than keeping stale baked
+    /// glyph-run colors.
     #[test]
     fn clicking_a_ribbon_tab_re_resolves_the_deactivated_tabs_text_colour() {
         let (window, fresh, x, y, _damage) = switched_and_fresh();
@@ -9937,13 +8850,8 @@ mod tests {
         }
     }
 
-    /// KNOWN GAP - a tab click repaints the whole window.
-    ///
-    /// `compute_display_list_damage` (cpurender::compositor) returns None -
-    /// meaning FULL damage - as soon as the two lists differ in item COUNT,
-    /// which every tab switch does. The rects are therefore not wrong, they
-    /// are absent; this test pins the behaviour the queued display-list
-    /// patching work (NodeId -> item mapping) is meant to deliver.
+    /// Verifies that clicking a ribbon tab does not damage the document below (currently ignored
+    /// because structural item-count changes fall back to full damage).
     #[test]
     #[ignore = "known gap: a structural change falls back to FULL damage"]
     fn ribbon_tab_click_does_not_damage_the_document_below() {
@@ -9993,21 +8901,8 @@ mod tests {
         }
     }
 
-    /// Two nodes with the SAME text must not share one shaped entry's
-    /// colour or its identity.
-    ///
-    /// `shape_bidi_runs_with_per_item_cache` keys on `layout_hash`, which
-    /// excludes paint-only properties by design so a recolour can reuse the
-    /// shaping. The cached clusters, though, carry a whole
-    /// `Arc<StyleProperties>` per glyph AND a `source_node_id`, and the
-    /// display list reads its text colour and its `source_node_index` —
-    /// which is what damage attributes rects by — straight out of them. Two
-    /// labels reading "Label" at the same size therefore collided: the
-    /// second took the first's colour and reported the first's node.
-    ///
-    /// NEGATIVE CONTROL: restoring the plain
-    /// `shaped.extend(cached.clusters.iter().cloned())` makes both
-    /// assertions fail — verified.
+    /// Verifies that two nodes with identical text do not share cached `StyleProperties` colors or
+    /// `source_node_index` identities.
     extern "C" fn twin_label_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_css::{
             dynamic_selector::CssPropertyWithConditions,
@@ -10090,15 +8985,7 @@ mod tests {
             .collect()
     }
 
-    /// `RibbonTab::style` reaches the rendered tab header.
-    ///
-    /// `RibbonStyle` describes the tab STRIP, so before this there was no
-    /// way to tint one tab: every header shared `tab_style` /
-    /// `tab_active_style`. The per-tab hook is what makes a frame dump
-    /// legible when a rect is attributed to the wrong tab.
-    ///
-    /// NEGATIVE CONTROL: dropping the `tab.style` append in
-    /// `Ribbon::dom()` leaves all three colours absent — verified.
+    /// Verifies that `RibbonTab::style` overrides reach only that tab's header.
     #[test]
     fn a_per_tab_style_reaches_that_tabs_header_and_no_other() {
         let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
@@ -10123,26 +9010,8 @@ mod tests {
         }
     }
 
-    /// A tab switch must not move the tabs that did not change.
-    ///
-    /// Clicking tab 1 used to leave tab 2 — the tab whose state never
-    /// changed — drawing its label 1.5px lower than a fresh render of the
-    /// same state (baseline 34.6 against 33.1), with an IDENTICAL header
-    /// box of 66x26 @ (126, 16). Only the CONTENT moved.
-    ///
-    /// First fixed (deac0bebb) by making `clone_node_from_old` drop the
-    /// node's taffy measurement cache: tab 2's final layout was served from
-    /// that cache after a MEASURE of the tab had re-placed its label. The
-    /// root cause - a memoised final layout whose side effects a measure
-    /// had overwritten - is guarded where the memo is used since c60844cab
-    /// (`NodeCache::final_layout_current`), and the clone keeps its
-    /// measurements again (LAYOUTPERF8: dropping them made every relayout
-    /// lay out every flex item of the window). This test is the guard that
-    /// a kept measurement never shifts the tabs that did not change.
-    ///
-    /// Found by the per-tab border aid (`RibbonTab::style`), which is why
-    /// this runs with `bordered: true`: without borders the stale
-    /// measurement happens to agree.
+    /// Verifies that switching tabs keeps unchanged tab headers aligned (retained taffy
+    /// measurements do not shift labels after measure passes); runs with `bordered: true`.
     #[test]
     fn switching_tabs_does_not_shift_the_other_tabs_text() {
         let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
@@ -10190,8 +9059,7 @@ mod tests {
             HeadlessEvent::MouseMove { x, y } => {
                 let pos = LogicalPosition { x, y };
                 window.common.mouse_state_mut().cursor_position = CursorPosition::InWindow(pos);
-                // MWA-C-scroll: mirrors `run()`'s MouseMove arm — a held thumb
-                // takes the motion and the shared helper swallows it.
+                // Mirror run()'s MouseMove arm: let a held scrollbar thumb consume pointer motion.
                 let thumb_drag = PlatformWindow::route_pointer_move(
                     window,
                     pos,
@@ -10201,13 +9069,13 @@ mod tests {
                     tier = tier.max_self(r);
                 } else {
                     window.update_hit_test_at(pos);
-                    record_headless_input(window, false, false); // MWA-A4
+                    record_headless_input(window, false, false);
                     tier = tier.max_self(window.process_window_events(0));
                 }
             }
             HeadlessEvent::MouseDown { button } => {
-                // MWA-C-scroll: mirrors `run()`'s MouseDown arm — the press
-                // router first, scrollbar then content.
+                // Mirror run()'s MouseDown arm: route pointer press through scrollbars first, then
+                // content.
                 let press_at = window
                     .common
                     .current_window_state()
@@ -10232,13 +9100,12 @@ mod tests {
                         MouseButton::Middle => window.common.mouse_state_mut().middle_down = true,
                         _ => {}
                     }
-                    record_headless_input(window, true, false); // MWA-A4
+                    record_headless_input(window, true, false);
                     tier = tier.max_self(window.process_window_events(0));
                 }
             }
             HeadlessEvent::MouseUp { button } => {
-                // MWA-C-scroll: mirrors `run()`'s MouseUp arm — the primary
-                // release lets go of a held thumb; the pass below still runs.
+                // Mirror run()'s MouseUp arm: release any held thumb; the event pass still runs.
                 let release_at = window
                     .common
                     .current_window_state()
@@ -10263,7 +9130,7 @@ mod tests {
                     MouseButton::Middle => window.common.mouse_state_mut().middle_down = false,
                     _ => {}
                 }
-                record_headless_input(window, false, true); // MWA-A4
+                record_headless_input(window, false, true);
                 tier = tier.max_self(window.process_window_events(0));
             }
             HeadlessEvent::KeyDown { virtual_keycode } => {
@@ -10286,11 +9153,8 @@ mod tests {
                     .remove_hm_item(&virtual_keycode);
                 tier = tier.max_self(window.process_window_events(0));
             }
-            // Mirrors `run()`'s TextInput and Scroll arms (the same shared
-            // methods): a scripted keystroke goes through the text pipeline,
-            // a wheel notch is queued against the scroll node under the
-            // pointer and arms the momentum timer that applies it. Both used
-            // to fall into `_ => {}`.
+            // Mirror run()'s TextInput and Scroll arms through the shared text and momentum-scroll
+            // pipelines.
             HeadlessEvent::TextInput { text } => {
                 tier = tier.max_self(window.apply_text_input_event(&text));
             }
@@ -10316,10 +9180,8 @@ mod tests {
         )
     }
 
-    /// The test `step()` drives a `TextInput` the way `run()` does - through
-    /// the one text pipeline (`CreateTextInput`: record, dispatch, apply). It
-    /// used to fall into `_ => {}`: a scripted keystroke changed nothing, and a
-    /// test typing through `step()` could only ever pass by accident.
+    /// Verifies that `step()` dispatches `HeadlessEvent::TextInput` through the shared
+    /// `CreateTextInput` pipeline.
     #[test]
     fn a_stepped_text_input_types_into_the_focused_field() {
         use azul_core::{
@@ -10410,11 +9272,8 @@ mod tests {
         )
     }
 
-    /// Enter on an empty list item turns it into a paragraph and the editor rebuilds: the
-    /// caret must stand in that paragraph, so the next keystroke lands there. The item's node
-    /// was replaced by the paragraph's, the caret on it went with it, and typing went nowhere
-    /// until something else placed a caret - AzNotes dropped "[ ] call the bakery" typed
-    /// after leaving a shopping list (E2E sweep, 2026-10-06).
+    /// Verifies that pressing Enter on an empty list item converts it into a paragraph and
+    /// preserves the caret there so subsequent typing lands in the new paragraph.
     #[test]
     fn typing_after_enter_on_an_empty_list_item_lands_in_the_new_paragraph() {
         use azul_core::{
@@ -10515,10 +9374,8 @@ mod tests {
         );
     }
 
-    /// `step()` drives a wheel `Scroll` the way `run()` does: the delta is
-    /// queued against the scroll node under the pointer and the momentum timer
-    /// applies it. It used to drop the event, so no test could scroll through
-    /// `step()`.
+    /// Verifies that `step()` queues wheel `HeadlessEvent::Scroll` deltas onto the hit-tested
+    /// scroll node and runs the momentum timer.
     #[test]
     fn a_stepped_wheel_scrolls_the_box_under_the_pointer() {
         use azul_core::{dom::DomId, task::SCROLL_MOMENTUM_TIMER_ID};
@@ -10588,9 +9445,8 @@ mod tests {
         let d2 = step(&mut window, HeadlessEvent::MouseMove { x: 90.0, y: 70.0 });
         println!("[harness] mouse moves: d1={:?} d2={:?}", d1, d2);
 
-        // HONEST: moving the mouse over static content with no hover styling and
-        // no callbacks must NOT repaint. Otherwise every pointer move repaints
-        // the frame — unusable (esp. with the cursor moving constantly).
+        // Moving the mouse over static content with no hover styles or callbacks must not trigger a
+        // repaint.
         assert_eq!(
             d1,
             FrameDamage::None,
@@ -10616,11 +9472,8 @@ mod tests {
         let mut window = make_window_with(&state, harness_layout_grid);
         window.regenerate_layout().expect("initial layout");
 
-        // Recolor exactly ONE box in a 30-box grid. The window is 300 px tall and the boxes 20 px:
-        // it shows the first 15, so the box is index 7 (y 140..160). Box 15, the middle of the grid,
-        // starts at y = 300, below the frame: the damage of a CPU frame lies inside the frame, so a
-        // change there is no damage at all (the test used to pass on the unclipped rect of a box
-        // nobody could see).
+        // Recolor one visible box (index 7 at y 140..160 in the 300px viewport; box 15 at y=300 is
+        // clipped out of frame).
         set_highlight(&state, Some(7));
         window.regenerate_layout().expect("highlight one box");
         let damage = window.cpu_backend.last_frame_damage.clone();
@@ -10629,10 +9482,8 @@ mod tests {
             n, damage
         );
 
-        // HONEST + perf-critical: changing ONE box's colour must damage ~one box
-        // (100x20 = 2000 px²), NOT the whole grid (600px tall) or the window.
-        // Over-damaging on every small change makes a large UI unusable — this is
-        // the core "damage must be incremental at scale" invariant.
+        // Recoloring one box must damage roughly one box (100x20 = 2000 px^2), not the whole 600px
+        // grid or window.
         let window_area = 400.0 * 300.0;
         match damage_area(&damage) {
             Some(a) if a > 0.0 => assert!(
@@ -10650,7 +9501,7 @@ mod tests {
         }
     }
 
-    // --- Scroll: the make-or-break perf case ---
+    // Scroll performance tests
 
     #[derive(Debug, Clone)]
     struct ScrollTestState {
@@ -10720,10 +9571,8 @@ mod tests {
         Dom::create_body().with_child(container)
     }
 
-    /// A 200x100 `overflow:scroll` container (BOTH axes) holding `n_items` rows
-    /// that are WIDER than the viewport (400px) and 30px tall — so the frame is
-    /// scrollable diagonally (mobile pan). Rows alternate colour every 30px so a
-    /// vertical scroll is visible at a fixed pixel.
+    /// A 200x100 container scrollable on both axes holding 400px-wide, 30px-tall alternating-color
+    /// rows.
     extern "C" fn harness_layout_scroll_2d(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_css::{
             dynamic_selector::CssPropertyWithConditions,
@@ -10786,11 +9635,8 @@ mod tests {
         Dom::create_body().with_child(container)
     }
 
-    /// Grid harness variant with an opaque dark BODY BACKGROUND. The bg rect
-    /// spans the whole window, so it intersects every damage rect — exactly
-    /// the ingredient that triggered the union-clip overpaint bug (an item
-    /// intersecting several disjoint damage rects repainted across their
-    /// whole union, erasing the untouched content in between).
+    /// Grid harness variant with an opaque dark body background spanning the window to intersect
+    /// disjoint damage rects.
     extern "C" fn harness_layout_grid_on_bg(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_css::{
             dynamic_selector::CssPropertyWithConditions,
@@ -10859,12 +9705,8 @@ mod tests {
         body
     }
 
-    /// REGRESSION (union-clip overpaint): two boxes far apart change color in
-    /// one frame → two DISJOINT damage rects. The full-window background
-    /// intersects BOTH. The old union-clip renderer repainted the background
-    /// across the whole union while the unchanged boxes in between were
-    /// filtered out → they were ERASED to background color on the first
-    /// incremental frame. Per-rect passes must leave them untouched.
+    /// Verifies that two disjoint damage rects over a full-window background perform per-rect
+    /// passes instead of repainting the union and erasing content between them.
     #[test]
     #[cfg(feature = "cpurender")]
     fn damage_disjoint_rects_do_not_erase_content_between() {
@@ -10907,8 +9749,8 @@ mod tests {
         assert_eq!(box4, [30, 220, 30, 255], "box4 should now be green");
     }
 
-    /// Scroll harness variant where one row's color is state-driven, so a test
-    /// can change content INSIDE an already-scrolled frame.
+    /// Scroll harness variant with a state-driven row color to test updates inside an
+    /// already-scrolled frame.
     #[derive(Debug, Clone)]
     struct ScrollHighlightState {
         n_items: usize,
@@ -11034,10 +9876,8 @@ mod tests {
             .set_scroll_position(DomId { inner: 0 }, node_id, sp);
     }
 
-    /// REGRESSION (content-space damage in scrolled frames): change a row's
-    /// color while the frame is scrolled. The damage diff used to emit the
-    /// item's CONTENT-space bounds, so the repaint landed a scroll-offset too
-    /// low and the changed row stayed visually stale on screen.
+    /// Verifies that changing a row color inside a scrolled frame emits viewport-space damage
+    /// rather than content-space damage.
     #[test]
     #[cfg(feature = "cpurender")]
     fn damage_change_inside_scrolled_frame_repaints_at_viewport_position() {
@@ -11080,23 +9920,8 @@ mod tests {
         );
     }
 
-    // --- A VirtualView scrolled into sight repaints where it is shown -------
-    //
-    // REPORTED (AzWidgets on macOS, 2026-09-28): the Video card showed Big Buck
-    // Bunny's first frame, and after a press on play no later frame ever
-    // reached the screen. The frames did reach the widget: each one is written
-    // into the widget's state and its `VirtualView` re-renders in place
-    // (`video_writeback` -> `trigger_all_virtual_view_rerender`). What never
-    // happened was the REPAINT. A view that re-renders in place changes only
-    // its child display list, so its one source of damage is the child-list
-    // diff (`compute_virtual_view_damage`), and that damaged the view's box at
-    // its CONTENT position. Inside a scrolled box that is a scroll offset below
-    // where the view is painted. The Video card sits far down the scrolled
-    // page, so every frame repainted a band nowhere near it. The poster got
-    // through only because scrolling the card into sight repaints it.
-    //
-    // The class is the one `damage_change_inside_scrolled_frame_repaints_at_viewport_position`
-    // pins for the parent list, in the one damage source it does not reach.
+    // Scrolled VirtualView in-place re-renders must translate child display-list damage
+    // (compute_virtual_view_damage) into viewport coordinates.
 
     #[cfg(feature = "cpurender")]
     const SWATCH_RED: [u8; 4] = [220, 30, 30, 255];
@@ -11107,8 +9932,7 @@ mod tests {
     #[cfg(feature = "cpurender")]
     const SWATCH_YELLOW: [u8; 4] = [220, 220, 30, 255];
 
-    /// What a swatch view paints: one colour, changed in place the way a
-    /// video frame is.
+    /// Single-color swatch view payload updated in place like a video frame.
     #[cfg(feature = "cpurender")]
     struct VvSwatch {
         rgba: [u8; 4],
@@ -11127,7 +9951,7 @@ mod tests {
         frames: RefAny,
     }
 
-    /// Fills the view with the swatch's colour.
+    /// Fills the view with the swatch's color.
     #[cfg(feature = "cpurender")]
     extern "C" fn swatch_view_render(
         data: RefAny,
@@ -11172,10 +9996,8 @@ mod tests {
         }
     }
 
-    /// `<body>` with a 200x100 box scrolling a 600px column: 300px of spacer,
-    /// then `view` at 180x60, then 240px of spacer. The view's box is at
-    /// content y 308..368 (the body's 8px margin first); scrolled by 300 it is
-    /// on screen at y 8..68.
+    /// Builds a 200x100 scroll container over a 600px column placing `view` at content y 308..368
+    /// (viewport y 8..68 when scrolled by 300px).
     #[cfg(feature = "cpurender")]
     fn scrolled_page_around(view: Dom) -> Dom {
         use azul_css::{
@@ -11238,8 +10060,7 @@ mod tests {
         )
     }
 
-    /// Change the swatch's colour in place: the dataset changes, the DOM does
-    /// not.
+    /// Updates the swatch's color in place (mutating dataset without changing the DOM).
     #[cfg(feature = "cpurender")]
     fn set_swatch(swatch: &RefAny, rgba: [u8; 4]) {
         let mut handle = swatch.clone();
@@ -11248,7 +10069,7 @@ mod tests {
         };
     }
 
-    /// A 4x4 video frame of one colour.
+    /// Creates a solid 4x4 video frame of one color.
     #[cfg(feature = "cpurender")]
     fn solid_video_frame(rgba: [u8; 4]) -> azul_core::video::VideoFrame {
         let mut bytes: Vec<u8> = Vec::with_capacity(4 * 4 * 4);
@@ -11258,8 +10079,7 @@ mod tests {
         azul_core::video::VideoFrame::new(4, 4, bytes.into())
     }
 
-    /// Which colour of `palette` a painted pixel is, allowing for the image
-    /// scaler's rounding.
+    /// Matches a painted pixel to its index in `palette`, allowing for image-scaler rounding.
     #[cfg(feature = "cpurender")]
     fn palette_index(px: [u8; 4], palette: &[[u8; 4]]) -> Option<usize> {
         palette
@@ -11267,9 +10087,7 @@ mod tests {
             .position(|c| c.iter().zip(px.iter()).all(|(a, b)| a.abs_diff(*b) <= 12))
     }
 
-    /// Scroll the OUTERMOST scroll frame (the lowest node id) of `window` to
-    /// vertical offset `dy`. [`scroll_frame_to`] takes whichever frame the map
-    /// hands out first, which is only right while there is one.
+    /// Scrolls the outermost scroll frame (lowest node ID) of `window` to vertical offset `dy`.
     #[cfg(feature = "cpurender")]
     fn scroll_outermost_frame_to(window: &mut HeadlessWindow, dy: f32) {
         use azul_core::{
@@ -11326,16 +10144,8 @@ mod tests {
         }
     }
 
-    // --- A value written INSIDE a view is painted by the next CPU frame ---------------------
-    //
-    // The map editor zooms its map with `set_css_property(transform)` on the picture of the view:
-    // a node of the view's child DOM that carries an identity transform at build time. The value
-    // lands in the CHILD's GPU value cache - no list, no layout, no render of the view - and
-    // every shell's CPU frame (this backend, headless and the desktop shells alike) read the
-    // root's cache alone: the picture stayed unscaled until the view rendered again.
-    //
-    // The reference is hand-computed: a 40 x 30 picture at (40, 30) of the view's content,
-    // scaled by two about its centre and moved by (40, 20), is the 80 x 60 box at (60, 35).
+    // GPU value cache updates written to nodes inside a VirtualView child DOM must be read by
+    // subsequent CPU frames.
 
     /// The view's child: a red picture that carries an identity transform at build time and a
     /// blue veil at opacity 0.8.
@@ -11467,10 +10277,8 @@ mod tests {
         found
     }
 
-    /// A transform value written to a node inside a view moves the picture in the very next CPU
-    /// frame - which is the frame of every shell, since they all paint with this backend - with
-    /// no layout and no rebuild of any list; a second write replaces the first, and the frame is
-    /// the one a full repaint paints.
+    /// Verifies that a transform written to a node inside a `VirtualView` applies on the next CPU
+    /// frame without layout or list rebuilds, and matches a full repaint.
     #[test]
     #[cfg(feature = "cpurender")]
     fn a_transform_written_inside_a_view_is_painted_by_the_next_cpu_frame() {
@@ -11572,10 +10380,8 @@ mod tests {
             "harness: scrolling the view into sight paints it"
         );
 
-        // One frame of new content: the data behind the view changes in
-        // place, the view is queued for an in-place re-render (what the video
-        // writeback's `trigger_all_virtual_view_rerender` does), and the frame
-        // path drains the queue and paints. No relayout.
+        // Update data behind the view in place, queue an in-place re-render, and paint without
+        // relayout.
         set_swatch(&swatch, SWATCH_GREEN);
         window
             .common
@@ -11646,9 +10452,8 @@ mod tests {
         );
     }
 
-    /// Three pages of one app: two paragraphs; a 50px box above them (they
-    /// move down: a FLIP in flight); then three boxes and no paragraph at
-    /// all (nothing of the second page survives but the first box).
+    /// Three-stage test payload: two paragraphs, a 50px box inserted above them (triggering FLIP),
+    /// and three un-animated boxes replacing the paragraphs.
     struct FlipPage {
         stage: u8,
     }
@@ -11732,14 +10537,8 @@ mod tests {
         nodes
     }
 
-    /// A FLIP in flight writes its node's transform into the GPU value
-    /// cache under the node's id, and a rebuild renumbers the arena. The
-    /// cache is remapped like every node-keyed store, but its ANIMATION
-    /// channel was left behind under the old ids: the unrelated node that
-    /// inherited such an id was wrapped in a reference frame carrying a
-    /// stranger's transform. That is how a document mounted over AzWidgets
-    /// at 760x400 lost its first line: the `<p>` took node 4 from a widget
-    /// mid-move and was painted where that widget had been, off-screen.
+    /// Verifies that when a DOM rebuild renumbers arena IDs, a new node inheriting an animated
+    /// node's old ID does not inherit its FLIP animation transform.
     #[test]
     fn a_node_that_inherits_the_id_of_an_animated_node_is_not_painted_through_its_transform() {
         let state = Arc::new(RefCell::new(RefAny::new(FlipPage { stage: 0 })));
@@ -11762,26 +10561,21 @@ mod tests {
             !moving.is_empty(),
             "premise: the moved paragraphs animate (a FLIP is in flight)"
         );
-        // The pass that seeds a FLIP builds its display list BEFORE
-        // `finish_reconciliation` mints the movers' keys (the "Last" rects
-        // must be solved first), so the reference frames show up on the
-        // NEXT list build - the one every following frame paints from.
+        // FLIP seeds reference frames after solving Last rects, so they appear on the next
+        // display-list build.
         if let Some(lw) = window.common.layout_window.as_mut() {
             lw.regenerate_display_list_for_dom(azul_core::dom::DomId::ROOT_ID);
         }
-        // A mover is painted through a reference frame. (`moving` may also
-        // hold the paragraphs' text children - every matched node whose
-        // rect moved is seeded - and a text node opens no frame of its own,
-        // so the count is not compared to `moving.len()`.)
+        // Movers open reference frames; text children may appear in `moving` without opening frames
+        // of their own.
         assert!(
             dl_reference_frames(&window) > 0,
             "premise: the movers are painted through reference frames once the list is \
              rebuilt with their keys (movers {moving:?})"
         );
 
-        // The paragraphs go; boxes take their ids. Nothing on this page
-        // animates (enters are opt-in), so nothing is painted through a
-        // transform.
+        // Paragraphs are replaced by un-animated boxes reusing their IDs; no transform reference
+        // frames should remain.
         set_flip_stage(&state, 2);
         window.regenerate_layout().expect("the paragraphs are replaced");
         assert_eq!(
@@ -11797,9 +10591,8 @@ mod tests {
         );
     }
 
-    /// Six 40px stripes of six colours in a row: 240px of content for the
-    /// 120px box that shows it, so the view scrolls by up to 120px and no
-    /// offset in that range looks like another.
+    /// Six 40px stripes of six colors in a row (240px total inside a 120px box) so every
+    /// scroll offset up to 120px produces a distinct pattern.
     #[cfg(feature = "cpurender")]
     const STRIPE_COLOURS: [[u8; 4]; 6] = [
         [220, 40, 40, 255],
@@ -11937,10 +10730,8 @@ mod tests {
         )
     }
 
-    /// A view glided by fractions of a pixel (a wheel's smooth scroll: 9.3 px,
-    /// 8.9 px, ...) is drawn on the device pixel grid, so each frame moves its
-    /// pixels and repaints the strip that came in - not the whole view - and
-    /// equals a full repaint.
+    /// Verifies that fractional-pixel smooth-scroll steps align to the device pixel grid, repaint
+    /// only the newly exposed strip, and match a full repaint.
     #[test]
     #[cfg(feature = "cpurender")]
     fn a_view_glided_by_fractions_of_a_pixel_moves_its_pixels() {
@@ -11998,15 +10789,8 @@ mod tests {
         }
     }
 
-    /// A `VirtualView` has no scroll frame: its scroll is the `content_offset`
-    /// of its display-list item, which the lightweight scroll path re-points
-    /// (`patch_virtual_view_content_offset`) and every relayout recomputes.
-    /// The CPU backend presents the frame from the display-list diff, and
-    /// that diff must see the view move - it compared two views by child,
-    /// bounds and clip alone, so a scrolled view produced no damage and the
-    /// content stayed put while the scrollbar moved (AzReview's sheet strip
-    /// on the Mac: "only the bottom 8px still update"). Many steps, forward
-    /// and back: every presented frame equals a full repaint.
+    /// Verifies that scrolling a `VirtualView` via `patch_virtual_view_content_offset` reports
+    /// damage across `content_offset` changes and matches fresh full repaints.
     #[test]
     #[cfg(feature = "cpurender")]
     fn a_virtual_view_scrolled_on_the_lightweight_path_paints_where_its_content_moved() {
@@ -12095,14 +10879,8 @@ mod tests {
         }
     }
 
-    /// A view that renders AGAIN while it is scrolled - a tile that arrives, a frame of a
-    /// video, a caret that goes on - is repainted where its scrolled content is. The page's
-    /// list does not change (the view's item is the same), so the frame finds the change by
-    /// diffing the view's own lists, and the rects it finds are in the list's 0-relative
-    /// space: the view paints it at its box's corner plus the item's `content_offset`
-    /// (`window origin - scroll offset`). The damage was placed at the corner MINUS the
-    /// offset: right while the view stood at its origin, a mirror image away from the changed
-    /// pixels once it was scrolled (a stripe that turned black stayed green on screen).
+    /// Verifies that re-rendering a scrolled `VirtualView` in place paints damage at `box_origin +
+    /// content_offset` (not `- offset`).
     #[test]
     #[cfg(feature = "cpurender")]
     fn a_view_that_renders_in_place_while_scrolled_is_repainted_where_its_content_is() {
@@ -12185,12 +10963,8 @@ mod tests {
         assert_eq!(d, 0, "{d} px differ from a full repaint, first at {f:?}");
     }
 
-    /// REGRESSION (swallowed sub-pixel scrolling): high-resolution trackpads
-    /// deliver deltas well under a device pixel per frame. The scroll baseline
-    /// used to advance every frame even when the delta was dropped as
-    /// sub-threshold, so the deficit never accumulated — slow scrolling froze
-    /// the content entirely. The baseline must stay at the last PAINTED offset
-    /// so tiny deltas accumulate until they cross a device pixel.
+    /// Verifies that sub-pixel scroll deltas accumulate against the last painted offset baseline
+    /// until crossing a device pixel.
     #[test]
     #[cfg(feature = "cpurender")]
     fn damage_subpixel_scroll_accumulates() {
@@ -12214,19 +10988,8 @@ mod tests {
             "[harness] subpixel damage steps = {:?} / {:?} / {:?}",
             d1, d2, d3
         );
-        // A sub-device-pixel scroll must repaint NOTHING — not the content
-        // (the frame builder's half-device-pixel threshold drops the shift)
-        // and not the scrollbar either (`quantize_thumb_offset` rounds the
-        // thumb's GPU value, so a ~0.03 px thumb move is not a value change).
-        //
-        // This used to be asserted on "the content area, x < 200" — a filter
-        // that silently meant "everything but the scrollbar" on macOS ONLY,
-        // where the overlay bar hangs off the container's right edge at
-        // x=200..208. Windows and Linux reserve a 12 px gutter INSIDE the
-        // container, putting the bar at x=196..208, so the filter classified
-        // the bar as content and the law read as a content repaint that never
-        // happened. Neither platform needs an exemption now, so the honest
-        // assertion is the strong one: no damage at all.
+        // A sub-device-pixel scroll must produce FrameDamage::None (both content shift and
+        // quantized thumb GPU value stay below threshold across overlay and guttered scrollbars).
         let damaged = |d: &FrameDamage| -> bool { *d != FrameDamage::None };
         assert!(
             !damaged(&d1),
@@ -12249,26 +11012,8 @@ mod tests {
         );
     }
 
-    /// REGRESSION (idle skip with scrollbars): a no-op relayout of a window
-    /// WITH a scrollbar must reach `FrameDamage::None`. ScrollBarStyled used
-    /// to fall into `is_visually_equal`'s `_ => false` catch-all, so every
-    /// scrollbar'd window re-damaged its bar every frame — the skip path was
-    /// unreachable and idle windows re-rendered + re-presented forever (the
-    /// thumb position now flows through the GPU-value damage channel instead).
-    /// Scrolling must MOVE the pixels it already has, not repaint them.
-    ///
-    /// `render_frame` memmoves the still-visible part of a scrolled frame
-    /// inside the retained pixmap (`scroll_shift_region`) and repaints only
-    /// the strip that scrolled into view — but ONLY when
-    /// `scroll_fast_path_eligible` says the content opaquely covers the clip
-    /// at both the old and new offsets. When it says no, the else-branch
-    /// pushes the WHOLE clip as damage and every scrolled pixel is
-    /// re-rasterized.
-    ///
-    /// Nothing pinned which of those two happens, so the fast path could
-    /// silently stop firing — turning every pan into a full repaint of the
-    /// scrolled area — without a single test noticing. This asserts the
-    /// painted area stays far below the clip area.
+    /// Verifies that an idle scrollbar window produces `FrameDamage::None` and that scrolling uses
+    /// `scroll_shift_region` memmove rather than repainting the whole clip.
     #[test]
     fn damage_scroll_takes_the_memmove_fast_path() {
         use azul_core::geom::{LogicalPosition, LogicalRect, LogicalSize};
@@ -12312,10 +11057,8 @@ mod tests {
                 .sum(),
         };
 
-        // A 30px scroll of a 100px-tall clip exposes a 30px strip, so ~30% of
-        // the clip plus the scrollbar column. The threshold is deliberately
-        // loose — the point is to catch "the whole clip got repainted"
-        // (100%), which is what an ineligible fast path produces.
+        // A 30px scroll of a 100px clip repaints ~30% plus the scrollbar; threshold catches
+        // regressions falling back to 100% clip repaint.
         let ratio = painted / clip_area;
         println!("[harness] painted {painted:.0}px2 of clip {clip_area:.0}px2 = {ratio:.2}");
         assert!(
@@ -12332,8 +11075,8 @@ mod tests {
         );
     }
 
-    /// A scroller whose bar is hidden, so a scroll step that moves no whole
-    /// device pixel changes nothing at all on screen.
+    /// Scroll container with its scrollbar hidden so sub-pixel scroll steps change no rendered
+    /// pixels.
     extern "C" fn harness_layout_scroll_no_bar(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         let mut container = Dom::create_div().with_css(
             "width: 200px; height: 100px; overflow-y: scroll; scrollbar-width: none;",
@@ -12348,27 +11091,16 @@ mod tests {
         Dom::create_body().with_child(container)
     }
 
-    /// THE WRITES-WITHIN-DAMAGE LAW for a frame that has nothing to repaint.
-    ///
-    /// A scroll step smaller than half a device pixel shifts no pixel and
-    /// damages nothing. The incremental renderer then fell into its FULL
-    /// repaint branch (the branch is chosen by "damage is non-empty", not by
-    /// "this frame is incremental") while still reporting empty damage. On a
-    /// native ARGB8888 commit-swizzle pool that wrote every pixel of the
-    /// compositor's buffer in renderer byte order and nothing converted them:
-    /// the whole window turned R<->B swapped the next time that buffer was
-    /// shown (blue UI turning orange after scrolling, KDE Wayland). On every
-    /// other target it was a wasted full repaint per smooth-scroll tail frame.
+    /// Verifies that an incremental frame with zero net pixel shift writes zero pixels outside
+    /// empty damage instead of falling back to a full repaint.
     #[test]
     #[cfg(feature = "cpurender")]
     fn a_frame_with_nothing_to_repaint_writes_no_pixel_outside_its_damage() {
         let state = Arc::new(RefCell::new(RefAny::new(())));
         let mut window = make_window_with(&state, harness_layout_scroll_no_bar);
         window.regenerate_layout().expect("initial layout");
-        // 10.6 rounds to 11 device pixels; so does 11.2. The step between them
-        // is larger than half a pixel (the fast path takes it) yet shifts by
-        // round(11.2) - round(10.6) = 0 pixels: nothing moves, nothing is
-        // exposed - a frame with nothing to repaint.
+        // 10.6 and 11.2 both round to 11 device pixels, so the delta exceeds 0.5px yet produces
+        // zero integer pixel shift.
         scroll_frame_to(&mut window, 10.6);
         window.regenerate_layout().expect("scroll to 10.6");
 
@@ -12402,7 +11134,7 @@ mod tests {
         let state = Arc::new(RefCell::new(RefAny::new(ScrollTestState { n_items: 20 })));
         let mut window = make_window_with(&state, harness_layout_scroll);
         window.regenerate_layout().expect("initial layout");
-        // Second render, nothing changed at all.
+        // Second render with unchanged state.
         window.regenerate_layout().expect("no-op relayout");
         let damage = window.cpu_backend.last_frame_damage.clone();
         assert_eq!(
@@ -12417,14 +11149,8 @@ mod tests {
         scroll_frame_to(&mut window, 30.0);
         window.regenerate_layout().expect("scroll relayout");
         let damage = window.cpu_backend.last_frame_damage.clone();
-        // The bar's own rect, read off the display list rather than
-        // re-derived from per-OS constants: the platform decides the
-        // scrollbar width (8px overlay where the UA sheet says `thin`, 12px
-        // where it says `auto`) AND whether it reserves a gutter, so the only
-        // honest source for "where is the bar" is where layout put it. A
-        // hard-coded x also made this law vacuous on overlay platforms, where
-        // the bar sits inside the scroll clip and the exposed-strip damage
-        // covers those columns whether or not the thumb was damaged at all.
+        // Read the scrollbar rect from the display list rather than hardcoding per-OS
+        // widths/gutters (8px overlay vs 12px reserved gutter).
         use azul_core::dom::ScrollbarOrientation;
         let bar = {
             let lw = window.common.layout_window.as_ref().expect("layout window");
@@ -12467,12 +11193,9 @@ mod tests {
         }
     }
 
-    // --- The press router: scripted and physical presses, one arbitration ---
+    // Press router tests: scripted and physical presses share arbitration
 
-    /// A 200x100 box with a CLASSIC vertical scrollbar (reserved, always
-    /// shown) over 20 rows of 30px. Classic on purpose: whether an overlay
-    /// bar or a `scrollbar-width: none` bar exists at all is the
-    /// scrollbar-presence question, not the press router's.
+    /// A 200x100 box with a classic reserved vertical scrollbar over 20 rows of 30px.
     extern "C" fn harness_layout_classic_scrollbar(
         _data: RefAny,
         _info: LayoutCallbackInfo,
@@ -12529,11 +11252,8 @@ mod tests {
         (dom, node, at)
     }
 
-    /// Push the primary pointer the way a SCRIPTED op does: the
-    /// `mouse_move` / `mouse_down` / `mouse_up` ops all end in
-    /// `modify_window_state`, i.e. a whole-state push through
-    /// `CallbackChange::ModifyWindowState`, serviced like any callback's
-    /// change.
+    /// Simulates a scripted pointer event via `CallbackChange::ModifyWindowState` (like
+    /// `mouse_move`/`mouse_down`/`mouse_up`).
     fn push_pointer(window: &mut HeadlessWindow, at: LogicalPosition, left_down: bool) {
         use azul_core::{events::ProcessEventResult, window::CursorPosition};
         use azul_layout::callbacks::CallbackChange;
@@ -12565,16 +11285,8 @@ mod tests {
             .map_or(0.0, |o| o.y)
     }
 
-    /// ONE press router: a SCRIPTED press on a scrollbar thumb must reach the
-    /// same arbitration as a physical one - scrollbar first, then content -
-    /// and the same drag must scroll the box the same.
-    ///
-    /// The physical press is asked "is this a scrollbar?" by the backend
-    /// before anything else. The scripted one (`DebugEvent::MouseDown` ->
-    /// `modify_window_state` -> the `ModifyWindowState` arm) went straight to
-    /// the event pass and became a `MouseDown` on the box. So an AZ_E2E
-    /// script against the real app could never reproduce a press a
-    /// scrollbar took on the device.
+    /// Verifies that scripted presses on a scrollbar thumb go through the same scrollbar-first
+    /// press router and drag behavior as physical presses.
     #[test]
     fn a_scripted_press_on_a_scrollbar_thumb_drags_it_like_a_physical_press() {
         use azul_core::events::MouseButton;
@@ -12597,8 +11309,7 @@ mod tests {
         );
         let to = LogicalPosition::new(at.x, at.y + DRAG_PX);
 
-        // PHYSICAL: the headless backend's native ingress, which asks the
-        // scrollbars first like every desktop backend.
+        // Physical press: native headless ingress routes through scrollbars first.
         step(&mut physical, HeadlessEvent::MouseMove { x: at.x, y: at.y });
         step(
             &mut physical,
@@ -12616,7 +11327,7 @@ mod tests {
             },
         );
 
-        // SCRIPTED: the same gesture as the ops a script sends.
+        // Scripted press: equivalent gesture via scripted ops.
         push_pointer(&mut scripted, at, false);
         push_pointer(&mut scripted, at, true);
         let scripted_held = scripted.get_scrollbar_drag_state().is_some();
@@ -12672,8 +11383,8 @@ mod tests {
         Some([d[i], d[i + 1], d[i + 2], d[i + 3]])
     }
 
-    /// Write the window's last frame to `/tmp/<name>.png` for visual inspection.
-    /// Best-effort: silently does nothing if there's no frame / encode fails.
+    /// Writes the window's last frame to `/tmp/<name>.png` for visual inspection; best-effort no-op
+    /// if unavailable.
     #[cfg(feature = "cpurender")]
     fn save_frame_png(window: &HeadlessWindow, name: &str) {
         if let Some(pm) = window.cpu_backend.last_frame.as_ref() {
@@ -12709,10 +11420,8 @@ mod tests {
         (diff_px, max_d)
     }
 
-    /// Render the window's CURRENT state as a full, offset-aware frame using the
-    /// offset-applying rasteriser (`render_display_list_damaged` over the whole
-    /// viewport) — the trustworthy "what it should look like" reference, independent
-    /// of the incremental and compositor paths.
+    /// Renders the window's current state as a full offset-aware reference frame
+    /// (`render_display_list_damaged` over the full viewport).
     #[cfg(feature = "cpurender")]
     fn offset_aware_reference(w: &mut HeadlessWindow) -> azul_layout::cpurender::AzulPixmap {
         use azul_core::{
@@ -12737,11 +11446,7 @@ mod tests {
         let offsets = lw
             .scroll_manager
             .build_scroll_offset_map(dom, &result.scroll_id_to_node_id);
-        // The GPU value cache is part of the frame's state, not decoration:
-        // scrollbar thumb positions and fade opacities live ONLY there (the
-        // display list carries the keys). A reference built without them
-        // paints every thumb at its display-list-baked initial position, so
-        // it would call a correctly-moved thumb a diff.
+        // Include GPU value cache transforms and opacities so moved scrollbar thumbs match.
         let (gpu_transforms, gpu_opacities) =
             azul_layout::cpurender::extract_gpu_values(lw.gpu_state_manager.get_cache(dom), dom);
         let mut rs = azul_layout::cpurender::CpuRenderState::new(offsets)
@@ -12765,11 +11470,8 @@ mod tests {
         reference
     }
 
-    /// Render a scrolled state TWO ways — the incremental fast path (memmove +
-    /// strip) and a forced full re-render at the same offset — and assert they're
-    /// pixel-identical. This is the rigorous proof that the scroll-shift fast path
-    /// is correct. Saves `/tmp/<tag>_fast.png` and `/tmp/<tag>_full.png` for the
-    /// human to eyeball, and returns the fast-path damage.
+    /// Renders a scrolled state via both the incremental fast path (memmove + strip) and a full
+    /// offset-aware render, asserting pixel equality and saving `/tmp/<tag>_{fast,full}.png`.
     #[cfg(feature = "cpurender")]
     fn assert_fast_matches_full_scroll(
         cb: azul_core::callbacks::LayoutCallbackType,
@@ -12824,8 +11526,7 @@ mod tests {
             .map(|p| p.clone_pixmap())
             .expect("fast frame");
 
-        // Correct reference: a FULL offset-aware render of the whole viewport via
-        // the offset-applying rasteriser.
+        // Full offset-aware reference render of the viewport.
         let full = offset_aware_reference(&mut w);
         if let Ok(bytes) = full.encode_png() {
             let _ = std::fs::write(format!("/tmp/{}_full.png", tag), bytes);
@@ -12906,13 +11607,8 @@ mod tests {
         let damage = window.cpu_backend.last_frame_damage.clone();
         println!("[harness] scroll damage = {:?}", damage);
 
-        // HONEST: scrolling must move the CONTENT, not just the scrollbar. The
-        // rows alternate colour every 30px, so a 30px scroll swaps the colour at
-        // a fixed viewport pixel. If it's unchanged, the content is FROZEN on
-        // scroll — only the scrollbar moved (damage was scrollbar-only). The
-        // scroll_layer shift is dead code and content items don't shift in the DL
-        // (§0.6). A weak "damage != None / bounded" assertion would FAKE-PASS on
-        // the scrollbar alone — so we check the rendered pixels directly.
+        // Check rendered pixels directly (alternating 30px row colors) to confirm content actually
+        // shifted rather than only moving the scrollbar.
         #[cfg(feature = "cpurender")]
         {
             let after_px = sample_px(&window, 50, 20);
@@ -12939,9 +11635,8 @@ mod tests {
     #[test]
     #[cfg(feature = "cpurender")]
     fn scroll_present_damage_larger_than_paint_damage() {
-        // The render-vs-present split: scrolling PAINTS a thin strip but PRESENTS
-        // the whole clip (the pixels moved on screen). Paint damage must stay a
-        // strip; present damage must cover the full clip.
+        // Paint damage covers only the newly exposed strip while present damage covers the full
+        // scroll clip.
         use azul_core::{
             dom::DomId,
             geom::{LogicalPosition, LogicalRect, LogicalSize},
@@ -13052,13 +11747,8 @@ mod tests {
             pixels, damage
         );
 
-        // HONEST perf metric — count pixels REPAINTED, not m×n (the whole
-        // viewport). Scrolling a 200x100 viewport by 30px should repaint ~a 30px
-        // content strip + the scrollbar (~30*188 + 12*100 ≈ 6.8k px), NOT the full
-        // viewport (~188*100 + 12*100 ≈ 20k px). Wall-time is noisy and dominated
-        // by relayout (which real scroll skips); the repainted-pixel count is the
-        // deterministic signal. Currently a full-viewport re-render (scroll_layer
-        // pixel-shift unwired) → FAILS here until #14 cuts the paint to a strip.
+        // Count repainted pixels: scrolling a 200x100 viewport by 30px should repaint only a ~30px
+        // strip plus the scrollbar (~6.8k px), not the full ~20k px viewport.
         match pixels {
             Some(px) => assert!(
                 px <= 10_000.0,
@@ -13076,10 +11766,8 @@ mod tests {
 
     #[test]
     fn scroll_diagonal_pan_two_strips() {
-        // #16 mobile pan: a DIAGONAL scroll (both axes in one frame) must repaint
-        // an L-shape (a bottom strip + a right strip), not the whole viewport and
-        // not fall back to a full-clip repaint. Exercises the single-pass 2-D
-        // shift end-to-end through render_frame.
+        // Diagonal scroll on both axes must repaint an L-shape (bottom + right strips) via the
+        // single-pass 2-D shift rather than a full-clip repaint.
         use azul_core::{
             dom::DomId,
             geom::{LogicalPosition, LogicalRect, LogicalSize},
@@ -13129,9 +11817,8 @@ mod tests {
             pixels, damage
         );
 
-        // Perf: the L-shape (two thin strips + scrollbars) must stay well under a
-        // full re-render. A diagonal that fell back to a full-clip repaint (the
-        // pre-#16 behaviour) would land near the ~17-20k full viewport.
+        // L-shape paint area (two strips + scrollbars) must stay well below the ~17-20k full
+        // viewport.
         match pixels {
             Some(px) => assert!(
                 px > 0.0 && px <= 12_000.0,
@@ -13159,8 +11846,7 @@ mod tests {
             );
         }
 
-        // Correctness: content actually moved (the row colour at a fixed pixel
-        // flips on the 30px vertical component of the pan).
+        // Verify content moved (row color at a fixed pixel flips across the 30px vertical pan).
         #[cfg(feature = "cpurender")]
         {
             let after_px = sample_px(&window, 50, 20);
@@ -13173,9 +11859,8 @@ mod tests {
         }
     }
 
-    // #21: PNG visual tests. The fast path (memmove + strip repaint) must produce
-    // a frame byte-identical to a full re-render at the same offset. These render
-    // both ways, assert pixel-equality, and drop PNGs in /tmp for eyeballing.
+    // PNG visual tests verifying the scroll fast path (memmove + strip repaint) is byte-identical
+    // to a full re-render.
     #[test]
     #[cfg(feature = "cpurender")]
     fn png_scroll_vertical_fast_matches_full_render() {
@@ -13210,10 +11895,8 @@ mod tests {
     #[test]
     #[cfg(feature = "cpurender")]
     fn png_scroll_compositor_full_render_applies_offset() {
-        // #18 fix: the COMPOSITOR full-render path (render_layers) must apply scroll
-        // offsets. It used to render with an empty offset map → a full repaint while
-        // scrolled drew content at offset 0. Force the compositor full path at a
-        // 30px scroll and assert it matches the offset-aware reference.
+        // Verify the compositor full-render path (render_layers) applies scroll offsets at a 30px
+        // scroll against the offset-aware reference.
         use azul_core::{
             dom::DomId,
             geom::{LogicalPosition, LogicalRect, LogicalSize},
@@ -13251,7 +11934,7 @@ mod tests {
             .unwrap()
             .set_scroll_position(DomId { inner: 0 }, node, sp);
         w.regenerate_layout().expect("scroll (incremental)");
-        // Force the FULL (compositor) path for the next frame at the same offset.
+        // Force the full compositor path for the next frame at the same offset.
         w.cpu_backend.previous_display_list = None;
         w.regenerate_layout().expect("compositor full");
         save_frame_png(&w, "scroll_compositor_full");
@@ -13266,8 +11949,7 @@ mod tests {
         println!(
             "[harness] compositor-full vs offset-aware reference: diff_px={diff_px} max={max_d}"
         );
-        // Allow a tiny tolerance for AA/compositing path differences; the pre-fix
-        // bug was a whole-viewport mismatch (~18k px, full row phase wrong).
+        // Allow small AA/compositing path tolerance (~18k px mismatch if offsets are omitted).
         assert!(
             diff_px < 200,
             "compositor full-render does not apply the scroll offset (diff {diff_px}px, max delta \
@@ -13348,31 +12030,24 @@ mod tests {
     // (`tests/idle_cpu.rs`).
     mod idle_cpu;
 
-    // The AZ_E2E / AZ_DEBUG host: what a script can see and drive through
-    // this backend (`tests/e2e_host.rs`, HEADLESS6).
+    // AZ_E2E / AZ_DEBUG host coverage (`tests/e2e_host.rs`).
     mod e2e_host;
 
-    // A permission-bearing node subscribes under its own node id
-    // (`tests/permission_probe.rs`, TEXT7).
+    // Permission-bearing node subscription under its own node id (`tests/permission_probe.rs`).
     mod permission_probe;
 
-    // A native command runs as the keystroke it stands for
-    // (`tests/shortcut_keys.rs`, EVENTS7).
+    // Native command keystroke dispatch (`tests/shortcut_keys.rs`).
     mod shortcut_keys;
 
     // Space / Enter press a focused control as a pointer does
     // (`tests/keyboard_press.rs`).
     mod keyboard_press;
 
-    // A request's resume rebuilds the windows that show its answer
-    // (`tests/request_resumes.rs`, HEADLESSRESUME15). Its presses are a
-    // screen reader's.
+    // Request resume window rebuilds via screen-reader presses (`tests/request_resumes.rs`).
     #[cfg(feature = "a11y")]
     mod request_resumes;
 
-    // A `<webview>` on the headless backend: created and placed through the
-    // web view pump, its sign-in redirect caught by the app's callback
-    // (`tests/webview_sign_in.rs`, WEBVIEW17).
+    // Headless `<webview>` creation, placement, and sign-in redirect callback (`tests/webview_sign_in.rs`).
     mod webview_sign_in;
 
     // Stopping a background thread never waits for it on the UI thread, and its last
@@ -13386,13 +12061,20 @@ mod tests {
     // A click that rebuilds the page lays it out once (`tests/click_cost.rs`).
     mod click_cost;
 
-    // A press on selectable text near the edge of a scrolling box is a click: a press that has not moved
-    // starts no autoscroll (`tests/a_press_on_text_at_the_edge_of_a_scrolling_box_is_a_click.rs`, E41).
+    // Stationary press near a scroll edge stays a click without autoscrolling (`tests/a_press_on_text_at_the_edge_of_a_scrolling_box_is_a_click.rs`).
     mod a_press_on_text_at_the_edge_of_a_scrolling_box_is_a_click;
 
     // An idle page asks for no frame in ten seconds, a page with a caret only for its blinks
     // (`tests/an_idle_page_asks_for_no_frame_and_a_caret_only_for_its_blinks.rs`).
     mod an_idle_page_asks_for_no_frame_and_a_caret_only_for_its_blinks;
+
+    // A layout pass names who asked for it: the first request since the last pass, as `file:line`
+    // in the startup timeline (`tests/a_layout_pass_names_who_asked_for_it.rs`, E76).
+    mod a_layout_pass_names_who_asked_for_it;
+
+    // A start lays the page out once, and no event that nothing answered lays it out again
+    // (`tests/a_start_lays_the_page_out_once_and_no_unasked_event_lays_it_out_again.rs`, E76).
+    mod a_start_lays_the_page_out_once_and_no_unasked_event_lays_it_out_again;
 
     // A file drop is one event, a drag move one hover, however many passes they cost
     // (`tests/file_drop.rs`).
@@ -13413,15 +12095,10 @@ mod tests {
     // (`tests/every_holder_of_a_nodes_data_is_repointed.rs`).
     mod every_holder_of_a_nodes_data_is_repointed;
 
-    // --- Video tiles: a new frame is an image CONTENT update ---------------
-    //
-    // A camera / decoder frame reaches its tile as `ChangeNodeImage` (the
-    // capture writeback, AzMeet's `show_picture`). The tile's box does not
-    // move and its display-list item only swaps its `ImageRef`, patched in
-    // place: nothing may re-run layout or rebuild the display list, and the
-    // damage is the tile's rect. A tile nobody can see asks for no frame.
+    // Video tiles: ChangeNodeImage updates only ImageRef in place without running layout or
+    // rebuilding the display list; offscreen tiles request no frame.
 
-    /// A 120x80 frame of one colour, the tile's own size.
+    /// A 120x80 frame of one color matching the tile's size.
     fn tile_frame(rgba: [u8; 4]) -> azul_core::resources::ImageRef {
         use azul_core::resources::{ImageRef, RawImage, RawImageData, RawImageFormat};
         ImageRef::new_rawimage(RawImage {
@@ -13604,13 +12281,8 @@ mod tests {
         assert_eq!(report.frames_since_reset, 1, "and one frame was painted");
     }
 
-    /// A frame owed for nothing but a repaint - a pointer move that changed
-    /// nothing, a GPU-value frame of a transform tween, an app's
-    /// `request_repaint` - paints the layout as it stands, as the desktop
-    /// frame paths do (macOS: a light transaction, scroll offsets and GPU
-    /// values only). Laying the window out for it made every pointer event
-    /// in a headless window a whole-window relayout: ~17 ms each on
-    /// AzWidgets, two or three per click.
+    /// Verifies that a pure repaint (pointer move without visual changes, tween GPU update, or
+    /// `request_repaint`) skips layout.
     #[cfg(feature = "cpurender")]
     #[test]
     fn a_repaint_with_nothing_changed_runs_no_layout() {
@@ -13714,15 +12386,8 @@ mod tests {
         assert_eq!(tier, ProcessEventResult::DoNothing);
     }
 
-    // --- The worker of a node that unmounts is told to stop ----------------
-    //
-    // PR #476 ledger, engine backlog 4: video decode / camera / screen
-    // capture / microphone workers kept running after their node left the
-    // DOM - `run_all_threads` only ever reaped FINISHED threads, and a capture
-    // or decode loop never finishes. The class: a worker one of a node's
-    // lifecycle callbacks started belongs to that node; when the node
-    // unmounts the worker is told to stop, and once it has, the next frame
-    // removes it from the window (and the thread poll stops with it).
+    // Node-owned background workers must be signaled to stop when their owning node unmounts and
+    // reaped on the next frame.
 
     #[derive(Debug, Default)]
     struct WorkerProbe {
@@ -13918,13 +12583,8 @@ mod tests {
         );
     }
 
-    // --- The timer a node started on mount stops when the node unmounts ----
-    //
-    // THREADS8: the map's tile sweep (`map_on_after_mount`) is a 250 ms timer
-    // that never ends itself. A map that left the DOM kept waking the app four
-    // times a second and kept its tile cache alive; a remount added a second
-    // sweep. Same rule as the node's workers (`managers::thread_owner`): a
-    // timer one of a node's lifecycle callbacks started belongs to the node.
+    // Node-owned timers started in lifecycle callbacks (via `managers::thread_owner`) must stop
+    // when their owning node unmounts.
 
     /// The id the node's `AfterMount` starts its timer under.
     const NODE_SWEEP_TIMER: usize = 0x7_3EE9;
@@ -14076,13 +12736,8 @@ mod tests {
         )
     }
 
-    /// An app that resets its editor's content (`CallbackInfo::reset_editor_content`, caret at
-    /// the start) and rebuilds the SAME DOM gets its caret: the reset's caret is placed by the
-    /// tail of a full layout, and an identical rebuild takes the shell's pre-cascade "layout
-    /// unchanged" exit, which lays nothing out - the caret waited for some later full layout,
-    /// and the focus the app gave the editor in the same callback seeded it at the END of the
-    /// text meanwhile. AzMail's reply: the caret stood after the quote's last line, and the
-    /// typed answer went under the quote (E2E-A, 2026-10-06).
+    /// Verifies that resetting editor content (`CallbackInfo::reset_editor_content`) and rebuilding
+    /// an identical DOM still places the caret at the start.
     #[test]
     fn a_reset_editor_gets_its_caret_when_the_app_rebuilds_the_same_dom() {
         let state = Arc::new(RefCell::new(RefAny::new(())));
@@ -14123,12 +12778,8 @@ mod tests {
         assert_eq!(caret.text_byte, 0, "at its start");
     }
 
-    // --- A3-window-46: an identical rebuild under the pointer runs no cascade ----------------
-    //
-    // The pre-cascade skip keeps the styled DOM of the last pass, which was cascaded under the
-    // states it holds. It wrote the same states again and ran the whole cascade whenever ANY
-    // state was raised and a rule names a state left of its subject (`.btn:hover .ink`): every
-    // `RefreshDom` with the pointer over a button, for the DOM it already had.
+    // Identical rebuilds under a hovered pointer skip re-running the cascade even with rules naming
+    // states left of the subject (`.btn:hover .ink`).
 
     extern "C" fn a3w_hover_noop(
         _data: RefAny,
@@ -14137,8 +12788,8 @@ mod tests {
         azul_core::callbacks::Update::DoNothing
     }
 
-    /// A button at (0, 0), 120 x 60, whose hover shows in its child: the ink (20 x 20 at the
-    /// button's top left) is green at rest and red while the BUTTON is hovered.
+    /// A 120x60 button at (0, 0) whose 20x20 child ink turns green at rest and red while the button
+    /// is hovered.
     extern "C" fn a3w_hover_left_of_subject_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         use azul_core::events::{EventFilter, HoverEventFilter};
         Dom::create_body()
@@ -14247,12 +12898,8 @@ mod tests {
         );
     }
 
-    // --- A3-window-47: diff first, step 1 - a rebuild that changed only texts -----------------
-    //
-    // The fingerprints of a rebuild name the nodes that differ before anything is styled. When
-    // they are texts whose characters changed, the styled DOM is kept, the texts are written
-    // onto it and the solver is told which nodes moved (`AZ_DIFF_FIRST`, on by default). The
-    // full path - cascade, reconciliation, equivalence walk - is what it must agree with.
+    // Diff-first text step (`AZ_DIFF_FIRST`): text-only DOM rebuilds patch strings onto the kept
+    // StyledDom and inform the solver without re-cascading.
 
     /// The app state of [`a3w_texts_layout`]: one text per row, whether every third row is
     /// wide, whether row 1 declares a move, whether the text of row 2 has a handler.
@@ -14351,10 +12998,8 @@ mod tests {
         let _ = window.common.take_regeneration();
     }
 
-    /// What a rebuild leaves, line by line, for two windows that were handed the same builds:
-    /// every node (what it is, its classes, its state, its box) and every item of the display
-    /// list. A hit area is written by its bounds: a DOM that was styled again has new tag ids.
-    /// A node's classes are read one by one (`IdOrClass`).
+    /// Serializes each node (type, classes, state, box) and display-list item (hit areas by bounds)
+    /// for full-vs-incremental rebuild equivalence checks.
     fn a3w_dump(window: &HeadlessWindow) -> Vec<String> {
         use azul_core::{
             dom::{DomId, DomNodeId},
@@ -14416,10 +13061,8 @@ mod tests {
         lines
     }
 
-    /// Random rebuilds of one page in two windows, one down the diff-first path and one down
-    /// the full path: after every rebuild both hold the same nodes, states, boxes and display
-    /// list. Six of eight steps change one to three texts (to a word, to nothing, to what it
-    /// was); the others flip a class or add or take a row, which both windows take in full.
+    /// Runs randomized DOM rebuilds comparing the diff-first path against the full path across text
+    /// edits, empty strings, class flips, and row add/remove steps.
     #[test]
     fn a_rebuild_down_the_diff_first_path_leaves_what_the_full_path_leaves() {
         const WORDS: [&str; 8] = ["", "a", "41", "42", "Tuebingen", "one two", "x y z", "row"];
@@ -14493,8 +13136,8 @@ mod tests {
         )
     }
 
-    /// One changed text styles nothing and lays out a number of boxes that does not grow with
-    /// the page: at 60 rows and at 240.
+    /// Verifies that changing one text node runs zero node cascades and lays out a constant number
+    /// of boxes across 60-row and 240-row pages.
     #[test]
     fn one_changed_text_styles_no_node_and_lays_out_its_own_boxes() {
         let (cascades_small, fresh_small, sized_small) = a3w_cost_of_one_text(60);
@@ -14509,9 +13152,8 @@ mod tests {
         assert!(fresh_small <= 8, "the text and what holds its line: {fresh_small} fresh");
     }
 
-    /// What the path does not do keeps it off: a node that declares a move is slid by the
-    /// reconciliation, a text with a handler is told by it. Both rebuilds take the full path
-    /// (they cascade), and so does every rebuild while the switch is off.
+    /// Verifies that changing a moving node or a text node with a handler falls back to the full
+    /// cascade path (or when the diff-first switch is off).
     #[test]
     fn a_changed_text_takes_the_full_path_where_the_reconciliation_has_work() {
         let cascades_of = |prepare: fn(&mut A3wTexts), diff_first: bool| {
@@ -14520,9 +13162,8 @@ mod tests {
             let mut window = a3w_texts_window(&state);
             a3w_change(&state, |app| app.texts[2] = "another text".to_string());
             let before = azul_core::styled_dom::compact_cache_rebuilds_on_this_thread();
-            // The step `text` alone: with the later steps on, a text with a handler is a
-            // node changed where it stands (`nodes`), and a page with a mover is reconciled
-            // before it is styled or not at all (`tree`) - other exits, other tests.
+            // Enable only `Text` here (`Nodes` handles text with handlers and `Tree` handles pages
+            // with movers in separate tests).
             let steps: &[azul_layout::window::DiffFirstStep] = if diff_first {
                 &[azul_layout::window::DiffFirstStep::Text]
             } else {
@@ -14537,16 +13178,11 @@ mod tests {
         assert!(cascades_of(|_| {}, false) >= 1, "the switch off: the full path");
     }
 
-    // --- diff first, step `nodes`: a rebuild that changed nodes where they stand -------------
-    //
-    // The fingerprints say the tree and the sheets are what they were and name the nodes whose
-    // own data moved (a class, an id, an inline style, a text). The styled DOM is kept, the
-    // nodes are written onto it and it is styled again where it stands; the full path - a new
-    // styled DOM, the reconciliation, the equivalence walk - is what it must agree with.
+    // Diff-first `Nodes` step: when tree shape and stylesheets match, write changed node data onto
+    // the kept StyledDom and re-cascade where it stands.
 
-    /// One row of [`df_layout`]: its text, which `df-k<kind>` class it wears, which of
-    /// [`DF_PLACES`] is its inline style, its id (0: none), and how many `div.df-extra`
-    /// boxes follow its cell (a subtree that comes and goes inside the row).
+    /// Row descriptor for [`df_layout`]: text, `df-k<kind>` class, [`DF_PLACES`] inline style
+    /// index, optional ID, and trailing `div.df-extra` count.
     #[derive(Clone)]
     struct DfRow {
         text: String,
@@ -14564,10 +13200,8 @@ mod tests {
         siblings: bool,
     }
 
-    /// The inline styles a row can have. The walks pick among the first four; the fifth (a
-    /// declared `animation` over every property) and the sixth (a list item: the row gets
-    /// a `::marker` box, so every box after it has another layout index under the same
-    /// node id) are set by the tests that are about them.
+    /// Inline style variants for rows; indices 4 (`animation`) and 5 (list item with `::marker`)
+    /// are used by dedicated tests.
     const DF_PLACES: [&str; 6] = [
         "",
         "position: relative; left: 4px;",
@@ -14577,11 +13211,9 @@ mod tests {
         "display: list-item;",
     ];
 
-    /// `body > .df-list[.df-dense] > .df-row.df-k<n>[#df-id<n>] > span.df-cell > text`, under a
-    /// sheet with a rule per class, a descendant rule (`.df-dense .df-row`), an inherited
-    /// value (`.df-k2`), an id rule, a hover rule and - with `siblings` - a sibling rule
-    /// (`.df-k1 + .df-row`). A row's id 2 styles nothing of the row itself: it colours the
-    /// `div.df-extra` boxes inside the row (a descendant rule, paint only).
+    /// Layout building `body > .df-list[.df-dense] > .df-row.df-k<n>[#df-id<n>] > span.df-cell >
+    /// text` with class, descendant, inherited, ID, hover, and optional sibling rules
+    /// (`div.df-extra` colored via `#df-id2`).
     extern "C" fn df_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         let (rows, dense, siblings) = data
             .downcast_ref::<DfPage>()
@@ -14731,13 +13363,9 @@ mod tests {
         lines
     }
 
-    /// The step `kind` of the random walk of [`df_walk`] applied to `page`. Nodes changed
-    /// where they stand: texts (0, 1), the class of a row (2, 3), the list's class (5), a
-    /// row's id (6), several rows at once (7), nothing (9). The TREE or a sheet changed
-    /// (the step `tree`; without it both windows take the full path): a row's own sheet
-    /// (4: `Dom::with_css`), a row added or taken (8), a row moved (10), a subtree inside a
-    /// row that comes or goes (11), a row added, another taken and a third restyled at
-    /// once (12), the first and the last row exchanged (13).
+    /// Mutates `page` for step `kind` in [`df_walk`]: 0-1 texts, 2-3 row class, 5 list class, 6 row
+    /// id, 7 multi-row, 9 no-op; tree/sheet changes: 4 row sheet, 8 add/remove row, 10 move, 11 row
+    /// subtree toggle, 12 mixed edit, 13 swap first/last.
     fn df_mutate(page: &mut DfPage, kind: usize, picks: [usize; 6]) {
         const WORDS: [&str; 8] = ["", "a", "41", "42", "Tuebingen", "one two", "x y z", "row"];
         let rows = page.rows.len();
@@ -14801,12 +13429,8 @@ mod tests {
         }
     }
 
-    /// Random rebuilds of one page in two windows, one with `steps` of the diff-first pipeline
-    /// on and one down the full path: after every rebuild both hold the same nodes, states,
-    /// resolved styles, compact entries, tags, boxes and display list. With `pointer`, the
-    /// pointer is put over a row first and moved to another one every few steps, in both;
-    /// `siblings` is whether the page's sheet has its sibling rule. Answers how many of the
-    /// rebuilds were reconciled before they were styled and kept rows (the step `tree`).
+    /// Runs randomized page rebuilds comparing `steps` against the full path across nodes, states,
+    /// styles, compact entries, tags, boxes, and display lists; returns kept-row rebuild count.
     fn df_walk(
         steps: &[azul_layout::window::DiffFirstStep],
         pointer: bool,
@@ -14859,24 +13483,16 @@ mod tests {
         kept_rows
     }
 
-    /// How to read a failure: the message names the seed, the step and its kind
-    /// ([`df_mutate`]) and the first differing line. A `node` / `item` line is the layout or
-    /// the list, a `style` / `compact` line the cascade, `tags` the hit-test tags. A
-    /// difference at a step whose kind changes the tree (4, 8, 10-13) is not this path:
-    /// without the step `tree` both windows take the full path there.
+    /// Verifies that node-only edits (`Nodes`, `Style`, `Text`) match full rebuilds; tree/sheet
+    /// edits (kinds 4, 8, 10-13) take the full path when `Tree` is disabled.
     #[test]
     fn a_rebuild_that_changed_nodes_leaves_what_the_full_path_leaves() {
         use azul_layout::window::DiffFirstStep;
         let _ = df_walk(&[DiffFirstStep::Text, DiffFirstStep::Nodes], false, true);
     }
 
-    /// The walks with the step `tree` (and the three before it): a rebuild that adds, takes,
-    /// moves or exchanges rows, grows or shrinks a subtree inside a row or changes a row's
-    /// own sheet is reconciled before it is styled, keeps the rows of the nodes that are
-    /// what they were, and leaves what the full path leaves - nodes, states, resolved
-    /// styles, compact entries, tags, boxes and display list. A difference at a step of
-    /// kind 4, 8 or 10-13 is this path; a `style` / `compact` line is the cascade that kept
-    /// rows (`StyledDom::cascade_reusing`), a `node` / `item` line the layout or the list.
+    /// Verifies that tree/sheet edits (`Tree` enabled) reconcile before cascading, reuse unchanged
+    /// rows via `StyledDom::cascade_reusing`, and match full rebuilds.
     #[test]
     fn a_rebuild_that_changed_the_tree_leaves_what_the_full_path_leaves() {
         use azul_layout::window::DiffFirstStep::{Nodes, Style, Text, Tree};
@@ -14889,9 +13505,8 @@ mod tests {
         assert!(alone >= 20, "premise: the step alone keeps rows too ({alone} rebuilds did)");
     }
 
-    /// The same with the pointer over a row, moved every few steps: the hover follows the
-    /// row through the reconciliation BEFORE the cascade, which runs once under it. The
-    /// hover rule hands the row's text a colour (`.df-row:hover { color }`).
+    /// Verifies that pointer hover state follows moved rows through pre-cascade reconciliation and
+    /// resolves `.df-row:hover { color }` identically to full rebuilds.
     #[test]
     fn a_rebuild_that_changed_the_tree_under_the_pointer_leaves_what_the_full_path_leaves() {
         use azul_layout::window::DiffFirstStep::{Nodes, Style, Text, Tree};
@@ -14899,9 +13514,8 @@ mod tests {
         let _ = df_walk(&[Text, Nodes, Style, Tree], true, true);
     }
 
-    /// `(whole cascades, nodes the cascade ran for, boxes the solver built fresh, rebuilds
-    /// that kept rows)` when `added` rows come at the end of a page of `rows` rows (3 nodes
-    /// a row, 2 above them; no sibling rule), with `steps` on.
+    /// Returns `(whole_cascades, nodes_cascaded, fresh_boxes, kept_row_rebuilds)` when appending
+    /// `added` rows to a `rows`-row page with `steps` enabled.
     fn df_cost_of_rows_that_come(
         rows: usize,
         added: usize,
@@ -14933,13 +13547,8 @@ mod tests {
         )
     }
 
-    /// Rows that come are styled and laid out, and no other node: 40 rows are 120 nodes, in
-    /// a page of 300 rows and in one of 1,200. The cascade's count is exact (a row that
-    /// comes at the end leaves every other node its data, its ancestors, its state and -
-    /// the sheet has no sibling and no structural rule - all a rule can read of its place);
-    /// the boxes built fresh do not grow with the page (the rows before keep their ids, so
-    /// the solver keeps their boxes). Down the full path the same rebuild cascades every
-    /// node, once.
+    /// Verifies that appending 40 rows (120 nodes) to 300-row or 1,200-row pages cascades and lays
+    /// out only the appended nodes rather than scaling with page size.
     #[test]
     fn rows_that_come_are_styled_and_laid_out_and_no_other_node() {
         use azul_layout::window::DiffFirstStep;
@@ -15042,12 +13651,8 @@ mod tests {
         );
     }
 
-    // --- diff first, step `wlist`: the window's display list after a rebuild that kept its DOM --
-    //
-    // Exit 1.46 styles the nodes a rebuild's changes reach and moves the cascade epoch, the
-    // solver's only proof that no cascade ran: the window's whole list was emitted. Under
-    // `wlist` the shell hands the pass the reached nodes (`solver3::cache::CascadedSince`,
-    // as a view's re-render does under `list`) and the pass copies every other box's run.
+    // Diff-first `WList` step: pass `solver3::cache::CascadedSince` to display-list generation so
+    // unchanged boxes copy their previous runs.
 
     /// Every step but `wlist`, but `tlist`, but `list`: the state before each.
     const DF_BEFORE_WLIST: [azul_layout::window::DiffFirstStep; 7] = {
@@ -15097,14 +13702,9 @@ mod tests {
         )
     }
 
-    /// The lines of a dump with the number of every `Key { id: N }` masked, and nothing else
-    /// of the item (an item with a key that is missing or one too many still differs).
-    /// A scrollbar's `opacity_key` and `thumb_transform_key` are ids of the process-wide
-    /// `PROPERTY_KEY_COUNTER` (core `resources.rs`): stable for a window, different between
-    /// two windows by construction. Measured (the verifier's run, 2026-11-21): the window
-    /// rebuilt in full holds the same key before and after its rebuild (`OpacityKey { id:
-    /// 184 }` twice) where the patched window holds 122; with the ids masked the two dumps
-    /// have 0 differing lines of 852, 3,428, 972, 4,772 and 17,372.
+    /// Masks numeric `Key { id: N }` values in a dump while keeping missing/extra key assertions
+    /// intact (scrollbar property keys come from process-wide `PROPERTY_KEY_COUNTER` and differ
+    /// across windows; masked dumps match across 852..17,372 lines).
     fn df_mask_key_ids(lines: Vec<String>) -> Vec<String> {
         const KEY: &str = "Key { id: ";
         lines
@@ -15124,15 +13724,9 @@ mod tests {
             .collect()
     }
 
-    /// What a display list holds beside its items, one line per item and one per list
-    /// table: everything a copied run brings along that the item's own line in
-    /// [`a3w_dump`] does not print. Per item: the DOM node it is attributed to
-    /// (`node_mapping`), the layout box and phase that emitted it (`layout_node_mapping`: an
-    /// index of the tree the list was built for), a hit area's tag (the DOM node's index +
-    /// 1), a text's proven background, its ink and its selection colours, whether a rect is
-    /// bound to a colour key. Per list: the carets, the ranges of fixed boxes, the forced
-    /// breaks, the boxes a tween frame translated. (A text's `source_node_index`, the other
-    /// index of the tree, is in the item's line.)
+    /// Dumps auxiliary display-list tables (`node_mapping`, `layout_node_mapping`, hit-area tags,
+    /// text backgrounds/colors, color-key bindings, carets, fixed ranges, forced breaks, and tween
+    /// translations).
     fn df_list_tables(list: &azul_layout::solver3::display_list::DisplayList) -> Vec<String> {
         let mut lines: Vec<String> = list
             .items
@@ -15162,13 +13756,8 @@ mod tests {
         lines
     }
 
-    /// Two windows of the page `page` makes, rebuilt after the same `change`: one with every
-    /// step, one with the steps `reference` (every step but the one under test: the state
-    /// before it, the list emitted in full). Answers the costs of the first
-    /// ([`df_list_cost`]) after asserting that both windows hold the same nodes, styles,
-    /// boxes and display list, line for line ([`df_dump`], the ids of the windows' own keys
-    /// masked: [`df_mask_key_ids`]), and the same tables beside the list's items
-    /// ([`df_list_tables`]).
+    /// Rebuilds `page` after `change` with all steps vs `reference` and asserts identical DOM dumps
+    /// (masked property key IDs) and display-list tables; returns cost metrics.
     fn df_list_against_full(
         page: impl Fn() -> Arc<RefCell<RefAny>>,
         change: impl Fn(&mut DfPage),
@@ -15213,13 +13802,8 @@ mod tests {
         cost
     }
 
-    /// One row of the window changes its class (a background and a width: no other row
-    /// moves) and the others stay: the window's list is PATCHED - the runs of that row are
-    /// painted, every other row's are copied - in a page of 60 rows and in one of 244, and
-    /// the list is the one a full emission makes.
-    ///
-    /// Mutation: the shell's hand-over dropped (`cascaded_since_list` not set on exit 1.46,
-    /// or its epochs not the list's and the DOM's): no list is patched, 0 runs are copied.
+    /// Verifies that changing one row's class patches the window display list (painting only that
+    /// row and copying others) across 60 and 244 rows, matching full emission.
     #[test]
     fn one_changed_class_paints_its_row_and_copies_the_windows_list() {
         // Row 40 wears `df-k0` (40 % 4) at both sizes and takes `df-k1`.
@@ -15250,16 +13834,8 @@ mod tests {
         );
     }
 
-    /// The mutant of the step: a node the cascade reached whose run is copied anyway. Every
-    /// row holds a `div.df-extra`; one row takes the id 2, which styles nothing of the row
-    /// and colours the box inside it through a descendant rule. The box's node data is what
-    /// it was and it stands where it stood, so the reconcile keeps it clean, and nothing but
-    /// the cascade - the CSS diff of the rebuild and the nodes it names - says it paints
-    /// another colour. The list is a full emission's.
-    ///
-    /// Mutation: the re-emit set of the named cascade left empty (`css_dirty_reemit` in
-    /// `layout_document`'s patch gate; in the early exit of a clean reconcile, `reemit`):
-    /// the box is copied with its old colour and the two windows differ at its item.
+    /// Verifies that a clean layout box whose resolved color changed via a descendant cascade rule
+    /// is re-emitted rather than copied with stale color.
     #[test]
     fn a_box_the_windows_cascade_reached_is_painted_though_it_is_clean() {
         let page = || {
@@ -15277,19 +13853,8 @@ mod tests {
             &DF_BEFORE_WLIST,
             "a box recoloured by its row's id",
         );
-        // Measured (the verifier's run, 2026-11-21): (patched, across) = (0, 1), 235 runs
-        // copied, 10 painted; the patch gate (`AZ_PATCH_DEBUG`) reads `preserved=false`,
-        // `fresh={122}` of 242 boxes. On this page every row holds an anonymous box (its
-        // inline cell beside the block `div.df-extra`), and the layout reconcile carries an
-        // anonymous box without counting it as reused or fresh: `reused + fresh == nodes`
-        // does not hold, so no pass of this page is a same-shaped tree's and the pass is not
-        // the named cascade's arm (the step `wlist`): the arm of a changed tree (`tlist`)
-        // takes it, with the same names. (A row that takes the class of a descendant rule
-        // instead of the id gives the same (0, 1): it is the page, not the id.) The mutant
-        // of THAT arm is its `boxes_painted_for(&new_tree, named)` left out of the re-emit
-        // set. Either arm patches the list; one of them must. The named arm's own re-emit
-        // set has this test through a view (`a_node_the_cascade_reached_is_painted_though_its_box_is_clean`),
-        // and the window's hand-over to it has `one_changed_class_paints_its_row_and_copies_the_windows_list`.
+        // Because anonymous inline boxes prevent reused + fresh == nodes here, this page takes the
+        // changed-tree patch arm rather than the named-cascade arm.
         assert_eq!(
             patched + across,
             1,
@@ -15299,22 +13864,11 @@ mod tests {
         assert!(painted >= 1, "the box is painted ({painted} paint calls)");
     }
 
-    // --- diff first, step `tlist`: the display list across a changed tree (diff-first-07) ------
-    //
-    // A pass whose layout tree changed its node count emitted its whole list: the patch
-    // keys the runs of the list before by layout index. Under `tlist` the runs follow the
-    // boxes the reconcile carried over (`PatchState::build_across_trees`), and exit 1.47
-    // names the nodes it cascaded as exit 1.46 does.
+    // Diff-first `TList` step: carry display-list runs across tree-size changes via
+    // `PatchState::build_across_trees`.
 
-    /// Rows that come at the end of the window's page: the rows before keep their node ids
-    /// and their boxes, and their runs are COPIED from the list of the tree before; the
-    /// rows that came are painted. 40 rows after 300 and after 1,200: what is painted does
-    /// not grow with the page, and the list is a full emission's.
-    ///
-    /// Mutation: the arm of the changed tree off, or its map empty (no run of the list
-    /// before follows its box): no list is patched across the trees and 0 runs are copied;
-    /// a box that came left out of the re-emit set: the new rows are missing from the list
-    /// and the two windows differ.
+    /// Verifies that appending 40 rows to 300-row and 1,200-row pages copies prior row runs and
+    /// paints only new rows, matching full emission.
     #[test]
     fn rows_that_come_are_painted_and_the_rows_before_are_copied() {
         let come = |page: &mut DfPage| {
@@ -15353,16 +13907,8 @@ mod tests {
         );
     }
 
-    /// The map itself: a box that keeps its node id and gets ANOTHER layout index. Row 10
-    /// of 60 becomes a list item (its own sheet changes: exit 1.47): it gets a `::marker`
-    /// box, so every box after it stands one index further on in the layout tree, under
-    /// the node id it had. The rows after it stay where they are and are copied - each from
-    /// the run of the index it HAD.
-    ///
-    /// Mutation: the list before read by the new index (`build_across_trees` without
-    /// `new_of_old`): at each index after the marker stands another box than the one whose
-    /// run is asked for, of another size, and the rows after row 10 are painted - fewer
-    /// than 55 runs are copied.
+    /// Verifies that inserting a `::marker` box on row 10 shifts subsequent layout indices while
+    /// still copying unaffected rows from their prior layout indices.
     #[test]
     fn a_box_that_got_another_layout_index_is_copied_from_the_run_it_had() {
         use azul_core::dom::{DomId, DomNodeId, NodeId};
@@ -15405,11 +13951,8 @@ mod tests {
         );
         assert_eq!(across, 1);
 
-        // Rows that come in the MIDDLE: the rows before them keep their node ids and their
-        // boxes' indices and are copied; every row after them is another DOM node id (and
-        // another index) and is painted. The comparison holds every item and every table
-        // beside the items ([`df_list_tables`]): nothing of the tree before is left in a
-        // copied run.
+        // Insert rows in the middle: earlier rows copy runs by index while shifted trailing rows
+        // re-emit with updated DOM node IDs and display-list tables.
         let (_, across, copied, _) = df_list_against_full(
             || df_state_with(60, false),
             |page: &mut DfPage| {
@@ -15432,9 +13975,8 @@ mod tests {
         assert_eq!(across, 1, "premise: the list is patched across the changed tree");
         assert!(copied >= 30, "the rows before the new ones are copied ({copied} runs)");
 
-        // The same on a page whose rows each hold an anonymous box (the inline cell beside a
-        // block `div.df-extra`): a box without a DOM node, whose run holds the cell's text
-        // under the text's DOM node id. After the new rows every such id is another one.
+        // Repeat with anonymous inline boxes whose text runs hold text DOM node IDs that shift
+        // after mid-list insertion.
         let with_boxes = || {
             let state = df_state_with(60, false);
             df_change(&state, |page| {
@@ -15470,11 +14012,9 @@ mod tests {
     /// The state of [`dfi_layout`]: how many boxes the inline-block of the line holds.
     struct DfiLine(usize);
 
-    /// `body > div.dfi-line > text "one ", span.dfi-box > (span > "a") [, span.dfi-out ..],
-    /// text " two"`, and a second line below. The box is an inline-block of a fixed size and
-    /// a `span.dfi-out` is absolutely placed and takes no room: a box that comes inside the
-    /// inline-block moves nothing of the line, and gives the text after it another DOM node
-    /// id.
+    /// Inline formatting layout with a fixed-size inline-block containing an absolutely positioned
+    /// child so inserting inside the inline-block shifts trailing text node IDs without shifting
+    /// layout.
     extern "C" fn dfi_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         let inside = data
             .downcast_ref::<DfiLine>()
@@ -15511,22 +14051,8 @@ mod tests {
             )
     }
 
-    /// An item of a run copied across a changed tree is attributed to the DOM node it has
-    /// NOW (`node_mapping`). A line holds a text, an inline-block and a second text; a box
-    /// comes inside the inline-block and takes no room: the line keeps its DOM node id, its
-    /// size and its lines, and the second text is another DOM node id than it was. The run
-    /// of the line holds the glyphs of both texts under their texts' ids, so it must be
-    /// painted, not copied: every item and every table of the patched window is the
-    /// window's that was rebuilt in full ([`df_list_tables`]: `node_mapping` among them).
-    ///
-    /// What paints the line here (the verifier's run, 2026-11-21; `AZ_PATCH_DEBUG`:
-    /// `reflowed_ifcs={1, 8} fresh={6, 7, 8, 9}`): the line's inline context is laid out
-    /// again when a box comes inside its inline-block, and a context that was laid out
-    /// re-emits. So this test is green with and without the rule of `layout_document`'s arm
-    /// of a changed tree that was written for the case ("a carried box whose DOM node id
-    /// changed re-emits the root of its inline context"): it guards the property on this
-    /// page, it is NOT that rule's mutant test. A page on which the root is carried without
-    /// being laid out again was not found.
+    /// Verifies that copied display-list runs update `node_mapping` when a sibling text node's ID
+    /// shifts inside an inline formatting context (here the inline context reflows and re-emits).
     #[test]
     fn a_text_whose_node_id_moved_is_not_copied_under_the_id_it_had() {
         let window_of = |inside: usize| {
@@ -15644,9 +14170,8 @@ mod tests {
             0,
             "a changed text styles no node"
         );
-        // ... and the solver was handed the diff: nobody wrote this DOM since its last pass
-        // (`dom_written_since_its_pass`), so it took over the fingerprints of the nodes the
-        // rebuild did not change instead of hashing all 182 again.
+        // Hand the solver the diff when the DOM was untouched since the last pass so unchanged node
+        // fingerprints are reused instead of re-hashed.
         let skips = window
             .common
             .layout_window
@@ -15714,18 +14239,8 @@ mod tests {
         b.finish()
     }
 
-    /// A window whose layout callback builds through `DomBuilder` takes the exits a window
-    /// with the same page built as a tree takes, and leaves what it leaves; and a rebuild
-    /// that built what the build before built is read as it was handed over: its
-    /// fingerprints come from the builder's tiers and its flat tree never becomes a tree
-    /// of `Dom`s (`azul_core::dom::flat_expansions_on_this_thread`: 0).
-    ///
-    /// Mutations this fails on: `regenerate_layout` calling `resolve_form_controls` (it
-    /// expands) or `fingerprint_dom` (it reads a carrying `Dom` as one node: the identical
-    /// rebuild is "changed"); `fingerprint_built_dom_against` expanding whatever the
-    /// build before was; `fingerprint_built_dom_against` leaving a CHANGED flat DOM flat
-    /// (the changed text is not adopted: the dumps differ); a tier of the builder that is
-    /// not `fingerprint_dom`'s (the retained arena is not the shape of the fingerprints).
+    /// Verifies that `DomBuilder`-built DOMs take the same incremental exits as tree-built DOMs
+    /// without expanding flat nodes (`flat_expansions_on_this_thread == 0`) when unchanged.
     #[test]
     fn a_builder_made_window_dom_rebuilt_unchanged_is_never_expanded() {
         use std::sync::atomic::Ordering::Relaxed;
@@ -15915,11 +14430,8 @@ mod tests {
         assert_eq!(chosen, (false, true, true));
     }
 
-    // --- diff-first-10: a full rebuild under a hovered node with an inherited `:hover` value ---
-    //
-    // The full path cascades the new DOM at rest and raises the states afterwards. A node in
-    // a state hands its children the inheritable values the state declares; the children of a
-    // DOM cascaded at rest held the resting ones until the pointer left and came back.
+    // Full rebuilds under a hovered node must preserve inherited `:hover` property values for child
+    // text nodes.
 
     /// The app state of [`df10_layout`]: how many rows the page has.
     struct Df10Rows(usize);
@@ -15955,7 +14467,7 @@ mod tests {
         body
     }
 
-    /// The colour the first text of the page is painted in (the text of the first row).
+    /// Color of the first row's text.
     fn df10_first_text_colour(window: &HeadlessWindow) -> Option<String> {
         let lw = window.common.layout_window.as_ref()?;
         let result = lw.layout_results.get(&azul_core::dom::DomId::ROOT_ID)?;
@@ -15967,9 +14479,8 @@ mod tests {
         })
     }
 
-    /// A rebuild that changes the tree (a row comes at the end) while the pointer rests on
-    /// the first row: the text in that row keeps the row's hover colour. Down the full path
-    /// (`AZ_DIFF_FIRST=0`), which is the reference of every equality walk.
+    /// Verifies that a tree-changing full rebuild (`AZ_DIFF_FIRST=0`) under a hovered row preserves
+    /// the inherited hover text color.
     #[test]
     fn a_full_rebuild_keeps_the_hover_colour_the_hovered_row_hands_its_text() {
         let state = Arc::new(RefCell::new(RefAny::new(Df10Rows(3))));
@@ -15999,7 +14510,7 @@ mod tests {
         );
     }
 
-    // --- The gate `animation`, narrowed to the nodes a rebuild can restyle ----------------------
+    // Narrowing the `animation` gate to nodes a rebuild can restyle
 
     /// What the window's transitions are, as text: node, property, from, to.
     fn df_transitions(window: &HeadlessWindow) -> Vec<String> {
@@ -16034,12 +14545,8 @@ mod tests {
         )
     }
 
-    /// A node that declares an `animation` somewhere in the window does not send every
-    /// rebuild down the full path: a class that changes on ANOTHER row keeps the styled DOM
-    /// (exit 1.46), a row that comes is reconciled first and keeps rows (exit 1.47), and no
-    /// transition starts, as down the full path. When the ANIMATED row's own class changes,
-    /// exit 1.46 leaves it alone (its property changes become transitions), exit 1.47 takes
-    /// it and starts the transitions the full path starts.
+    /// Verifies that an animated node elsewhere does not force unrelated class edits or row
+    /// additions onto the full path, while edits to the animated row itself trigger transitions.
     #[test]
     fn an_animated_node_elsewhere_does_not_send_a_rebuild_down_the_full_path() {
         use azul_layout::window::DiffFirstStep::{Nodes, Style, Text, Tree};
@@ -16058,7 +14565,7 @@ mod tests {
         assert_eq!((kept, tree), (0, 1), "a row comes: reconciled first, rows kept");
         assert!(transitions.is_empty(), "and nothing animates: {transitions:?}");
 
-        // Row 2 is `df-k2` (a colour, a font size); `df-k1` gives it a background and a width.
+        // Row 2 switches from `df-k2` (color/font-size) to `df-k1` (background/width).
         let its_own_class = |page: &mut DfPage| page.rows[2].kind = 1;
         let (kept, tree, transitions) = df_cost_beside_an_animated_row(&all, its_own_class);
         assert_eq!((kept, tree), (0, 1), "the animated row's class: not exit 1.46, exit 1.47");
@@ -16067,22 +14574,14 @@ mod tests {
         assert_eq!(transitions, reference, "the same transitions as down the full path");
     }
 
-    // --- A style a callback wrote, and the rebuild it asked for (a slider's drag) -------------
-    //
-    // `set_css_property` from a callback writes the node's own style on the KEPT arena, and
-    // the shell lays out once, in the rebuild the callback asked for. The exits that keep the
-    // styled DOM compare the app's two BUILDS: for them the written node is "what it was",
-    // and telling the solver so (`dom_diff_clean`) made it take over the fingerprint from
-    // before the write - the written style was never laid out, from the first rebuild on
-    // that came without a state change (`dragging_the_slider_leaves_no_thumb_behind`).
+    // Callback-written styles (`set_css_property`) on a kept arena must still lay out on the
+    // requested rebuild even when the app's new DOM differs only in unrelated text.
 
     /// The app state of [`dfw_layout`]: how often the pad's handler ran.
     struct DfwMoves(usize);
 
-    /// The pad's handler: slides the pad's first child with `set_css_property(margin-left)`,
-    /// 10 px per call, counts the call and asks for a rebuild - what a slider does on every
-    /// move of a drag in an app that refreshes on change. The app does not store the margin:
-    /// the DOM it builds next differs from the one before in the caption's text alone.
+    /// Pointer move handler advancing child `margin-left` by 10px via `set_css_property` and
+    /// requesting a DOM rebuild without storing the margin in app state.
     extern "C" fn dfw_on_move(
         mut data: RefAny,
         mut info: azul_layout::callbacks::CallbackInfo,
@@ -16136,11 +14635,8 @@ mod tests {
             )
     }
 
-    /// The pointer walks along the bottom of the pad (away from the knob: after it entered,
-    /// no node's state changes); every move slides the knob by a write from the handler and
-    /// rebuilds a DOM in which only the caption's text is new. After every move the knob
-    /// stands where the handler put it - down the full path, with the step `text` alone, and
-    /// with every step.
+    /// Verifies that callback-written `margin-left` moves the knob on every rebuild across full,
+    /// text-only, and full diff-first pipelines.
     #[test]
     fn a_style_a_callback_wrote_is_laid_out_by_the_rebuild_it_asked_for() {
         use azul_layout::window::DiffFirstStep;
@@ -16191,13 +14687,8 @@ mod tests {
         }
     }
 
-    // --- diff first, step `view`: a VirtualView's document that renders again ----------------
-    //
-    // A map view after a pan: its labels are keyed boxes, absolutely positioned by their own
-    // style (`left`, `top`), under a sheet of classes. Most persist and only moved; some
-    // enter and some leave. The view's callback returns a new DOM every time; the step
-    // pairs its nodes with the render before FIRST and runs the cascade for the labels that
-    // entered, where the full path styles every node.
+    // Diff-first `View` step: reconcile keyed `VirtualView` documents first and cascade only newly
+    // entered labels.
 
     /// One label of [`dfv_render`]: its key, where it stands, which `dfv-k<kind>` it wears.
     #[derive(Clone)]
@@ -16212,10 +14703,8 @@ mod tests {
     #[derive(Clone)]
     struct DfvLabels(Vec<DfvLabel>);
 
-    /// `div.dfv-picture > (div.dfv-label.dfv-k<n>[key][left, top] > text)*` under a sheet
-    /// with a rule per class (one of them inherited by the text). A label of kind 4 or 5
-    /// (no walk makes one) also holds a `div.dfv-badge`, which the label's class colours
-    /// through a descendant rule: the label's own style is the same under both.
+    /// `div.dfv-picture > (div.dfv-label.dfv-k<n>[key][left, top] > text)*` layout with class rules
+    /// and optional `div.dfv-badge` descendant coloring for kinds 4 and 5.
     extern "C" fn dfv_render(
         data: RefAny,
         info: azul_core::callbacks::VirtualViewCallbackInfo,
@@ -16341,9 +14830,8 @@ mod tests {
         lw.layout_results.keys().copied().find(|dom| dom.inner != 0)
     }
 
-    /// What a render of the view leaves, line by line, as [`df_dump`] writes a window's DOM:
-    /// every node of the view's document (what it is, its classes, its state, its box, its
-    /// resolved properties, its compact entries), the tags, and every item of its list.
+    /// Dumps every node (type, classes, state, box, resolved properties, compact entries), tag, and
+    /// display-list item of a `VirtualView` document.
     fn dfv_dump(window: &HeadlessWindow) -> Vec<String> {
         use azul_core::{
             dom::{DomNodeId, NodeId},
@@ -16422,10 +14910,8 @@ mod tests {
         lines
     }
 
-    /// The step `kind` of the random walk of a view's labels: every label moves (0, 1: a
-    /// pan), some leave and as many enter anywhere in the list (2, 3), a pan with labels
-    /// leaving at the front and entering at the end (4), a label changes its class (5),
-    /// the list is reversed (6: keyed labels in another order), nothing (7).
+    /// Mutates `labels` for step `kind`: 0-1 pan all, 2-3 churn, 4 pan+churn, 5 class edit, 6
+    /// reverse list, 7 no-op.
     fn dfv_mutate(labels: &mut Vec<DfvLabel>, next_key: &mut u64, kind: usize, picks: [usize; 6]) {
         let pan = |labels: &mut Vec<DfvLabel>, dx: f32, dy: f32| {
             for label in labels.iter_mut() {
@@ -16478,10 +14964,8 @@ mod tests {
         }
     }
 
-    /// Random re-renders of one view in two windows, one with `steps` on and one down the
-    /// full path: after every render the view's document holds the same nodes, resolved
-    /// styles, compact entries, tags, boxes and display list in both. Answers how many of
-    /// the renders kept rows of the render before.
+    /// Runs randomized `VirtualView` re-renders comparing `steps` against the full path across
+    /// nodes, styles, compact entries, tags, boxes, and display lists; returns kept-row count.
     fn dfv_walk(steps: &[azul_layout::window::DiffFirstStep]) -> usize {
         let mut kept_rows = 0;
         for seed in [1u64, 7, 20261121] {
@@ -16524,11 +15008,8 @@ mod tests {
         kept_rows
     }
 
-    /// How to read a failure: the message names the seed, the step and its kind
-    /// ([`dfv_mutate`]) and the first differing line of the view's document. A `style` /
-    /// `compact` line is the cascade that kept rows (`StyledDom::cascade_reusing`; for a
-    /// label that only moved: the compact entries built again from its own style), a `node`
-    /// / `item` line the layout or the list.
+    /// Verifies that incremental `VirtualView` re-renders match full rebuilds across all
+    /// [`dfv_mutate`] step kinds.
     #[test]
     fn a_view_rendered_again_leaves_what_the_full_path_leaves() {
         use azul_layout::window::DiffFirstStep;
@@ -16564,12 +15045,8 @@ mod tests {
         )
     }
 
-    /// A pan: every label moves, none enters or leaves. The view's document is KEPT (the
-    /// same tree, the same keys: nothing is flattened or paired). The cascade runs for no
-    /// node (a label's own `left` / `top` live in its compact entries alone, which are built again)
-    /// and the solver builds no box fresh (it places each label again and keeps what is in
-    /// it) - in a view of 100 labels and in one of 400. Down the full path every node of
-    /// the view is cascaded.
+    /// Verifies that panning all keyed labels in a `VirtualView` (100 or 400 labels) runs zero node
+    /// cascades and builds zero fresh layout boxes.
     #[test]
     fn a_view_whose_labels_all_moved_styles_no_node_and_keeps_every_box() {
         use azul_layout::window::DiffFirstStep::View;
@@ -16590,9 +15067,8 @@ mod tests {
         assert_eq!(nodes, 1 + 2 * 100, "over the picture and every label with its text");
     }
 
-    /// One label of a view changes its class, the others stay: the view's document is kept
-    /// and the cascade runs for that label and its text - 2 nodes - in a view of 100 labels
-    /// and in one of 400, and the solver builds the boxes of that label, not the view's.
+    /// Verifies that changing one `VirtualView` label's class cascades only 2 nodes (label + text)
+    /// and builds only its boxes across 100 and 400 labels.
     #[test]
     fn one_changed_label_of_a_view_styles_that_label() {
         use azul_layout::window::DiffFirstStep::View;
@@ -16611,13 +15087,8 @@ mod tests {
         }
     }
 
-    // --- diff first, step `list`: the display list of a view that renders again ---------------
-    //
-    // The step `view` keeps the rows of the nodes that are what they were and moves the
-    // cascade epoch, which is the solver's only proof that no cascade ran: the view's whole
-    // list was emitted. Under `list` the view hands the pass the nodes it cascaded
-    // (`solver3::cache::CascadedSince`), and the pass copies the runs of every box that is
-    // what it was, where it was.
+    // Diff-first `List` step: copy unchanged boxes' display-list runs in `VirtualView` re-renders
+    // via `CascadedSince`.
 
     /// `(lists patched after a named cascade, lists patched across a changed tree, runs
     /// copied, paint calls of patched builds)` of `window` for one re-render of it after
@@ -16640,11 +15111,8 @@ mod tests {
         )
     }
 
-    /// Two windows of the labels `labels`, re-rendered after the same `change`: one with
-    /// every step, one with the steps `reference` (every step but the one under test: the
-    /// state before it, the view's list emitted in full). Answers the costs of the first
-    /// ([`dfv_list_cost`]) after asserting that both views hold the same document and the
-    /// same list, line for line ([`dfv_dump`]: every item of the list with every field).
+    /// Re-renders `labels` after `change` with all steps vs `reference` and asserts identical view
+    /// documents and display lists; returns cost metrics.
     fn dfv_list_against_full(
         labels: Vec<DfvLabel>,
         change: impl Fn(&mut Vec<DfvLabel>),
@@ -16690,18 +15158,12 @@ mod tests {
         cost
     }
 
-    /// One label of a view changes its class and the others stay: the view's list is
-    /// PATCHED - the runs of that label are painted, every other label's are copied - in a
-    /// view of 100 labels and in one of 400, and the list is the one a full emission makes.
-    /// (A view that renders the DOM it rendered before builds no list at all: its document
-    /// is taken back as it lies, `reclaim_unchanged_child`.)
-    ///
-    /// Mutation: the hand-over dropped (`cascaded_since_list` never set, or the epochs it
-    /// carries not the list's and the DOM's): no list is patched, 0 runs are copied.
+    /// Verifies that changing one `VirtualView` label's class patches the view display list
+    /// (painting only that label and copying others) across 100 and 400 labels.
     #[test]
     fn one_changed_label_of_a_view_paints_that_label_and_copies_the_rest() {
-        // The same label at both sizes (kind 1 to 2: a colour for a font size and a
-        // background), so that the two views paint the same.
+        // Keep the same layout box size (changing kind 1 -> 2 alters color and
+        // font-size/background) so the two views paint identically.
         let restyle_one = |labels: &mut Vec<DfvLabel>| {
             labels[41].kind = (labels[41].kind + 1) % 4;
         };
@@ -16760,10 +15222,8 @@ mod tests {
         }
     }
 
-    /// Every label of a view moves (a pan that gives each new insets): every label is
-    /// painted - a moved box is painted anew by any pass that is no tween frame - and the
-    /// list is a full emission's. The patch gains nothing here, and must cost nothing
-    /// wrong: what it copies is the few runs that did not move (the picture's own).
+    /// Verifies that panning all labels (new insets on every label) re-emits moved boxes while
+    /// still copying static picture runs and matching full emission.
     #[test]
     fn a_view_whose_labels_all_moved_paints_every_label() {
         let pan = |labels: &mut Vec<DfvLabel>| {
@@ -16791,19 +15251,8 @@ mod tests {
         }
     }
 
-    /// The mutant of the step: a node the cascade ran for whose run is copied anyway. Every
-    /// label holds a badge that its label's class colours through a descendant rule; one
-    /// label changes its class. The label's own style does not move and its box stands
-    /// where it stood; the badge's node data is what it was, so the reconcile keeps its box
-    /// clean, and nothing but the cascade - the CSS diff of the re-render and the nodes it
-    /// names - says the badge paints another colour. The list is a full emission's: the
-    /// badge has the new colour.
-    ///
-    /// Mutation: the boxes the cascade reached left out of the re-emit set (in
-    /// `layout_document`, `css_dirty_reemit` empty in the arm of the named cascade): the
-    /// badge's run is copied with the old colour and the two views differ at its item.
-    /// (Either half alone - the css dirt, or the named nodes' boxes - re-emits the badge;
-    /// the named nodes are the superset that holds where no css diff was made.)
+    /// Verifies that when a `VirtualView` label changes class, a descendant badge with unchanged
+    /// node data still re-emits with its updated color instead of being copied.
     #[test]
     fn a_node_the_cascade_reached_is_painted_though_its_box_is_clean() {
         let mut labels = dfv_labels(1, 40);
@@ -16822,13 +15271,8 @@ mod tests {
         assert!(painted >= 1, "the badge is painted ({painted} paint calls)");
     }
 
-    /// Labels that enter at the end of a view's list while the others stay where they are:
-    /// the view's tree changed, and its list is patched ACROSS the trees (the step `tlist`):
-    /// the labels that stayed are copied, the ones that entered painted - 5 of 100 and 20
-    /// of 400 - and the list is a full emission's.
-    ///
-    /// Mutation: the arm of the changed tree off: no list is patched across the trees and
-    /// 0 runs are copied.
+    /// Verifies that appending 5% labels to a `VirtualView` (5 of 100, 20 of 400) patches across
+    /// trees, copying existing labels and painting new ones.
     #[test]
     fn labels_that_enter_a_view_are_painted_and_the_others_copied() {
         for count in [100_usize, 400] {
@@ -16851,17 +15295,8 @@ mod tests {
         }
     }
 
-    /// A settle: every label moves and 5 % of them are exchanged for new ones. The cascade
-    /// runs for the labels that entered (a box and its text each): 10 nodes of 201 for 100
-    /// labels, 40 of 801 for 400 - 5 %, at both sizes. With the exchange at the end of the
-    /// list (the labels that stay keep their node ids) the solver builds the boxes of the
-    /// labels that entered and keeps the others'.
-    ///
-    /// NOT asserted, because it does not hold yet: where the labels that enter are not as
-    /// many as those that leave at the same place of the list, every label after that place
-    /// gets another node id, and the solver lays a renumbered box out anew whatever it is
-    /// told (`solver3::cache::DomDiff::keeps`; `audit/diff-first.md`, diff-first-06). The
-    /// cascade's count does not depend on it.
+    /// Verifies that replacing 5% of `VirtualView` labels at the end cascades only new labels
+    /// (10/201 at 100, 40/801 at 400); uneven mid-list exchanges renumber trailing boxes.
     #[test]
     fn a_view_that_exchanged_5_percent_of_its_labels_styles_5_percent() {
         use azul_layout::window::DiffFirstStep::View;
@@ -16906,8 +15341,8 @@ mod tests {
 mod native_backbuffer_reuse_law {
     use super::frame_may_reuse_previous_pixels;
 
-    /// Steady state: same size, same canvas, nothing forced, and the output
-    /// buffer holds the previous frame.
+    /// Steady state: same size, same canvas, unforced redraw, and output buffer holds the previous
+    /// frame.
     #[test]
     fn a_steady_frame_reuses_the_previous_one() {
         assert!(frame_may_reuse_previous_pixels(
@@ -16921,7 +15356,7 @@ mod native_backbuffer_reuse_law {
         assert!(!frame_may_reuse_previous_pixels(
             true, false, false, false, true
         ));
-        // the canvas colour changed under the reused pixels
+        // Canvas color changed under the reused pixels.
         assert!(!frame_may_reuse_previous_pixels(
             false, false, true, false, true
         ));
@@ -16931,12 +15366,8 @@ mod native_backbuffer_reuse_law {
         ));
     }
 
-    /// THE LAW (I6): a window GROWN by a resize makes the platform re-create
-    /// its backbuffer - `CreateDIBSection` on Windows hands back a ZEROED
-    /// DIB. The compositor's own layer pixbuf grew with its pixels intact,
-    /// which is what `resize_preserved_pixels` reports, but the buffer the
-    /// frame is about to be painted INTO did not: it holds nothing, so the
-    /// frame cannot be incremental.
+    /// Verifies that growing a window into a freshly allocated zeroed backbuffer triggers a full
+    /// repaint instead of incremental reuse.
     #[test]
     fn a_grow_into_a_freshly_allocated_backbuffer_is_a_full_repaint() {
         assert!(
@@ -16959,11 +15390,8 @@ mod native_backbuffer_reuse_law {
     }
 }
 
-/// A window an app opens from a callback (`CallbackInfo::create_window`: AzMail's compose
-/// window, a dialog) is a window of its own in a headless run too: its create callback runs,
-/// it is laid out, and its timers - the debug server's among them - and its threads are
-/// pumped like the root's. It used to be created and then only polled for a Close: never laid
-/// out, its timers and threads never run, so nothing (and no E2E) could reach it.
+/// Tests for child windows opened via `CallbackInfo::create_window` (layout, create callbacks,
+/// timers, threads, and debug-server reachability).
 #[cfg(test)]
 mod child_window_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17066,11 +15494,7 @@ mod child_window_tests {
         assert_eq!(CHILD_CREATED.load(Ordering::SeqCst), 1, "created once, pumped many times");
     }
 
-    /// A window opened from a callback draws with the registered fonts of the window that opened
-    /// it, as the windows of the other shells draw with the app's through the app's font manager:
-    /// a face registered through the one is the other's too. A window built on its own has
-    /// registered fonts of its own, and so has one given the app's
-    /// (`HeadlessWindow::share_registered_fonts`).
+    /// Verifies that a child window opened from a callback shares its opener's `RegisteredFonts`.
     #[test]
     fn a_window_opened_from_a_callback_shares_the_registered_fonts_of_its_opener() {
         let fonts = |window: &HeadlessWindow| {
@@ -17138,9 +15562,8 @@ mod child_window_tests {
         Dom::create_body()
     }
 
-    /// `Update::RefreshDomAllWindows` from a timer, a thread's write-back or a finished request
-    /// rebuilds EVERY window of the app, as it does from an event handler: the shared
-    /// `process_timers_and_threads` treated it as a plain `RefreshDom` of the window it ran in.
+    /// Verifies that `Update::RefreshDomAllWindows` from a timer, thread write-back, or finished
+    /// request rebuilds all app windows.
     #[test]
     fn a_child_timer_answering_refresh_all_windows_rebuilds_the_root() {
         let mut root = root_with(counting_root_layout);
@@ -17214,13 +15637,8 @@ mod child_window_tests {
             .collect()
     }
 
-    /// A transient popup (a Modal's window, a Popover's, a combobox's list) is a `Menu`-type
-    /// window too (`transient::popup_window_state`), but it is no window-based MENU: its node
-    /// owns it, and the transient machinery closes it and tells the node (a Modal's on_close).
-    /// The owner's light dismissal of its menus - an Escape or a press that reached it - closed
-    /// every `Menu`-type child, the transient ones included, and told nobody: AzCalculator's
-    /// About box (a Modal) vanished on Escape while the app still held it open, and the Escape
-    /// never reached it (E2E-A, 2026-10-06).
+    /// Verifies that an owner dismissing its window-based menus does not close `Menu`-typed
+    /// transient popups, which are owned by their node and handle Escape via transient dismissal.
     #[test]
     fn the_owner_dismisses_its_menu_windows_but_not_its_transient_popups() {
         let mut root = root();
@@ -17246,12 +15664,8 @@ mod child_window_tests {
         );
     }
 
-    /// A window that closes takes the popups it opened with it, however it closes: its parent's
-    /// rebuild dropped it (a popup's own popup - AzDrive's payment popover over its Add drive
-    /// dialog, both gone in one Cancel), its user or its app closed it. A popup opened by a popup
-    /// is hoisted into the root window's children, so nothing else ever closes it: the window
-    /// that opened it closed without telling its mailbox, and the nested popup stayed open on
-    /// its own (the add-drive E2E's step 11, 2026-10-10).
+    /// Verifies that closing a window closes transient popups it opened, including nested popups
+    /// hoisted into the root window's children.
     #[test]
     fn a_closing_window_closes_the_popups_it_opened() {
         use azul_core::{
@@ -17303,12 +15717,8 @@ mod child_window_tests {
         );
     }
 
-    /// A key that reached the owner while its transient popup holds the keyboard goes into the
-    /// popup's mailbox (`forward_keys_to_popup`: headless, like X11, makes no popup a key
-    /// window) - and the owner runs the popup's pass right away, as X11, macOS and Win32 do
-    /// (`deliver_forwarded_keys`). Headless left the key in the mailbox until some other input
-    /// reached the popup, which in a script is never: a Modal never heard the Escape that
-    /// closes it (E2E-A, 2026-10-06).
+    /// Verifies that a key forwarded by an owner to a transient popup is replayed immediately on
+    /// the popup.
     #[test]
     fn a_key_the_owner_forwards_to_its_popup_is_replayed_by_the_popup_at_once() {
         use azul_core::window::{KeyboardState, OptionVirtualKeyCode};
@@ -17419,11 +15829,8 @@ mod child_window_tests {
             });
     }
 
-    /// A popup only mirrors its owner's subtree: when a callback of a web view in the popup asks
-    /// for a rebuild, the OWNER must be rebuilt, or the popup lays out the old content again.
-    /// The event pass does this for a popup's clicks and keys; a web view's report went through
-    /// the web view pump, which rebuilt the popup alone - AzDrive's card artwork never showed
-    /// VISA once nothing else woke the owner every frame.
+    /// Verifies that a `RefreshDom` from a popup's web view callback rebuilds the owner window so
+    /// the popup mirrors the updated subtree.
     #[test]
     fn a_popups_web_view_callback_asking_for_a_rebuild_rebuilds_its_owner() {
         let mut root = root_with(counting_owner_layout);
@@ -17480,9 +15887,7 @@ mod child_window_tests {
         );
     }
 
-    /// A window the app opened as OWNED (an Options window) closes when its owner closes, as
-    /// on every desktop: headless windows have no platform id, so an owned window named no
-    /// owner and stayed open after the window that opened it was gone.
+    /// Verifies that an owned window (`owned: true`) closes when its owner closes.
     #[test]
     fn an_owned_window_closes_with_the_window_that_opened_it() {
         let mut root = root();
@@ -17509,9 +15914,8 @@ mod child_window_tests {
         assert!(child_ids(&root).is_empty(), "the owned window closed with its owner");
     }
 
-    /// The app runs until its last window closes: a window the root opened without owning it
-    /// (AzMail's compose window) stays when the root closes, and the root's owned windows and
-    /// menus close with it. Headless ended the app with its first window.
+    /// Verifies that an unowned child window outlives a closed root window while owned windows and
+    /// menus close with the root.
     #[test]
     fn a_window_the_root_does_not_own_outlives_it() {
         let mut root = root();

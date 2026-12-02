@@ -1,16 +1,11 @@
-//! macOS: what [`DesktopState`] reads, with the system's own calls and no permission.
+//! macOS [`DesktopState`] backend using AppKit/CoreGraphics/CoreFoundation without special permissions.
 //!
-//! * The app in front: `-[NSWorkspace frontmostApplication]` (its `bundleIdentifier` and
-//!   `localizedName`). Plain Objective-C messages through `objc_msgSend` (the dll links no ObjC
-//!   binding crate for this), inside an autorelease pool of their own.
-//! * The pointer: `CGEventCreate(NULL)` and `CGEventGetLocation`, the current mouse location in
-//!   the global display coordinates (points, origin the TOP left of the primary display, y down).
-//!   The location is read; no event is posted or tapped, and no Accessibility or Input Monitoring
-//!   permission is asked for (those are for reading keys and clicks, not the position).
-//! * A locked screen: the session's dictionary (`CGSessionCopyCurrentDictionary`) says
-//!   `CGSSessionScreenIsLocked` while the lock screen shows (the key is absent otherwise), and the
-//!   screen saver counts as locked while it is the app in front (`com.apple.ScreenSaver.Engine`).
-//! * A sleeping display: `CGDisplayIsAsleep` of the main display.
+//! - Front app: `-[NSWorkspace frontmostApplication]` (`bundleIdentifier` and `localizedName`) via
+//!   `objc_msgSend` inside a local autorelease pool.
+//! - Pointer: `CGEventCreate(NULL)` + `CGEventGetLocation` in global display points (origin at top-left
+//!   of the primary display, y-down); requires no Accessibility or Input Monitoring permission.
+//! - Lock/sleep: `CGSSessionScreenIsLocked` from `CGSessionCopyCurrentDictionary`, treating
+//!   `com.apple.ScreenSaver.Engine` as locked, and `CGDisplayIsAsleep` for the main display.
 
 use std::{
     ffi::{c_char, c_void, CStr},
@@ -68,7 +63,7 @@ const UTF8: u32 = 0x0800_0100;
 /// The screen saver's own process, which is the app in front while it shows.
 const SCREEN_SAVER_BUNDLE: &str = "com.apple.ScreenSaver.Engine";
 
-/// `[object selector]` for a selector that takes nothing and returns an object (or a C string).
+/// Invokes `[object selector]` for a zero-argument selector returning an object or C string pointer.
 ///
 /// # Safety
 /// `object` is an Objective-C object (or nil) that answers `selector` with a pointer.

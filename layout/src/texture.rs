@@ -161,6 +161,14 @@ pub fn builtin_raw_texture(texture: BuiltinTexture) -> RawImage {
 }
 
 /// The texture as an image (`ImageRef::create_builtin_texture`).
+///
+/// # Arguments
+///
+/// * `texture` - Texture parameter (`BuiltinTexture`, passed as `BuiltinTexture`).
+///
+/// # Returns
+///
+/// A new `ImageRef` instance initialized via `create_builtin_texture` (for example `ImageRef::create_builtin_texture(...)`).
 #[must_use]
 pub fn builtin_texture(texture: BuiltinTexture) -> ImageRef {
     ImageRef::new_rawimage(builtin_raw_texture(texture)).unwrap_or_else(|| {

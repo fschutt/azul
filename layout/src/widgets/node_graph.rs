@@ -54,14 +54,23 @@ use crate::{
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct NodeGraph {
+    /// Registered node template definitions available to instantiate.
     pub node_types: NodeTypeIdInfoMapVec,
+    /// Registered socket data types and visual styling rules.
     pub input_output_types: InputOutputTypeIdInfoMapVec,
+    /// Placed node instances keyed by `NodeGraphNodeId`.
     pub nodes: NodeIdNodeMapVec,
+    /// Whether multiple independent root output nodes may coexist in the graph.
     pub allow_multiple_root_nodes: bool,
+    /// Current pan offset of the node graph viewport canvas.
     pub offset: LogicalPosition,
+    /// Visual styling theme applied to nodes, wires, and canvas.
     pub style: NodeGraphStyle,
+    /// Callbacks invoked on graph node creation, deletion, dragging, editing, and wiring.
     pub callbacks: NodeGraphCallbacks,
+    /// Label displayed in the "Add Node" context menu or button.
     pub add_node_str: AzString,
+    /// Canvas zoom scale factor (`1.0` = 100%).
     pub scale_factor: f32,
 }
 
@@ -97,11 +106,13 @@ impl NodeGraph {
     }
 }
 
-/// Maps a [`NodeTypeId`] to its [`NodeTypeInfo`] metadata.
+/// Maps a `NodeTypeId` to its `NodeTypeInfo` metadata.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct NodeTypeIdInfoMap {
+    /// Node template identifier key.
     pub node_type_id: NodeTypeId,
+    /// Template schema, inputs, outputs, and title describing `node_type_id`.
     pub node_type_info: NodeTypeInfo,
 }
 
@@ -127,11 +138,13 @@ impl_vec_clone!(
 impl_vec_mut!(NodeTypeIdInfoMap, NodeTypeIdInfoMapVec);
 impl_vec_debug!(NodeTypeIdInfoMap, NodeTypeIdInfoMapVec);
 
-/// Maps an [`InputOutputTypeId`] to its [`InputOutputInfo`] metadata.
+/// Maps an `InputOutputTypeId` to its `InputOutputInfo` metadata.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct InputOutputTypeIdInfoMap {
+    /// Socket data type identifier key.
     pub io_type_id: InputOutputTypeId,
+    /// Display label and pin color describing `io_type_id`.
     pub io_info: InputOutputInfo,
 }
 
@@ -157,11 +170,13 @@ impl_vec_clone!(
 impl_vec_mut!(InputOutputTypeIdInfoMap, InputOutputTypeIdInfoMapVec);
 impl_vec_debug!(InputOutputTypeIdInfoMap, InputOutputTypeIdInfoMapVec);
 
-/// Maps a [`NodeGraphNodeId`] to its [`NodeGraphNode`] data.
+/// Maps a `NodeGraphNodeId` to its `NodeGraphNode` data.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct NodeIdNodeMap {
+    /// Unique identifier of the placed graph node instance.
     pub node_id: NodeGraphNodeId,
+    /// Node instance state, position, field values, and connections.
     pub node: NodeGraphNode,
 }
 
@@ -183,9 +198,11 @@ impl_vec_clone!(NodeIdNodeMap, NodeIdNodeMapVec, NodeIdNodeMapVecDestructor);
 impl_vec_mut!(NodeIdNodeMap, NodeIdNodeMapVec);
 impl_vec_debug!(NodeIdNodeMap, NodeIdNodeMapVec);
 
+/// Visual styling preset for a `NodeGraph` widget.
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 pub enum NodeGraphStyle {
+    /// Standard default node-graph theme.
     Default,
     // to be extended
 }
@@ -194,16 +211,37 @@ pub enum NodeGraphStyle {
 #[derive(Default, Debug, Clone)]
 #[repr(C)]
 pub struct NodeGraphCallbacks {
+    /// Optional callback invoked when a `node added` interaction happens in the `NodeGraph`.
     pub on_node_added: OptionOnNodeAdded,
+    /// Optional callback invoked when a `node removed` interaction happens in the `NodeGraph`.
     pub on_node_removed: OptionOnNodeRemoved,
+    /// Optional callback invoked when a `node dragged` interaction happens in the `NodeGraph`.
     pub on_node_dragged: OptionOnNodeDragged,
+    /// Optional callback invoked when a `node graph dragged` interaction happens in the `NodeGraph`.
     pub on_node_graph_dragged: OptionOnNodeGraphDragged,
+    /// Optional callback invoked when a `node connected` interaction happens in the `NodeGraph`.
     pub on_node_connected: OptionOnNodeConnected,
+    /// Optional callback invoked when a `node input disconnected` interaction happens in the `NodeGraph`.
     pub on_node_input_disconnected: OptionOnNodeInputDisconnected,
+    /// Optional callback invoked when a `node output disconnected` interaction happens in the `NodeGraph`.
     pub on_node_output_disconnected: OptionOnNodeOutputDisconnected,
+    /// Optional callback invoked when a `node field edited` interaction happens in the `NodeGraph`.
     pub on_node_field_edited: OptionOnNodeFieldEdited,
 }
 
+/// Callback type invoked when a new node is created in a `NodeGraph` widget.
+///
+/// # Arguments
+///
+/// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * `info` - Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * `new_node_type` - `NodeTypeId` identifying the schema type of the node.
+/// * `new_node_id` - Target `NodeGraphNodeId` identifying the affected node (for example `NodeGraphNodeId { inner: 0 }`).
+/// * `new_node_position` - Canvas position `NodeGraphNodePosition` where the node was placed.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnNodeAddedCallbackType = extern "C" fn(
     refany: RefAny,
     info: CallbackInfo,
@@ -218,6 +256,17 @@ impl_widget_callback!(
     OnNodeAddedCallbackType
 );
 
+/// Callback type invoked when a node is deleted from a `NodeGraph` widget.
+///
+/// # Arguments
+///
+/// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * `info` - Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * `node_id_to_remove` - Target `NodeGraphNodeId` identifying the affected node (for example `NodeGraphNodeId { inner: 0 }`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnNodeRemovedCallbackType =
     extern "C" fn(refany: RefAny, info: CallbackInfo, node_id_to_remove: NodeGraphNodeId) -> Update;
 impl_widget_callback!(
@@ -227,6 +276,17 @@ impl_widget_callback!(
     OnNodeRemovedCallbackType
 );
 
+/// Callback type invoked when the `NodeGraph` canvas viewport is panned.
+///
+/// # Arguments
+///
+/// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * `info` - Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * `drag_amount` - Cumulative drag delta `GraphDragAmount` recorded during the pointer drag.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnNodeGraphDraggedCallbackType =
     extern "C" fn(refany: RefAny, info: CallbackInfo, drag_amount: GraphDragAmount) -> Update;
 impl_widget_callback!(
@@ -236,6 +296,18 @@ impl_widget_callback!(
     OnNodeGraphDraggedCallbackType
 );
 
+/// Callback type invoked when a node is dragged inside a `NodeGraph` widget.
+///
+/// # Arguments
+///
+/// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * `info` - Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * `node_dragged` - `NodeGraphNodeId` value passed to `OnNodeDraggedCallbackType` (passed as `NodeGraphNodeId`).
+/// * `drag_amount` - Cumulative drag delta `NodeDragAmount` recorded during the pointer drag.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnNodeDraggedCallbackType = extern "C" fn(
     refany: RefAny,
     info: CallbackInfo,
@@ -249,6 +321,20 @@ impl_widget_callback!(
     OnNodeDraggedCallbackType
 );
 
+/// Callback type invoked when an edge is connected between two sockets in a `NodeGraph` widget.
+///
+/// # Arguments
+///
+/// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * `info` - Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * `input` - `NodeGraphNodeId` value passed to `OnNodeConnectedCallbackType` (passed as `NodeGraphNodeId`).
+/// * `input_index` - Zero-based slot or field index on the node (for example `0`).
+/// * `output` - `NodeGraphNodeId` value passed to `OnNodeConnectedCallbackType` (passed as `NodeGraphNodeId`).
+/// * `output_index` - Zero-based slot or field index on the node (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnNodeConnectedCallbackType = extern "C" fn(
     refany: RefAny,
     info: CallbackInfo,
@@ -264,6 +350,18 @@ impl_widget_callback!(
     OnNodeConnectedCallbackType
 );
 
+/// Callback type invoked when a connection is detached from an input socket in a `NodeGraph` widget.
+///
+/// # Arguments
+///
+/// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * `info` - Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * `input` - `NodeGraphNodeId` value passed to `OnNodeInputDisconnectedCallbackType` (passed as `NodeGraphNodeId`).
+/// * `input_index` - Zero-based slot or field index on the node (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnNodeInputDisconnectedCallbackType = extern "C" fn(
     refany: RefAny,
     info: CallbackInfo,
@@ -277,6 +375,18 @@ impl_widget_callback!(
     OnNodeInputDisconnectedCallbackType
 );
 
+/// Callback type invoked when a connection is detached from an output socket in a `NodeGraph` widget.
+///
+/// # Arguments
+///
+/// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * `info` - Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * `output` - `NodeGraphNodeId` value passed to `OnNodeOutputDisconnectedCallbackType` (passed as `NodeGraphNodeId`).
+/// * `output_index` - Zero-based slot or field index on the node (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnNodeOutputDisconnectedCallbackType = extern "C" fn(
     refany: RefAny,
     info: CallbackInfo,
@@ -290,6 +400,20 @@ impl_widget_callback!(
     OnNodeOutputDisconnectedCallbackType
 );
 
+/// Callback type invoked when an editable field value changes inside a `NodeGraph` node.
+///
+/// # Arguments
+///
+/// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * `info` - Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * `node_id` - Target `NodeGraphNodeId` identifying the affected node (for example `NodeGraphNodeId { inner: 0 }`).
+/// * `field_id` - Zero-based slot or field index on the node (for example `0`).
+/// * `node_type` - `NodeTypeId` identifying the schema type of the node.
+/// * `new_value` - Updated field value `NodeTypeFieldValue` committed by the user.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnNodeFieldEditedCallbackType = extern "C" fn(
     refany: RefAny,
     info: CallbackInfo,
@@ -425,6 +549,7 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct InputOutputTypeId {
+    /// Unique numeric identifier for a node socket data type.
     pub inner: u64,
 }
 
@@ -454,6 +579,7 @@ impl_vec_debug!(InputOutputTypeId, InputOutputTypeIdVec);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NodeTypeId {
+    /// Unique numeric identifier distinguishing registered node template types in a `NodeGraph`.
     pub inner: u64,
 }
 
@@ -461,6 +587,7 @@ pub struct NodeTypeId {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NodeGraphNodeId {
+    /// Unique numeric ID distinguishing individual nodes placed in a `NodeGraph`.
     pub inner: u64,
 }
 
@@ -468,10 +595,15 @@ pub struct NodeGraphNodeId {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct NodeGraphNode {
+    /// Template type ID defining this node's sockets and title.
     pub node_type: NodeTypeId,
+    /// 2D canvas `(x, y)` coordinates of this node's top-left corner.
     pub position: NodeGraphNodePosition,
+    /// Ordered editable parameter fields shown inside the node body.
     pub fields: NodeTypeFieldVec,
+    /// Incoming wire connections attached to input sockets.
     pub connect_in: InputConnectionVec,
+    /// Outgoing wire connections originating from output sockets.
     pub connect_out: OutputConnectionVec,
 }
 
@@ -479,7 +611,9 @@ pub struct NodeGraphNode {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct NodeTypeField {
+    /// Parameter field label displayed inside the node.
     pub key: AzString,
+    /// Current typed parameter value for this field.
     pub value: NodeTypeFieldValue,
 }
 
@@ -505,10 +639,15 @@ impl_vec_mut!(NodeTypeField, NodeTypeFieldVec);
 #[derive(Debug, Clone)]
 #[repr(C, u8)]
 pub enum NodeTypeFieldValue {
+    /// Editable single-line string value inside a graph node.
     TextInput(AzString),
+    /// Editable floating-point scalar inside a graph node.
     NumberInput(f32),
+    /// Editable boolean toggle inside a graph node.
     CheckBox(bool),
+    /// Editable RGBA `ColorU` swatch inside a graph node.
     ColorInput(ColorU),
+    /// Editable optional file path string inside a graph node.
     FileInput(OptionString),
 }
 
@@ -516,7 +655,9 @@ pub enum NodeTypeFieldValue {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct InputConnection {
+    /// Zero-based index of this input socket on the node.
     pub input_index: usize,
+    /// Upstream `(node_id, output_index)` wire feeding this input socket.
     pub connects_to: OutputNodeAndIndexVec,
 }
 
@@ -546,7 +687,9 @@ impl_vec_mut!(InputConnection, InputConnectionVec);
 #[derive(Copy, Debug, Clone)]
 #[repr(C)]
 pub struct OutputNodeAndIndex {
+    /// Identifier of the upstream node owning the connected output.
     pub node_id: NodeGraphNodeId,
+    /// Zero-based output socket index on `node_id`.
     pub output_index: usize,
 }
 
@@ -576,7 +719,9 @@ impl_vec_mut!(OutputNodeAndIndex, OutputNodeAndIndexVec);
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct OutputConnection {
+    /// Zero-based index of the source output socket on this node.
     pub output_index: usize,
+    /// Target `(node_id, input_index)` endpoints wired from this output socket.
     pub connects_to: InputNodeAndIndexVec,
 }
 
@@ -606,7 +751,9 @@ impl_vec_mut!(OutputConnection, OutputConnectionVec);
 #[derive(Copy, Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct InputNodeAndIndex {
+    /// Identifier of the downstream node owning the connected input.
     pub node_id: NodeGraphNodeId,
+    /// Zero-based input socket index on `node_id`.
     pub input_index: usize,
 }
 
@@ -699,7 +846,9 @@ impl fmt::Display for NodeGraphError {
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct GraphDragAmount {
+    /// Horizontal canvas pan delta in logical pixels.
     pub x: f32,
+    /// Vertical canvas pan delta in logical pixels.
     pub y: f32,
 }
 
@@ -707,11 +856,14 @@ pub struct GraphDragAmount {
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct NodeDragAmount {
+    /// Horizontal node drag delta in canvas units.
     pub x: f32,
+    /// Vertical node drag delta in canvas units.
     pub y: f32,
 }
 
 impl NodeGraph {
+    /// Swaps `self` with an empty `NodeGraph` and returns the previous graph.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut default = Self::default();
@@ -1055,32 +1207,25 @@ impl NodeGraph {
         Ok(())
     }
 
-    /// The graph as DOM: every node and every connection, whatever the size of
-    /// the box it is shown in. A graph of a few hundred nodes should use
-    /// [`Self::dom_in_view`]: each node is a hundred DOM nodes and more, and
-    /// all of them are laid out and painted whether they are on screen or not.
+    /// Builds the full `NodeGraph` DOM eagerly (prefer `dom_in_view` for large graphs with hundreds of nodes).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `NodeGraph::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         self.dom_in_view(LogicalSize::zero())
     }
 
-    /// The graph as DOM, for a box of `view_size` (logical px, the size of the
-    /// area the graph is shown in): only the nodes and connections that touch
-    /// the box, or lie within half its width and height of it, become DOM -
-    /// a graph of 270 nodes in a 1230 x 700 window is the 16 to 31 nodes it
-    /// shows plus a margin, not 41 000 DOM nodes (2.5 s of layout, and a 38 000-item
-    /// display list translated again after every frame). A node that has no DOM
-    /// stays in the graph (`NodeGraph::nodes` is untouched, and the callbacks
-    /// get all of them); it gets its DOM when the graph is built again with an
-    /// `offset` that brings it near the box - so the widget asks the app to
-    /// build the graph again when a pan ends that brought a node or connection
-    /// without DOM near the box (`on_node_graph_dragged` only tells the app the
-    /// amount; a pan among the nodes that have their DOM asks for nothing), and
-    /// a pan within the margin shows the nodes that were just off screen
-    /// without waiting for that.
+    /// Builds the `NodeGraph` DOM culled to nodes and connections within or near `view_size` (falls back to full `dom` if `view_size` is non-positive).
     ///
-    /// A `view_size` that is not positive and finite (`0 x 0`) shows
-    /// everything, as [`Self::dom`] does.
+    /// # Arguments
+    ///
+    /// * `view_size` - View size parameter (`LogicalSize`, for example `LogicalSize::new(320.0, 240.0)`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `NodeGraph::dom_in_view`.
     #[must_use]
     pub fn dom_in_view(self, view_size: LogicalSize) -> Dom {
         self.dom_in_view_as(view_size, pan_mode())

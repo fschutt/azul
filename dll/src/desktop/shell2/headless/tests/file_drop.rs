@@ -1,12 +1,6 @@
-//! A file drop is one event, however many passes the window runs for it.
-//!
-//! The OS hands the window one drop (macOS `performDragOperation:`, Windows
-//! `IDropTarget::Drop`, XDND / Wayland `drop`) with every dropped file in it.
-//! An app whose drop handler rebuilds the page makes the event pass run again
-//! for the rebuilt DOM, and that pass must not deliver the same drop a second
-//! time: AzDrive uploaded the dropped file once per pass and raised a notice
-//! for each upload. A drag moving over the window is one `HoveredFile` per
-//! move, and the drop ends the hover.
+//! Integration tests verifying that one OS file drop (`performDragOperation:`, `IDropTarget::Drop`,
+//! XDND/Wayland `drop`) triggers `DroppedFile` once even when the handler rebuilds the DOM, while
+//! `HoveredFile` fires per drag move until drop.
 
 use std::sync::Mutex;
 
@@ -166,7 +160,7 @@ fn a_drag_over_the_window_is_one_hover_per_move_and_the_drop_ends_it() {
         "the drop ended the drag: nothing hovers the window any more"
     );
 
-    // A later pass that has nothing to do with the drag hears neither again.
+    // Subsequent unrelated passes do not re-fire hover or drop callbacks.
     window.inject_event(HeadlessEvent::MouseMove { x: 60.0, y: 60.0 });
     window.pump_once(true);
     let heard = heard.lock().unwrap();

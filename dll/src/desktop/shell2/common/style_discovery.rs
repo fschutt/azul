@@ -1,27 +1,18 @@
-//! What the start of an app asks of the system and of subprocesses, as pure decisions with their tests: whether a
-//! command-line fallback may answer an accessibility flag, and the line `App::create` logs for each of its steps
-//! (`AZ_LOG=debug`), so that the next number of the start is read and not guessed.
+//! Pure helpers and tests for startup system-style discovery decisions and parser adapters.
 
 use azul_css::dynamic_selector::BoolCondition;
 
-/// Whether the command line may answer an accessibility flag (reduced motion, increased contrast): only where the native
-/// query did not run (`native_answered` false) and left the flag at its default. A native `False` is an answer: asking
-/// `defaults read` again costs a process (7 ms on a Mac, on the window's thread) for the answer the system already gave.
+/// Returns `true` if a CLI fallback should query an accessibility flag (`native_answered` is false and native value is `False`), avoiding redundant 7 ms `defaults read` subprocesses.
 #[must_use]
 pub fn cli_fallback_wanted(native_answered: bool, native: BoolCondition) -> bool {
     !native_answered && native == BoolCondition::False
 }
 
-/// A registry value as the text `reg query` prints it (`    <name>    <REG_TYPE>    <data>`, a DWORD as `0x` and
-/// lowercase hex, binary as uppercase hex, a string as it is, a line ending of `\r\n`): the Windows style discovery
-/// reads the registry natively (`RegGetValueW`) and hands the SAME text to the parsers that read `reg query`'s output
-/// (`azul_css::system::windows_accent`, the build number, the flags), so what it reads and how it reads it are the
-/// parsers' that are tested, and no `reg.exe` or PowerShell is started for it (each is a process: 30 to 100 ms, and
-/// PowerShell several hundred, on the window's thread, before the first frame).
+/// Formats a native Win32 registry value (`RegGetValueW`) as `reg query` text for shared CSS parsers,
+/// avoiding 30-100+ ms `reg.exe` / PowerShell subprocesses on startup.
 ///
-/// `ty` is the registry type (1 `REG_SZ`, 2 `REG_EXPAND_SZ`, 3 `REG_BINARY`, 4 `REG_DWORD`) and `bytes` the data as the
-/// registry holds it (a string as UTF-16LE with its terminating NUL, a DWORD as 4 little-endian bytes). `None` for a
-/// type the discovery does not read or data that does not fit it.
+/// Supports `ty` values `1` (`REG_SZ`), `2` (`REG_EXPAND_SZ`), `3` (`REG_BINARY`), and `4` (`REG_DWORD`);
+/// returns `None` for unsupported types or malformed data.
 #[must_use]
 pub fn reg_value_text(name: &str, ty: u32, bytes: &[u8]) -> Option<String> {
     let (type_name, data) = match ty {
@@ -46,13 +37,7 @@ pub fn reg_value_text(name: &str, ty: u32, bytes: &[u8]) -> Option<String> {
     Some(format!("    {name}    {type_name}    {data}\r\n"))
 }
 
-/// The cache directory of an Android app process, from what the process knows of itself: `cmdline` is its
-/// `/proc/self/cmdline` (an app process is named after its package, `package` or `package:suffix` for a secondary
-/// process, NUL-terminated) and `uid` its user id (`user * 100000 + app id`). The font registry keeps its manifest in
-/// the platform's cache directory (`dirs::cache_dir()`), which Android has no answer for: `HOME` is unset in an app
-/// process and the password database says `/`, so the manifest could neither be read nor written and EVERY launch
-/// scanned and parsed the fonts of the phone again (the startup timeline's `fonts:disk_cache_read loaded=false`).
-/// `None` for anything that is not an app process (a binary run from `adb shell` is named by its path).
+/// Derives an Android app's `/data/user/<user>/<package>/cache` directory from `/proc/self/cmdline` and `uid` (since `dirs::cache_dir()` fails without `HOME`); returns `None` for non-app binaries.
 #[must_use]
 pub fn android_app_cache_dir(cmdline: &[u8], uid: u32) -> Option<std::path::PathBuf> {
     let name = std::str::from_utf8(cmdline.split(|b| *b == 0).next()?).ok()?;
@@ -66,12 +51,7 @@ pub fn android_app_cache_dir(cmdline: &[u8], uid: u32) -> Option<std::path::Path
     well_formed.then(|| std::path::PathBuf::from(format!("/data/user/{}/{package}/cache", uid / 100_000)))
 }
 
-/// What `gsettings list-recursively <schema>` printed, as the keys of the schema with their values: one line per key,
-/// `<schema> <key> <value>`, the value as `gsettings get` prints it (GVariant text: `'Cantarell 11'`, `uint32 11`,
-/// `true`, `['a', 'b']`). One process answers every key of the schema; the Linux discovery used to run `gsettings get`
-/// once per key (about thirty processes on a GNOME desktop, each of which loads GLib and dconf). The value is returned
-/// with the blanks around it dropped and the quotes of a string stripped, exactly as `gsettings get` was read. Lines of
-/// another shape (a warning, an empty line) are skipped.
+/// Parses `gsettings list-recursively <schema>` output into key -> unquoted GVariant value pairs (replacing ~30 per-key `gsettings get` calls), skipping warnings and blank lines.
 #[must_use]
 pub fn parse_gsettings_listing(listing: &str) -> std::collections::BTreeMap<String, String> {
     let mut keys = std::collections::BTreeMap::new();

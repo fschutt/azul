@@ -772,6 +772,16 @@ const DIFFICULT_TYPE_MODULES: &[(&str, &str)] = &[
     ("CornerRadii", "window"),
     ("SystemBar", "window"),
     ("Fingerprint", "window"),
+    // What the user set in the system's accessibility and display settings (`SystemStyle::preferences`,
+    // `CallbackInfo::get_accessibility_preferences`) and the `@media` conditions that read it: one feature,
+    // one module, beside `SystemStyle` that carries it. The keywords split it ("Accessibility" files two of
+    // the types with the accessibility tree's vocabulary in dom, "Setting", "Contrast" and "Text" the rest
+    // elsewhere); `AccessibilitySettings`, the older mirror struct, keeps its place in dom.
+    ("AccessibilityPreferences", "css"),
+    ("AccessibilityCondition", "css"),
+    ("SettingState", "css"),
+    ("ContrastPreference", "css"),
+    ("TextSizeCategory", "css"),
 ];
 
 /// Module for a known-difficult type name, if it is one.
@@ -1394,6 +1404,36 @@ pub fn analyze_ffi_difficulty(type_str: &str) -> FfiDifficulty {
     FfiDifficulty::Easy
 }
 
+/// Default module summary documentation for modules lacking `doc` in `api.json`.
+pub fn default_module_doc(module: &str) -> Option<&'static str> {
+    match module {
+        "audio" => Some("Audio playback sinks, input/output device enumeration, encoding/decoding, and echo cancellation."),
+        "biometric" => Some("Platform biometric authentication prompts (Touch ID, Face ID, Windows Hello, Android Biometric)."),
+        "camera" => Some("Camera device selection and video capture configuration."),
+        "db" => Some("Embedded SQLite key/value database with reactive queries, schema indexes, and remote sync."),
+        "file" => Some("Cross-platform file system reading, writing, directory listing, and metadata utilities."),
+        "fmt" => Some("FFI-safe value formatting arguments and interpolated format string support."),
+        "gamepad" => Some("Gamepad controller state, axis/button polling, and raw HID device access."),
+        "gesture" => Some("Touch gestures, stylus/tablet tool state, dial controls, and haptic feedback."),
+        "iroh" => Some("Peer-to-peer networking endpoints, direct/relay transport stats, and load balancing via iroh."),
+        "json" => Some("FFI-safe JSON parsing, inspection, and serialization types."),
+        "misc" => Some("Miscellaneous platform capabilities, permissions, release metadata, and transient window controls."),
+        "notification" => Some("Desktop and mobile local notifications with action buttons, scheduling, and click callbacks."),
+        "pdf" => Some("PDF generation, page setup/margins, headers/footers, AcroForm fields, and vector overlays."),
+        "screen" => Some("Screen and window video capture and recording controls."),
+        "sensor" => Some("Device sensors (proximity, power, battery, thermal, and network connectivity status)."),
+        "shells" => Some("High-level application shell templates (browser, media player, call UI, navigation, and command palette)."),
+        "speech" => Some("Speech-to-text recognition sessions, audio streaming, and offline model management."),
+        "tray" => Some("System tray / menu bar icons, retained context menus, and tray activation events."),
+        "url" => Some("URL parsing and OAuth/PKCE browser authentication session helpers."),
+        "uuid" => Some("Universally unique identifier (UUID) generation and formatting utilities."),
+        "video" => Some("Hardware/software video decoding, encoding, MP4 muxing/demuxing, and video frames."),
+        "webtransport" => Some("Real-time multi-peer WebTransport room streaming, audio/video frames, and chat messages."),
+        "zip" => Some("In-memory and file-based ZIP archive reading and creation utilities."),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1945,6 +1985,22 @@ mod tests {
         assert_eq!(difficult_type_module("EchoCanceller"), Some("audio"));
         assert_eq!(difficult_type_module("MediaType"), None);
         assert_ne!(determine_module("MediaType").0, "audio");
+    }
+
+    /// The user's accessibility preferences live in one module, beside the style that carries them, and the
+    /// older `AccessibilitySettings` is not captured by their names.
+    #[test]
+    fn the_accessibility_preferences_live_beside_the_system_style() {
+        for name in [
+            "AccessibilityPreferences",
+            "AccessibilityCondition",
+            "SettingState",
+            "ContrastPreference",
+            "TextSizeCategory",
+        ] {
+            assert_eq!(difficult_type_module(name), Some("css"), "{name}");
+        }
+        assert_eq!(difficult_type_module("AccessibilitySettings"), None);
     }
 
     /// The sample belongs with the pen types it carries, not in "dom".

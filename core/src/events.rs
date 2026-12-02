@@ -27,11 +27,9 @@ pub enum EasingFunction {
     Linear,
     EaseInOut,
     EaseOut,
-    /// Critically-damped spring settle (ledger #28, per the animation
-    /// design doc): position eases like a spring released toward the
-    /// target — fast initial pull, asymptote-free exact landing. Evaluated
-    /// analytically from normalized time (same curve family the scroll
-    /// physics integrates numerically).
+    /// Critically-damped spring settle: eases like a spring released toward the
+    /// target (fast initial pull, asymptote-free exact landing), evaluated
+    /// analytically from normalized time (matching the scroll physics curve).
     Spring,
 }
 
@@ -95,11 +93,10 @@ pub enum ProcessEventResult {
     DoNothing = 0,
     ShouldReRenderCurrentWindow = 1,
     ShouldUpdateDisplayListCurrentWindow = 2,
-    // GPU transforms changed: do another hit-test and recurse
-    // until nothing has changed anymore
+    // GPU transforms changed: re-run hit-testing and recurse until stable.
     UpdateHitTesterAndProcessAgain = 3,
     // Restyle or runtime edit changed layout-affecting properties:
-    // re-run layout on the EXISTING StyledDom (no DOM rebuild).
+    // re-run layout on the existing StyledDom (no DOM rebuild).
     ShouldIncrementalRelayout = 4,
     // Full DOM rebuild via user's layout_callback()
     ShouldRegenerateDomCurrentWindow = 5,
@@ -202,21 +199,15 @@ pub enum ScrollDeltaMode {
     Page,
 }
 
-/// Where a wheel or trackpad scroll delta lies in its gesture.
+/// Phase of a wheel or trackpad scroll delta within its gesture.
 ///
-/// A trackpad scroll is a gesture: the fingers come down, move and lift, and
-/// the OS may then go on with a momentum tail of deltas the fingers did not
-/// make. A wheel step is no gesture at all. An app that pans by the deltas
-/// needs to know which is which: to start a pan at `Began`, to settle it at
-/// `Ended` (instead of a timer guessing when the deltas stopped), and to
-/// take or ignore the momentum.
-///
-/// Read with `CallbackInfo::get_scroll_phase` (the fingers) and
-/// `CallbackInfo::get_scroll_momentum_phase` (the momentum after them), as
-/// macOS reports them (`NSEvent.phase` / `momentumPhase`). Wayland reports
-/// the end of a finger scroll (`axis_stop`), as `Ended`; a platform that
-/// reports no phase (Windows, X11's core wheel, a ratcheting wheel anywhere)
-/// gives `None`.
+/// - Trackpad gestures transition from `Began` through `Changed` to `Ended`, followed by an
+///   optional OS momentum tail.
+/// - Discrete mouse wheel steps are not gestures and report `None`.
+/// - Read finger phase via `CallbackInfo::get_scroll_phase` and momentum phase via
+///   `CallbackInfo::get_scroll_momentum_phase`.
+/// - Platform behavior: macOS maps `NSEvent.phase` / `momentumPhase`; Wayland maps
+///   `axis_stop` to `Ended`; Windows, X11 core wheel, and ratcheting wheels report `None`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(C)]
 pub enum ScrollPhase {
@@ -242,9 +233,7 @@ pub enum ScrollDirection {
     Right,
 }
 
-// ============================================================================
 // W3C CSSOM View Module - Scroll Into View Types
-// ============================================================================
 
 /// W3C-compliant scroll-into-view options
 ///
@@ -264,6 +253,10 @@ pub struct ScrollIntoViewOptions {
 
 impl ScrollIntoViewOptions {
     /// Create options with "nearest" alignment for both axes
+    ///
+    /// # Returns
+    ///
+    /// A new `ScrollIntoViewOptions` instance initialized via `nearest` (for example `ScrollIntoViewOptions::nearest(...)`).
     #[must_use]
     pub const fn nearest() -> Self {
         Self {
@@ -274,6 +267,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Create options with "center" alignment for both axes
+    ///
+    /// # Returns
+    ///
+    /// A new `ScrollIntoViewOptions` instance initialized via `center` (for example `ScrollIntoViewOptions::center(...)`).
     #[must_use]
     pub const fn center() -> Self {
         Self {
@@ -284,6 +281,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Create options with "start" alignment for both axes
+    ///
+    /// # Returns
+    ///
+    /// A new `ScrollIntoViewOptions` instance initialized via `start` (for example `ScrollIntoViewOptions::start(...)`).
     #[must_use]
     pub const fn start() -> Self {
         Self {
@@ -294,6 +295,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Create options to align the end of the target with the end of the viewport
+    ///
+    /// # Returns
+    ///
+    /// A new `ScrollIntoViewOptions` instance initialized via `end` (for example `ScrollIntoViewOptions::end(...)`).
     #[must_use]
     pub const fn end() -> Self {
         Self {
@@ -304,6 +309,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Set instant scroll behavior
+    ///
+    /// # Returns
+    ///
+    /// Updated `ScrollIntoViewOptions` with `instant` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_instant(mut self) -> Self {
         self.behavior = ScrollIntoViewBehavior::Instant;
@@ -311,6 +320,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Set smooth scroll behavior
+    ///
+    /// # Returns
+    ///
+    /// Updated `ScrollIntoViewOptions` with `smooth` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_smooth(mut self) -> Self {
         self.behavior = ScrollIntoViewBehavior::Smooth;
@@ -366,7 +379,7 @@ pub enum LifecycleReason {
     Update,
     /// Node was removed from DOM
     Unmount,
-    /// A `<transient-window>` was closed by the USER (outside click, Escape),
+    /// A `<transient-window>` was closed by the user (outside click, Escape),
     /// not by the app flipping `open`.
     Dismiss,
     /// A `<transient-window>` was torn off its anchor into a free toplevel
@@ -381,9 +394,13 @@ pub enum LifecycleReason {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 #[repr(C)]
 pub struct KeyModifiers {
+    /// Whether Shift is currently pressed.
     pub shift: bool,
+    /// Whether Control is currently pressed.
     pub ctrl: bool,
+    /// Whether Alt / Option is currently pressed.
     pub alt: bool,
+    /// Whether Super / Command / Windows key is currently pressed.
     pub meta: bool,
 }
 
@@ -422,14 +439,11 @@ impl KeyModifiers {
         !self.shift && !self.ctrl && !self.alt && !self.meta
     }
 
-    /// Is the platform's PRIMARY shortcut modifier held? Cmd (`meta`) on
-    /// macOS, Ctrl everywhere else - the modifier of Copy, Save, Undo and of
-    /// a list's toggle-click.
+    /// Returns whether the platform primary shortcut modifier is held (Cmd on macOS, Ctrl on other platforms).
     ///
-    /// Test this, never `ctrl || meta`: on a Mac Ctrl+click is the secondary
-    /// click and Ctrl+S is not Save, and elsewhere the Win key is not Ctrl.
-    /// "macOS" means [`crate::window::mac_shortcut_conventions`]: an X11
-    /// window on a Mac follows the Linux rule.
+    /// # Returns
+    ///
+    /// `true` if `primary_down` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn primary_down(&self) -> bool {
         self.primary_down_for(crate::window::mac_shortcut_conventions())
@@ -447,21 +461,16 @@ impl KeyModifiers {
     }
 }
 
-/// What kind of device produced a pointer event.
+/// Physical device family that produced a pointer event.
 ///
-/// The same discriminator the web calls `PointerEvent.pointerType`, GTK calls
-/// `GdkInputSource` and Qt calls `QInputDevice::DeviceType`. Azul splits Mouse,
-/// Touch and Pen into separate FILTERS, which is a stronger guarantee than a
-/// runtime tag — but it cannot express the distinctions WITHIN the pointer
-/// family, and those matter:
+/// Equivalent to `PointerEvent.pointerType` (web), `GdkInputSource` (GTK), and
+/// `QInputDevice::DeviceType` (Qt), distinguishing subtypes within the pointer family:
 ///
-/// - A touchpad and a mouse both arrive as a synthesized pointer. Telling them apart is what lets
-///   an app know a pinch gesture is possible at all, and whether "scroll" means a wheel detent or a
-///   continuous drag.
-/// - A trackball and a trackpoint have their own acceleration and scroll semantics, which is why
-///   GTK and Android name them separately.
-/// - A pen reported through the pointer path (a stylus acting as a mouse, the Wayland tablet
-///   bridge) is not a finger and not a mouse.
+/// - Separates touchpads from mice (needed to know whether pinch gestures or continuous
+///   scroll deltas apply).
+/// - Distinguishes trackballs and trackpoints, which have distinct acceleration and scroll
+///   semantics.
+/// - Identifies a stylus routed through the pointer path (such as the Wayland tablet bridge).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum PointerSource {
@@ -469,7 +478,7 @@ pub enum PointerSource {
     Unknown,
     /// A mouse.
     Mouse,
-    /// An indirect touch surface — a laptop trackpad or a Magic Trackpad.
+    /// An indirect touch surface - a laptop trackpad or a Magic Trackpad.
     Touchpad,
     /// A trackball.
     Trackball,
@@ -495,24 +504,17 @@ pub struct MouseEventData {
     pub buttons: u8,
     /// Modifier keys state
     pub modifiers: KeyModifiers,
-    /// What produced this event. APPENDED for ABI stability.
+    /// Input device kind that produced this event.
     pub source: PointerSource,
-    /// Which physical device produced it, or `0` when the platform does not
-    /// say. APPENDED for ABI stability.
+    /// Physical device identifier (`0` when unspecified by the platform).
     ///
-    /// Only `PenState`, `GamepadState` and `TabletPadState` carried a device id
-    /// before, so a mouse event could not say WHICH of two mice moved — and
-    /// `MouseState` used to be a single global, which is why multi-seat (a
-    /// kiosk, a shared display, two people on one compositor) was not
-    /// expressible at all. The state fans out per seat since 9b-ii; this
-    /// field stays the PHYSICAL device, `seat_id` below says which cursor.
+    /// Distinct from `seat_id`, which identifies the logical pointer seat.
     pub device_id: u64,
-    /// Which pointer SEAT - which independent cursor - produced it. APPENDED
-    /// (9b-ii). `PRIMARY_POINTER_SEAT` (0) for the ordinary mouse, which is
-    /// every event on a platform with one cursor; an X11 MPX master id or a
-    /// Wayland seat otherwise. A callback that receives a non-zero value
-    /// reads that seat's state through `get_pointer_seat_state`, because
-    /// `get_current_mouse_state` is the PRIMARY seat by definition.
+    /// Logical pointer seat ID (`PRIMARY_POINTER_SEAT` (0) for the primary
+    /// cursor; X11 MPX master ID or Wayland seat ID otherwise).
+    ///
+    /// Non-zero seats read their state via `get_pointer_seat_state`;
+    /// `get_current_mouse_state` always returns the primary seat.
     pub seat_id: u64,
 }
 
@@ -541,16 +543,11 @@ pub struct KeyboardEventData {
     pub modifiers: KeyModifiers,
     /// Whether this is a repeat event
     pub repeat: bool,
-    /// Which physical keyboard produced this event, or `0` when the platform
-    /// does not say. APPENDED for ABI stability.
-    ///
-    /// Same reasoning as `MouseEventData::device_id`: with two keyboards
-    /// attached — a laptop's built-in and an external, or a barcode scanner
-    /// presenting as a keyboard — nothing could tell their input apart.
+    /// Physical keyboard identifier (`0` when unspecified by the platform),
+    /// used to distinguish multiple attached keyboards.
     pub device_id: u64,
-    /// Which KEYBOARD SEAT pressed (9b-ii-a-i): `PRIMARY_POINTER_SEAT` for
-    /// the ordinary keyboard, a seat id for a second person's - the same
-    /// number their pointer events carry.
+    /// Logical keyboard seat ID (`PRIMARY_POINTER_SEAT` for the primary
+    /// keyboard, matching the pointer seat ID for multi-seat inputs).
     pub seat_id: u64,
 }
 
@@ -574,9 +571,8 @@ pub struct ScrollEventData {
     pub delta: LogicalPosition,
     /// How the delta should be interpreted
     pub delta_mode: ScrollDeltaMode,
-    /// Which pointer SEAT turned the wheel (9b-ii-b); `PRIMARY_POINTER_SEAT`
-    /// for the ordinary mouse. A second cursor's wheel scrolls the node under
-    /// THAT cursor, so the event names the seat the way a mouse event does.
+    /// Logical pointer seat ID for this wheel event (`PRIMARY_POINTER_SEAT`
+    /// for the primary pointer); secondary seats scroll the node under their cursor.
     pub seat_id: u64,
 }
 
@@ -589,7 +585,7 @@ pub struct TouchEventData {
     pub position: LogicalPosition,
     /// Touch force/pressure (0.0 - 1.0)
     pub force: f32,
-    /// The SEAT whose touchscreen this is (9b-ii-a-i-c); ids are per seat.
+    /// Logical seat ID that owns this touchscreen (IDs are per seat).
     pub seat_id: u64,
 }
 
@@ -620,28 +616,13 @@ pub struct WindowEventData {
     pub position: Option<LogicalPosition>,
 }
 
-/// Type-specific event data for text-input (editing) events.
+/// Caret or highlighted segment range inside an active IME preedit string.
 ///
-/// Data carried by `EventType::RawMouseMotion`.
-///
-/// Raw motion is what a 3D viewport, a map orbit, an infinite-drag number
-/// scrubber and a first-person camera all need, and it is NOT the difference
-/// between two cursor positions. Absolute positions have already had the OS
-/// pointer-acceleration curve applied and are clamped to the screen, so
-/// differencing them gives accelerated motion that stops dead at the edge of
-/// the display. These deltas are pre-acceleration and unbounded.
-/// Where the caret sits INSIDE an open IME preedit.
-///
-/// Both offsets are into the preedit string, not into the document: the
-/// preedit is not committed text and has no position in the document until it
-/// is. An IME uses this to place its candidate window under the segment being
-/// edited, and a `begin != end` pair is a SELECTED segment - several IMEs
-/// (Japanese conversion especially) move a highlighted region through the
-/// preedit as the user cycles candidates.
-///
-/// A named struct rather than the `(usize, usize)` this used to be, because a
-/// non-empty tuple has no C representation - so the accessor could not be
-/// exposed at all and no binding could read an IME's caret.
+/// - Byte offsets index into the preedit string rather than the document, since preedit text
+///   is not yet committed.
+/// - Used by IMEs to position the candidate window under the active segment.
+/// - A range with `begin != end` denotes a selected segment (for example while cycling
+///   conversion candidates).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct CompositionCursor {
@@ -663,7 +644,7 @@ azul_css::impl_option!(
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct RawMotionEventData {
-    /// Horizontal motion in the device's own units. NOT logical pixels: a
+    /// Horizontal motion in the device's own units. not logical pixels: a
     /// mouse reports counts, whose size depends on its DPI, which is exactly
     /// why a sensitivity setting exists.
     pub dx: f64,
@@ -679,11 +660,10 @@ azul_css::impl_option!(
     [Debug, Copy, Clone, PartialEq]
 );
 
-/// Data carried by a `MediaControl` event (9h-i-a-i-a, 9h-i-a-i-b): what the
-/// platform's media controls asked for.
+/// Data carried by a `MediaControl` event from platform media controls.
 ///
-/// The URI of an `OpenUri` is not repeated here -
-/// `CallbackInfo::get_media_control_request` carries the whole request.
+/// The URI of an `OpenUri` is omitted here; `CallbackInfo::get_media_control_request`
+/// carries the full request.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct MediaControlEventData {
@@ -695,12 +675,10 @@ pub struct MediaControlEventData {
     pub volume: f32,
 }
 
-/// What the system did to the user's session.
+/// System session state change (screen lock/unlock or sleep/wake transition).
 ///
-/// The screen locked or unlocked, the machine is about to sleep or woke from it. Delivered as a
-/// `SessionChange` event at the root and readable through
-/// `CallbackInfo::get_session_change`. A password manager locks its vault on
-/// `Locked` and `WillSleep`.
+/// Delivered as a `SessionChange` event at the root and read via
+/// `CallbackInfo::get_session_change` (for example to lock a vault on `Locked` or `WillSleep`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SessionChange {
@@ -720,8 +698,7 @@ azul_css::impl_option!(
     [Debug, Clone, Copy, PartialEq, Eq]
 );
 
-/// Data carried by a `SystemAudioChange` event (9h-i-a-i-d-i): what the
-/// system did with the audio the app took over. Also readable through
+/// Data carried by a `SystemAudioChange` event, also readable via
 /// `CallbackInfo::get_system_audio_change`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
@@ -729,24 +706,15 @@ pub struct SystemAudioEventData {
     pub change: crate::media_session::SystemAudioChange,
 }
 
-/// Data carried by the three IME composition events.
+/// Data carried by IME composition events (`CompositionStart`, `CompositionUpdate`, `CompositionEnd`).
 ///
-/// Every desktop shell already runs a real IME client — Win32 `WM_IME_*` with
-/// candidate-window positioning, macOS `NSTextInputClient`, Wayland
-/// `zwp_text_input_v3` preedit/commit, X11 XIM plus the xkb Compose layer —
-/// and all of it terminated in the engine's text cache. The built-in text
-/// widgets therefore worked, but an app rendering its own composition (a code
-/// editor, a terminal, a chat box with inline candidates) had no way to see
-/// it, because the `Composition*` filters had no event to carry.
-///
-/// The shape is the intersection of what the platforms report, which is also
-/// what W3C `CompositionEvent` and Wayland `preedit_string` agree on.
+/// Exposes the common platform IME surface (Win32 `WM_IME_*`, macOS `NSTextInputClient`,
+/// Wayland `zwp_text_input_v3`, X11 XIM/xkb Compose) matching W3C `CompositionEvent` and
+/// Wayland `preedit_string`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompositionEventData {
-    /// The preedit (composition) text as it currently stands. Empty on
-    /// `CompositionStart`, and on `CompositionEnd` this is the committed
-    /// string — W3C defines `compositionend.data` as what was committed, not
-    /// what was pending.
+    /// Current preedit (composition) text: empty on `CompositionStart`, and the
+    /// committed string on `CompositionEnd` (matching W3C `compositionend.data`).
     pub data: String,
     /// Byte offset of the selection/caret start within `data`. Wayland sends
     /// this directly (`preedit_string(text, cursor_begin, cursor_end)`);
@@ -756,18 +724,13 @@ pub struct CompositionEventData {
     /// Byte offset of the selection/caret end within `data`. Equal to
     /// `cursor_begin` for a collapsed caret.
     pub cursor_end: usize,
-    /// The SEAT whose input method this is (9b-ii-a-i-d-ii-c-i); the primary
-    /// is `PRIMARY_POINTER_SEAT`. The Focus filter delivers a seat's
-    /// composition to that seat's focused node.
+    /// Logical seat ID for this input method (`PRIMARY_POINTER_SEAT` for primary);
+    /// Focus filters deliver composition to that seat's focused node.
     pub seat_id: u64,
 }
 
-/// Carried by `EventType::Input` events so that text-input callbacks can read
-/// the edit details directly off the event.
-///
-/// This matches how mouse/keyboard/scroll callbacks read their data, instead of
-/// having to reach into the `TextInputManager`'s pending changeset. The edited
-/// node is already available via `SyntheticEvent.target`.
+/// Payload carried by `EventType::Input` events for text-input callbacks
+/// (target node is in `SyntheticEvent.target`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextInputEventData {
     /// The text inserted by this edit (empty for pure deletions).
@@ -776,12 +739,11 @@ pub struct TextInputEventData {
     pub old_text: String,
 }
 
-/// Identifies WHICH pending structural changeset a notification is for.
+/// Identifies which pending structural changeset an `EventType::DocumentEdit`
+/// notification refers to.
 ///
-/// Carried by `EventType::DocumentEdit` events; the app acks with the same
-/// id via `mark_document_edit_applied`. The full changeset is intentionally
-/// NOT copied onto the event — it stays single-instance in the window
-/// (one-pending-changeset model).
+/// Acknowledge with `mark_document_edit_applied`; the changeset itself stays
+/// single-instance on the window rather than being copied onto the event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocumentEditEventData {
     /// The commit-handshake id of the recorded changeset.
@@ -811,13 +773,11 @@ pub enum EventData {
     Window(WindowEventData),
     /// No additional data
     None,
-    /// IME composition data. APPENDED at the end for ABI stability — this is
-    /// `#[repr(C, u8)]`-adjacent, so a variant inserted in the middle would
-    /// renumber every discriminant after it.
+    /// IME composition event payload.
     Composition(CompositionEventData),
-    /// Raw, pre-acceleration pointer motion. APPENDED at the end.
+    /// Raw, pre-acceleration pointer motion.
     RawMotion(RawMotionEventData),
-    /// A media seek (9h-i-a-i-a). APPENDED for ABI stability.
+    /// Media seek payload.
     MediaControl(MediaControlEventData),
     SystemAudio(SystemAudioEventData),
 }
@@ -1004,12 +964,8 @@ pub enum EventType {
     WindowMove,
     /// Window close requested
     WindowClose,
-    /// The window's frame state changed — minimized, maximized, restored to
-    /// normal, or entered/left fullscreen.
-    ///
-    /// Read the new state from `flags.frame` on the current window state; the
-    /// event carries no payload of its own because the flag IS the payload and
-    /// a callback that cares will already be reading window state.
+    /// Window frame state changed (minimized, maximized, restored, or fullscreen);
+    /// read the new state from `flags.frame` on the current window state.
     WindowFrameChanged,
     /// Window received focus
     WindowFocusIn,
@@ -1017,6 +973,9 @@ pub enum EventType {
     WindowFocusOut,
     /// System theme changed
     ThemeChange,
+    /// The system's style changed (the accessibility settings, the language, the accent colour,
+    /// the fonts ...): the window was restyled for it. `WindowEventFilter::SystemStyleChanged`.
+    SystemStyleChange,
     /// Window DPI/scale factor changed (moved to different monitor)
     WindowDpiChanged,
     /// Window moved to a different monitor
@@ -1044,9 +1003,7 @@ pub enum EventType {
     /// with `CallbackInfo::get_primary_gamepad` / `get_gamepad_state`.
     GamepadInput,
 
-    // Geolocation Events (MWA-A1 — synthesized by the capability pump's
-    // GeolocationManager EventProvider; both filter enums already carried
-    // the matching variants, only this dispatch type was missing them).
+    // Geolocation events (synthesized by `GeolocationManager`).
     /// A new GPS / network location fix arrived. Read it with
     /// `CallbackInfo::get_geolocation_fix`.
     GeolocationFix,
@@ -1054,8 +1011,7 @@ pub enum EventType {
     /// revoked.
     GeolocationError,
 
-    // Async capability outcomes (MWA-A1b — synthesized by the capability
-    // pump's manager EventProviders so idle apps observe prompt results).
+    // Async capability outcomes (synthesized by capability manager providers).
     /// A permission's OS-observed state changed (granted / denied /
     /// revoked / restricted). Targeted at the capability's most recent
     /// subscriber node when known, else the root. Read the new state via
@@ -1065,57 +1021,36 @@ pub enum EventType {
     /// `CallbackInfo::get_biometric_result`.
     BiometricResult,
     /// The screen eyedropper started by `CallbackInfo::pick_screen_color`
-    /// finished - the user picked a pixel, or cancelled. Window-level (the
-    /// pick is not bound to a node); read the colour via
-    /// `CallbackInfo::get_picked_screen_color` (`None` = cancelled).
+    /// finished (picked a pixel or canceled); read the color via
+    /// `CallbackInfo::get_picked_screen_color` (`None` = canceled).
     ScreenColorPicked,
     /// A keyring store / get / delete operation completed. Read the outcome
     /// via `CallbackInfo::get_keyring_result`.
     KeyringResult,
 
-    // Structural document editing (C11 — synthesized once per recorded
-    // changeset by the LayoutWindow's document-edit EventProvider).
-    /// A STRUCTURAL document edit (Enter split / Backspace merge / wrap /
-    /// selection-spanning replace…) was recorded and awaits the app's
-    /// apply-and-ack. Fired ONCE per changeset so the app's apply loop is
-    /// prompt instead of polling `get_pending_document_edit()` on its next
-    /// unrelated callback. The changeset id rides on
-    /// `EventData::DocumentEdit`; the full changeset is read via
-    /// `CallbackInfo` / `LayoutWindow::get_pending_document_edit()`.
+    // Structural document editing (synthesized once per recorded changeset by `LayoutWindow`).
+    /// A structural document edit (split, merge, wrap, or range replace) was
+    /// recorded and awaits apply-and-ack.
+    ///
+    /// Fired once per changeset with its ID on `EventData::DocumentEdit`; read
+    /// the changeset via `CallbackInfo` / `LayoutWindow::get_pending_document_edit()`.
     DocumentEdit,
 
-    /// The text of an editable node CHANGED - fired once per commit, AFTER
-    /// the edit is applied (typing, IME commit, deletion, paste, undo/redo:
-    /// everything that writes the text overlay).
+    /// Text of an editable node changed (fired once per commit after the edit
+    /// is applied: typing, IME commit, deletion, paste, undo/redo).
     ///
-    /// `Input` is the `beforeinput` of this pair: it fires BEFORE the
-    /// pending insertion is applied so a listener can `prevent_default`,
-    /// which means a model that reads `get_unsynced_text_edits` from an
-    /// `Input` callback is always one keystroke behind. A listener that
-    /// wants the committed text - a word counter, a dirty flag, a live
-    /// preview - listens here instead; the edits are already in the sync
-    /// channel when this runs. Deletions used to be the only edits notified
-    /// post-commit (through a second `Input`); this is the uniform spelling.
+    /// Pairs with `Input` (which fires `beforeinput` so listeners can
+    /// `prevent_default`); listeners reading committed text observe it here
+    /// with edits already in the sync channel.
     TextChanged,
-    /// An input device was attached. APPENDED at the end for ABI stability.
-    ///
-    /// `ApplicationEventFilter` has carried `DeviceConnected` since it was
-    /// introduced, with no `EventType` able to reach it. Hotplug is observable
-    /// on every backend — gilrs already reports gamepad arrive/leave through
-    /// the capability pump, Wayland has `wl_seat.capabilities` and the
-    /// `zwp_tablet_seat_v2` add/remove events, X11 has `XI_HierarchyChanged`,
-    /// Win32 has `WM_DEVICECHANGE` — so the filter was the only thing missing.
+    /// An input device was attached (gamepad, seat capability, tablet, or HID hotplug).
     DeviceConnected,
     /// An input device was detached. See [`EventType::DeviceConnected`].
     DeviceDisconnected,
-    /// The pen barrel was squeezed. APPENDED at the end for ABI stability.
-    ///
-    /// Apple Pencil Pro's squeeze, surfaced by `UIPencilInteraction`. The
-    /// Hover and Window filter variants have existed with no `EventType` able
-    /// to reach them.
+    /// The pen barrel was squeezed (e.g. Apple Pencil Pro via `UIPencilInteraction`).
     PenSqueeze,
-    /// The pen was double-tapped on its barrel — Apple Pencil 2 and later,
-    /// also `UIPencilInteraction`. See [`EventType::PenSqueeze`].
+    /// The pen barrel was double-tapped (Apple Pencil 2+ / `UIPencilInteraction`).
+    /// See [`EventType::PenSqueeze`].
     PenDoubleTap,
     /// The pen is in range but not touching. Wayland reports it as
     /// `proximity_in` plus `distance`, Win32 as `POINTER_FLAG_INRANGE` without
@@ -1123,88 +1058,47 @@ pub enum EventType {
     /// tool type, macOS as an `NSEventSubtype::TabletProximity` subtype on the
     /// ordinary mouse-event path. See [`EventType::PenSqueeze`].
     PenHover,
-    /// A component's default action was invoked — Enter/Space on a focused
-    /// control, or the accessibility `Default` action. Distinct from `Click`:
-    /// that is the pointer spelling, this is the component-level one that
-    /// `ComponentEventFilter::DefaultAction` subscribes to.
+    /// A component's default action was invoked (Enter/Space on a focused control
+    /// or accessibility `Default` action), matched by `ComponentEventFilter::DefaultAction`.
     DefaultAction,
     /// A component's selection changed. `ComponentEventFilter::Selected` has
     /// existed with no `EventType` and no match arm.
     Selected,
-    /// A HID device delivered an input report. APPENDED at the end.
-    ///
-    /// The escape hatch for devices azul does not model — flight sticks,
-    /// wheels, 6-DOF mice, pedals, Stream Decks. Read the bytes via
-    /// `CallbackInfo::get_hid_reports`.
+    /// A HID device delivered an input report (flight sticks, pedals, dials);
+    /// read bytes via `CallbackInfo::get_hid_reports`.
     HidReport,
-    /// A modifier or lock key changed state. APPENDED at the end.
-    ///
-    /// Modifiers arrive today only as ordinary key events, so an app tracking
-    /// "is Shift down" has to watch every `KeyDown` and `KeyUp` and reconstruct
-    /// it — and gets it wrong across a focus loss, because the `KeyUp` for a
-    /// modifier released while another window had focus never arrives. This
-    /// event carries the resolved state instead.
+    /// A modifier or lock key changed state, carrying resolved modifier flags
+    /// directly (stays accurate across focus loss).
     ModifiersChanged,
-    /// Raw pointer motion, pre-acceleration and unclamped. APPENDED at the
-    /// end for ABI stability.
-    ///
-    /// `MouseState.is_cursor_locked` has existed since the beginning,
-    /// documented as "important for applications like games", with no event
-    /// carrying a delta behind it — so pointer lock was a flag that did
-    /// nothing. This is the event it was waiting for.
+    /// Raw, pre-acceleration, unclamped pointer motion delta (used with
+    /// `MouseState.is_cursor_locked`).
     RawMouseMotion,
-    /// A dial or rotary encoder turned. APPENDED at the end for ABI stability.
-    ///
-    /// The Surface Dial, a tablet pad's dial, a Wear crown, an Apple Digital
-    /// Crown. `DialState` (rotation, detents, pressed, contact point) has been
-    /// readable through `CallbackInfo::get_dial_state()` since the type
-    /// landed, with no event to subscribe to — so a dial could only be POLLED
-    /// from an unrelated callback that happened to run.
+    /// A dial or rotary encoder turned (e.g. Surface Dial, tablet dial, crown);
+    /// read state via `CallbackInfo::get_dial_state()`.
     DialRotate,
-    /// A dial with a physical click was pressed. APPENDED at the end.
+    /// A dial with a physical click was pressed.
     DialClick,
-    /// The pointer MOVED while over this node. APPENDED at the end.
-    ///
-    /// W3C `mousemove`. This is the event `MouseOver` used to be: until
-    /// now azul had no movement event at all, and `MouseOver` was emitted
-    /// on every cursor move - `mousemove` semantics under the `mouseover`
-    /// name. `MouseOver` now means what the spec says (the pointer
-    /// ENTERED the node) and movement lives here.
+    /// Pointer moved while over this node (W3C `mousemove` semantics, distinct
+    /// from entry-only `MouseOver`).
     MouseMove,
-    /// The platform's media controls asked for a SEEK (9h-i-a-i-a): a desktop
-    /// scrubber, a lock-screen slider, `playerctl position`. APPENDED at the
-    /// end for ABI stability. Unlike Play/Pause/Next, which arrive as media
-    /// KEY events, a seek carries a position - read it with
+    /// Platform media controls requested a seek; read the target position via
     /// `CallbackInfo::get_media_control_request`.
     MediaControl,
-    /// The pointer lock changed hands (9d-ii-c): the app took or released it,
-    /// or the platform ended it - every grab-based backend drops the grab
-    /// when the window loses focus, and a Wayland compositor may end a
-    /// constraint at any time. Both directions, like the browser's
-    /// `pointerlockchange`; read `mouse_state.is_cursor_locked` for which.
-    /// Nothing re-takes a lost lock on focus return (USER RULING
-    /// 2026-09-03): an app that wants it back asks again from
-    /// `WindowFocusReceived`.
-    PointerLockChange,
-    /// The system did something with the audio the app took over
-    /// (9h-i-a-i-d-i): an interruption began or ended, focus was ducked,
-    /// granted, or lost. Application-level, at the root; the payload is
-    /// `EventData::SystemAudio` and `CallbackInfo::get_system_audio_change`.
-    SystemAudioChange,
-    /// The caret's TYPING STYLE changed - the formats the next typed text
-    /// takes (Ctrl/Cmd+B / I / U at a collapsed caret, the execCommand state
-    /// override) - with no text changed. APPENDED at the end.
+    /// Pointer lock state changed (acquired, released by app, or dropped by
+    /// platform/focus loss), matching W3C `pointerlockchange`.
     ///
-    /// Fired at the editing host after the engine toggled it (the key's
-    /// default action), so a toolbar shows the pressed B at once:
-    /// `CallbackInfo::get_typing_formats(host)` answers the new formats.
-    /// Before, Ctrl+B with no selection reached the app as nothing but its
-    /// `KeyDown`, which runs BEFORE the toggle (EVENTS7).
+    /// Read `mouse_state.is_cursor_locked` for the current state; apps must
+    /// re-request lock explicitly on `WindowFocusReceived`.
+    PointerLockChange,
+    /// System audio focus/interruption state changed for app audio (app-level at
+    /// root; payload in `EventData::SystemAudio` / `CallbackInfo::get_system_audio_change`).
+    SystemAudioChange,
+    /// Caret typing format toggled at a collapsed caret (e.g. Ctrl/Cmd+B/I/U)
+    /// without changing text; fired at the editing host after the toggle so
+    /// toolbars can read `CallbackInfo::get_typing_formats`.
     TypingStyleChanged,
-    /// A `<webview>` is about to make a top-level navigation; a callback's
-    /// `prevent_default` cancels it. Aimed at the web view's node, payload
-    /// in `CallbackInfo::get_webview_event` (`crate::webview`). APPENDED at
-    /// the end for ABI stability, like the three below.
+    /// A `<webview>` is about to make a top-level navigation; `prevent_default`
+    /// cancels it. Payload in `CallbackInfo::get_webview_event` (`crate::webview`).
     WebViewNavigationRequested,
     /// A `<webview>`'s page finished loading.
     WebViewLoadFinished,
@@ -1212,9 +1106,8 @@ pub enum EventType {
     WebViewTitleChanged,
     /// A `<webview>`'s page could not be loaded, or there is no web view.
     WebViewLoadFailed,
-    /// The screen locked or unlocked, or the machine is about to sleep or
-    /// woke ([`SessionChange`]). Application-level, at the root; read which
-    /// with `CallbackInfo::get_session_change`. APPENDED at the end.
+    /// Screen locked/unlocked or system entered/exited sleep ([`SessionChange`]);
+    /// read via `CallbackInfo::get_session_change`.
     SessionChange,
 }
 
@@ -1255,13 +1148,11 @@ pub struct SyntheticEvent {
     /// Whether default action has been prevented
     pub prevented_default: bool,
 
-    /// Deliver at the target ONLY — no capture, no bubble.
+    /// Deliver at the target only (no capture, no bubble).
     ///
-    /// Set on the release synthesised for the node that was PRESSED when the
-    /// pointer releases somewhere else (press-target capture, see
-    /// `HoverManager::apply_press_target_capture`): that node owes a
-    /// `MouseUp`, but its ancestors already see the real release through the
-    /// hovered node's propagation path and must not see it twice.
+    /// Used for synthetic pointer-release events sent to a pressed node when
+    /// released elsewhere (`HoverManager::apply_press_target_capture`), preventing
+    /// ancestors from receiving duplicate release events.
     pub at_target_only: bool,
 }
 
@@ -1443,23 +1334,13 @@ const fn dom_node_at(dom: DomId, node: NodeId) -> DomNodeId {
 /// crosses before it stops: a host chain that loops must not spin.
 pub const MAX_EVENT_PATH_DOM_HOPS: usize = 16;
 
-/// The propagation path of an event aimed at `target`, ROOT FIRST - across
-/// the doms that host the target's dom.
+/// Returns the root-first propagation path for `target`, traversing across
+/// parent `VirtualView` host nodes up to the root DOM.
 ///
-/// A child dom (a `VirtualView` page: a progress bar, a video, a virtualized
-/// list) is content of the node that hosts it in its parent dom, the way a
-/// shadow tree is content of its host element (DOM Standard, "get the
-/// parent": a shadow root's parent is its host). So the path does not end at
-/// the child dom's root: it goes on at the host node and up through the
-/// parent dom, and through that dom's own host, and so on. A double-click
-/// on a drive tile's capacity bar (a `ProgressBar` is a `VirtualView`) is a
-/// double-click on the tile.
-///
-/// `parent_of(dom, node)` is the node's parent in its own dom; `host_of(dom)`
-/// names the node hosting a child dom (`None` for the root dom). A target
-/// without a node has an empty path. Bounded: a node seen twice (a parent or
-/// host cycle) ends the walk, and so does the
-/// [`MAX_EVENT_PATH_DOM_HOPS`]th dom boundary.
+/// `parent_of(dom, node)` resolves a node's parent within its DOM and
+/// `host_of(dom)` resolves the hosting node in the parent DOM (`None` for the
+/// root DOM). Empty if `target` has no node; bounded against parent/host cycles
+/// and [`MAX_EVENT_PATH_DOM_HOPS`] DOM boundaries.
 #[must_use]
 pub fn get_event_path(
     target: DomNodeId,
@@ -1512,8 +1393,8 @@ pub struct PathPropagationResult {
 /// ([`EventType::bubbles`]) or is delivered at its target only
 /// ([`SyntheticEvent::at_target_only`]).
 ///
-/// `path` runs root first and ends at the target. `filters_at(node)` is what
-/// that node listens with (`None` when nothing).
+/// `path` runs root-first and ends at the target. `filters_at(node)` returns
+/// the node's registered filters (`None` when the node has no listeners).
 // `'a` is named once: a `dyn Fn` that returns a reference has no input
 // lifetime to elide it from, so it cannot be `'_`.
 #[allow(single_use_lifetimes)]
@@ -1529,8 +1410,7 @@ pub fn propagate_event_along<'a>(
     let mut result = PathPropagationResult::default();
 
     // A captured release (see `SyntheticEvent::at_target_only`) reaches its
-    // target and nothing else: the ancestors get the real release through
-    // the hovered node's path.
+    // target only: ancestors receive the real release along the hovered node's path.
     if event.at_target_only {
         propagate_target_phase(event, target, filters_at, &mut result);
         result.default_prevented = event.prevented_default;
@@ -1566,21 +1446,12 @@ pub fn propagate_event_along<'a>(
     result
 }
 
-/// The callbacks a pointer event reaches - every `EventFilter::Hover` listener
-/// equal to `filter` on its propagation path - in the order they run.
+/// Returns every `EventFilter::Hover` listener equal to `filter` along the
+/// event's propagation path ([`get_event_path`]) in execution order (target
+/// first, then bubbling up across host DOM boundaries).
 ///
-/// The target's, then its ancestors' bubbling up, through the doms that host
-/// the target's dom ([`get_event_path`]). Each callback once.
-///
-/// The ONE plan of both dispatchers (the shells'
-/// `dispatch_events_propagated` and the e2e runner's), which each built a
-/// whole dom's callback map per event and propagated inside the target's own
-/// dom only: an event aimed into a `VirtualView` page never reached the
-/// page's host or anything around it.
-///
-/// `styled_dom_of` looks a dom up (`LayoutWindow::layout_results`);
-/// `host_of` names the node that hosts a child dom
-/// (`VirtualViewManager::host_of_nested_dom`).
+/// `styled_dom_of` looks up a DOM (`LayoutWindow::layout_results`);
+/// `host_of` resolves the host node (`VirtualViewManager::host_of_nested_dom`).
 // `'a`: see `propagate_event_along`.
 #[allow(single_use_lifetimes)]
 #[must_use]
@@ -1608,22 +1479,13 @@ pub fn hover_callbacks_along_path<'a>(
     hover_callbacks_on(event, filter, &path, &node_data_of)
 }
 
-/// [`hover_callbacks_along_path`] for an event that ALSO reaches the nodes under the pointer.
+/// Variant of [`hover_callbacks_along_path`] for events that also reach
+/// hovered nodes (`HoverEventFilter::VirtualKeyDown` / `VirtualKeyUp`).
 ///
-/// A key, which `HoverEventFilter::VirtualKeyDown` / `VirtualKeyUp` promise to the hovered element
-/// ("pressed while element is hovered"), while the event itself is aimed at the focused node (or
-/// the root, when nothing has the focus).
-///
-/// Every listener on either path runs once, in bubbling order over the two
-/// paths as one tree: the event target's own branch (target first), then
-/// the pointer's branch (the node under the pointer first), then the
-/// ancestors the two share, up to the root. A key with nothing focused (the
-/// root is its target) therefore bubbles from the hovered node up exactly as
-/// a press there does; a focused node's listeners still run first, and stop
-/// the event for the hovered branch as for its own ancestors.
-///
-/// `pointer` `None` (no pointer over the window) or on the target's own path
-/// plans what [`hover_callbacks_along_path`] plans.
+/// Walks the target's branch (target first), then the pointer branch (hovered
+/// node first), then shared ancestors up to the root, visiting each listener
+/// once. Equivalent to [`hover_callbacks_along_path`] when `pointer` is `None`
+/// or already on the target's path.
 // `'a`: see `propagate_event_along`.
 #[allow(single_use_lifetimes)]
 #[must_use]
@@ -1656,17 +1518,12 @@ pub fn hover_callbacks_along_paths<'a>(
     hover_callbacks_on(event, filter, &path, &node_data_of)
 }
 
-/// The one path (root first, target last).
+/// Merges `own` and `pointer` root-first paths into a single sequence
+/// (`shared ancestors`, then `pointer`'s branch, then `own`'s branch).
 ///
-/// Its target-then-bubble walk is the bubbling order of an event aimed at `own`'s last node that
-/// also reaches `pointer`'s last node ([`hover_callbacks_along_paths`]): the shared ancestors, then
-/// the pointer's branch, then the target's branch.
+/// Reverse traversal then produces target-then-pointer-then-ancestors order.
 ///
-/// Walked backwards that is the target's branch from the target up, the
-/// pointer's branch from the pointer up, and the shared ancestors up to the
-/// root - every node once. A pointer on the target's own path (or none)
-/// leaves `own` as it is; a target that is an ancestor of the pointer (the
-/// root, when nothing is focused) makes the pointer the walk's first node.
+/// Returns `own` unchanged if `pointer` is empty or lies on `own`.
 #[must_use]
 pub fn merged_event_path(own: &[DomNodeId], pointer: &[DomNodeId]) -> Vec<DomNodeId> {
     if pointer.is_empty() || pointer.iter().all(|node| own.contains(node)) {
@@ -1722,16 +1579,10 @@ fn hover_callbacks_on<'a>(
 }
 
 impl EventType {
-    /// Whether the event reaches the target's ANCESTORS in the bubble phase.
+    /// Whether the event reaches ancestors during the bubble phase.
     ///
-    /// Enter/leave events do not bubble (`W3C` `mouseenter`/`mouseleave`,
-    /// `pointerenter`/`pointerleave`): each node that gained or lost hover
-    /// gets its OWN event (`event_determination` generates them per node), so
-    /// bubbling a child's leave to its parent tells the parent the pointer
-    /// left IT while it is still inside — which is how a slider's drag ended
-    /// the moment the pointer slid off the thumb, a map pan ended on every
-    /// tile crossing, and a split-pane drag ended on its first motion.
-    /// `dragenter`/`dragleave` DO bubble in the `W3C` model and keep doing so.
+    /// Enter/leave events (`mouseenter`/`mouseleave`, `pointerenter`/`pointerleave`)
+    /// do not bubble per W3C; `dragenter`/`dragleave` do bubble.
     #[must_use]
     pub const fn bubbles(self) -> bool {
         !matches!(
@@ -1758,8 +1609,7 @@ fn propagate_phase<'a>(
             return;
         }
 
-        // The node of the PATH: across a dom boundary that is the host's dom,
-        // not the target's.
+        // Node on the propagation path (across a DOM boundary, this is the host's DOM).
         event.current_target = at;
 
         collect_matching_callbacks(event, at, phase, filters_at, result);
@@ -1802,24 +1652,22 @@ fn collect_matching_callbacks<'a>(
     result.callbacks_to_invoke.extend(matching);
 }
 
-// =============================================================================
-// DEFAULT ACTIONS (W3C UI Events / HTML5 Activation Behavior)
-// =============================================================================
+// Default actions (W3C UI Events / HTML5 Activation Behavior)
 
 /// Default actions are built-in behaviors that occur in response to events.
 ///
 /// Per W3C DOM Event specification:
 /// > A default action is an action that the implementation is expected to take
-/// > in response to an event, unless that action is cancelled by the script.
+/// > in response to an event, unless that action is canceled by the script.
 ///
 /// Examples:
-/// - Tab key → move focus to next focusable element
-/// - Enter/Space on button → activate (click) the button
-/// - Escape → clear focus or close modal
-/// - Arrow keys in listbox → move selection
+/// - Tab key -> move focus to next focusable element
+/// - Enter/Space on button -> activate (click) the button
+/// - Escape -> clear focus or close modal
+/// - Arrow keys in listbox -> move selection
 ///
-/// Default actions are processed AFTER all event callbacks have been invoked,
-/// and only if `event.prevent_default()` was NOT called.
+/// Default actions are processed after all event callbacks have been invoked,
+/// and only if `event.prevent_default()` was not called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C, u8)]
 pub enum DefaultAction {
@@ -1831,16 +1679,10 @@ pub enum DefaultAction {
     FocusFirst,
     /// Move focus to the last focusable element
     FocusLast,
-    /// Move focus SPATIALLY — to the nearest focusable element in that
-    /// direction, rather than the next one in document order.
+    /// Moves focus spatially to the nearest focusable element in `direction`
+    /// (for D-pad / TV remote / spatial navigation, via `FocusTarget::Directional`).
     ///
-    /// Tab order is a single sequence; a D-pad, a TV remote and spatial
-    /// navigation all ask a different question ("what is above this?"), which
-    /// `FocusTarget::Directional` already answered and nothing could request.
-    ///
-    /// NOT bound to the arrow keys: those scroll, and taking them
-    /// unconditionally would break every scroll container. That binding waits
-    /// on the CSS opt-out (item 9a-i); a D-pad has no such conflict.
+    /// Separate from arrow-key scrolling on scroll containers.
     FocusUp,
     FocusDown,
     FocusLeft,
@@ -1867,7 +1709,7 @@ pub enum DefaultAction {
     },
     /// Select all text in the focused text input (Ctrl+A / Cmd+A)
     SelectAllText,
-    /// Enter in a contenteditable host: record a STRUCTURAL split-block
+    /// Enter in a contenteditable host: record a structural split-block
     /// changeset for the app to apply to its model (azul never mutates the
     /// DOM). Execution = `LayoutWindow::record_structural_default_action`.
     SplitBlockAtCursor {
@@ -1885,69 +1727,52 @@ pub enum DefaultAction {
     },
     /// No default action for this event
     None,
-    /// Enter in a PLAIN-TEXT editing context (the editing host's computed
-    /// `white-space` preserves newlines: pre / pre-wrap / break-spaces /
-    /// pre-line), and Shift+Enter in ANY contenteditable host: insert a
-    /// literal `"\n"` through the standard text-input pipeline (which brings
-    /// veto, undo, and caret-follow along) instead of recording a structural
-    /// block split. APPENDED at the enum tail for ABI stability.
+    /// Enter in a plain-text editing context (`white-space`: pre / pre-wrap /
+    /// break-spaces / pre-line) or Shift+Enter in any contenteditable host:
+    /// inserts a literal `"\n"` via the standard text-input pipeline instead of
+    /// recording a structural block split.
     InsertLineBreakAtCursor {
         target: DomNodeId,
     },
-    /// Reset a form to its controls' default values (a `type="reset"` control
-    /// was activated). APPENDED at the enum tail for ABI stability.
-    ///
-    /// The sibling of [`Self::SubmitForm`]: both name the FORM rather than the
-    /// control that triggered them, because a reset handler belongs on the
-    /// form and the button is an implementation detail of how the user asked.
+    /// Reset a form to its controls' default values (activated from a
+    /// `type="reset"` control); names the target form rather than the button.
     ResetForm {
         form_node: DomNodeId,
     },
-    /// Directionally scroll `container`, leaving the focus where it is: an
-    /// arrow key for which css-nav-1's spatial navigation steps picked THIS
-    /// container to scroll (no visible candidate in it that way, and it can
-    /// still scroll that way). APPENDED at the enum tail for ABI stability.
+    /// Directionally scroll `container` without moving focus (chosen by
+    /// `css-nav-1` spatial navigation when no focus candidate exists in that
+    /// direction).
     ///
     /// Unlike [`Self::ScrollFocusedContainer`], which scrolls the nearest
-    /// overflowing ancestor of the focus, this names the container: the steps
-    /// may have passed an inner one that is at its boundary or says
-    /// `spatial-navigation-action: focus`.
+    /// overflowing ancestor of the focus, this targets an explicit container.
     ScrollContainer {
         container: DomNodeId,
         direction: ScrollDirection,
         amount: ScrollAmount,
     },
-    /// Ctrl/Cmd+B, I or U in a RICH contenteditable host: toggle `format`,
-    /// `execCommand("bold" | "italic" | "underline")`. On a collapsed caret it
-    /// sets the typing style the next typed text takes; the execution is
-    /// `LayoutWindow::toggle_text_format`. APPENDED at the enum tail for ABI
-    /// stability.
+    /// Ctrl/Cmd+B, I, or U in a rich contenteditable host: toggles `format`
+    /// (or collapsed-caret typing style) via `LayoutWindow::toggle_text_format`.
     ToggleTextFormat {
         target: DomNodeId,
         format: TextFormat,
     },
-    /// Ctrl/Cmd+Z in an editing host: undo the host's last text edit
-    /// (`SystemChange::UndoTextEdit`). A DEFAULT action, so an editor that
-    /// keeps its own history (the rich-text editor) takes the key with
-    /// `prevent_default` - the browser keydown model. APPENDED at the enum
-    /// tail for ABI stability.
+    /// Ctrl/Cmd+Z in an editing host: default action to undo the host's last
+    /// text edit (`SystemChange::UndoTextEdit`) unless `prevent_default` is called.
     UndoTextEdit {
         target: DomNodeId,
     },
-    /// Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y in an editing host: redo
-    /// (`SystemChange::RedoTextEdit`), vetoable like
-    /// [`Self::UndoTextEdit`]. APPENDED at the enum tail for ABI stability.
+    /// Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y in an editing host: default action to redo
+    /// (`SystemChange::RedoTextEdit`), vetoable like [`Self::UndoTextEdit`].
     RedoTextEdit {
         target: DomNodeId,
     },
 }
 
-/// A character format a rich-text editor toggles (Ctrl/Cmd+B, I, U, or a
-/// toolbar button).
+/// Inline character formatting toggle for rich-text editing (such as bold, italic, or underline).
 ///
-/// The inline formatting commands of the execCommand spec
-/// (<https://w3c.github.io/editing/docs/execCommand/#inline-formatting-commands>)
-/// that the engine keeps as a typing style at a collapsed caret.
+/// Corresponds to the inline formatting commands in the W3C `execCommand` specification
+/// (<https://w3c.github.io/editing/docs/execCommand/#inline-formatting-commands>) tracked as
+/// the active typing style at a collapsed caret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub enum TextFormat {
@@ -1971,12 +1796,10 @@ impl TextFormat {
     ];
 }
 
-/// A set of [`TextFormat`]s.
+/// Set of active `TextFormat` flags.
 ///
-/// The inline formats a stretch of text carries over the style of the block it
-/// is in (`DocumentTextEdit::runs`), or the formats the text typed next at a
-/// caret takes (`CallbackInfo::get_typing_formats` - what a toolbar shows as
-/// pressed).
+/// Represents inline formatting overrides on a text span (`DocumentTextEdit::runs`) or the
+/// active typing formats at a collapsed caret (`CallbackInfo::get_typing_formats`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(C)]
 pub struct TextFormatSet {
@@ -2050,7 +1873,7 @@ pub enum ScrollAmount {
 
 /// Result of determining what default action should occur for an event.
 ///
-/// This is computed AFTER event dispatch, based on:
+/// This is computed after event dispatch, based on:
 /// 1. The event type
 /// 2. The target element's type/role
 /// 3. Whether `prevent_default()` was called
@@ -2146,13 +1969,8 @@ fn matches_filter_phase(
     event: &SyntheticEvent,
     current_phase: EventPhase,
 ) -> bool {
-    // azul has no capture-phase listeners (no `addEventListener(…, capture=true)`
-    // equivalent): every `EventFilter` is a bubble-phase listener, which by the W3C
-    // model fires only in the Target and Bubble phases — never Capture. Without this
-    // guard an ancestor node's Hover/Focus callback was collected in BOTH the capture
-    // and the bubble walk, so it fired TWICE whenever the hit target was a descendant
-    // (e.g. a menubar item, hit via its text child, opened two stacked popups; any
-    // button containing a text/child node ran its MouseUp callback twice).
+    // `EventFilter` listeners are bubble-phase only (Target and Bubble per W3C);
+    // skipping Capture avoids invoking ancestor callbacks twice.
     if matches!(current_phase, EventPhase::Capture) {
         return false;
     }
@@ -2218,11 +2036,10 @@ const fn matches_component_filter(
 
 /// Check if the event data contains a mouse event with the expected button.
 ///
-/// `MouseButton::Other(BACK)` — the thumb "back" button, button 4 on a mouse
-/// and index 3 zero-based, which is the numbering the web and every shell
-/// already use (Win32 `XBUTTON1`, X11 button 8, macOS `otherMouseDown:` 3).
+/// `MouseButton::Other(BACK)` -- thumb "back" button (button 4, zero-based index 3:
+/// Win32 `XBUTTON1`, X11 button 8, macOS `otherMouseDown:` 3).
 pub const MOUSE_BUTTON_BACK: u8 = 3;
-/// `MouseButton::Other(FORWARD)` — the thumb "forward" button.
+/// `MouseButton::Other(FORWARD)` -- thumb "forward" button.
 pub const MOUSE_BUTTON_FORWARD: u8 = 4;
 
 /// Bit for the back button in [`MouseState::other_down`].
@@ -2271,18 +2088,9 @@ fn matches_hover_filter(
             check_mouse_button(&event.data, MouseButton::Middle)
         }
         (MouseUp, EventType::MouseUp) => true,
-        // KEYBOARD ACTIVATION (Enter / Space on a focused element) dispatches
-        // a synthetic `EventType::Click`. Every widget in the toolkit listens
-        // on MouseUp / LeftMouseUp - the pointer spelling of "activate" - so
-        // without this arm the synthetic event matched NOTHING and Enter /
-        // Space silently did nothing on every focusable widget (device
-        // report, 2026-08-31). Nothing else in the engine emits
-        // `EventType::Click`, so this cannot double-fire a real pointer
-        // click: a real click arrives as MouseDown + MouseUp.
-        //
-        // A keyboard activation counts as a LEFT activation - it carries no
-        // button data, so `check_mouse_button` cannot answer for it - which
-        // is the W3C activation behaviour Enter and Space implement.
+        // Keyboard activation (`EventType::Click` from Enter/Space) routes to
+        // `MouseUp`/`LeftMouseUp` so controls listening on click/release activate
+        // once without conflicting with pointer `MouseDown`+`MouseUp`.
         (HoverEventFilter::Click, EventType::Click) => true,
         (LeftMouseUp, EventType::MouseUp) => check_mouse_button(&event.data, MouseButton::Left),
         (RightMouseUp, EventType::MouseUp) => check_mouse_button(&event.data, MouseButton::Right),
@@ -2293,11 +2101,8 @@ fn matches_hover_filter(
         (ScrollStart, EventType::ScrollStart) => true,
         (ScrollEnd, EventType::ScrollEnd) => true,
         (TextInput, EventType::Input) => true,
-        // `KeyPress` (a key that produced a character) and `Change` (a value
-        // committed on blur) both plan onto the `TextInput` filter, which is
-        // what an app registers for "text arrived here". Planning named that
-        // filter and this table then rejected it, so both dispatched to
-        // nothing.
+        // `KeyPress` and `Change` both route to `TextInput` so character input and
+        // blur-committed value changes reach text-input listeners.
         (TextInput, EventType::KeyPress) => true,
         (TextInput, EventType::Change) => true,
         // A context-menu request is not a `MouseDown`, so the button-payload
@@ -2378,9 +2183,8 @@ fn matches_hover_filter(
         (HoverEventFilter::Change, EventType::Change) => true,
         (HoverEventFilter::Reset, EventType::Reset) => true,
         (HoverEventFilter::Invalid, EventType::Invalid) => true,
-        // The dial. A NODE-scoped dial event only makes sense for a device
-        // that reports a contact point (a Surface Dial ON the display); every
-        // other dial reaches the app through the Window filter.
+        // Node-scoped dial events apply only to devices reporting a contact point
+        // (e.g. Surface Dial on display); other dials dispatch via Window filters.
         (HoverEventFilter::DialRotate, EventType::DialRotate) => true,
         (HoverEventFilter::DialClick, EventType::DialClick) => true,
         _ => false,
@@ -2437,9 +2241,8 @@ fn matches_focus_filter(
         (DragOver, EventType::DragOver) => true,
         (DragLeave, EventType::DragLeave) => true,
         (Drop, EventType::Drop) => true,
-        // MWA-C-clipboard: W3C clipboard events on the focused element
-        // (qualified paths — `use FocusEventFilter::Copy` would shadow the
-        // `Copy` trait in this scope).
+        // W3C clipboard events on the focused element (qualified paths avoid
+        // shadowing the `Copy` trait in this scope).
         (FocusEventFilter::Copy, EventType::Copy) => true,
         (FocusEventFilter::Cut, EventType::Cut) => true,
         (FocusEventFilter::Paste, EventType::Paste) => true,
@@ -2453,11 +2256,7 @@ fn matches_focus_filter(
         (FocusEventFilter::PinchOut, EventType::PinchOut) => true,
         (FocusEventFilter::RotateClockwise, EventType::RotateClockwise) => true,
         (FocusEventFilter::RotateCounterClockwise, EventType::RotateCounterClockwise) => true,
-        // Pen — `FocusEventFilter` has carried Down/Move/Up since the filter
-        // was introduced, but this table had no arm for any of them, so a
-        // focused node could never receive a pen event even once dispatch
-        // planning named the filter. (Enter/Leave have no Focus twin: a pen
-        // crossing a node's bounds is not a focus change.)
+        // Pen events on the focused element (Enter/Leave are hover-only, not focus changes).
         (FocusEventFilter::PenDown, EventType::PenDown) => true,
         (FocusEventFilter::PenMove, EventType::PenMove) => true,
         (FocusEventFilter::PenUp, EventType::PenUp) => true,
@@ -2485,16 +2284,8 @@ fn matches_focus_filter(
 
 /// Check if an application filter matches the event.
 ///
-/// Application events are not hit-tested and have no meaningful target: a
-/// device arriving or a monitor being unplugged belongs to the application,
-/// not to whichever node happened to be under the cursor. They are dispatched
-/// at the root and reach any subscriber by propagation, which is why this
-/// table ignores the phase exactly as the window table does.
-///
-/// This arm returned a flat `false` — "will be implemented in future" — so all
-/// four variants were structurally unreachable no matter what a shell emitted.
-/// Every other layer was already in place: `event_type_to_filters` had named
-/// `EF::Application(..)` for the monitor pair the whole time.
+/// Application events (device hotplug, monitor changes) are not hit-tested;
+/// they target the root and ignore propagation phase.
 // Exhaustive (filter, event-type) truth table — see matches_hover_filter.
 #[allow(clippy::match_same_arms)]
 const fn matches_application_filter(
@@ -2519,7 +2310,7 @@ const fn matches_application_filter(
     )
 }
 
-/// Check if an external filter matches the event (11c).
+/// Check if an external filter matches the event.
 ///
 /// Media events are not hit-tested: the player is not a device with a
 /// position, so there is no node "under" a `TimeUpdate`. Like the window and
@@ -2554,7 +2345,7 @@ pub fn is_window_target(target: &DomNodeId) -> bool {
 
 /// Whether a window listener of `filter` hears `event`.
 ///
-/// Planning ([`event_type_to_filters`]) names the window filters an event TYPE reaches, probing with an event aimed
+/// Planning ([`event_type_to_filters`]) names the window filters an event type reaches, probing with an event aimed
 /// at the root node, and the dispatchers then collect the window listeners of those filters from the nodes that
 /// carry them. The listener has to be asked about the event itself as well: a `MouseLeave` aimed at an element that
 /// lost the hover is not the pointer leaving the OS window.
@@ -2579,7 +2370,7 @@ fn matches_window_filter(
         MouseLeave, MouseMove, MouseOver, MouseUp, Moved, PenDoubleTap, PenDown, PenEnter,
         PenHover, PenLeave, PenMove, PenSqueeze, PenUp, PermissionChanged, PointerLockChange,
         RawMouseMotion, Resized, RightMouseDown, RightMouseUp, ScreenColorPicked, Scroll,
-        ScrollEnd, ScrollStart, SensorChanged, TextInput, ThemeChanged, TouchCancel, TouchEnd,
+        ScrollEnd, ScrollStart, SensorChanged, SystemStyleChanged, TextInput, ThemeChanged, TouchCancel, TouchEnd,
         TouchMove, TouchStart, VirtualKeyDown, VirtualKeyUp, WindowFocusLost, WindowFocusReceived,
     };
 
@@ -2608,11 +2399,8 @@ fn matches_window_filter(
         (ScrollStart, EventType::ScrollStart) => true,
         (ScrollEnd, EventType::ScrollEnd) => true,
         (TextInput, EventType::Input) => true,
-        // `KeyPress` (a key that produced a character) and `Change` (a value
-        // committed on blur) both plan onto the `TextInput` filter, which is
-        // what an app registers for "text arrived here". Planning named that
-        // filter and this table then rejected it, so both dispatched to
-        // nothing.
+        // `KeyPress` and `Change` both route to `TextInput` so character input and
+        // blur-committed value changes reach text-input listeners.
         (TextInput, EventType::KeyPress) => true,
         (TextInput, EventType::Change) => true,
         // A context-menu request is not a `MouseDown`, so the button-payload
@@ -2643,6 +2431,7 @@ fn matches_window_filter(
         (FocusLost, EventType::Blur) => true,
         (CloseRequested, EventType::WindowClose) => true,
         (ThemeChanged, EventType::ThemeChange) => true,
+        (SystemStyleChanged, EventType::SystemStyleChange) => true,
         (WindowFocusReceived, EventType::WindowFocusIn) => true,
         (WindowFocusLost, EventType::WindowFocusOut) => true,
         (PointerLockChange, EventType::PointerLockChange) => true,
@@ -2695,8 +2484,7 @@ fn matches_window_filter(
         (WindowEventFilter::HidReport, EventType::HidReport) => true,
         (WindowEventFilter::DialRotate, EventType::DialRotate) => true,
         (WindowEventFilter::DialClick, EventType::DialClick) => true,
-        // Media (11c). These six `EventType`s shipped with no filter in ANY
-        // family, so they planned an empty list and dispatched to nothing.
+        // Media playback events.
         (WindowEventFilter::Play, EventType::Play) => true,
         (WindowEventFilter::Pause, EventType::Pause) => true,
         (WindowEventFilter::Ended, EventType::Ended) => true,
@@ -2865,11 +2653,8 @@ fn create_resize_event(
     let old_bounds = *old_layout.get(&node_id)?;
     let new_bounds = *new_layout.get(&node_id)?;
 
-    // Quantized/tolerance compare with an explicit NaN guard. A raw `==` on
-    // `LogicalSize` used to compare f32 bit patterns, so a single NaN dimension
-    // made `old != new` true *every frame forever* -> an endless Resize-event
-    // loop. `size_changed` treats a NaN dimension present on both sides as
-    // "unchanged" and otherwise compares fixed-point-quantized values.
+    // Fixed-point quantized comparison treating NaN on both sides as unchanged
+    // to avoid spurious per-frame resize events.
     if !size_changed(old_bounds.size, new_bounds.size) {
         return None;
     }
@@ -2887,17 +2672,10 @@ fn create_resize_event(
     ))
 }
 
-/// A `Resize` lifecycle event (`ComponentEventFilter::NodeResized`) for
-/// `node_id` whose layout box went from `old` to `new`.
+/// Returns a `Resize` lifecycle event (`ComponentEventFilter::NodeResized`) for
+/// `node_id` if its size changed between `old` and `new`.
 ///
-/// `None` when its SIZE did not change: a position-only move is not a
-/// resize, and a NaN dimension present on both sides reads as unchanged (see
-/// `size_changed`; a raw `!=` once produced a Resize every frame forever).
-///
-/// This is the constructor the layout tail uses after EVERY solve (full
-/// rebuild, pre-cascade relayout, window-resize fast path). The older
-/// reconcile-time emitter compared layout maps that production always
-/// passed EMPTY, so `NodeResized` had never fired in a running app.
+/// Returns `None` for position-only moves or matching NaN dimensions (see `size_changed`).
 #[must_use]
 pub fn resize_event_for_bounds(
     dom_id: DomId,
@@ -3034,11 +2812,10 @@ pub enum HoverEventFilter {
     RightMouseDown,
     /// Middle mouse button pressed on the hovered element
     MiddleMouseDown,
-    /// A completed ACTIVATION on this element: press and release on the same
-    /// node, per W3C `click`. This - not `MouseUp` - is what "the user
-    /// activated this control" means, and it is what Enter/Space on a focused
-    /// element and an assistive technology's default action also dispatch.
-    /// `MouseUp` stays the raw pointer-release event.
+    /// Completed activation on this element (press and release on the same node, per W3C `click`).
+    ///
+    /// Also dispatched for Enter/Space on a focused element and assistive-technology default
+    /// actions; `MouseUp` remains the raw pointer-release event.
     Click,
     /// Any mouse button released on the hovered element
     MouseUp,
@@ -3088,19 +2865,18 @@ pub enum HoverEventFilter {
     PenEnter,
     /// Pen/stylus left proximity of the hovered element
     PenLeave,
-    /// Apple Pencil 2 / Surface Slim Pen 2 barrel squeeze on the hovered
-    /// element. Fires once per squeeze. The matching W3C primitive is the
-    /// `PointerEvent` with `pointerType: "pen"` and a transient
-    /// `tangentialPressure` spike — most apps tie a tool-switch to it.
+    /// Stylus barrel squeeze over the hovered element (such as Apple Pencil 2 or Surface Slim Pen 2).
+    ///
+    /// Fires once per squeeze; maps to a W3C `PointerEvent` with `pointerType: "pen"` and a
+    /// transient `tangentialPressure` spike.
     PenSqueeze,
     /// Apple Pencil 2 side double-tap on the hovered element. Fires once
     /// per gesture. Usually mapped to "undo" or "switch eraser".
     PenDoubleTap,
-    /// Pen/stylus is hovering above the hovered element (in proximity,
-    /// not in contact). Continuous: fires per pen-axis update while the
-    /// stylus is held above the surface. Maps to W3C
-    /// `PointerEvent('pointermove')` with `buttons: 0` and
-    /// `pointerType: 'pen'`.
+    /// Stylus hovering in proximity above the hovered element without surface contact.
+    ///
+    /// Fires continuously per pen-axis update while hovering; maps to W3C
+    /// `PointerEvent('pointermove')` with `buttons: 0` and `pointerType: 'pen'`.
     PenHover,
     /// New GPS / network location fix arrived for a `GeolocationProbe`
     /// in this node's subtree. Payload accessor:
@@ -3151,13 +2927,13 @@ pub enum HoverEventFilter {
     RotateCounterClockwise,
 
     // W3C MouseOut event (bubbling version of MouseLeave)
-    /// Mouse left the element OR moved to a child element (W3C `mouseout`, bubbles)
+    /// Mouse left the element or moved to a child element (W3C `mouseout`, bubbles)
     MouseOut,
 
     // W3C Focus events (bubbling versions)
-    /// Focus is about to move INTO this element or a descendant (W3C `focusin`, bubbles)
+    /// Focus is about to move into this element or a descendant (W3C `focusin`, bubbles)
     FocusIn,
-    /// Focus is about to move OUT of this element or a descendant (W3C `focusout`, bubbles)
+    /// Focus is about to move out of this element or a descendant (W3C `focusout`, bubbles).
     FocusOut,
 
     // IME Composition events
@@ -3179,7 +2955,7 @@ pub enum HoverEventFilter {
     /// Internal: Triple click for paragraph/line selection
     SystemTextTripleClick,
 
-    // Async capability outcomes (MWA-A1b)
+    // Async capability outcomes
     /// A permission's OS-observed state changed while this node (the
     /// capability's most recent subscriber) is in the target chain.
     PermissionChanged,
@@ -3189,14 +2965,10 @@ pub enum HoverEventFilter {
     ScreenColorPicked,
     /// A keyring store / get / delete operation completed.
     KeyringResult,
-    /// The thumb "back" button was pressed. APPENDED at the end for ABI
-    /// stability.
+    /// Mouse thumb "back" button pressed on the hovered element.
     ///
-    /// Every shell already routes this button — Win32 `WM_XBUTTONDOWN`, macOS
-    /// `otherMouseDown:`, X11 button 8 — into `MouseButton::Other(3)`, and it
-    /// died there because no filter named it. Nearly every mouse sold in a
-    /// decade has the pair, and browsers, IDEs and file managers all bind them
-    /// to navigate back/forward.
+    /// Routed from Win32 `WM_XBUTTONDOWN`, macOS `otherMouseDown:`, and X11 button 8
+    /// (`MouseButton::Other(3)`).
     BackMouseDown,
     /// The thumb "back" button was released.
     BackMouseUp,
@@ -3204,26 +2976,22 @@ pub enum HoverEventFilter {
     ForwardMouseDown,
     /// The thumb "forward" button was released.
     ForwardMouseUp,
-    /// A form was submitted — Enter on a focused control, or a submit
-    /// button activated. APPENDED at the end for ABI stability.
+    /// Form submitted via Enter on a focused control or activation of a submit button.
     Submit,
-    /// A control's value was COMMITTED, which is not the same as edited.
-    /// APPENDED at the end.
+    /// Control value committed (unlike `TextInput`, which fires on every keystroke).
     ///
-    /// `TextInput` fires on every keystroke; this fires once, when the value
-    /// settles — on blur, or on Enter. A field that validates on `TextInput`
-    /// scolds the user halfway through typing an email address; one that
-    /// validates on `Change` waits until they have finished.
+    /// Fires once when editing settles (on blur or Enter) so validation can wait until input is
+    /// complete.
     Change,
-    /// A form was reset to its initial values. APPENDED at the end.
+    /// Form reset to its initial values.
     Reset,
-    /// A control failed validation. APPENDED at the end.
+    /// Control failed validation.
     Invalid,
-    /// A dial turned over this node. APPENDED at the end.
+    /// Rotary dial turned over this node.
     DialRotate,
-    /// A dial was clicked over this node. APPENDED at the end.
+    /// Rotary dial clicked over this node.
     DialClick,
-    /// The pointer moved while over this node. APPENDED at the end.
+    /// Pointer moved while over this node.
     MouseMove,
 }
 
@@ -3243,7 +3011,7 @@ impl HoverEventFilter {
     #[must_use]
     pub const fn to_focus_event_filter(&self) -> Option<FocusEventFilter> {
         match self {
-            // No focus mirror: a dial is delivered by POSITION (hover) or to
+            // No focus mirror: a dial is delivered by position (hover) or to
             // the window, never by focus.
             Self::DialRotate | Self::DialClick => None,
             Self::MouseOver => Some(FocusEventFilter::MouseOver),
@@ -3252,9 +3020,8 @@ impl HoverEventFilter {
             Self::LeftMouseDown => Some(FocusEventFilter::LeftMouseDown),
             Self::RightMouseDown => Some(FocusEventFilter::RightMouseDown),
             Self::MiddleMouseDown => Some(FocusEventFilter::MiddleMouseDown),
-            // Activation is HOVER-scoped: it targets the node that was
-            // activated, and dispatch already walks that node's ancestors, so
-            // there is no separate focus-scoped spelling to map onto.
+            // Activation is hover-scoped: it targets the activated node and
+            // dispatch already walks its ancestors, so no focus mirror is needed.
             Self::Click => None,
             Self::MouseUp => Some(FocusEventFilter::MouseUp),
             Self::LeftMouseUp => Some(FocusEventFilter::LeftMouseUp),
@@ -3336,10 +3103,9 @@ impl HoverEventFilter {
     }
 }
 
-/// Event filter similar to `HoverEventFilter` that only fires when the element is focused.
+/// Event filter matching `HoverEventFilter` variants that only fire while the element is focused.
 ///
-/// **Important**: In order for this to fire, the item must have a `tabindex` attribute
-/// (to indicate that the item is focus-able).
+/// Requires the target element to be focusable (for example via a `tabindex` attribute).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub enum FocusEventFilter {
@@ -3436,33 +3202,24 @@ pub enum FocusEventFilter {
     /// IME composition ended (W3C `compositionend`)
     CompositionEnd,
 
-    // Clipboard events (W3C clipboard-events; MWA-C-clipboard: fire on the
-    // focused element BEFORE the OS default action, which preventDefault
-    // suppresses). APPENDED at the end for ABI stability — sync to api.json
-    // via azul-doc autofix in Phase D.
+    // W3C clipboard events: fire on the focused element before the OS default
+    // action, which `prevent_default` suppresses.
     /// Content is about to be copied from the focused element (W3C `copy`)
     Copy,
     /// Content is about to be cut from the focused element (W3C `cut`)
     Cut,
     /// Content is about to be pasted into the focused element (W3C `paste`)
     Paste,
-    /// A structural document edit was recorded on (or under) the focused
-    /// element and awaits the app's apply-and-ack (see
-    /// `EventType::DocumentEdit`). APPENDED at the end for ABI stability.
+    /// Structural document edit recorded on or under the focused element, awaiting application and
+    /// acknowledgment (see `EventType::DocumentEdit`).
     DocumentEdit,
-    /// The focused editable's text was committed (see
-    /// `EventType::TextChanged`): the post-commit counterpart of `TextInput`,
-    /// which fires before the pending insertion is applied. APPENDED at the
-    /// end for ABI stability.
+    /// Committed text change on the focused editable element (see `EventType::TextChanged`),
+    /// firing after the edit applies whereas `TextInput` fires before.
     TextChanged,
-    /// The thumb "back" button was pressed. APPENDED at the end for ABI
-    /// stability.
+    /// Mouse thumb "back" button pressed while this element is focused.
     ///
-    /// Every shell already routes this button — Win32 `WM_XBUTTONDOWN`, macOS
-    /// `otherMouseDown:`, X11 button 8 — into `MouseButton::Other(3)`, and it
-    /// died there because no filter named it. Nearly every mouse sold in a
-    /// decade has the pair, and browsers, IDEs and file managers all bind them
-    /// to navigate back/forward.
+    /// Routed from Win32 `WM_XBUTTONDOWN`, macOS `otherMouseDown:`, and X11 button 8
+    /// (`MouseButton::Other(3)`).
     BackMouseDown,
     /// The thumb "back" button was released.
     BackMouseUp,
@@ -3470,27 +3227,21 @@ pub enum FocusEventFilter {
     ForwardMouseDown,
     /// The thumb "forward" button was released.
     ForwardMouseUp,
-    /// A form was submitted — Enter on a focused control, or a submit
-    /// button activated. APPENDED at the end for ABI stability.
+    /// Form submitted via Enter on a focused control or activation of a submit button.
     Submit,
-    /// A control's value was COMMITTED, which is not the same as edited.
-    /// APPENDED at the end.
+    /// Control value committed (unlike `TextInput`, which fires on every keystroke).
     ///
-    /// `TextInput` fires on every keystroke; this fires once, when the value
-    /// settles — on blur, or on Enter. A field that validates on `TextInput`
-    /// scolds the user halfway through typing an email address; one that
-    /// validates on `Change` waits until they have finished.
+    /// Fires once when editing settles (on blur or Enter) so validation can wait until input is
+    /// complete.
     Change,
-    /// A form was reset to its initial values. APPENDED at the end.
+    /// Form reset to its initial values.
     Reset,
-    /// A control failed validation. APPENDED at the end.
+    /// Control failed validation.
     Invalid,
-    /// The pointer moved while this node had focus. APPENDED at the end.
+    /// Pointer moved while this node had focus.
     MouseMove,
-    /// The focused editing host's typing style changed (see
-    /// `EventType::TypingStyleChanged`): Ctrl/Cmd+B / I / U at a collapsed
-    /// caret toggled the formats the next typed text takes. Read them with
-    /// `CallbackInfo::get_typing_formats`. APPENDED at the end.
+    /// Focused editing host's typing style changed at a collapsed caret (such as Ctrl/Cmd+B, I,
+    /// or U); read via `CallbackInfo::get_typing_formats` (see `EventType::TypingStyleChanged`).
     TypingStyleChanged,
 }
 
@@ -3561,6 +3312,11 @@ pub enum WindowEventFilter {
     CloseRequested,
     /// System theme changed (light/dark mode)
     ThemeChanged,
+    /// The system's style changed: the accessibility settings (text size, bold text, contrast,
+    /// reduced motion, ...), the language, the accent colour, the fonts. The window has been
+    /// restyled; an app that draws or measures on its own reads
+    /// `CallbackInfo::get_accessibility_preferences`.
+    SystemStyleChanged,
     /// Window received OS-level focus
     WindowFocusReceived,
     /// Window lost OS-level focus
@@ -3576,21 +3332,18 @@ pub enum WindowEventFilter {
     /// Pen/stylus left window proximity
     PenLeave,
     /// Pen barrel-squeeze gesture fired in the window. See
-    /// [`HoverEventFilter::PenSqueeze`].
+    /// `HoverEventFilter::PenSqueeze`.
     PenSqueeze,
     /// Pen side double-tap gesture fired in the window. See
-    /// [`HoverEventFilter::PenDoubleTap`].
+    /// `HoverEventFilter::PenDoubleTap`.
     PenDoubleTap,
     /// Pen hover in the window (in proximity, not in contact). See
-    /// [`HoverEventFilter::PenHover`].
+    /// `HoverEventFilter::PenHover`.
     PenHover,
-    /// New GPS / network location fix arrived. Payload accessor:
-    /// `CallbackInfo::get_geolocation_fix()`. Window-level rather
-    /// than per-node because the user's location isn't bound to any
-    /// particular DOM node — but a node-level mirror
-    /// (`HoverEventFilter::GeolocationFix`) fires on every
-    /// `GeolocationProbe` in the tree as well, for the common
-    /// "redraw this node when the location changes" pattern.
+    /// New GPS or network location fix arrived (read via `CallbackInfo::get_geolocation_fix()`).
+    ///
+    /// Dispatched at the window level, with a node-level mirror (`HoverEventFilter::GeolocationFix`)
+    /// firing on every `GeolocationProbe` in the tree.
     GeolocationFix,
     /// Native geolocation subscription dropped or errored (signal
     /// lost, no provider, permission revoked mid-session).
@@ -3635,14 +3388,14 @@ pub enum WindowEventFilter {
     RotateClockwise,
     /// Counter-clockwise rotation gesture anywhere in window
     RotateCounterClockwise,
-    /// The window's DPI scale factor changed (e.g., moved to a monitor with
-    /// different scaling). The new DPI is available via `CallbackInfo::get_hidpi_factor()`.
+    /// Window DPI scale factor changed (for example when moved to a monitor with different scaling);
+    /// read the new factor via `CallbackInfo::get_hidpi_factor()`.
     DpiChanged,
     /// The window moved to a different monitor. The new monitor is available
     /// via `CallbackInfo::get_current_monitor()`.
     MonitorChanged,
 
-    // Async capability outcomes (MWA-A1b) — window-level mirrors (the
+    // Async capability outcomes — window-level mirrors (the
     // outcome isn't inherently bound to a node).
     /// A permission's OS-observed state changed.
     PermissionChanged,
@@ -3652,14 +3405,10 @@ pub enum WindowEventFilter {
     ScreenColorPicked,
     /// A keyring store / get / delete operation completed.
     KeyringResult,
-    /// The thumb "back" button was pressed. APPENDED at the end for ABI
-    /// stability.
+    /// Mouse thumb "back" button pressed anywhere in the window.
     ///
-    /// Every shell already routes this button — Win32 `WM_XBUTTONDOWN`, macOS
-    /// `otherMouseDown:`, X11 button 8 — into `MouseButton::Other(3)`, and it
-    /// died there because no filter named it. Nearly every mouse sold in a
-    /// decade has the pair, and browsers, IDEs and file managers all bind them
-    /// to navigate back/forward.
+    /// Routed from Win32 `WM_XBUTTONDOWN`, macOS `otherMouseDown:`, and X11 button 8
+    /// (`MouseButton::Other(3)`).
     BackMouseDown,
     /// The thumb "back" button was released.
     BackMouseUp,
@@ -3667,52 +3416,41 @@ pub enum WindowEventFilter {
     ForwardMouseDown,
     /// The thumb "forward" button was released.
     ForwardMouseUp,
-    /// Raw, pre-acceleration pointer motion. APPENDED at the end for ABI
-    /// stability.
+    /// Raw, pre-acceleration pointer motion deltas.
     ///
-    /// Window-scoped rather than hover-scoped because raw motion has no
-    /// position: there is no node under it to hit-test, and a locked pointer
-    /// is a window-wide mode.
+    /// Window-scoped because raw motion carries no screen position for hit testing and pointer
+    /// lock is window-wide.
     RawMouseMotion,
-    /// A modifier or lock key changed state. APPENDED at the end.
+    /// Modifier or lock key changed state.
     ModifiersChanged,
-    /// A HID device delivered an input report. APPENDED at the end.
-    ///
-    /// Window-scoped like `RawMouseMotion`: a HID report has no position, so
-    /// there is no node it belongs to.
+    /// HID device delivered an input report (window-scoped because HID reports carry no coordinates).
     HidReport,
-    /// A dial turned. APPENDED at the end.
+    /// Rotary dial turned.
     ///
-    /// Window-scoped as well as node-scoped: a dial used OFF the screen (every
-    /// device except a Surface Dial on a Surface Studio) reports no contact
-    /// point, so no node is under it and only the window can receive it.
+    /// Window-scoped in addition to node-scoped because off-screen dials (all devices except
+    /// on-screen Surface Dial) report no contact position.
     DialRotate,
-    /// A dial with a physical click was pressed. APPENDED at the end.
+    /// Dial with a physical click was pressed.
     DialClick,
-    /// The pointer moved anywhere in the window. APPENDED at the end.
+    /// Pointer moved anywhere in the window.
     MouseMove,
-    /// The pointer lock was taken, released, or ended by the platform
-    /// (9d-ii-c). Window-level: the lock belongs to the window, not a node.
+    /// Window pointer lock was acquired, released, or revoked by the platform.
     PointerLockChange,
-    /// Media playback started (11c). APPENDED at the end for ABI stability.
+    /// Media playback started.
     ///
-    /// The window mirror of [`ExternalEventFilter::Play`]. Media state is
-    /// reported by an EXTERNAL player, not by a device the window hit-tests,
-    /// so `External` is its home; this pair exists because a media event
-    /// belongs to the window in exactly the sense a monitor being unplugged
-    /// does, and an app that already listens window-wide should not have to
-    /// learn a second family to hear it.
+    /// Window-level mirror of `ExternalEventFilter::Play` for listeners already using
+    /// `WindowEventFilter`.
     Play,
-    /// Media playback paused. APPENDED at the end.
+    /// Media playback paused.
     Pause,
-    /// Media playback reached the end. APPENDED at the end.
+    /// Media playback reached the end.
     Ended,
-    /// The media position advanced (throttled — see
-    /// `managers::media_player::TIME_UPDATE_INTERVAL_S`). APPENDED at the end.
+    /// Media playback position advanced (throttled; see
+    /// `managers::media_player::TIME_UPDATE_INTERVAL_S`).
     TimeUpdate,
-    /// The media volume or mute state changed. APPENDED at the end.
+    /// Media volume or mute state changed.
     VolumeChange,
-    /// The media pipeline failed. APPENDED at the end.
+    /// Media pipeline failed.
     MediaError,
 }
 
@@ -3749,8 +3487,7 @@ impl WindowEventFilter {
             Self::MouseLeave => None,
             Self::Resized => None,
             Self::Moved => None,
-            // A frame transition is a WINDOW fact; there is no per-element
-            // hover equivalent to map it onto.
+            // Frame transition is a window-level event with no element hover twin.
             Self::FrameChanged => None,
             Self::TouchStart => Some(HoverEventFilter::TouchStart),
             Self::TouchMove => Some(HoverEventFilter::TouchMove),
@@ -3760,6 +3497,7 @@ impl WindowEventFilter {
             Self::FocusLost => None,
             Self::CloseRequested => None,
             Self::ThemeChanged => None,
+            Self::SystemStyleChanged => None,
             Self::WindowFocusReceived => None, // specific to window!
             Self::WindowFocusLost => None,     // specific to window!
             Self::PointerLockChange => None,   // specific to window!
@@ -3806,9 +3544,8 @@ impl WindowEventFilter {
             Self::ForwardMouseUp => Some(HoverEventFilter::ForwardMouseUp),
             // Window-only: no position to hit-test, so no hover twin.
             Self::RawMouseMotion | Self::ModifiersChanged | Self::HidReport => None,
-            // Media state (11c) has no hover twin either: it is reported by an
-            // external player, and there is no pointer position that could
-            // decide which node it "happened over".
+            // Media playback state is reported by an external player with no
+            // pointer position to hit-test against.
             Self::Play
             | Self::Pause
             | Self::Ended
@@ -3835,9 +3572,8 @@ pub enum ComponentEventFilter {
     Selected,
     /// Fired when a keyed component's content has changed (props/state update).
     Updated,
-    /// Fired on a `<transient-window>` the user dismissed (outside click or
-    /// Escape). The popup is closed by the engine regardless; this is where
-    /// the app clears its own `open` state so the next layout agrees.
+    /// Fired on a `<transient-window>` dismissed by the user (outside click or Escape) after the
+    /// engine closes it, so the app can sync its `open` state.
     Dismissed,
     /// Fired on a `<transient-window>` the user tore off its anchor by
     /// dragging its `-azul-app-region: drag` strip; it is a free toplevel
@@ -3847,19 +3583,17 @@ pub enum ComponentEventFilter {
     /// its anchor, or onto a `tearoff-zone` node, which is its anchor from
     /// here on.
     Docked,
-    /// Fired on a `<webview>` that is about to navigate (`crate::webview`):
-    /// `CallbackInfo::get_webview_event` names the URL and whether it is a
-    /// server redirect, `CallbackInfo::prevent_default` cancels it - how an
-    /// app catches the `OAuth` redirect that carries its code. APPENDED at
-    /// the end for ABI stability, like the three below.
+    /// Fired on a `<webview>` before navigation (for example to intercept an OAuth redirect).
+    ///
+    /// Read the target URL and redirect flag via `CallbackInfo::get_webview_event`, and cancel
+    /// navigation via `CallbackInfo::prevent_default`.
     WebViewNavigationRequested,
     /// Fired on a `<webview>` whose page finished loading.
     WebViewLoadFinished,
     /// Fired on a `<webview>` whose page changed its title.
     WebViewTitleChanged,
-    /// Fired on a `<webview>` whose page could not be loaded - or that has no
-    /// web view to load it in (a missing system library, a platform without
-    /// a backend yet); the reason says which.
+    /// Fired on a `<webview>` when page loading fails or no webview backend is available (missing
+    /// system library or unsupported platform); the event reason distinguishes the cause.
     WebViewLoadFailed,
 }
 
@@ -3876,28 +3610,20 @@ pub enum ApplicationEventFilter {
     MonitorConnected,
     /// Fired when a monitor/display is disconnected from the system.
     MonitorDisconnected,
-    /// The platform's media controls asked for a seek (9h-i-a-i-a). APPENDED
-    /// at the end for ABI stability.
+    /// Platform media controls requested a media control action (such as a seek or volume change).
     MediaControl,
-    /// The system changed the app's hold on the audio (9h-i-a-i-d-i).
+    /// System changed the application's audio focus or session hold.
     SystemAudioChange,
-    /// The screen locked or unlocked, or the machine is about to sleep or
-    /// woke (`CallbackInfo::get_session_change`). APPENDED at the end.
+    /// Screen locked or unlocked, or system sleep/wake transition occurred (read via
+    /// `CallbackInfo::get_session_change`).
     SessionChange,
 }
 
-/// Events reported by something OUTSIDE the input pipeline (11c).
+/// Events reported from sources outside the input pipeline (such as media players or decoder
+/// threads).
 ///
-/// The other four families answer "where did this land?" — hovered, focused,
-/// window-wide, on this component. A media player answers none of those: the
-/// state change happens in an external player (a decoder thread, a platform
-/// media service, the app's own transport calls) and is then reported IN. It
-/// is the same shape as a monitor being unplugged, one level closer to the
-/// app.
-///
-/// Dispatched like a window filter: every node carrying a matching callback
-/// is invoked, and the event's `target` names the media node so a callback
-/// serving several players can tell them apart.
+/// Dispatched to every node carrying a matching callback, with `target` identifying the
+/// originating node.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum ExternalEventFilter {
@@ -3908,10 +3634,8 @@ pub enum ExternalEventFilter {
     /// Media playback reached the end of its known duration. Fires exactly
     /// once per arrival at the end (reaching it also stops the transport).
     Ended,
-    /// The media position advanced. THROTTLED to one event per 250 ms of
-    /// media time (`managers::media_player::TIME_UPDATE_INTERVAL_S`) — the
-    /// web's ~4/s budget — because a playing video would otherwise raise one
-    /// per frame for its entire length.
+    /// Media playback position advanced, throttled to one event per 250 ms of media time (~4/s,
+    /// per `managers::media_player::TIME_UPDATE_INTERVAL_S`).
     TimeUpdate,
     /// The media volume or mute state changed.
     VolumeChange,
@@ -3919,10 +3643,7 @@ pub enum ExternalEventFilter {
     MediaError,
 }
 
-/// Sets the target for what events can reach the callbacks specifically.
-///
-/// This determines the condition under which an event is fired, such as whether
-/// the node is hovered, focused, or if the event is window-global.
+/// Scope and condition controlling which DOM nodes or application listeners receive an event.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C, u8)]
 pub enum EventFilter {
@@ -3931,24 +3652,17 @@ pub enum EventFilter {
     Hover(HoverEventFilter),
     /// Calls the attached callback when the element is currently focused.
     Focus(FocusEventFilter),
-    /// Calls the callback when anything related to the window is happening.
-    /// The "hit item" will be the root item of the DOM.
-    /// For example, this can be useful for tracking the mouse position
-    /// (in relation to the window). In difference to `Desktop`, this only
-    /// fires when the window is focused.
+    /// Fires on window-wide events when the window is focused, with the DOM root as the hit target.
     ///
-    /// This can also be good for capturing controller input, touch input
-    /// (i.e. global gestures that aren't attached to any component, but rather
-    /// the "window" itself).
+    /// Useful for tracking window-relative pointer coordinates, controller input, and global touch
+    /// gestures.
     Window(WindowEventFilter),
     /// API stub: Something happened with the node itself (node resized, created or removed).
     Component(ComponentEventFilter),
     /// Something happened with the application (started, shutdown, device plugged in).
     Application(ApplicationEventFilter),
-    /// Something was reported by an external source that the hit test cannot
-    /// place — media playback state, today. APPENDED at the end for ABI
-    /// stability (`EventFilter` is `repr(C, u8)`; a variant inserted anywhere
-    /// but the tail would renumber every discriminant after it).
+    /// Fires on events reported by external sources not placed by hit testing (such as media
+    /// playback state).
     External(ExternalEventFilter),
 }
 
@@ -4032,10 +3746,8 @@ impl From<On> for EventFilter {
             FocusReceived => Self::Focus(FocusEventFilter::FocusReceived), // focus!
             FocusLost => Self::Focus(FocusEventFilter::FocusLost),         // focus!
 
-            // Accessibility events are ACTIVATIONS, so they map to `Click` -
-            // the same filter a pointer click and a keyboard Enter/Space
-            // reach. They used to map to `MouseUp`, which conflated
-            // activation with a raw pointer release.
+            // Accessibility actions map to `Click` rather than raw `MouseUp`
+            // to match activation semantics.
             Default => Self::Hover(HoverEventFilter::Click),
             Collapse => Self::Hover(HoverEventFilter::Click),
             Expand => Self::Hover(HoverEventFilter::Click),
@@ -4045,10 +3757,8 @@ impl From<On> for EventFilter {
     }
 }
 
-// Cross-Platform Event Dispatch System
-// NOTE: The old dispatch_synthetic_events / CallbackTarget / CallbackToInvoke / EventDispatchResult
-// pipeline has been removed. Event dispatch now goes through dispatch_events_propagated() in
-// event_v2.rs which uses propagate_event() for W3C Capture→Target→Bubble propagation.
+// Event dispatch uses `dispatch_events_propagated()` in `event_v2.rs`,
+// which calls `propagate_event()` for W3C Capture -> Target -> Bubble propagation.
 
 /// Trait for managers to provide their pending events.
 ///
@@ -4079,9 +3789,8 @@ pub fn deduplicate_synthetic_events(mut events: Vec<SyntheticEvent>) -> Vec<Synt
         return events;
     }
 
-    // The pointer SEAT is part of the key (9b-ii-b): two cursors pressing the
-    // same node are two presses, not one. Non-pointer events key on the
-    // primary and coalesce exactly as before.
+    // Include pointer seat ID in the dedup key so concurrent multi-seat
+    // presses stay distinct; non-pointer events coalesce on the primary seat.
     let seat_of = |e: &SyntheticEvent| match &e.data {
         EventData::Mouse(m) => m.seat_id,
         EventData::Scroll(s) => s.seat_id,
@@ -4188,16 +3897,12 @@ static ALL_HOVER: &[HoverEventFilter] = &[
     HoverEventFilter::BiometricResult,
     HoverEventFilter::ScreenColorPicked,
     HoverEventFilter::KeyringResult,
-    // Form events. These have matcher arms and planning arms, but were absent
-    // from THIS list — and planning is DERIVED by probing it, so a filter the
-    // list does not name can never be planned and dispatches to nothing. Same
-    // dead-filter shape the arc exists to close, reintroduced by the arc.
+    // Form events (included so derived planning emits them).
     HoverEventFilter::Submit,
     HoverEventFilter::Change,
     HoverEventFilter::Reset,
     HoverEventFilter::Invalid,
-    // Planning is DERIVED by probing this list, so a filter missing from it
-    // can never be planned — the failure this arc has hit repeatedly.
+    // Dial events (included so derived planning emits them).
     HoverEventFilter::DialRotate,
     HoverEventFilter::DialClick,
 ];
@@ -4254,10 +3959,7 @@ static ALL_FOCUS: &[FocusEventFilter] = &[
     FocusEventFilter::Paste,
     FocusEventFilter::DocumentEdit,
     FocusEventFilter::TextChanged,
-    // Form events. These have matcher arms and planning arms, but were absent
-    // from THIS list — and planning is DERIVED by probing it, so a filter the
-    // list does not name can never be planned and dispatches to nothing. Same
-    // dead-filter shape the arc exists to close, reintroduced by the arc.
+    // Form events (included so derived planning emits them).
     FocusEventFilter::Submit,
     FocusEventFilter::Change,
     FocusEventFilter::Reset,
@@ -4299,6 +4001,7 @@ static ALL_WINDOW: &[WindowEventFilter] = &[
     WindowEventFilter::FocusLost,
     WindowEventFilter::CloseRequested,
     WindowEventFilter::ThemeChanged,
+    WindowEventFilter::SystemStyleChanged,
     WindowEventFilter::WindowFocusReceived,
     WindowEventFilter::WindowFocusLost,
     WindowEventFilter::PointerLockChange,
@@ -4339,8 +4042,7 @@ static ALL_WINDOW: &[WindowEventFilter] = &[
     WindowEventFilter::KeyringResult,
     WindowEventFilter::DialRotate,
     WindowEventFilter::DialClick,
-    // Media (11c). Planning is DERIVED by probing this list, so a filter the
-    // list does not name can never be planned, whatever its matcher says.
+    // Media events (included so derived planning emits them).
     WindowEventFilter::Play,
     WindowEventFilter::Pause,
     WindowEventFilter::Ended,
@@ -4349,15 +4051,10 @@ static ALL_WINDOW: &[WindowEventFilter] = &[
     WindowEventFilter::MediaError,
 ];
 
-/// Every `ComponentEventFilter` variant, so planning can be derived from
-/// matching. This is the family the derivation FORGOT when it replaced the
-/// hand-written table: with no component probe, `Mount` planned zero filters
-/// and every `AfterMount` / `Updated` / `NodeResized` / `Dismissed` /
-/// `TornOff` / `Docked` callback in the engine went silent — the reconcile
-/// diff kept emitting the events, the dispatcher's `Component` arm simply
-/// never saw one (`headless_lifecycle` caught it: mount=0 on the first frame).
-/// `DefaultAction` and `Selected` have no event type, so probing them is a
-/// no-op today; they are listed so the table stays the whole enum.
+/// Every `ComponentEventFilter` variant for derived event planning.
+///
+/// `DefaultAction` and `Selected` currently have no matching `EventType` (probing
+/// them is a no-op), but are listed so the table covers the full enum.
 static ALL_COMPONENT: &[ComponentEventFilter] = &[
     ComponentEventFilter::AfterMount,
     ComponentEventFilter::BeforeUnmount,
@@ -4395,35 +4092,12 @@ static ALL_APPLICATION: &[ApplicationEventFilter] = &[
     ApplicationEventFilter::SessionChange,
 ];
 
-/// Which listeners an event should reach.
+/// Returns the listeners an event type reaches, derived directly from
+/// `matches_filter_phase` across `ALL_HOVER`, `ALL_FOCUS`, `ALL_WINDOW`, and
+/// `ALL_COMPONENT` so planning and matching always agree.
 ///
-/// DERIVED from `matches_filter_phase`, the phase-matching table, so the two
-/// can no longer disagree. They used to be two hand-written tables that had
-/// to be kept in step by discipline, and an exhaustive cross-product found 61
-/// pairs where they had drifted - in BOTH directions. A filter the matcher
-/// accepts but planning never emitted produced a listener that could never
-/// fire (pen enter/leave, scroll start/end, every focus-scoped drag event);
-/// a filter planned but not matched collected a callback and dropped it. The
-/// visible symptoms were Enter/Space activating nothing and, briefly, a
-/// pointer click activating a control TWICE.
-///
-/// Dispatch sites use this to decide which callbacks to COLLECT and then ask
-/// the matcher again per callback, so "collected" and "fired" now answer to
-/// one table.
-///
-/// The universe is the four `ALL_*` tables - Hover, Focus, Window,
-/// Component - and it has to be ALL of them: a family missing from the probe
-/// is a whole
-/// class of listeners that can never fire, and nothing else in the pipeline
-/// notices (the events are still produced, the callbacks still registered).
-/// That is how every lifecycle callback went dead when the derivation first
-/// shipped without `ALL_COMPONENT`; the cross-product test
-/// `planning_and_matching_agree_for_every_event_and_filter` now covers all
-/// four families so that the next omission fails there.
-///
-/// Cost: one pass over the filter universe per EVENT (not per node, not per
-/// callback) - a few hundred `match` arms, nanoseconds, and it happens once
-/// where the old table was also built once.
+/// Runs one pass over the static filter tables per event (verified against the
+/// full cross-product by `planning_and_matching_agree_for_every_event_and_filter`).
 #[must_use]
 pub fn event_type_to_filters(event_type: EventType, event_data: &EventData) -> Vec<EventFilter> {
     // Built through the public constructor so a new field on `SyntheticEvent`
@@ -4455,11 +4129,7 @@ pub fn event_type_to_filters(event_type: EventType, event_data: &EventData) -> V
             out.push(EventFilter::Window(*f));
         }
     }
-    // Component and Application were simply not probed here. Their matcher
-    // arms (`matches_component_filter` / `matches_application_filter`) were
-    // correct — but planning never asked them anything, so NO lifecycle or
-    // application event could ever be planned, and every
-    // `EventFilter::Component(..)` callback in every app was dead.
+    // Probe component, application, and external filter families as well.
     for f in ALL_COMPONENT {
         if matches_filter_phase(EventFilter::Component(*f), &probe, EventPhase::Bubble) {
             out.push(EventFilter::Component(*f));
@@ -4487,22 +4157,16 @@ pub fn event_type_to_filters(event_type: EventType, event_data: &EventData) -> V
 /// text selection, keyboard shortcuts, etc.
 ///
 /// Both `CallbackChange` (user) and `SystemChange` (framework) are processed
-/// through exhaustive match on `PlatformWindowV2` — adding a new variant
+/// through exhaustive match on `PlatformWindowV2` -- adding a new variant
 /// causes a compile error in `apply_system_change()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "SystemChange must be processed through apply_system_change()"]
 pub enum SystemChange {
-    /// Advance layout animations by an EXACT step, bypassing the wall clock.
+    /// Advance layout animations by an exact fixed `dt` step, bypassing the wall
+    /// clock so E2E trajectories stay deterministic across machines.
     ///
-    /// Only the E2E surface emits this. A headless scenario cannot sample real
-    /// time: the same test would land on a different point of the curve on a
-    /// fast machine than a slow one, so any assertion mid-flight would be
-    /// flaky. Stepping by a fixed `dt` makes the trajectory a pure function of
-    /// how many times this ran.
-    ///
-    /// A `SystemChange` rather than a direct call because `CallbackInfo` hands
-    /// out `&LayoutWindow` only — mutation is required to go through this
-    /// channel, which is also where the mutable window actually exists.
+    /// Routed through `SystemChange` because `CallbackInfo` exposes only
+    /// `&LayoutWindow`.
     // === Text Selection ===
 
     /// Process a mouse click for text selection (single/double/triple click).
@@ -4518,12 +4182,11 @@ pub enum SystemChange {
     /// Unified selection operation: cursor movement, selection extension, or deletion.
     ///
     /// Replaces the old `ArrowKeyNavigation` and `DeleteTextSelection` variants.
-    /// Every keyboard shortcut maps to a single `SelectionOp` — see its docs.
+    /// Every keyboard shortcut maps to a single `SelectionOp` -- see its docs.
     ApplySelectionOp {
         target: DomNodeId,
         op: SelectionOp,
-        /// The SEAT whose key this was (9b-ii-a-i-d-ii-b): the op acts on that
-        /// seat's caret. Seat 0 is the primary.
+        /// Logical seat ID whose caret receives the operation (`0` = primary seat).
         seat_id: u64,
     },
 
@@ -4548,9 +4211,8 @@ pub enum SystemChange {
     /// Select the next occurrence of the current selection's text (Ctrl+D).
     /// If the primary selection is a cursor, expand it to the word first.
     SelectNextOccurrence { target: DomNodeId },
-    /// A NON-primary seat's editing shortcut (9b-ii-a-i-d-ii-b-i): Copy /
-    /// Cut / Paste / Select-all / Undo / Redo on THAT seat's focus and caret.
-    /// The primary's shortcuts stay the dedicated variants above.
+    /// Non-primary seat editing shortcut (Copy/Cut/Paste/SelectAll/Undo/Redo) on
+    /// that seat's focus and caret (primary shortcuts use dedicated variants above).
     SeatShortcut {
         seat_id: u64,
         target: DomNodeId,
@@ -4580,10 +4242,8 @@ pub enum SystemChange {
     DeactivateDrag,
 
     // === Focus ===
-    /// Move a NON-primary seat's focus (9b-ii-a-i-d): only that seat's
-    /// entry changes - no `:focus` restyle, no caret / blink timer, no soft
-    /// keyboard, which all follow the primary's focus (the text-edit session
-    /// is one). A primary-seat change is `SetFocus`.
+    /// Move a non-primary seat's focus without updating `:focus` styling, caret
+    /// timers, or soft keyboard state (primary-seat focus uses `SetFocus`).
     SetSeatFocus {
         seat_id: u64,
         new_focus: Option<DomNodeId>,
@@ -4595,17 +4255,8 @@ pub enum SystemChange {
     SetFocus {
         new_focus: Option<DomNodeId>,
         old_focus: Option<DomNodeId>,
-        /// Should this focus be INDICATED - the W3C `:focus-visible` question.
-        ///
-        /// It travels WITH the change because the handler restyles and
-        /// regenerates the display list, and the focus ring is emitted by that
-        /// regeneration. Setting the flag afterwards (which the shell used to
-        /// do for the keyboard route) means the frame that was just built did
-        /// not know focus was indicated, so the ring only appeared on whatever
-        /// repaint happened NEXT - a click, a resize. On the device that read
-        /// as "Tab does not ring anything until you click something", while the
-        /// E2E harness - which happened to set the flag first - showed a ring
-        /// and passed (device report, 2026-09-01).
+        /// Whether `:focus-visible` should be indicated; carried with the focus
+        /// change so the immediately regenerated display list emits the focus ring.
         visible: bool,
     },
     /// Clear all text selections.
@@ -4651,7 +4302,7 @@ impl_vec_partialeq!(SystemChange, SystemChangeVec);
 /// Result of pre-callback internal event filtering
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreCallbackFilterResult {
-    /// System changes to process BEFORE user callbacks
+    /// System changes to process before user callbacks
     pub system_changes: Vec<SystemChange>,
     /// Regular events that will be passed to user callbacks
     pub user_events: Vec<SyntheticEvent>,
@@ -4664,21 +4315,12 @@ pub struct InputInterpreterState {
     pub click_count: u8,
     pub drag_start_position: Option<LogicalPosition>,
     pub has_selection: bool,
-    /// Whether focus sits in a TEXT-EDITING context (a contenteditable host,
-    /// a text input) - the only place arrow keys mean "move the caret".
-    ///
-    /// Without this the interpreter claimed every arrow key for a caret op
-    /// and returned `AddAndSkip`, which SWALLOWS the event: it never reached
-    /// user callbacks at all. A focused Slider or colour picker therefore
-    /// could not implement arrow keys - the handler was never called (device
-    /// report, 2026-09-01: "the arrow keys for sliders do not work at all,
-    /// nor the four arrow keys for navigating the color gradient").
+    /// Whether focus is in a text-editing context (contenteditable or text input);
+    /// arrow keys are claimed for caret navigation only when true so controls
+    /// like sliders and color pickers receive arrow key events.
     pub focus_is_editable: bool,
-    /// Whether the focused node LISTENS for paste (it has a
-    /// `Focus(Paste)` callback): a terminal holds no text of its own and no
-    /// selection the engine knows, yet wants the paste chord as the
-    /// engine's paste - only the engine can read the clipboard. Its other
-    /// editing shortcuts stay its keys.
+    /// Whether the focused node listens for `Focus(Paste)` (e.g. a terminal that
+    /// delegates clipboard reading for paste while handling other shortcuts itself).
     pub focus_hears_paste: bool,
 }
 
@@ -4693,9 +4335,8 @@ pub struct InputInterpreterInfo<'a> {
     pub keyboard_state: &'a crate::window::KeyboardState,
     pub mouse_state: &'a crate::window::MouseState,
     pub state: InputInterpreterState,
-    /// The focused node of each NON-primary keyboard seat present in
-    /// `events` (9b-ii-a-i-d), from `seat_focus_of_events`; a seat missing
-    /// here resolves to the primary's `state.focused_node`.
+    /// Focused node for each non-primary keyboard seat in `events` (missing seats
+    /// resolve to `state.focused_node`).
     pub seat_focus: &'a [(u64, Option<DomNodeId>)],
 }
 
@@ -4703,7 +4344,7 @@ pub struct InputInterpreterInfo<'a> {
 ///
 /// The first `RefAny` is the user data (vim mode, repeat counter, etc.)
 /// held in `InputInterpreterCallback.ctx`. The `*const ()` is an opaque
-/// pointer to `InputInterpreterInfo` — callers use the safe wrapper
+/// pointer to `InputInterpreterInfo` -- callers use the safe wrapper
 /// methods to access event data. Returns a `PreCallbackFilterResult`.
 ///
 /// For C/Python: the trampoline extracts the foreign callable from `RefAny.ctx`.
@@ -4715,12 +4356,12 @@ pub type InputInterpreterCallbackType = extern "C" fn(
 
 /// Configurable input interpreter callback.
 ///
-/// Maps raw platform events + window state → semantic `SystemChange` actions.
+/// Maps raw platform events + window state -> semantic `SystemChange` actions.
 /// The default (`default_input_interpreter`) handles standard desktop keybindings.
 /// Replace this on `LayoutWindow` to implement vim, game controls, etc.
 ///
 /// ## Pattern
-/// - **Rust**: `InputInterpreterCallback::from(my_fn_ptr)` — `ctx` is None
+/// - **Rust**: `InputInterpreterCallback::from(my_fn_ptr)` -- `ctx` is None
 /// - **Python/C**: Set `cb` to a trampoline, `ctx` to `RefAny` wrapping the foreign callable
 #[repr(C)]
 pub struct InputInterpreterCallback {
@@ -4799,23 +4440,16 @@ pub struct E2eOpArg {
 /// A worked example: what to send, and what comes back.
 ///
 /// Both halves matter. The arguments alone tell a caller how to invoke the op;
-/// the RETURN tells it what it can then assert on, which is what a scenario
+/// the return value tells it what it can then assert on, which is what a scenario
 /// author and an agent each need before committing to a call.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde-json", derive(serde::Serialize, serde::Deserialize))]
 pub struct E2eOpExample {
     pub description: String,
-    /// Example arguments — a real JSON value, not a string containing JSON.
-    ///
-    /// These were `String` first, which serialized as escaped JSON inside
-    /// JSON: every consumer parsed twice and nothing checked the inner text
-    /// was even well-formed, so a malformed example sat in the schema looking
-    /// fine.
+    /// Example arguments as a JSON value (not stringified JSON).
     pub args: crate::json::Json,
-    /// What the op returns for those arguments.
-    ///
-    /// MUST contain a `success` boolean — validated when the schema is
-    /// installed, see `E2eOpSchema::validate`.
+    /// Expected op result for those arguments; must contain a `success` boolean
+    /// (validated by `E2eOpSchema::validate`).
     pub returns: crate::json::Json,
 }
 
@@ -4835,21 +4469,16 @@ pub struct E2eOpDef {
 /// Everything an application advertises about its ops.
 ///
 /// Built in memory as a normal Rust struct and serialized to `Json` at the
-/// boundary — on BOTH sides, framework and application. The `Json` hop is a
-/// deliberate interim bridge so the shape can be iterated on without an ABI
-/// break each time; these types get exposed through api.json later and the
-/// bridge goes away.
+/// boundary on both sides (framework and application) as an interim bridge
+/// until these types are exposed directly in `api.json`.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde-json", derive(serde::Serialize, serde::Deserialize))]
 pub struct E2eOpSchema {
     pub ops: Vec<E2eOpDef>,
 }
 
-/// Does this value have a top-level `success` boolean?
-///
-/// Deliberately requires a BOOLEAN, not merely the key: `"success": "yes"` and
-/// `"success": null` are the shapes a hand-written schema actually produces,
-/// and each would otherwise pass while telling a consumer nothing.
+/// Returns `true` if `val` is a JSON object with a boolean `success` field
+/// (rejecting non-boolean values such as `"yes"` or `null`).
 // Only the `not(serde-json)` arm is const-eligible (it is a literal `true`);
 // the serde arm calls `to_serde_value`, which allocates. Marking the fn `const`
 // would therefore stop compiling in the configuration that actually parses.
@@ -4863,7 +4492,7 @@ fn json_has_success_bool(v: &crate::json::Json) -> bool {
     }
     #[cfg(not(feature = "serde-json"))]
     {
-        // Without serde there is no parser here. Returning TRUE would silently
+        // Without serde there is no parser here. Returning true would silently
         // pass every schema; the honest fallback is a textual check that can
         // only reject things that are definitely wrong.
         let _ = v;
@@ -4911,20 +4540,12 @@ impl core::fmt::Display for E2eSchemaError {
 }
 
 impl E2eOpSchema {
-    /// Check the schema is usable, BEFORE anything reads or dispatches it.
-    ///
-    /// Called when the schema is installed, not on first invocation. The whole
-    /// point of advertising a schema is that a plugin, an MCP server or an
-    /// agent reads it before calling anything — a schema that only proves
-    /// malformed when an op is finally invoked has failed at its one job. An
-    /// app shipping an unusable advertisement is a bug in the app, and its own
-    /// startup is the cheapest place to catch it.
+    /// Validates the schema when installed, before any op is read or dispatched.
     ///
     /// # Errors
     ///
-    /// Returns [`E2eSchemaError`] if the schema is malformed: a duplicate or
-    /// empty op name, or an argument whose declared type is not a valid JSON
-    /// type name.
+    /// Returns [`E2eSchemaError`] if the schema has a duplicate or empty op name,
+    /// or an argument whose declared type is not a valid JSON type name.
     pub fn validate(&self) -> Result<(), E2eSchemaError> {
         let mut seen: Vec<&str> = Vec::new();
         for (i, op) in self.ops.iter().enumerate() {
@@ -4997,18 +4618,17 @@ impl E2eOpSchema {
     }
 }
 
-/// Outcome of a user-defined E2E op.
+/// Outcome of a user-defined E2E operation.
+///
+/// `handled` indicates whether the op name was recognized rather than whether it succeeded;
+/// `false` causes the debug server to return an explicit unknown-op error.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomE2eOpResult {
-    /// Whether the application RECOGNISED this op name.
+    /// Whether the application recognized this operation name (`false` produces an unknown-op error).
     ///
-    /// This is not "did it succeed" — it is "was this op mine at all". The
-    /// debug server turns `false` into an explicit unknown-op error rather
-    /// than an OK. Without it, a hook that returns a result for every name
-    /// makes a typo'd op in a scenario indistinguishable from one that ran:
-    /// non-assert ops produce no output of their own, so a silent success and
-    /// a silent miss look identical from the outside.
+    /// Distinguishes "op was handled" from "op succeeded" so misspelled non-assert op names in a
+    /// scenario fail instead of passing silently.
     pub handled: bool,
     /// Result payload, JSON. Reported back to the scenario as-is, so a
     /// scenario can assert on it. Empty string is a valid empty result.
@@ -5016,7 +4636,7 @@ pub struct CustomE2eOpResult {
 }
 
 impl Default for CustomE2eOpResult {
-    /// "Not my op": `handled: false` with an empty payload — the value a
+    /// "Not my op": `handled: false` with an empty payload -- the value a
     /// bridge (e.g. the generated Python trampoline) returns when no user
     /// handler can run. Mirrors the debug server's unknown-op semantics.
     fn default() -> Self {
@@ -5027,38 +4647,38 @@ impl Default for CustomE2eOpResult {
     }
 }
 
-/// The `extern "C"` callback type for a user-defined E2E op.
+/// Callback signature (`extern "C"`) for executing a custom E2E test operation by name and JSON
+/// arguments.
 ///
-/// Receives the op name and its arguments as a JSON string, exactly as they
-/// appeared in the scenario, and returns a `CustomE2eOpResult`. This is the
-/// hook for driving application-level actions from a scenario — "now load the
-/// document" — that the engine has no way to express on the app's behalf.
+/// # Arguments
+///
+/// * Caller-owned application state wrapped in a `RefAny` (for example `RefAny::new(AppState::default())`).
+/// * Custom E2E operation name string from the test scenario (for example `"load_fixture"`).
+/// * JSON-encoded arguments string from the scenario op (for example `"{\"path\":\"demo.txt\"}"`).
+///
+/// # Returns
+///
+/// `CustomE2eOpResult` reporting whether the custom op succeeded and any serialized output payload.
 pub type CustomE2eOpCallbackType = extern "C" fn(
     crate::refany::RefAny, // ctx
     AzString,              // op name
     AzString,              // arguments, JSON
 ) -> CustomE2eOpResult;
 
-/// Application-provided handler for E2E ops the engine does not implement.
+/// Application handler for custom E2E automation operations together with their JSON schema metadata.
 #[repr(C)]
 pub struct CustomE2eOpCallback {
+    /// C function pointer executing a custom E2E test automation operation.
     pub cb: CustomE2eOpCallbackType,
+    /// Optional `RefAny` state passed to the E2E operation callback.
     pub ctx: crate::refany::OptionRefAny,
-    /// Describes every op `cb` answers: name, summary, description, the JSON
-    /// type each argument expects, usage examples, and example returns.
+    /// JSON schema describing every operation handled by `cb` (name, summary, description,
+    /// argument JSON types, and examples).
     ///
-    /// DATA, not a second callback — discovery is a field read, so it needs
-    /// no invocation and no debug HTTP server. That is what lets a plugin
-    /// enumerate host capabilities, a locally-spawned MCP server expose the
-    /// app to an agent that would otherwise drive it by screenshot, or a
-    /// `script.json` be handed straight to the binary.
-    ///
-    /// The examples and types are not documentation garnish: they are what a
-    /// macro picker renders and what an agent reads in place of a screenshot.
-    ///
-    /// `Json` deliberately, not typed structs — the schema can then follow an
-    /// OpenAPI-style operation shape and gain fields without an ABI break.
-    /// Typed structs come later.
+    /// - Stored as static `Json` data (an OpenAPI-style operation shape) so plugins and MCP
+    ///   servers can enumerate host capabilities without invoking callbacks or running a debug
+    ///   HTTP server.
+    /// - Keeps the schema extensible without breaking the ABI.
     pub op_schema: crate::json::Json,
 }
 
@@ -5078,12 +4698,7 @@ impl Clone for CustomE2eOpCallback {
 }
 
 impl From<CustomE2eOpCallbackType> for CustomE2eOpCallback {
-    /// Installs a handler that advertises NOTHING.
-    ///
-    /// A bare fn pointer carries no schema, so this cannot invent one. An app
-    /// converting from a fn pointer gets a working handler whose ops are
-    /// undiscoverable until it sets `op_schema` — visible in a plugin listing
-    /// as an empty op list, which is the honest answer rather than a guess.
+    /// Wraps a bare function pointer with an empty op schema until `op_schema` is set.
     fn from(cb: CustomE2eOpCallbackType) -> Self {
         Self {
             cb,
@@ -5097,10 +4712,8 @@ impl Default for CustomE2eOpCallback {
         Self {
             cb: default_custom_e2e_op_extern,
             ctx: crate::refany::OptionRefAny::None,
-            // An empty LIST, not an empty string or a null. A consumer must
-            // be able to tell "this app advertises no ops" from "this app
-            // returned nothing parseable"; those mean different things to a
-            // plugin deciding whether the host is usable at all.
+            // Return an empty JSON array (`[]`) rather than empty string or null
+            // so consumers distinguish "no ops" from unparseable output.
             op_schema: E2eOpSchema::default().to_json(),
         }
     }
@@ -5126,12 +4739,7 @@ crate::impl_managed_callback! {
     rest:           CustomE2eOpCallback::default(),
 }
 
-/// Default handler: recognises NOTHING.
-///
-/// `handled: false` is the load-bearing part. An app that has not installed a
-/// handler must make a scenario referencing a custom op FAIL, not pass
-/// quietly — the default has to be the safe answer, because it is the one
-/// that ships when nobody thought about this.
+/// Default handler: returns `handled: false` so unrecognized custom ops fail scenarios cleanly.
 #[must_use]
 pub extern "C" fn default_custom_e2e_op_extern(
     _ctx: crate::refany::RefAny,
@@ -5144,40 +4752,37 @@ pub extern "C" fn default_custom_e2e_op_extern(
     }
 }
 
-/// An E2E command's callback as `AppConfig` keeps it.
+/// Type-erased E2E command callback stored in `AppConfig`.
 ///
-/// The function pointer is stored as a `usize`, like [`crate::callbacks::CoreCallback`],
-/// because its real type takes azul-layout's `CallbackInfo`, which this crate cannot name.
-///
-/// The real type is `azul_layout::callbacks::E2eCommandCallbackType`:
-/// `extern "C" fn(RefAny, CallbackInfo, AzString, AzString) -> CustomE2eOpResult`
-/// (the app's data, the window's callback info, the op name, its arguments as
-/// JSON). `azul_layout::callbacks::E2eCommandCallback::to_core` makes one.
+/// Stores the function pointer as a `usize` (like `CoreCallback`) because `azul-core` cannot
+/// name `azul_layout::callbacks::CallbackInfo`. The concrete type is
+/// `azul_layout::callbacks::E2eCommandCallbackType`
+/// (`extern "C" fn(RefAny, CallbackInfo, AzString, AzString) -> CustomE2eOpResult`),
+/// constructed via `azul_layout::callbacks::E2eCommandCallback::to_core`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CoreE2eCommandCallback {
+    /// Function pointer address invoked when a custom E2E test command is executed.
     pub cb: usize,
     /// The host-language callable for bindings; native code leaves it `None`.
     pub ctx: crate::refany::OptionRefAny,
 }
 
-/// One op an application adds to the E2E scenarios and the debug server.
+/// Application-defined E2E command exposed to test scenarios and the debug server.
 ///
-/// A scenario step `{"op": "<name>", ...}` whose name no engine op takes runs
-/// `callback` with the app's data, a `CallbackInfo` of the window (so the
-/// command can start threads and timers and change the UI like any callback)
-/// and the step's other fields as a JSON object. Its answer is a JSON object
-/// with a `success` boolean: `false` fails the step, `"pending": true` runs it
-/// again after one turn of the event loop.
+/// - Triggered by scenario steps `{"op": "<name>", ...}` not claimed by built-in engine ops,
+///   passing app data, window `CallbackInfo`, and step arguments as JSON.
+/// - Returns a JSON object with a `success` boolean (`false` fails the step; `"pending": true`
+///   retries after one event-loop turn).
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct E2eCommand {
     /// The op name scenarios use. A name an engine op has is never reached.
     pub name: AzString,
-    /// What `list_app_ops` shows for it: one `E2eOpDef` (name, summary,
-    /// description, args, examples) as JSON. Kept as data so a plugin or an
-    /// agent can read the app's commands without calling any of them.
+    /// JSON `E2eOpDef` metadata (name, summary, description, args, examples) returned by
+    /// `list_app_ops` so plugins and agents can inspect commands without invoking them.
     pub op_def: crate::json::Json,
+    /// Callback implementing this E2E automation command.
     pub callback: CoreE2eCommandCallback,
 }
 
@@ -5278,7 +4883,9 @@ impl ArrowDirection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub enum SelectionDirection {
+    /// Selection extends forward from anchor toward end of document.
     Forward,
+    /// Selection extends backward from anchor toward start of document.
     Backward,
 }
 
@@ -5286,7 +4893,7 @@ pub enum SelectionDirection {
 ///
 /// Combined with `SelectionDirection`, determines how far a cursor moves
 /// or a selection expands. Reused for navigation, deletion, and visual
-/// selection — a single code path for word boundaries etc.
+/// selection -- a single code path for word boundaries etc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub enum SelectionStep {
@@ -5364,11 +4971,8 @@ pub enum KeyboardShortcut {
 
 impl KeyboardShortcut {
     /// Map a `(VirtualKeyCode, primary, shift)` triple to a text-editing
-    /// shortcut. Returns `None` if the key combination is not a recognized
-    /// shortcut or if `primary` is not held. `primary` is the platform's
-    /// primary modifier — Cmd on macOS, Ctrl elsewhere — obtained from
-    /// `KeyboardState::primary_down()` (MWA-A2: hardcoding Ctrl here made
-    /// every editing shortcut dead on macOS).
+    /// shortcut. Returns `None` if unrecognized or if `primary` is not held
+    /// (`primary` is Cmd on macOS, Ctrl elsewhere, from `KeyboardState::primary_down()`).
     #[must_use]
     pub const fn from_key(
         vk: crate::window::VirtualKeyCode,
@@ -5552,9 +5156,9 @@ struct FilterContext<'a> {
     click_count: u8,
     focused_node: Option<DomNodeId>,
     drag_start_position: Option<LogicalPosition>,
-    /// Where the PRESS of the primary pointer (a `MouseDown` of seat 0) of this pass happened, if the pass
-    /// holds one: the pointer's move in the same pass is the one that carried it there, not a drag after the
-    /// press ([`handle_mouse_move`]).
+    /// Where the primary pointer press (`MouseDown` of seat 0) in this pass happened,
+    /// if any: a move in the same pass positioned the pointer there rather than dragging
+    /// after the press ([`handle_mouse_move`]).
     press_at: Option<LogicalPosition>,
     /// See `InputInterpreterState::focus_is_editable`.
     focus_is_editable: bool,
@@ -5567,7 +5171,7 @@ struct FilterContext<'a> {
 }
 
 impl FilterContext<'_> {
-    /// The focus a key event of seat `seat_id` acts on (9b-ii-a-i-d).
+    /// Focused node that key events of seat `seat_id` act on.
     fn focused_node_for(&self, seat_id: u64) -> Option<DomNodeId> {
         if seat_id == crate::window::PRIMARY_POINTER_SEAT {
             return self.focused_node;
@@ -5592,10 +5196,8 @@ fn process_event_for_internal(
             ctx.mouse_state,
             ctx.keyboard_state,
         ),
-        // Drag-selection needs MOVEMENT while the button is down, so it
-        // follows `MouseMove`. Leaving it on `MouseOver` after that event
-        // became entry-only would have silently killed drag-to-select: the
-        // handler would fire once on entry and never again.
+        // Drag-selection tracks movement via `MouseMove` (not entry-only `MouseOver`)
+        // so drags keep extending while the pointer moves.
         EventType::MouseMove => handle_mouse_move(
             event,
             ctx.hit_test,
@@ -5604,7 +5206,7 @@ fn process_event_for_internal(
             ctx.press_at,
         ),
         EventType::KeyDown => {
-            // A seat's key acts on THAT seat's focus (9b-ii-a-i-d).
+            // Route each seat's key event to that seat's focused node.
             let seat_id = match &event.data {
                 EventData::Keyboard(k) => k.seat_id,
                 _ => crate::window::PRIMARY_POINTER_SEAT,
@@ -5623,17 +5225,8 @@ fn process_event_for_internal(
     }
 }
 
-/// Releasing the button ends a text-selection drag, so the autoscroll timer
-/// has to go.
-///
-/// `StopAutoScrollTimer` existed and was handled, but NOTHING emitted it:
-/// teardown relied entirely on the 60Hz callback noticing on its next tick
-/// that the button had been released and terminating itself. Any path that
-/// loses the release — a grab broken by the window manager, a crossing that
-/// swallows it — left a timer running at 60Hz for the life of the window.
-///
-/// It passes to callbacks: a `MouseUp` is a user event, and stopping an
-/// internal timer must not swallow it.
+/// Stops any active drag-selection autoscroll timer on mouse release without
+/// swallowing the `MouseUp` event for user callbacks.
 const fn handle_mouse_up() -> InternalEventAction {
     InternalEventAction::AddAndPass(SystemChange::StopAutoScrollTimer)
 }
@@ -5646,13 +5239,9 @@ enum InternalEventAction {
     AddAndPass(SystemChange),
 }
 
-/// Extract the front-most hovered node from a hit test.
-///
-/// Picks the node with the minimum `hit_depth` (0 = frontmost/topmost in
-/// z-order) across every hovered DOM. The previous implementation took the
-/// first entry of the `BTreeMap` (lowest `NodeId`), which ignored z-order
-/// entirely and targeted the back-most node under overlapping elements.
-/// Ties are broken deterministically by (`DomId`, `NodeId`) iteration order.
+/// Extract the front-most hovered node across DOMs by minimum `hit_depth`
+/// (0 = frontmost/topmost in z-order), breaking ties deterministically by
+/// (`DomId`, `NodeId`).
 fn get_first_hovered_node(hit_test: Option<&FullHitTest>) -> Option<DomNodeId> {
     let ht = hit_test?;
     let mut best: Option<(DomId, NodeId, u32)> = None;
@@ -5710,10 +5299,8 @@ fn handle_mouse_down(
     let _target = get_first_hovered_node(hit_test)?;
     let position = get_mouse_position_with_fallback(event, mouse_state);
 
-    // Ctrl+Click (or Cmd+Click on macOS): add cursor at click position.
-    // Use the platform PRIMARY modifier so this fires on Cmd on macOS
-    // (where Ctrl+Click is the secondary-click gesture) — `ctrl_down()`
-    // was wrong there.
+    // Use the platform primary modifier (Cmd on macOS, Ctrl elsewhere) so
+    // macOS Ctrl+Click remains the secondary-click gesture.
     if keyboard_state.primary_down() && effective_click_count == 1 {
         return Some(InternalEventAction::AddAndPass(
             SystemChange::AddCursorAtClick { position },
@@ -5737,16 +5324,11 @@ fn is_primary_press(event: &SyntheticEvent) -> bool {
     event.event_type == EventType::MouseDown && seat_id == crate::window::PRIMARY_POINTER_SEAT
 }
 
-/// Handle `MouseMove` event - detect drag selection
+/// Handle `MouseMove` event - detect drag selection.
 ///
-/// `press_at`: where the primary pointer's press of THIS pass happened, if it has one. A pointer that
-/// JUMPS to a point and presses there in one pass (a script's `mouse_down` with no `mouse_move` before
-/// it, a touchpad tap, a remote desktop) has a move in the pass of its press; the press latched the
-/// anchor of the selection at the point the pointer now stands on, and a drag from a point to the same
-/// point is no drag. It used to be one: the selection was "extended" to nothing, and its autoscroll
-/// started, which moved the box under the pointer between the press and the release (a click on text
-/// near the edge of a scrolling box was lost). A move to the anchor in any LATER pass is still a drag:
-/// it collapses the selection back to the anchor.
+/// `press_at` records the primary pointer press in the same pass (if any), so a
+/// same-pass jump and press at the anchor point does not trigger a drag or start
+/// autoscroll; moves to the anchor in later passes still extend/collapse selection.
 fn handle_mouse_move(
     event: &SyntheticEvent,
     _hit_test: Option<&FullHitTest>,
@@ -5760,13 +5342,8 @@ fn handle_mouse_move(
 
     let start_position = drag_start_position?;
 
-    // Deliberately NOT gated on a hovered hit node. A drag that leaves the
-    // text — into the container's padding, over a gap, past the last line —
-    // still extends the selection in every native editor, and the endpoint is
-    // resolved from the pointer position against the ANCHOR block's layout
-    // (`process_mouse_drag_for_selection`), not from whatever happens to be
-    // under the cursor. Requiring a hit node froze the selection exactly where
-    // the user was reaching for more of it.
+    // Intentionally not gated on a hovered hit node: drags over padding, gaps,
+    // or past the last line still resolve against the anchor block's layout.
     let current_position = get_mouse_position_with_fallback(event, mouse_state);
 
     if current_position == start_position && press_at == Some(start_position) {
@@ -5819,17 +5396,14 @@ fn handle_key_down_for(
         return None;
     };
 
-    // Read the key and modifiers from THIS event's payload, not from the live
-    // `keyboard_state`. The live state can have advanced (another key pressed /
-    // released) between when the event was queued and when it is dispatched, so
-    // reading it here could act on the wrong key/modifiers. `keyboard_state` is
-    // retained only for the platform where the event does not carry a key.
+    // Read key and modifiers from this event's payload rather than live
+    // `keyboard_state`, which may have advanced while queued (`keyboard_state` is
+    // used only when the platform event omits the key).
     let _ = keyboard_state;
 
-    // MWA-A2: standard shortcuts key off the PRIMARY modifier (Cmd on
-    // macOS, Ctrl elsewhere); word-jump / word-delete keys off the
-    // platform's word modifier (Option on macOS, Ctrl elsewhere). "macOS"
-    // is `mac_shortcut_conventions`: X11 windows on a Mac use the Linux keys.
+    // Standard shortcuts use the platform primary modifier (Cmd on macOS, Ctrl
+    // elsewhere); word ops use Option on macOS and Ctrl elsewhere (per
+    // `mac_shortcut_conventions`, so X11 on macOS uses Linux keys).
     let mac_keys = crate::window::mac_shortcut_conventions();
     let primary = if mac_keys {
         kbd.modifiers.meta
@@ -5850,7 +5424,7 @@ fn handle_key_down_for(
     // routed through the `KeyboardShortcut` enum, and a couple of additional
     // Azul-specific primary-modifier combos are matched after.
     if let Some(shortcut) = KeyboardShortcut::from_key_event(*vk, kbd.modifiers, mac_keys) {
-        // A second seat's shortcut acts on ITS caret (9b-ii-a-i-d-ii-b-i).
+        // Route non-primary seat shortcuts to that seat's caret.
         if kbd.seat_id != crate::window::PRIMARY_POINTER_SEAT {
             return Some(InternalEventAction::AddAndSkip(
                 SystemChange::SeatShortcut {
@@ -5860,14 +5434,9 @@ fn handle_key_down_for(
                 },
             ));
         }
-        // An editing shortcut is the engine's on a text-editing focus or
-        // while text is selected (something to copy); on any other focus
-        // (a button, a slider, a canvas) it is the app's key - claiming
-        // it swallowed AzCalculator's Ctrl/Cmd+C after a click on a
-        // keypad button, as it once did Backspace / Delete. A node that
-        // listens for paste (a terminal) asks for the paste chord: only
-        // the engine can read the clipboard for it. Its copy / cut /
-        // select all stay its keys (a terminal's Ctrl+C, Ctrl+A).
+        // Claim editing shortcuts only in a text-editing focus or while text is
+        // selected (except paste when `focus_hears_paste` is set, e.g. terminals)
+        // so non-editing controls receive their own key shortcuts.
         let asked_for =
             focus_hears_paste && matches!(shortcut, KeyboardShortcut::Paste);
         if !focus_is_editable && !has_selection && !asked_for {
@@ -5878,19 +5447,15 @@ fn handle_key_down_for(
             KeyboardShortcut::Cut => SystemChange::CutToClipboard { target },
             KeyboardShortcut::Paste => SystemChange::PasteFromClipboard,
             KeyboardShortcut::SelectAll => SystemChange::SelectAllText,
-            // Undo / Redo reach the callbacks: an editor that keeps its
-            // own history (the rich-text editor, a document app) takes
-            // them with `prevent_default`; otherwise the engine's text
-            // undo runs after the callbacks as the key's DEFAULT action
-            // (`DefaultAction::UndoTextEdit` / `RedoTextEdit`, decided in
-            // layout's `default_actions`) - the browser keydown model.
+            // Undo / Redo reach callbacks first so editors with custom history
+            // can `prevent_default`; otherwise text undo/redo runs afterward as
+            // the default action (`DefaultAction::UndoTextEdit` / `RedoTextEdit`).
             KeyboardShortcut::Undo | KeyboardShortcut::Redo => return None,
         };
         return Some(InternalEventAction::AddAndSkip(change));
     }
     if primary && matches!(vk, VirtualKeyCode::D) {
-        // Ctrl+D adds a multi-cursor, which is the primary's alone
-        // (9b-ii-a-i-d-ii-b-i): a seat's passes through to callbacks.
+        // Multi-cursor Ctrl+D applies only to the primary seat; secondary seats pass through.
         if kbd.seat_id != crate::window::PRIMARY_POINTER_SEAT {
             return None;
         }
@@ -5910,21 +5475,16 @@ fn handle_key_down_for(
         SelectionMode::Move
     };
     let selection_op = if let Some(arrow) = ArrowDirection::from_key(*vk, word_mod) {
-        // ONLY a text-editing context owns the arrows. Anywhere else they
-        // belong to the focused widget (a slider steps its value, a colour
-        // plane moves its marker) and, failing that, to the scroll default
-        // action. Claiming them here returned `AddAndSkip`, which swallowed
-        // the key before any callback could see it.
+        // Only text-editing contexts own arrow keys; elsewhere they go to the
+        // focused widget (sliders, color pickers) and then scroll default actions.
         if !focus_is_editable {
             return None;
         }
         let (direction, step) = arrow.to_selection(word_mod);
         SelectionOp::new(direction, step, mode_for_shift)
     } else {
-        // Backspace / Delete edit TEXT, so they too belong to a text-editing
-        // focus only, like the arrows above: claimed anywhere (a focused
-        // button) they were swallowed before the app's key handler ran -
-        // AzCalculator's Backspace after a mouse click on its "=" key.
+        // Backspace / Delete belong to text-editing contexts only so focused
+        // non-editing controls receive them.
         if !focus_is_editable && matches!(vk, VirtualKeyCode::Back | VirtualKeyCode::Delete) {
             return None;
         }
@@ -5985,19 +5545,16 @@ pub trait FocusManagerQuery {
     /// Get the currently focused node ID
     fn get_focused_node_id(&self) -> Option<DomNodeId>;
 
-    /// The node seat `seat_id` focuses (9b-ii-a-i-d). A manager without
-    /// per-seat focus answers the shared one for every seat.
+    /// Focused node for `seat_id` (falls back to the shared focus when per-seat
+    /// tracking is absent).
     fn get_focused_node_for_seat(&self, seat_id: u64) -> Option<DomNodeId> {
         let _ = seat_id;
         self.get_focused_node_id()
     }
 }
 
-/// The focused node of every NON-primary keyboard seat that `events` carry
-/// (9b-ii-a-i-d), for `InputInterpreterInfo::seat_focus`.
-///
-/// The interpreter resolves a seat's key against that seat's focus, not the
-/// primary's.
+/// Maps each non-primary keyboard seat in `events` to its focused node for
+/// `InputInterpreterInfo::seat_focus`.
 #[must_use]
 pub fn seat_focus_of_events<FM: FocusManagerQuery + ?Sized>(
     events: &[SyntheticEvent],

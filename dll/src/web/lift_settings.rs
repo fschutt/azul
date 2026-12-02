@@ -1,19 +1,9 @@
-//! The settings of the web-lift transpiler: every environment variable the lift reads, named in
-//! this one file and read ONCE, where the lift starts (`run_web`).
+//! Environment-configured settings for the web-lift transpiler (`run_web`).
 //!
-//! The transpiler (`transpiler_remill`, `symbol_table`, `lift_audit`, `run_web`) used to ask
-//! `std::env` at the place of use, about 70 times, some of them per function lifted. Now
-//! [`WebLiftSettings::from_process`] builds the value once and `run_web` hands it to the
-//! transpiler it creates (`RemillTranspiler::new(settings)`), to the symbol table it builds and to
-//! the lift audit. The constructor is pure ([`WebLiftSettings::from_lookup`]): a test gives it a
-//! `MapEnv`, and [`Default`] is what an EMPTY environment gives: the strict audit, the 8192-function
-//! cap of a callback lift, no tracer, no cache.
-//!
-//! The variables are tool knobs of the web backend (`AZ_BACKEND=web://..`): the toolchain
-//! (`REMILL_LIFT_BIN`, `LLC`, `LLVM_OPT`, `LLVM_LINK`, `WASM_LD`, `WASM_OPT`), the lift caches
-//! (`AZ_LIFT_CACHE*`), the IR passes (`AZ_NO_FIX_SP`, ...) and the instrumentation that is meant for
-//! one debugging run (`AZ_WRITE_TRACE`, `AZ_FUEL`, ...). The web and wasm builds have no process
-//! environment; a lift that runs inside wasm gets [`Default`].
+//! Captures all toolchain (`REMILL_LIFT_BIN`, `LLC`, `LLVM_*`, `WASM_*`), cache (`AZ_LIFT_CACHE*`),
+//! IR pass, and tracer variables in a single pass via [`WebLiftSettings::from_process`] (or
+//! [`WebLiftSettings::from_lookup`] in tests). [`Default`] represents an empty environment
+//! (strict audit, 8192 callback depth cap, no tracers or caches).
 
 use std::{
     ffi::{OsStr, OsString},
@@ -32,11 +22,7 @@ pub const DEFAULT_FUEL_LIMIT: u64 = 200_000_000;
 /// Upper bound of the address window the store tracer logs, without `AZ_LSWIN_HI`.
 pub const DEFAULT_LSWIN_HI: u32 = 196_608;
 
-/// What the web-lift transpiler takes from the environment, read once.
-///
-/// A flag the old code asked with `var_os(..).is_some()` is true for any value, a flag it asked
-/// with `var(..).is_ok()` is true for a UTF-8 value only, and a number that does not parse is the
-/// default, as before.
+/// Parsed environment configuration for the web-lift transpiler.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WebLiftSettings {
     // ---- the run (`run_web`) ----
@@ -271,9 +257,7 @@ impl WebLiftSettings {
         }
     }
 
-    /// The settings of THIS process, read once: the variables through the dll's one reader
-    /// ([`crate::env::ProcessEnv`], made once here) and the scratch directory the platform names
-    /// (`TMPDIR` on Unix, `TMP`/`TEMP` and the profile on Windows).
+    /// Reads settings once from the current process environment and system temp directory.
     #[must_use]
     pub fn from_process() -> Self {
         Self {
@@ -289,9 +273,7 @@ impl WebLiftSettings {
         self.remill_lift_bin.as_deref().and_then(OsStr::to_str)
     }
 
-    /// The seven tracer targets whose match with a function changes that function's IR
-    /// (`AZ_WRITE_TRACE`, `AZ_READ_TRACE`, `AZ_REG_TRACE`, `AZ_LOG_SELFLOOP_VAL`, `AZ_LOG_STORES`,
-    /// `AZ_TAG_UNREACHABLE`, `AZ_FUEL`): an instrumented object must never come out of a cache.
+    /// Returns active IR instrumentation target filters; cached objects are bypassed when any match.
     #[must_use]
     pub fn instrumentation_targets(&self) -> [Option<&str>; 7] {
         [
@@ -307,7 +289,7 @@ impl WebLiftSettings {
 }
 
 impl Default for WebLiftSettings {
-    /// The behaviour of an EMPTY environment.
+    /// Settings for an empty environment.
     fn default() -> Self {
         Self::from_lookup(&NoEnv)
     }

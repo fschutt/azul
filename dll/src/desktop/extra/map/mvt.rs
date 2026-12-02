@@ -20,8 +20,7 @@ pub mod logging {
     }
 }
 
-/// Represents the geographical bounding box of the map.
-/// Coordinates are in WGS84 (EPSG:4326).
+/// Geographical bounding box of the map in WGS84 (`EPSG:4326`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Extent {
     pub north: f32,
@@ -41,17 +40,9 @@ pub struct TileCoord {
 
 // --- Public API Functions ---
 
-/// Calculates the geographical extent (bounding box) of a map given its center,
-/// physical dimensions, scale, and projection type.
-///
-/// The `longitude` and `latitude` define the WGS84 center of the map.
-/// The `scale` is the map scale (e.g., 25000 for 1:25,000).
-/// The `width_mm` and `height_mm` are the physical dimensions of the map in millimeters.
-/// The `projection` can be "utm" or "mercator" (for web Mercator like behavior).
-///
-/// # Returns
-/// A `Result` containing an `Extent` struct on success, or an error if projection
-/// transformation fails.
+/// Calculates the WGS84 bounding box from center (`longitude`, `latitude`), map `scale`
+/// (e.g. `25000` for 1:25,000), physical dimensions (`width_mm`, `height_mm`), and
+/// `projection` (`"utm"` or `"mercator"`).
 ///
 /// # Errors
 /// Returns an error if `proj4rs` fails to parse projection strings or transform points.
@@ -121,14 +112,7 @@ pub fn calculate_extent(
     })
 }
 
-/// Determines the appropriate OSM/Web Mercator zoom level for a given map scale.
-/// This is an empirical mapping often used for tile services.
-///
-/// # Arguments
-/// * `scale` - The map scale (e.g., 25000 for 1:25,000).
-///
-/// # Returns
-/// The suggested zoom level (u32).
+/// Maps a map `scale` (e.g. `25000` for 1:25,000) to an OSM/Web Mercator zoom level.
 pub fn calculate_zoom_level(scale: u32) -> u32 {
     match scale {
         // Adjust these ranges as per typical map service scaling.
@@ -150,15 +134,7 @@ pub fn calculate_zoom_level(scale: u32) -> u32 {
     }
 }
 
-/// Generates a list of unique `TileCoord`s that cover a given geographical extent
-/// at a specific zoom level.
-///
-/// # Arguments
-/// * `extent` - The geographical bounding box to cover.
-/// * `zoom` - The desired zoom level for the tiles.
-///
-/// # Returns
-/// A `Result` containing a `Vec<TileCoord>` on success, or an error.
+/// Returns the `TileCoord` grid covering `extent` at `zoom`.
 pub fn get_tile_coordinates_for_extent(
     extent: &Extent,
     zoom: u32,
@@ -166,10 +142,7 @@ pub fn get_tile_coordinates_for_extent(
     let min_tile = lat_lng_to_tile(extent.south as f64, extent.west as f64, zoom);
     let max_tile = lat_lng_to_tile(extent.north as f64, extent.east as f64, zoom);
 
-    // The Y-axis in tile systems typically goes from north (0) to south (2^z - 1).
-    // So, for a bounding box, the 'north' latitude will correspond to a smaller Y-tile index,
-    // and 'south' latitude to a larger Y-tile index.
-    // Ensure min_x/max_x and min_y/max_y correctly define the iteration range.
+    // Tile Y runs north-to-south (0..2^z), so north latitude corresponds to a smaller Y index.
     let min_x = min_tile.x.min(max_tile.x);
     let max_x = min_tile.x.max(max_tile.x);
     let min_y = min_tile.y.min(max_tile.y);
@@ -182,18 +155,7 @@ pub fn get_tile_coordinates_for_extent(
     Ok(tiles)
 }
 
-/// Generates a list of URLs for a given set of `TileCoord`s and a base URL.
-///
-/// These URLs can then be used by an external downloader (e.g., `reqwest` in an async context,
-/// or `fetch` in WASM/JS).
-///
-/// # Arguments
-/// * `base_url` - The base URL of the tile service (e.g., "https://tiles.openfreemap.org/planet/20250528_001001_pt").
-///                The format should be without the Z/X/Y path.
-/// * `tile_coords` - A slice of `TileCoord`s for which to generate URLs.
-///
-/// # Returns
-/// A `Vec<String>` containing the full URLs for each tile.
+/// Builds `{base_url}/{z}/{x}/{y}.pbf` URLs keyed by tile coordinate (`base_url` omits Z/X/Y).
 pub fn tile_coords_to_urls(
     base_url: &str,
     tile_coords: &[TileCoord],
@@ -209,25 +171,12 @@ pub fn tile_coords_to_urls(
         .collect()
 }
 
-/// Parses raw Mapbox Vector Tile (MVT) PBF data into a vector of GeoJSON `Feature`s.
+/// Parses raw Mapbox Vector Tile (MVT) PBF bytes into WGS84 GeoJSON features.
 ///
-/// This function is typically called after downloading the tile data. It requires
-/// the `TileCoord` for correct geometry transformation from tile-local coordinates
-/// to global WGS84 (latitude/longitude).
-///
-/// # Arguments
-/// * `tile_data` - A `Vec<u8>` containing the raw PBF data of the MVT.
-/// * `tile_coord` - The `TileCoord` (Z/X/Y) of the tile being parsed.
-/// * `dbg` - Print one line about the parse to stderr: the map debug trace, which the tile worker
-///   carries in its init (`TileFetchInit::debug`).
-///
-/// # Returns
-/// A `Result` containing a `Vec<Feature>` on success, or an error if the PBF data
-/// is malformed or parsing fails.
+/// When `dbg` is true, writes a one-line parse summary to stderr (`TileFetchInit::debug`).
 ///
 /// # Errors
-/// Returns an error if `mvt_reader` fails to parse the tile data or if unsupported
-/// geometry types are encountered.
+/// Returns an error if `mvt_reader` fails to parse the tile data or encounters unsupported geometry.
 pub fn parse_mvt_tile(
     tile_data: Vec<u8>,
     tile_coord: &TileCoord,
@@ -261,11 +210,7 @@ pub fn parse_mvt_tile(
             match convert_mvt_feature_to_geojson(&mvt_feature, tile_coord) {
                 Ok(mut geojson_feature) => {
                     trace!("Successfully converted MVT feature to GeoJSON feature.");
-                    // GeoJSON has no notion of a "layer", but the SVG styler keys
-                    // its palette on the MVT layer name (water → blue, building →
-                    // tan, …). Stash it as a property so `features_to_svg` can read
-                    // `feature.property("layer")` — without this every feature fell
-                    // through to the grey default and the whole tile rendered grey.
+                    // Stash the MVT layer name as `"layer"` so `features_to_svg` can style by layer.
                     if let Some(props) = geojson_feature.properties.as_mut() {
                         props.insert("layer".to_string(), JsonValue::String(layer.name.clone()));
                     }
@@ -301,15 +246,7 @@ pub fn parse_mvt_tile(
     Ok(features)
 }
 
-/// Combines a list of GeoJSON `Feature`s into a single `FeatureCollection`.
-///
-/// This is useful after parsing multiple tiles to create a unified GeoJSON object.
-///
-/// # Arguments
-/// * `features` - A `Vec<Feature>` containing all the GeoJSON features to combine.
-///
-/// # Returns
-/// A `FeatureCollection` containing all the provided features.
+/// Combines GeoJSON features into a single `FeatureCollection`.
 pub fn stitch_features_to_collection(features: Vec<Feature>) -> FeatureCollection {
     FeatureCollection {
         bbox: None, // Bounding box can be calculated if needed, but often left optional.
@@ -458,10 +395,7 @@ fn convert_mvt_geometry_to_geojson(
             rings.extend(holes);
             geojson::Geometry::new(geojson::Value::Polygon(rings))
         }
-        // MVT features at low zoom are overwhelmingly Multi* (merged continental
-        // water/landuse → MultiPolygon, boundary networks → MultiLineString).
-        // Without these arms every such feature was rejected as "unsupported",
-        // which is why a z2 planet tile decoded to ~0 GeoJSON features.
+        // Low-zoom MVT tiles heavily use Multi* geometries (merged water/landuse, boundary networks).
         GeoGeometry::MultiPoint(points) => {
             let coords = points
                 .iter()
@@ -534,21 +468,7 @@ fn translate_linestring_for_tile(
         .collect()
 }
 
-/// Converts pixel coordinates within an MVT tile to WGS84 latitude and longitude.
-///
-/// MVT geometries are typically encoded using a 0-4096 (or 0-256 for older specs)
-/// grid within each tile. This function converts those internal pixel coordinates
-/// to global WGS84 coordinates.
-///
-/// # Arguments
-/// * `tile_x_pixel` - X coordinate within the MVT tile (e.g., 0-4095).
-/// * `tile_y_pixel` - Y coordinate within the MVT tile (e.g., 0-4095).
-/// * `z` - Global zoom level of the tile.
-/// * `tile_global_x` - Global X index of the tile.
-/// * `tile_global_y` - Global Y index of the tile.
-///
-/// # Returns
-/// A tuple `(longitude, latitude)` in degrees.
+/// Converts tile-local pixel coordinates (typically `0..4096`) to WGS84 `(longitude, latitude)`.
 pub fn tile_pixel_to_lat_lng(
     tile_x_pixel: f32,
     tile_y_pixel: f32,
@@ -556,15 +476,9 @@ pub fn tile_pixel_to_lat_lng(
     tile_global_x: u32,
     tile_global_y: u32,
 ) -> (f64, f64) {
-    // Compute in f64, NOT f32: the global pixel coordinate reaches
-    // `2^z * extent_size` (≈ 6.7e7 at z14 with a 4096 extent), which is far past
-    // f32's exact-integer ceiling (2^24 ≈ 1.6e7). In f32 the per-pixel `+tile_*_pixel`
-    // term and the tile-boundary multiples round to a coarse grid, so a feature's
-    // vertices snap inconsistently and adjacent tiles' shared edges stop lining up —
-    // coastlines/borders fracture across seams and the map reads as a disconnected
-    // jumble at street zooms. f64 keeps every coordinate exact across the whole
-    // zoom range. (Returns f64 so the downstream SVG projection, which is already
-    // f64, doesn't re-truncate.)
+    // Compute in f64, not f32: global pixel coordinates reach `2^z * 4096` (~6.7e7 at z14),
+    // past `f32`'s exact integer limit (2^24), which would snap vertices and fracture tile seams.
+    // Returning f64 avoids re-truncation in the downstream SVG projection.
     let n = 2_f64.powi(z as i32);
     let extent_size = 4096.0_f64; // Default MVT extent, adjust if your tiles use a different one
 
@@ -584,22 +498,15 @@ pub fn tile_pixel_to_lat_lng(
     (lng, lat)
 }
 
-/// Caches or creates a `proj4rs::Proj` object from a PROJ.4 string.
-/// In a real application, consider a proper global cache (e.g., using `once_cell::sync::Lazy`)
-/// if this function is called many times with the same string.
+/// Builds a `proj4rs::Proj` instance from a PROJ.4 definition string.
 fn get_cached_proj(proj_str: &str) -> Result<Proj, String> {
     Ok(Proj::from_user_string(proj_str).map_err(|e| e.to_string())?)
 }
 
 #[cfg(test)]
 mod geometry_conversion_tests {
-    //! REGRESSION coverage for the MVT geometry converter. Low-zoom MVT tiles
-    //! are overwhelmingly Multi* (merged continental water/landuse →
-    //! `MultiPolygon`, boundary networks → `MultiLineString`). Those arms were
-    //! missing, so `convert_mvt_geometry_to_geojson` returned `Err(unsupported)`
-    //! for them and a z2 planet tile decoded to ~0 GeoJSON features (the map
-    //! rendered blank). These tests pin every geometry kind to a successful,
-    //! correctly-shaped GeoJSON conversion.
+    //! Regression tests for MVT-to-GeoJSON geometry conversion across all variants,
+    //! including `MultiPoint`, `MultiLineString`, and `MultiPolygon` common at low zoom levels.
     use geo_types::{
         Coord, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon,
     };

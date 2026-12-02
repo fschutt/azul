@@ -1,21 +1,9 @@
-//! A5, the label flicker on the GPU path ("labels flicker one by one").
+//! Headless frame recorder and regression tests for GPU text-halo caching and release invariants.
 //!
-//! A recorder of what each frame hands the renderer, without a renderer: the
-//! images a frame's transaction adds and deletes, and how the frame's display
-//! list paints the halo of each label - with the label's own picture, with one
-//! that stands in for it, or not at all (the shadow went to WebRender's own,
-//! which has no spread: the label is painted without its halo). The frames are
-//! made the way the shells make them: `register_frame_resources` (the scan that
-//! draws halos within the frame's budget, and the image GC), then the
-//! translation of the list.
-//!
-//! The invariants the flicker broke (audit/A5.md, A5-01 and A5-02):
-//! - no frame's list names an image that is not registered in that frame;
-//! - a label that is painted with its own halo is painted with it in every
-//!   later frame of the same view;
-//! - a label with a spread halo is painted with a halo in every frame;
-//! - an unchanged view comes to rest: no image added or deleted, no halo
-//!   drawn, no frame owed.
+//! Exercises `register_frame_resources` and display-list translation without a GPU context to verify:
+//! - display lists only reference registered images;
+//! - labels keep their own halo picture once rasterized and use stand-ins when budget-limited;
+//! - unchanged views settle with zero uploads, deletions, or owed frames.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -86,7 +74,7 @@ impl Frame {
             .collect()
     }
 
-    /// Whether the frame changed nothing the renderer holds and owes nothing.
+    /// Returns `true` when the frame added/updated/deleted no images, rasterized no halos, and owes no frame.
     pub(super) fn at_rest(&self) -> bool {
         self.added.is_empty()
             && self.deleted.is_empty()
@@ -207,11 +195,7 @@ impl Recorder {
             0,
         )
         .expect("the frame translates");
-        // The shadows painted as pictures, in list order: own or standing in.
-        // Every picture a look at the list finds is registered. A window whose
-        // pictures were given back (audit A5-20) keeps none: its store was
-        // released with them, and its translation gives every shadow to the
-        // renderer.
+        // Verify every retained halo picture is registered; hidden windows must release all cached halos.
         let found = self.window.text_halo_store.text_halos(&list.items, self.dpi, None);
         if self.window.gpu_state_manager.halo_release == HaloRelease::Hidden {
             assert!(found.is_empty(), "the store of a window whose pictures were given back keeps none");
@@ -281,8 +265,7 @@ impl Recorder {
         self.sent(&txn, true)
     }
 
-    /// The pass of a frame that laid nothing out: the lightweight transaction,
-    /// which is also what the platform loop makes while the engine owes frames.
+    /// Runs a lightweight transaction pass (no layout) as used when frames are owed.
     fn light_pass(&mut self) -> Pass {
         let mut txn = Transaction::new();
         let frame =
@@ -318,9 +301,7 @@ struct Pass {
     frame: bool,
 }
 
-/// `count` labels of a map as the editor draws them: absolutely placed, each
-/// with a solid halo (a text shadow that is a spread and nothing else), at
-/// `zoom` times their size and place.
+/// Builds `count` absolutely positioned labels with solid spread-only text shadows scaled by `zoom`.
 pub(super) fn labels(count: usize, zoom: f32) -> Dom {
     labels_from(0, count, zoom)
 }
@@ -368,19 +349,8 @@ fn bytes_of_the_views_pictures(count: usize, dpi: f32) -> usize {
     usize::try_from(view.window.text_halo_store.text_halo_stats().kept_bytes).expect("bytes")
 }
 
-/// A5-01, the flicker. A view whose halos the cache cannot all hold - here 24
-/// labels and room for eight tenths of the bytes of their pictures; on the user's
-/// 2x display the Tuebingen view's against 32 MB - painted, frame after frame:
-///
-/// before, each frame drew the halos it lacked and for each of them dropped the
-/// one used longest ago, which the same frame had used first; the next frame drew
-/// those again. Per frame some labels lost their halo and others got theirs
-/// back, in turn through the list, and the window never came to rest by itself.
-///
-/// Now the labels that have their own picture keep it (the list's first ones:
-/// the set only grows), every other label is painted with a small picture that
-/// stands in, and when the cache is full of what the frame paints the view is at
-/// rest: nothing drawn, nothing dropped, no image added or deleted, no frame owed.
+/// A5-01: verifies a view exceeding the halo byte budget (24 labels, 80% cache capacity) keeps
+/// already-rasterized halos, paints remaining labels with stand-ins, and settles with zero churn.
 fn a_view_that_does_not_fit_keeps_its_halos_and_comes_to_rest(dpi: f32) {
     const LABELS: usize = 24;
     let all = bytes_of_the_views_pictures(LABELS, dpi);
@@ -435,14 +405,8 @@ fn a5_a_view_that_does_not_fit_keeps_its_halos_and_comes_to_rest_at_2x() {
     a_view_that_does_not_fit_keeps_its_halos_and_comes_to_rest(2.0);
 }
 
-/// A5-02, the wave after a zoom. A zoom that settles lays every label out at a
-/// new size: every halo is a new picture, and a frame draws a bounded number.
-/// Before, the labels the frame's budget left were painted without halo (all
-/// but a few, in the settle frame) and got it back a few per frame. Now each
-/// keeps the halo it had - the old picture, stretched to the new size - until
-/// its own is drawn: no frame paints a label without halo, the settle frame
-/// adds only the pictures it drew, and when the view is at rest the renderer
-/// holds the new pictures and none of the old.
+/// A5-02: verifies a settling zoom keeps prior halo pictures as stand-ins until re-rasterized within
+/// the per-frame budget, never leaves a label without a halo, and drops stale images once settled.
 fn a_zoom_that_settles_keeps_every_halo(dpi: f32) {
     const LABELS: usize = 12;
     draw_this_many_halos_a_frame_in_this_thread(4);
@@ -515,10 +479,7 @@ fn a_zoom_that_settles_keeps_every_halo(dpi: f32) {
         })
         .collect();
     assert_eq!(new.len(), LABELS);
-    // New pictures, not the old ones. A key of the old view that a label is
-    // still painted from is the place its new picture was drawn into (audit
-    // A4: the picture took the stand-in's slot): the key was given the new
-    // pixels by an update after the settle. Every other old key is gone.
+    // Any retained key from the old view must have been overwritten in-place via an update.
     for key in new.intersection(&old) {
         assert!(replaced.contains(key), "{key:?} still shows the old picture");
     }
@@ -561,30 +522,9 @@ fn registered(
         .map(|resolved| resolved.key)
 }
 
-/// A5-15 (review of A4-27, invariant I-g: the slot keys are a window's). Giving a
-/// slot's key a new picture removed the registration of the picture the key had
-/// shown, whoever held it. A picture can be another slot's by then - when this
-/// was found the kept pictures were a thread's, and a second window's scans moved
-/// them between the slots of the first (they are a window's now, and what a
-/// registration is given is still whatever the slots show by then):
+/// A5-15 (I-g): verifies updating a slot's key does not unregister a picture that moved to another slot.
 ///
-/// 1. A paints `old` from slot 1 (key K1) and `other` from slot 2 (key K2).
-/// 2. B's scans change what the slots show: slot 2 shows `old` now, slot 1
-///    shows `new`.
-/// 3. A's next scan registers the slots in list order: slot 2 first (K2 is
-///    given `old`, which resolves to K2 from now on), then slot 1 (K1 is given
-///    `new`).
-///
-/// Step 3's second half removed the registration of the picture K1 had shown -
-/// `old`, which K2 shows since a moment ago. The label of slot 2 was translated
-/// to WebRender's own shadow (no spread: no outline), and stayed so: slot 2
-/// "shows `old` already", so no later scan registered it again.
-///
-/// (Changed with A5-16: a picture in a slot that has NO key takes the key that
-/// shows it with it, so the sequence needs slot 2 to have a key of its own.)
-///
-/// Mutation: the `resolved.key == key` guard removed from the `TextHalo` arm of
-/// `plan_overlay_image_uploads` leaves `old` unregistered: this fails.
+/// Mutation: removing `resolved.key == key` in `plan_overlay_image_uploads` leaves `old` unregistered.
 #[test]
 fn a5_15_a_picture_given_a_new_slot_stays_registered_when_its_old_slot_shows_another() {
     use azul_core::resources::{IdNamespace, ImageDirtyRect, ImageSlot};
@@ -633,8 +573,7 @@ fn a5_15_a_picture_given_a_new_slot_stays_registered_when_its_old_slot_shows_ano
     assert_eq!(rr.image_key_map.get(&key_1), Some(&new.get_hash()));
     assert_eq!(rr.image_key_map.get(&key_2), Some(&old.get_hash()));
 
-    // The order one window alone produces (the slot that changed first): the
-    // old picture's registration under K1 is removed, as before.
+    // Single-window replacement order still unregisters the previous picture under K1.
     let mut rr = RendererResources::default();
     let _ = plan_overlay_image_uploads(
         [(ImageSlot::TextHalo(1), &old, ImageDirtyRect::All)].into_iter(),
@@ -651,26 +590,8 @@ fn a5_15_a_picture_given_a_new_slot_stays_registered_when_its_old_slot_shows_ano
     assert!(!rr.image_last_seen_epoch.contains_key(&old.get_hash()));
 }
 
-/// A5-16 (review of A4-27, invariant I-c / I-g). When this was found the kept
-/// pictures were a thread's; with two windows A and B on one thread (B's scans
-/// moved pictures between the slots of A):
-///
-/// 1. A paints a label with `old` from slot 1 (A's key K1 shows it).
-/// 2. B's scans draw the label's picture at another size into the place of
-///    `old`: slot 1 is another picture's now, and `old` gets a new slot (2) when
-///    it is next used.
-/// 3. A's next scan paints the same label with the same picture, from slot 2.
-///
-/// Step 3 minted a key K2 for slot 2 and uploaded the picture a second time;
-/// `old` resolved to K2 from then on, the list of A went again (a new key), and
-/// K1 was left: it shows a picture that is registered under another key, so no
-/// GC reaches it and no slot of A updates it - one image leaked in the renderer
-/// per label and zoom of the other window. Now the key goes with the picture:
-/// slot 2 takes K1, nothing is uploaded, and what the list names is what it
-/// named.
-///
-/// Mutation: the block removed from `plan_overlay_image_uploads`: step 3 uploads
-/// (`moved` is not empty) and two keys show the one picture.
+/// A5-16 (I-c / I-g): verifies a halo picture reassigned to a new slot keeps its existing image key
+/// instead of leaking and re-uploading under a second key.
 #[test]
 fn a5_16_a_halo_picture_given_a_new_slot_keeps_the_key_that_shows_it() {
     use azul_core::resources::{IdNamespace, ImageDirtyRect, ImageSlot};
@@ -736,10 +657,7 @@ fn a5_16_a_halo_picture_given_a_new_slot_keeps_the_key_that_shows_it() {
     assert_ne!(one[0].key, two[0].key);
 }
 
-/// How many labels a translation of the window's list made NOW, without a scan
-/// before it, paints without their halo (WebRender's own shadow, which has no
-/// spread). What a lightweight pass does with a list that was patched in place
-/// (a hover's colour): it is sent again, and nothing draws what it lacks.
+/// Counts labels rendered with WebRender's spreadless fallback shadow when translating without a scan.
 fn without_halo_in_a_translation_alone(view: &Recorder) -> usize {
     let list = view
         .window
@@ -769,24 +687,8 @@ fn without_halo_in_a_translation_alone(view: &Recorder) -> usize {
     shadows
 }
 
-/// A5-18, the memory release (`MacOSWindow::release_regenerable_memory`: the
-/// window goes to the Dock, the app is hidden, memory is short). Twelve labels,
-/// then a zoom that settles: when the view is at rest the window's store keeps the
-/// labels' pictures at the new size, which the list paints, and the ones of the
-/// size before, which nothing paints. A release gives back the second kind and
-/// only that, with a window on screen and with none:
-///
-/// - the frame after it is the frame before it: every label painted with its
-///   own picture from the key it had, no image added, given new pixels or
-///   deleted, no halo drawn, no frame owed - and no list names an image the
-///   renderer does not hold (`Recorder::frame` fails on one);
-/// - a translation without a scan (a list patched in place) still finds every
-///   label's picture.
-///
-/// Mutation: `entry.used_in < scan` -> `true` in `HaloCache::release_unused` (a
-/// release of everything, which frees no byte of a picture the renderer holds):
-/// the translation alone paints twelve labels without halo, and the frame after
-/// draws pictures again and owes frames.
+/// A5-18: verifies `release_text_halos` frees unused zoom-size halos while keeping all pictures
+/// referenced by active display lists, so subsequent frames and patched lists remain settled.
 fn a_release_keeps_what_the_lists_paint(not_shown: bool) {
     const LABELS: usize = 12;
     draw_this_many_halos_a_frame_in_this_thread(4);
@@ -863,16 +765,8 @@ fn a5_18_a_release_keeps_what_the_lists_paint_with_no_window_on_screen() {
     a_release_keeps_what_the_lists_paint(true);
 }
 
-/// A5-18. The macOS shell's release (`MacOSWindow::release_regenerable_memory`:
-/// the Dock, Cmd-H, memory pressure) gives back the kept text halos of the window
-/// through `release_text_halos`, AFTER the window's lists marked what they paint:
-/// a list translated without a scan lately would lose its pictures to the
-/// release. The store is the window's own, so no other window's lists are
-/// marked or released. (The delegate cannot run headless: the statements are read
-/// from the source, as A10's guard of the same function does.)
-///
-/// Mutation: the release moved above the marking, or the marking removed, fails
-/// this; a loop over the other windows back in the release fails the last check.
+/// A5-18 (source guard): verifies `MacOSWindow::release_regenerable_memory` marks active halos
+/// before calling `release_text_halos` and operates only on the target window's store.
 #[test]
 fn a5_18_the_macos_release_marks_what_the_windows_lists_paint_before_it_gives_halos_back() {
     const MACOS_RS: &str = include_str!("../shell2/macos/mod.rs");
@@ -892,21 +786,8 @@ fn a5_18_the_macos_release_marks_what_the_windows_lists_paint_before_it_gives_ha
     );
 }
 
-/// A5-19. A pan in a cache that the view fills (a map whose labels' pictures
-/// are more than the window keeps: here eight pictures, and room for eight).
-/// Frame by frame:
-///
-/// 1. the view shows labels 0..8, each with its own picture: the cache is full;
-/// 2. the pan shows labels 4..12. Its scan may not drop the pictures of labels
-///    0..4 (the frame before's: the two-scan rule), so labels 8..12 get neither
-///    their picture nor a small one. Before, nothing was owed for a halo without
-///    room: the four new labels stayed without outline until something else made
-///    a scan (the next pan, the pointer over a label). Now one scan is owed;
-/// 3. that scan drops the four pictures of the labels that left and draws the
-///    four new ones: every label has its halo, and the view comes to rest.
-///
-/// Mutation: `owes_a_scan_for_room` always false in `text_halo.rs`: frame 2 owes
-/// nothing (`pan.owed` fails).
+/// A5-19: verifies panning across a full halo cache (8 slots, 2-scan eviction rule) owes one follow-up
+/// scan to evict scrolled-out labels and rasterize newly visible ones.
 #[test]
 fn a5_19_a_pan_in_a_full_cache_gets_its_new_labels_their_halos_in_the_next_frame() {
     const SHOWN: usize = 8;
@@ -946,7 +827,7 @@ fn a5_19_a_pan_in_a_full_cache_gets_its_new_labels_their_halos_in_the_next_frame
     assert_eq!(resting, 5, "the view came to rest");
 }
 
-// ==== A5-20: a window nobody sees gives back the pictures its lists paint ====
+// A5-20: hidden-window halo image release
 
 /// `dom` laid out and drawn, pass by pass as a shell makes them, until the
 /// window owes no frame: every label that can have a picture has its own.
@@ -970,14 +851,8 @@ fn own_keys(halos: &[Halo]) -> HashSet<ImageKey> {
         .collect()
 }
 
-/// What the macOS shell does for a window nobody sees
-/// (`MacOSWindow::release_regenerable_memory`, the Dock or a hidden app): the
-/// renderer's keys of the window's halo pictures are deleted in a transaction
-/// and its lists go without them (`release_text_halo_images`); then the
-/// window's store forgets what its lists painted and gives back all it keeps
-/// (nothing is marked: no list of a hidden window paints from a picture).
-/// Other windows are not involved: their stores are theirs. Returns the pass,
-/// the keys the release says it deleted, and what the store gave back.
+/// Simulates hidden-window cleanup (`release_text_halo_images`, `text_halos_forget_use`,
+/// `release_text_halos(true)`), returning the transaction pass, deleted key count, and freed bytes.
 fn hide(view: &mut Recorder) -> (Pass, usize, TextHalosReleased) {
     use crate::desktop::wr_translate2::release_text_halo_images;
 
@@ -988,18 +863,8 @@ fn hide(view: &mut Recorder) -> (Pass, usize, TextHalosReleased) {
     (view.sent(&txn, false), keys, released)
 }
 
-/// A5-20, test 1. A window at rest paints twelve labels from twelve pictures:
-/// its store keeps their bytes and the renderer holds the same bytes under
-/// twelve keys. The window goes to the Dock. Its release deletes every one of
-/// those keys in one transaction, which also carries the list translated
-/// without the pictures; the store keeps no halo and no byte; the window is
-/// marked, and owes no frame. (The shell sends that transaction whenever the
-/// release says it deleted a key: `a5_20_the_macos_shell_...`.)
-///
-/// Mutation: the loop over `keys` that calls `txn.delete_image` removed from
-/// `release_text_halo_images` (the renderer keeps the bytes): `view.live` is not
-/// empty. `text_halos_forget_use()` removed from the release: the store keeps
-/// the twelve pictures.
+/// A5-20 (test 1): verifies hiding a window deletes all halo image keys, clears halo slots and cache
+/// bytes, translates the hidden list without halo images, and owes no frames.
 #[test]
 fn a5_20_a_hidden_window_gives_back_the_pictures_its_lists_paint() {
     use azul_core::resources::ImageSlot;
@@ -1048,8 +913,7 @@ fn a5_20_a_hidden_window_gives_back_the_pictures_its_lists_paint() {
     let (again, keys, _) = hide(&mut view);
     assert_eq!((keys, again.deleted.len(), again.list), (0, 0, false));
 
-    // Shown, and hidden again before any pass brought the pictures back: the
-    // frame that was owed for them is owed no more, and nothing is sent.
+    // Re-hidden before restoration: owed frame is cleared and no updates are sent.
     assert!(view.window.gpu_state_manager.halos_return());
     assert!(view.window.gpu_state_manager.halos_owed);
     let (again, keys, _) = hide(&mut view);
@@ -1060,22 +924,8 @@ fn a5_20_a_hidden_window_gives_back_the_pictures_its_lists_paint() {
     assert!(!idle.frame && !idle.list && idle.added.is_empty(), "{idle:?}");
 }
 
-/// A5-20, test 2. The window is shown again. The shell says so
-/// (`GpuStateManager::halos_return`: a frame is owed); the pass that follows
-/// scans, draws the labels' own pictures by the frame's budget (four here) and
-/// a small picture for every other label, registers them and sends the list
-/// with them. The first frame after the return - and every frame after it -
-/// paints every label with a picture: none is bare. With type too small for a
-/// small picture (`zoom` 0.3: 7.2 device px per em) every label's own picture
-/// is drawn in that one scan, whatever the frame's budget.
-///
-/// Mutation: `self.halos_owed = true` removed from `halos_return` (nothing
-/// scans: the first pass sends nothing); the `Returning` arm removed from
-/// `collect_image_resource_updates_and_halos` passes at this size (twelve labels
-/// are within a frame's 64 small pictures; the scan's rule itself is the unit
-/// test `the_scan_after_a_release_draws_every_small_picture_...`);
-/// `whatever_the_time` removed from `text_halos` fails the small type: eight
-/// labels have no halo in the first frame.
+/// A5-20 (test 2): verifies showing a hidden window (`halos_return`) restores every label with an own
+/// or stand-in picture on the very first pass (or full rasterization below the small-preview threshold).
 fn a_window_that_is_shown_again_has_every_halo_in_its_first_frame(zoom: f32) {
     const LABELS: usize = 12;
     draw_this_many_halos_a_frame_in_this_thread(4);
@@ -1083,7 +933,7 @@ fn a_window_that_is_shown_again_has_every_halo_in_its_first_frame(zoom: f32) {
     assert_eq!(own_keys(&view.painted()).len(), LABELS, "premise: every label has a picture");
     let _ = hide(&mut view);
 
-    // A hidden window at rest: a pass has nothing to send, and draws nothing.
+    // Hidden window at rest sends no updates and draws no halos.
     let idle = view.light_pass();
     assert!(!idle.frame && !idle.list && idle.added.is_empty(), "{idle:?}");
     assert_eq!(view.window.text_halo_store.text_halo_stats().kept, 0);
@@ -1123,22 +973,8 @@ fn a5_20_a_window_of_small_type_that_is_shown_again_has_every_halo_in_its_first_
     a_window_that_is_shown_again_has_every_halo_in_its_first_frame(0.3);
 }
 
-/// A5-20, test 3. A list that is sent while the window is hidden names no key
-/// that was deleted, and nothing is drawn for it:
-///
-/// - a colour patch (the pointer's last move, a timer): the list is a new
-///   allocation, the lightweight pass sends it without a scan;
-/// - a layout made again (the window resized in the Dock): the full
-///   transaction, whose scan of the lists draws and looks up no halo.
-///
-/// Both translate every label's shadow to the renderer's own
-/// (`Recorder::painted` fails on a key the renderer does not hold), add no
-/// image, keep no picture and owe no frame; the window stays hidden until the
-/// shell says it is shown, and then has every halo in its first frame.
-///
-/// Mutation: `halos_held_back` forced to `false` in
-/// `collect_image_resource_updates_and_halos` (a hidden window's scan draws
-/// halos): the full pass adds images and the store keeps pictures again.
+/// A5-20 (test 3): verifies lightweight patches and full relayouts while hidden omit deleted keys and
+/// rasterize no halos until `halos_return`.
 #[test]
 fn a5_20_a_list_sent_while_the_window_is_hidden_names_no_deleted_key() {
     const LABELS: usize = 12;
@@ -1192,17 +1028,8 @@ fn a5_20_a_list_sent_while_the_window_is_hidden_names_no_deleted_key() {
     assert!(view.painted().iter().all(|halo| *halo != Halo::None));
 }
 
-/// A5-20, test 4. Two windows on one thread, each with the kept pictures of its
-/// own. A shows labels 0..12, B labels 6..18: six labels are both windows'
-/// (each store keeps a picture of its own for them). B goes to the Dock: B's keys
-/// are deleted and B's store gives back every picture it keeps; A's store is not
-/// touched, the pictures of the shared labels among them. A loses nothing: an
-/// idle pass sends nothing, and a pass that scans A's lists again draws nothing
-/// and paints each label from the key it had. B comes back: its pictures are
-/// drawn again, the six it shares with A too (what A keeps is A's).
-///
-/// Mutation: the release of B's store done through A's (the stores made once and
-/// shared): A's store is not as it was, and A's next scan draws its pictures again.
+/// A5-20 (test 4): verifies hiding one window leaves another window's per-window halo store and
+/// shared-label keys intact.
 #[test]
 fn a5_20_a_hidden_window_takes_nothing_from_a_window_that_is_shown() {
     const LABELS: usize = 12;
@@ -1257,17 +1084,8 @@ fn a5_20_a_hidden_window_takes_nothing_from_a_window_that_is_shown() {
     assert_eq!(a.painted(), held, "and A still paints what it painted");
 }
 
-/// A5-20, test 5. Hide and show ten times. After every hide the renderer holds
-/// no key of the window and its store no picture; after every return, at rest,
-/// the renderer holds the same number of keys (as many as after the first
-/// return: nothing piles up), every key it holds is a slot's (none left
-/// behind), and the twelve labels are painted from twelve of them. No frame on
-/// the way paints a label without its halo.
-///
-/// Mutation: `rr.image_slots.remove(slot)` removed from
-/// `release_text_halo_images` (the slots keep keys that are deleted): the
-/// return's pictures are "updates" of keys the renderer does not hold
-/// (`Recorder::take` fails).
+/// A5-20 (test 5): verifies repeated hide/show cycles maintain a constant image-key count with no leaks
+/// or unrendered halos.
 #[test]
 fn a5_20_hiding_and_showing_a_window_ten_times_leaves_no_key_behind() {
     const LABELS: usize = 12;
@@ -1309,22 +1127,9 @@ fn a5_20_hiding_and_showing_a_window_ten_times_leaves_no_key_behind() {
     assert_eq!(own_keys(&view.painted()).len(), LABELS);
 }
 
-/// A5-20. The macOS shell's half, read from the source (a delegate and a render
-/// pass cannot run headless; the statements are the ones the recorder tests
-/// above make by hand):
-///
-/// - a window that is released because nobody sees it has its halo keys
-///   deleted in a transaction that is SENT and waited for, BEFORE its store
-///   forgets what its lists painted, and before it marks what they paint;
-/// - `AZ_HALO_RELEASE=lists` leaves the pictures a list paints (A5-18);
-/// - every render pass of a window that is shown brings the halos back
-///   (`halos_return`), and that pass waits for its frame;
-/// - a frame of a window whose halos are given back is not presented.
-///
-/// Mutation: the send or the wait removed from
-/// `release_halo_images_of_a_hidden_window`, the release moved behind
-/// `text_halos_forget_use`, `halos_return` or the flush guard removed: each
-/// fails here.
+/// A5-20 (source guard): verifies `MacOSWindow` deletes hidden-window halo keys and flushes the scene
+/// before clearing halo-store usage, honors `AZ_HALO_RELEASE=lists`, restores on show, and skips
+/// presenting frames whose halos were released.
 #[test]
 fn a5_20_the_macos_shell_gives_a_hidden_windows_halos_back_and_brings_them_back() {
     const MACOS_RS: &str = include_str!("../shell2/macos/mod.rs");

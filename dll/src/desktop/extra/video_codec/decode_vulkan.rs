@@ -1,21 +1,9 @@
-//! Real hardware H.264 decode via Vulkan Video (the `gpu-video` crate).
+//! Hardware H.264 decoder via Vulkan Video (`gpu-video` `BytesDecoder`).
 //!
-//! Linux + Windows only (gated in `Cargo.toml` + at the `mod` site). Uses the
-//! raw-Vulkan `BytesDecoder` path — `default-features = false` on `gpu-video`
-//! drops the heavy `wgpu` dependency, so we get a self-contained decoder that
-//! takes Annex-B H.264 chunks and hands back **NV12** frames in CPU memory.
-//!
-//! The decode itself runs on the GPU's video-decode queue (`VK_KHR_video_decode_h264`);
-//! gpu-video copies the decoded picture out of the DPB into a host-visible buffer.
-//! That "decode on the GPU, copy the result back to the CPU" is exactly the
-//! portable CPU-mode frame source (`VideoFrame` is tightly-packed RGBA8), and the
-//! same decoder is the basis for the zero-copy GPU/YUV-texture path later.
-//!
-//! Frames are handed out as the NV12 they are when the app asked for NV12
-//! (`VideoDecoder::set_output_format`: a YUV tile converts on the GPU, the
-//! CPU rasterizer only the rows it paints), else converted to RGBA8 through
-//! the one YCbCr table (`azul_core::resources::nv12_to_rgba`), picking the
-//! matrix from each frame's signalled colour space / range.
+//! Compiled on Linux and Windows only (`default-features = false` avoids `wgpu`). Runs H.264
+//! decode on `VK_KHR_video_decode_h264`, reads back NV12 frames into host memory, and returns
+//! either NV12 (when requested via `VideoDecoder::set_output_format`) or RGBA8 via
+//! `azul_core::resources::nv12_to_rgba` using each frame's signaled color space and range.
 
 use azul_core::{
     resources::{nv12_to_rgba, RawImageFormat},
@@ -40,13 +28,10 @@ pub struct VulkanVideoDecoder {
 }
 
 impl VulkanVideoDecoder {
-    /// Try to open a decode-only Vulkan Video H.264 decoder. Returns `None` when
-    /// Vulkan Video decode is unavailable (no Vulkan loader, no decode-capable
-    /// adapter, driver/extension missing) so the caller can fall back gracefully.
+    /// Opens a decode-only Vulkan Video H.264 decoder, returning `None` if unavailable.
     ///
-    /// Note `supports_encoding: false`: many decode-capable GPUs (e.g. Maxwell /
-    /// GTX 9xx) expose `VK_KHR_video_decode_h264` but **not** encode, so requiring
-    /// both — the descriptor default — would reject them.
+    /// Sets `supports_encoding: false` so decode-only GPUs (such as Maxwell / GTX 9xx) that
+    /// expose `VK_KHR_video_decode_h264` without encode support are not rejected.
     pub fn open_h264() -> Option<Self> {
         let instance = match VideoInstance::new(&VideoInstanceDescriptor::default()) {
             Ok(i) => i,
@@ -134,9 +119,8 @@ impl VulkanVideoDecoder {
     }
 }
 
-/// One decoded NV12 [`OutputFrame`] as a [`VideoFrame`]: the NV12 itself
-/// (tagged with the stream's matrix and range) when `nv12`, else RGBA8. An
-/// unspecified colour space is BT.601, correct for typical SD content.
+/// Converts a decoded NV12 [`OutputFrame`] to [`VideoFrame`] (NV12 as-is if `nv12` is set, else RGBA8).
+/// Unspecified color spaces default to BT.601.
 fn output_frame(frame: OutputFrame<RawFrameData>, nv12: bool) -> VideoFrame {
     let RawFrameData {
         frame: mut planes,

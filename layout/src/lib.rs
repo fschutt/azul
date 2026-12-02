@@ -705,7 +705,7 @@ pub use text3::cache::{FontContext, FontManager, TextShapingCache};
 pub use window::{CursorBlinkTimerAction, LayoutWindow, ScrollbarDragState, TooltipTimerAction};
 
 #[cfg(feature = "text_layout")]
-/// Parses raw font bytes into a [`FontRef`](azul_css::props::basic::FontRef)
+/// Parses raw font bytes into a `FontRef`
 /// suitable for use in the layout system.
 // signature must match the `ParseFontFn = fn(LoadedFontSource) -> ...` callback type
 // (core/src/resources.rs) and the api.json export, so the owned param cannot become &.

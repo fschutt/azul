@@ -1,10 +1,7 @@
 //! Compile-time coverage gate for the public `Dom` constructor surface.
 //!
-//! Each function listed in `/tmp/azul-rename-plan.md` is referenced below.
-//! The test never executes its assertions; the bodies live behind a
-//! never-taken `if false { ... }` branch. If any constructor is removed or
-//! renamed in a future refactor, this test stops compiling and the change
-//! is caught at CI time.
+//! Calls live inside unexecuted `if false { ... }` branches so missing or renamed
+//! constructors fail compilation.
 
 #![allow(unused_imports, dead_code, unused_variables, clippy::all)]
 
@@ -17,9 +14,7 @@ use azul_core::{
 };
 use azul_css::{AzString, OptionString};
 
-// ---------------------------------------------------------------------------
-// Empty (no-arg) constructors for every builtin element.
-// ---------------------------------------------------------------------------
+// Empty (no-arg) constructors for builtin elements
 
 fn _coverage_no_arg_document() {
     let _ = Dom::create_html();
@@ -150,9 +145,7 @@ fn _coverage_no_arg_metadata() {
     let _ = Dom::create_style();
 }
 
-// ---------------------------------------------------------------------------
-// `_with_text` constructors (plus other text-bearing ctors with non-suffix names).
-// ---------------------------------------------------------------------------
+// `_with_text` and other text-bearing constructors
 
 fn _coverage_with_text_headings() {
     let s = AzString::from("");
@@ -212,9 +205,7 @@ fn _coverage_with_text_ruby() {
     let _ = Dom::create_rp_with_text(s);
 }
 
-// ---------------------------------------------------------------------------
-// Constructors that take semantically meaningful args (other than just text).
-// ---------------------------------------------------------------------------
+// Constructors taking structured arguments
 
 fn _coverage_args() {
     let s = AzString::from("");
@@ -235,9 +226,7 @@ fn _coverage_args() {
     let _ = Dom::create_data_with_text(s.clone(), s);
 }
 
-// ---------------------------------------------------------------------------
-// `_no_a11y` escape-hatch constructors.
-// ---------------------------------------------------------------------------
+// `_no_a11y` constructors
 
 fn _coverage_no_a11y() {
     let s = AzString::from("");
@@ -250,9 +239,7 @@ fn _coverage_no_a11y() {
     let _ = Dom::create_table_no_a11y();
 }
 
-// ---------------------------------------------------------------------------
-// Accessibility-aware constructors (paired with the `_no_a11y` variants above).
-// ---------------------------------------------------------------------------
+// Accessibility-aware constructors
 
 fn _coverage_a11y() {
     let s = AzString::from("");
@@ -266,9 +253,7 @@ fn _coverage_a11y() {
     let _ = Dom::create_table(s, aria);
 }
 
-// ---------------------------------------------------------------------------
-// Generic / conversion constructors.
-// ---------------------------------------------------------------------------
+// Generic and conversion constructors
 
 fn _coverage_generic(image: ImageRef, refany: RefAny, callback: VirtualViewCallback) {
     let _ = Dom::create_node(NodeType::Div);

@@ -1,14 +1,7 @@
-//! How a consumer of a prebuilt static `libazul.a` learns which system libraries to link it with.
+//! Unit tests for parsing `rustc --print native-static-libs` output used by `dll/build_link.rs`.
 //!
-//! A static archive carries no link metadata, so `dll/build_link.rs` named the libraries of the
-//! desktop targets in a list written by hand, "discovered one link error wave at a time". iOS was
-//! never on that list (the Apple branch names AppKit and IOKit, which an iPhone does not have).
-//! The job that builds libazul for a target now writes what rustc itself prints for the archive
-//! (`rustc --print native-static-libs`) next to it, and the consumer reads that. These tests pin
-//! the reading; the file is `include!`d the way `dll/build.rs` and the pre-rendered `azul` crate
-//! include it, so they need nothing built:
-//!
-//!     rustc --edition 2021 --test dll/tests/build_link_native_libs.rs -o /tmp/t && /tmp/t
+//! Run standalone:
+//! `rustc --edition 2021 --test dll/tests/build_link_native_libs.rs -o /tmp/t && /tmp/t`
 
 #![allow(dead_code)]
 
@@ -92,9 +85,7 @@ fn the_list_sits_next_to_the_archive_under_the_archives_own_name() {
 
 #[test]
 fn a_windows_consumer_of_the_prebuilt_lib_links_crypt32_for_the_certificate_verifier() {
-    // rustls-platform-verifier (reqwest's TLS on Windows) calls CertOpenStore, CertGetCertificateChain, CertVerifyCertificateChainPolicy
-    // and seven more of crypt32.dll: a prebuilt azul.lib carries no link metadata, and the first Windows link of a demo against it
-    // (2026-11-28, all six apps) stopped with LNK1120 on exactly those ten
+    // `rustls-platform-verifier` (used by `reqwest` on Windows) requires `crypt32.dll` symbols (`CertOpenStore`, etc.).
     assert!(WINDOWS_SYSTEM_LIBS.contains(&"crypt32"), "{WINDOWS_SYSTEM_LIBS:?}");
     // what was there before is still there, once each
     for lib in ["user32", "gdi32", "advapi32", "shcore", "bcrypt", "ws2_32", "userenv", "ntdll"] {

@@ -1,18 +1,9 @@
-//! Global hotkeys declared from `layout()`, end to end on a headless window.
-//!
-//! The app's `layout()` declares Ctrl+Alt+K while its state says so
-//! (`LayoutCallbackInfo::add_global_hotkey`), exactly like it would attach
-//! a `with_callback`. After every pass the engine brings the OS grabs in
-//! line with what was declared - here against a recording backend, whose
-//! log is read back:
-//!
-//! - the first layout grabs what it declares, and a window built while the app runs joins the
-//!   app's manager;
-//! - a second identical pass touches nothing at the OS;
-//! - a refresh that stops declaring releases;
-//! - a sync with no new layout keeps the last declaration;
-//! - dropping the window releases what only it declared;
-//! - a pass that reads a status costs exactly ONE extra layout.
+//! End-to-end tests for layout-declared global hotkeys on a headless window with a recording
+//! backend:
+//! - Initial layout grabs declared keys; new windows join the app manager.
+//! - Identical re-layouts emit no OS calls; dropping declarations releases them.
+//! - Turns without `layout()` preserve existing grabs; dropping the last window releases them.
+//! - Reading status during `layout()` triggers one extra layout to reflect `Active`.
 
 use std::{
     cell::RefCell,
@@ -215,8 +206,7 @@ fn the_first_layout_grabs_what_it_declares() {
     assert_eq!(shared.status(&summon()), GlobalHotkeyStatus::Active);
 }
 
-/// `layout()` re-runs on every `RefreshDom`: an unchanged declaration must
-/// cost nothing at the OS.
+/// Re-running `layout()` on `RefreshDom` with identical hotkey declarations performs no OS calls.
 #[test]
 fn a_second_identical_layout_touches_nothing_at_the_os() {
     let (shared, log) = app();
@@ -249,8 +239,7 @@ fn a_refresh_that_stops_declaring_releases() {
     );
 }
 
-/// A pass that does not run `layout()` (the resize fast path, a restyle, a
-/// plain pump turn) declares nothing new: the last declaration stands.
+/// Passes that skip `layout()` (resize fast path, restyle, plain pump) preserve prior declarations.
 #[test]
 fn a_sync_without_a_new_layout_keeps_the_grab() {
     let (shared, log) = app();
@@ -334,9 +323,8 @@ fn an_app_config_hotkey_is_grabbed_and_pressed_without_any_layout() {
     assert_eq!(count, Some(1), "the press ran against the stub");
 }
 
-/// A `layout()` that shows the status sees `NotRegistered` on the pass that
-/// first declares (the snapshot is taken before the pass), is asked to run
-/// ONCE more to show `Active`, and then nothing further is owed.
+/// A `layout()` reading hotkey status sees `NotRegistered` on initial declaration, schedules one
+/// extra layout to display `Active`, and then stabilizes.
 #[test]
 fn a_status_read_costs_exactly_one_extra_layout() {
     let (shared, _log) = app();
@@ -357,8 +345,7 @@ fn a_status_read_costs_exactly_one_extra_layout() {
     let _ = window.common.take_regeneration();
 
     window.regenerate_layout().expect("the status-driven layout");
-    // Only what the PUMP asks for is under test: retire anything the pass
-    // itself left pending.
+    // Clear pending regeneration from the pass so only pump-triggered requests are tested.
     let _ = window.common.take_regeneration();
     let _ = azul::desktop::global_hotkey::pump_headless(&mut window);
     assert!(

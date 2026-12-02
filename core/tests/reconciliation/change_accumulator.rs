@@ -7,9 +7,7 @@ use azul_core::{
 };
 use azul_css::props::property::{CssPropertyType, RelayoutScope};
 
-// =========================================================================
-// BASIC CONSTRUCTION
-// =========================================================================
+// Basic construction
 
 #[test]
 fn new_accumulator_is_empty() {
@@ -26,9 +24,7 @@ fn default_accumulator_is_empty() {
     assert!(acc.is_empty());
 }
 
-// =========================================================================
-// ADD DOM CHANGE — single node
-// =========================================================================
+// Add DOM change - single node
 
 #[test]
 fn add_text_change_needs_layout() {
@@ -62,9 +58,7 @@ fn add_text_change_sets_ifc_only_scope() {
     assert_eq!(acc.max_scope, RelayoutScope::IfcOnly);
 }
 
-// =========================================================================
-// ADD CSS CHANGE — layout vs paint
-// =========================================================================
+// Add CSS change - layout vs. paint
 
 #[test]
 fn add_css_layout_change_needs_layout() {
@@ -138,9 +132,7 @@ fn add_paint_css_sets_inline_style_paint_flag() {
         .contains(NodeChangeSet::INLINE_STYLE_PAINT));
 }
 
-// =========================================================================
-// ADD IMAGE CHANGE
-// =========================================================================
+// Add image change
 
 #[test]
 fn add_image_change_records_flag() {
@@ -164,9 +156,7 @@ fn add_image_change_upgrades_max_scope() {
     assert_eq!(acc.max_scope, RelayoutScope::SizingOnly);
 }
 
-// =========================================================================
-// MOUNT / UNMOUNT tracking
-// =========================================================================
+// Mount / unmount tracking
 
 #[test]
 fn mounted_node_makes_accumulator_non_empty() {
@@ -199,9 +189,7 @@ fn multiple_mounts_tracked() {
     assert_eq!(acc.mounted_nodes.len(), 3);
 }
 
-// =========================================================================
-// MAX SCOPE TRACKING
-// =========================================================================
+// Max scope tracking
 
 #[test]
 fn max_scope_upgrades_from_none_to_ifc() {
@@ -258,9 +246,7 @@ fn max_scope_does_not_downgrade() {
     );
 }
 
-// =========================================================================
-// MULTIPLE CHANGES TO SAME NODE
-// =========================================================================
+// Multiple changes to same node
 
 #[test]
 fn multiple_changes_same_node_merge() {
@@ -328,9 +314,7 @@ fn per_node_scope_upgrades_independently() {
     assert_eq!(report.relayout_scope, RelayoutScope::Full);
 }
 
-// =========================================================================
-// MIXED PATHS — combining DOM, CSS, and image changes
-// =========================================================================
+// Mixed paths - combining DOM, CSS, and image changes
 
 #[test]
 fn mixed_dom_css_image_changes() {
@@ -376,9 +360,7 @@ fn paint_only_changes_detected_correctly() {
     assert!(!acc.is_visually_unchanged());
 }
 
-// =========================================================================
-// NODE CHANGE REPORT
-// =========================================================================
+// Node change report
 
 #[test]
 fn empty_report_is_visually_unchanged() {
@@ -404,9 +386,7 @@ fn report_with_paint_flag_needs_paint() {
     assert!(!report.needs_layout());
 }
 
-// =========================================================================
-// ADD DOM CHANGE (raw API)
-// =========================================================================
+// Add DOM change (raw API)
 
 #[test]
 fn add_dom_change_with_all_params() {

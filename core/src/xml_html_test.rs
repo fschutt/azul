@@ -107,7 +107,7 @@ fn void_elements_take_no_content_with_or_without_a_slash() {
                 "a<BR>b<br>c<br/>d<img src=x.png>e<hr>f<wbr>g<input>h<embed src=e>i<keygen>j<col>k",
                 "\"a\" br \"b\" br \"c\" br \"d\" img \"e\" hr \"f\" wbr \"g\" input \"h\" embed \"i\" keygen \"jk\"",
             ),
-            // `</br>` is a line break, `</img>` nothing
+            // `</br>` produces a `<br>` break; `</img>` is ignored.
             (
                 "a</br>b<img src=x></img>c",
                 "\"a\" br \"b\" img \"c\"",
@@ -162,7 +162,7 @@ fn lt_and_amp_in_text_and_attribute_values_are_characters() {
 fn stray_control_characters_and_noncharacters_are_read_by_the_input_rule() {
     check(
         &[
-            // Chrome keeps the controls, painted as nothing or a box
+            // Chrome preserves control characters instead of replacing them.
             (
                 "a\u{1}b\u{8}c\u{B}d\u{1F}e\r\nf\rg",
                 "\"a\u{FFFD}b\u{FFFD}c\u{FFFD}d\u{FFFD}e f g\"",
@@ -428,10 +428,9 @@ fn svg_elements_close_themselves() {
     );
 }
 
-/// The implied `<head>` / `<body>` (13.2.6.4.1 - 13.2.6.4.6): every document has both; the
-/// head's elements before the body go into the head (also after `</head>`), content into the
-/// body, white space before the document is nothing, a second `<body>` / `<html>` only adds the
-/// attributes the first one lacks, and `</body>` / `</html>` change nothing.
+/// Implied `<head>` and `<body>` placement (HTML 13.2.6.4.1-13.2.6.4.6): leading whitespace
+/// is ignored, repeated `<body>`/`<html>` tags only merge missing attributes, and
+/// `</body>`/`</html>` do not close or mutate content.
 #[test]
 fn a_document_gets_its_head_and_body_where_a_browser_puts_them() {
     check(
@@ -664,10 +663,9 @@ fn an_end_tag_does_not_reach_past_an_open_block() {
     );
 }
 
-/// The tokenizer's states (13.2.5): PLAINTEXT never ends, an end tag's attributes are read
-/// (and dropped) so a quoted `>` does not end it, RCDATA / RAWTEXT end only at their own end
-/// tag, CDATA is a section only in SVG / MathML (else a bogus comment up to the first `>`),
-/// a doctype after the start is nothing, `<p/>` is an open `<p>`.
+/// Tokenizer state transitions (13.2.5): PLAINTEXT runs to EOF, end-tag attributes are dropped,
+/// RCDATA/RAWTEXT close only on matching end tags, CDATA is allowed only in SVG/MathML,
+/// later doctypes are ignored, and `<p/>` opens `<p>`.
 #[test]
 fn markup_is_tokenized_in_the_states_of_the_html_standard() {
     check(
@@ -840,12 +838,10 @@ fn strict(rules: TreeRules, markup: &str) -> (String, usize) {
     (outline(&sink.finish(), false), open)
 }
 
-/// The strict loaders (`TreeRules::Xml` / `XmlFolded`) keep the XML conveniences they had
-/// before the tree construction became HTML's (XML8): void elements, implied end tags (also
-/// a cell's and a row's within their table), end tags matched within their scope, `<x/>` an
-/// empty element, a misnested formatting element closed with its block - and none of HTML's
-/// document repairs (no implied html / head / body / tbody, no quirks, no foster parenting,
-/// no adoption agency, no `<image>` alias, a line feed after `<pre>` kept).
+/// Strict loaders (`TreeRules::Xml` / `XmlFolded`) keep XML conveniences (void elements,
+/// implied end tags including table cells/rows, scoped end tags, `<x/>`, block-scoped
+/// formatting close) without HTML document repairs (no implied html/head/body/tbody, quirks,
+/// foster parenting, adoption agency, `<image>` alias, or `<pre>` leading-LF stripping).
 #[test]
 fn the_strict_loaders_keep_their_xml_conveniences() {
     let rows: &[(&str, &str, usize)] = &[
@@ -1028,13 +1024,9 @@ fn elements_deeper_than_the_limit_become_siblings() {
     drop(nodes);
 }
 
-// ============================================================================
-// The one encoder (DEDUP_WIDGETS_API F5): the inverse of
-// `decode_character_references`, for every writer of HTML / XML text.
-// ============================================================================
+// HTML/XML text and attribute encoder (inverse of `decode_character_references`)
 
-/// Text content needs `&`, `<` and `>` escaped - nothing else: quotes are
-/// plain characters between tags.
+/// Text content only escapes `&`, `<`, and `>`; quotes remain literal between tags.
 #[test]
 fn text_encoding_escapes_ampersand_and_angle_brackets_and_keeps_quotes() {
     assert_eq!(
@@ -1134,11 +1126,8 @@ fn an_encoded_string_decodes_back_to_itself_in_every_mode() {
     }
 }
 
-/// azul's `<webview>` (no element of the HTML Standard) is embedded content
-/// like `<embed>`: void, so `<webview src=..>` and `<webview src=../>` both
-/// end where they start and `</webview>` is nothing - what follows a web
-/// view is its sibling, never content of it, in the lenient loader and in
-/// the strict ones alike.
+/// `<webview>` is treated as a void element in both lenient and strict modes so
+/// `</webview>` is ignored and following nodes remain siblings.
 #[test]
 fn a_webview_is_void_with_or_without_a_slash() {
     check(
