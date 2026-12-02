@@ -1553,3 +1553,5 @@ mod the_thread_that_asked_for_a_layout_pass_is_named;
 mod a_step_of_text_editing_builds_the_list_of_the_page_once;
 #[path = "an_edit_of_text_paints_only_the_boxes_it_changed.rs"]
 mod an_edit_of_text_paints_only_the_boxes_it_changed;
+#[path = "the_ellipsis_does_not_lie_over_the_letter_it_follows.rs"]
+mod the_ellipsis_does_not_lie_over_the_letter_it_follows;

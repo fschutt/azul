@@ -159,23 +159,23 @@ fn kerning_and_spacing_add_up_to_the_distance_between_two_letters() {
 
 #[test]
 fn a_line_that_only_the_spacing_pushes_past_the_box_is_cut() {
-    // Four letters 10 wide, 4 apart: 10 + 4 = 14 each, the pen ends at 56. Their advances alone end at
-    // 4 * 14 - 4 + ... = 52 - ..., so a cut by the advances alone saw a line that fits in a box 54 wide
-    // (the last letter's advance ends at 3 * 14 + 10 = 52) where the layout's pen reaches 56.
+    // Four letters 10 wide, spaced 4 apart: they start at 0, 14, 28 and 42. The advance of the last one ends
+    // at 52, inside a box 54 wide, but the pen the layout moved by the spacing ends at 56: the line runs
+    // past the box, and the cut by the advances alone saw a line that fits.
     let items = line_of(4, 10.0, 0.0, 4.0);
     let cuts = ellipsis_cuts(&items, 54.0, ELLIPSIS);
     assert_eq!(cuts.len(), 1, "the line's pen runs past the box: {cuts:?}");
-    // 54 - 12 = 42: items 0..=2 end at 14, 28, 42; item 3 starts at 42.
+    // What ends by 54 - 12 = 42 stays: items 0..=2 (their pens end at 14, 28 and 42); item 3 starts at 42.
     assert_cut_at_the_next_item(&cuts[0], &items, 3);
 }
 
 #[test]
 fn a_line_kerned_to_fit_its_box_is_not_cut() {
-    // Ten letters 10 wide, each pair 2 closer, end at 80 - 2 = 78 in a box 78.4 wide (within the 0.5 of slack
-    // that a rounding leaves): the advances alone end at 82 and would have cut a line that fits.
+    // Ten letters 10 wide, each pair 2 closer: they start at 0, 8, .., 72 and the pen ends at 80. The advance
+    // of the last one ends at 82, past a box 80 wide, and a cut by the advances alone cut a line that fits.
     let items = line_of(10, 10.0, -2.0, 0.0);
     assert!(
-        ellipsis_cuts(&items, 78.4, ELLIPSIS).is_empty(),
+        ellipsis_cuts(&items, 80.0, ELLIPSIS).is_empty(),
         "a line whose pen ends inside the box keeps everything"
     );
 }
