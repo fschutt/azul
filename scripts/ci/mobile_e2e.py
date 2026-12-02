@@ -686,16 +686,16 @@ def e2e_session(args):
             s.note("the layers key is #__azmaps_layers: the refactored AzMaps (no sidebar)")
             dev.settle(2.0)
             popover = device_shot(s, "maps-layers-popover")
-            # the popover of a phone is WP-P's (it does not show on the emulator yet: the picture equals the one before), so these two are informational until it lands
+            # the layers key opens nothing on the phone (the picture equals the one before) and WP-P's inline popups are on master since 964f022e73: an OPEN QUESTION FOR WP-E2 (asked 2 Dec 2026), so these two stay informational until it answers
             s.check("the layers key opens something (the picture changes)", q.sig_diff(popover, before) > q.SAME_BELOW, f"the picture differs {q.sig_diff(popover, before):.3f}; "
-                    "the popover of a phone is WP-P's", required=False)
+                    "an open question for WP-E2: WP-P's inline popups are on master", required=False)
             pick = tap_node(s, "#__azmaps_style-1")
             dev.settle(3.0)
             styled = device_shot(s, "maps-style-picked")
             styles = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZMAPS_STYLE", since=mark)
             s.note(f"AZMAPS_STYLE after a pick: {styles}; the picture differs {q.sig_diff(styled, popover):.3f}")
             s.check("a style pick in the popover changes the map (AZMAPS_STYLE, and the picture)", bool(pick) and (bool(styles) or q.sig_diff(styled, popover) > q.SAME_BELOW),
-                    f"the pick found {pick}; printed {styles}; the popover of a phone is WP-P's", required=False)
+                    f"the pick found {pick}; printed {styles}; an open question for WP-E2: WP-P's inline popups are on master", required=False)
             mark_chip = dev.now_mark()
             chip = tap_node(s, "#__azmaps_chip-0")
             dev.settle(3.0)
