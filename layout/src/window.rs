@@ -10584,7 +10584,6 @@ impl LayoutWindow {
                                         .cloned()
                                 },
                                 &self.font_manager.fc_cache,
-                                self.font_manager.registry.as_deref(),
                                 &loaded,
                                 self.font_manager.system_fonts_gate.as_deref(),
                             );
@@ -10599,14 +10598,11 @@ impl LayoutWindow {
                     }
                 }
 
-                // Phase 3 (scout-on-demand): no snapshot-refresh
-                // step is needed any more. rust-fontconfig 4.1
-                // made `FcFontCache` a shared-state handle backed
-                // by `Arc<RwLock<_>>`, so builder writes performed
-                // during the `request_and_resolve_with_scripts`
-                // call above are immediately visible to every
-                // downstream chain-coverage lookup without any
-                // explicit refresh.
+                // No snapshot-refresh step is needed: rust-fontconfig 4.1
+                // made `FcFontCache` a shared-state handle backed by
+                // `Arc<RwLock<_>>`, so what the builder threads parse
+                // meanwhile is visible to every downstream
+                // chain-coverage lookup without any explicit refresh.
                 if let Some(msgs) = debug_messages.as_mut() {
                     msgs.push(LayoutDebugMessage::info(format!(
                         "[FontLoading] Resolved {} font chains",

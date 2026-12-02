@@ -11017,6 +11017,9 @@ pub fn render_component_preview(
     // The preview draws with the registered fonts of the manager it previews for (the app's own
     // faces and the ones registered while it runs).
     preview_font_manager.set_registered_fonts(std::sync::Arc::clone(&font_manager.registered_fonts));
+    // It asks the host's gate where it needs a face from the system, as the window it previews for does: a picture
+    // set in faces held in memory (an icon font) does not wait for the scan of the system's fonts.
+    preview_font_manager.system_fonts_gate.clone_from(&font_manager.system_fonts_gate);
 
     // Carry over families registered by name via `register_named_font` (mock /
     // in-memory / on-disk stress fonts). `from_arc_shared` starts with an empty

@@ -279,25 +279,29 @@ impl SystemFontsGate for RegistryGate {
     }
 }
 
+/// A [`SystemFontsGate`] over `registry` for a font manager that lays out outside a window's pass (the tray's icon, the
+/// app icon): its layouts wait for the registry's scan only where they need a face from the system.
+pub(crate) fn registry_gate(registry: &Arc<FcFontRegistry>) -> Arc<dyn SystemFontsGate> {
+    let common = rust_fontconfig::config::tokenize_common_families(rust_fontconfig::OperatingSystem::current());
+    Arc::new(RegistryGate::new(Arc::clone(registry), common))
+}
+
 /// Records whether this layout pass blocked on or skipped the font registry scan for `frame_report`
-/// and `StartupTimeline`.
+/// and `StartupTimeline`. A pass that began while the scan was pending but found it finished by
+/// the time a face was needed decided nothing, and records nothing.
 fn report_font_waits(
     layout_window: &mut LayoutWindow,
     startup: &crate::desktop::startup_timeline::StartupTimeline,
 ) {
-    let waits = layout_window
-        .font_manager
-        .system_fonts_gate
-        .as_deref()
-        .map(SystemFontsGate::take_waits)
-        .unwrap_or_default();
+    let gate = layout_window.font_manager.system_fonts_gate.clone();
+    let waits = gate.as_deref().map(SystemFontsGate::take_waits).unwrap_or_default();
     if let Some(first) = waits.first() {
         layout_window.frame_report.font_waits_blocked =
             layout_window.frame_report.font_waits_blocked.saturating_add(1);
         let millis: f64 = waits.iter().map(|wait| wait.millis).sum();
         // The reason is the first thing the DOM needs the system for: what an app that wants the skip changes.
         startup.mark_once_with("fonts:first_layout_wait", || format!("waited {millis:.1} ms: {}", first.why));
-    } else {
+    } else if gate.as_deref().is_some_and(SystemFontsGate::pending) {
         layout_window.frame_report.font_waits_skipped =
             layout_window.frame_report.font_waits_skipped.saturating_add(1);
         startup.mark_once_with("fonts:first_layout_wait", || {

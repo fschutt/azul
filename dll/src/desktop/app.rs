@@ -71,10 +71,13 @@ fn persist_font_cache(
     key: &crate::desktop::font_cache_guard::Key,
     loaded_faces: Option<usize>,
 ) -> (crate::desktop::font_cache_guard::Persisted, usize) {
-    let disk_paths: Vec<String> = registry
-        .list()
-        .into_iter()
-        .filter_map(|(_, id)| registry.get_disk_font_path(&id).map(|font| font.path))
+    // The ids first, then the path of each: `list` clones the pattern of every face, the ranges of its coverage too (1943 faces
+    // with the Noto fonts: 35 ms of a core at every start, while the first layout runs), for a path each.
+    let mut ids = Vec::new();
+    registry.cache.for_each_pattern(|_, id| ids.push(*id));
+    let disk_paths: Vec<String> = ids
+        .iter()
+        .filter_map(|id| registry.get_disk_font_path(id).map(|font| font.path))
         .collect();
     let faces = disk_paths.len();
     let persisted = crate::desktop::font_cache_guard::persist(
@@ -442,11 +445,16 @@ impl App {
         // Register embedded Material Icons if the feature is enabled. The
         // font bytes are embedded in the dll (downstream of codegen), not
         // in azul-layout, so we pass them in.
+        // The marks split the step: `app_create:icon_font_decompressed` (the brotli of 156 KB to a TTF of 357 KB),
+        // then the parse of the font and the registration of its 2234 icons (`icons_font_parse` and `icons_register` in
+        // `AZ_PROFILE=cpu`), `app_create:icons_registered` after them.
         if let Some(font_bytes) = crate::desktop::material_icons::get_material_icons_font_bytes() {
+            startup.mark("app_create:icon_font_decompressed");
             azul_layout::icon::register_embedded_material_icons(
                 &mut app_config.icon_provider,
                 font_bytes,
             );
+            startup.mark("app_create:icons_registered");
         }
 
         // Best-effort load of user icon remap rules (`~/.azul/icons/remap.json`) unless AZ_RICING=off.
@@ -865,7 +873,11 @@ impl AppInternal {
             // azul writes the manifest and its key file together (the persist thread below); the registry's own
             // write at the end of every scan, a hit's included, would leave a manifest the key file does not describe.
             registry.set_persist_on_complete(false);
-            // TODO(rust-fontconfig#35): limit builder threads to 1 on Android/iOS to avoid starving first-frame layout.
+            // TODO(rust-fontconfig#35 and the scan pull requests of 2026-12-02): do NOT limit the builders to one thread on a phone: a
+            // cold scan with one builder takes 2.5 times as long as with three (Linux 1.1 s against 0.43 s, 1943 faces) and uses the
+            // same processor time, the builders mostly wait for the disk. Run them at a lower priority instead
+            // (`registry.set_builder_low_priority(true)`, the scheduler then gives the processor to the first frame first); see the
+            // ledger E73b of the engine for the measurements. Not called before the release that has it.
             let cache_key = crate::desktop::font_cache_guard::Key::current(
                 rust_fontconfig::disk_cache::FontManifest::CURRENT_VERSION,
                 registry.scan_dirs(),

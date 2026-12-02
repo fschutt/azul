@@ -370,30 +370,16 @@ fn a_relayout_that_rebuilds_the_chains_keeps_the_typed_script_covered() {
     assert_no_tofu(&painted_glyphs(&lw), "after a chain-rebuilding relayout");
 }
 
-/// Committed text takes the fast (registry) resolver, which walks the
-/// stack's plain OS expansion and treats a codepoint no listed family covers
-/// as a silent miss. A document whose DOM already contains a script the stack
-/// does not cover must still get a face for it.
+/// A document whose DOM already contains a script its stack does not cover must still get a
+/// face for it: the resolver trims the chain to the characters of the text, and the lookup that
+/// follows (`faces_covering`) adds a face for each character nothing in the chain draws.
 ///
-/// The registry here scans NOTHING (an empty scan config), so the disk cannot
-/// contribute; the only Arabic face is the memory one, which the fast probe
-/// cannot see (it walks file paths) and the coverage-based second lookup can.
+/// The only Arabic face here is the memory one, which the cache's own resolver does not see (it
+/// finds families among the faces it parsed from files) and the coverage-based lookup does.
 #[test]
-fn committed_arabic_in_a_latin_stack_is_covered_by_the_fast_resolver() {
-    use azul_layout::FcFontRegistry;
-    use rust_fontconfig::config::FcScanConfig;
-
-    let registry = FcFontRegistry::new_with_config(FcScanConfig::empty());
-    registry.spawn_scout_and_builders();
-    registry.wait_for_scout();
-
-    // The production configuration for a registry-bearing manager (see
-    // `FontManager::with_registry`): a live registry means chain resolution
-    // takes `resolve_font_chains_fast`.
+fn committed_arabic_in_a_latin_stack_is_covered() {
     let mut lw = LayoutWindow::from_font_manager(
-        azul_layout::text3::cache::FontManager::new(FcFontCache::default())
-            .unwrap()
-            .with_registry(registry),
+        azul_layout::text3::cache::FontManager::new(FcFontCache::default()).unwrap(),
     );
     lw.font_manager.register_named_font(
         "Azul Mock Arabic",
@@ -416,8 +402,8 @@ fn committed_arabic_in_a_latin_stack_is_covered_by_the_fast_resolver() {
     assert_eq!(lw.frame_report_synced().font_shape_deficit, 0);
     assert!(
         chain_draws(&lw, BEH),
-        "the fast resolver left committed Arabic uncovered: the chain's own families have no \
-         Arabic face and no script-aware lookup ran"
+        "committed Arabic stayed uncovered: the chain's own families have no Arabic face and no \
+         script-aware lookup ran"
     );
     assert_no_tofu(&painted_glyphs(&lw), "committed Arabic in a Latin stack");
 }

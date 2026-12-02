@@ -7260,17 +7260,17 @@ pub fn collect_used_codepoints(styled_dom: &StyledDom) -> std::collections::BTre
 
 /// Like [`collect_used_codepoints`] but keeps ASCII.
 ///
-/// The fast-probe
-/// path (`FcFontRegistry::request_fonts_fast`) *does* need ASCII:
-/// "the font has to cover every codepoint I will render" is only
-/// true if we tell it every codepoint, and "Segoe UI" not being
+/// "The font has to cover every codepoint I will render" is only
+/// answered if it is told every codepoint, and "Segoe UI" not being
 /// installed on macOS means even ASCII has to fall through to a
-/// system default.
+/// system default (the first layout's wait for the system's fonts is
+/// decided on this set, `await_system_fonts`).
 ///
 /// `collect_used_codepoints` strips ASCII because its caller
 /// (`prune_chain_to_used_chars`) runs *after* resolution to trim an
 /// already-resolved chain and every Latin-covering font passes ASCII
-/// trivially. That assumption doesn't hold during probing.
+/// trivially. That assumption doesn't hold when the question is which
+/// faces cover the text.
 #[must_use]
 pub fn collect_used_codepoints_all(styled_dom: &StyledDom) -> std::collections::BTreeSet<char> {
     let mut out = std::collections::BTreeSet::new();
@@ -7398,14 +7398,23 @@ fn await_system_fonts<T: ParsedFontTrait>(
     }
 }
 
-/// The characters of `chars` a face has to draw: the ones that are no space, no control and no format character
-/// (`needs_own_glyph`, the question the chain's coverage is judged by).
+/// The characters of `chars` a face in memory has to draw for the system's fonts to be left alone: the ones that are no
+/// space, no control and no format character (`needs_own_glyph`, the question the chain's coverage is judged by), and no
+/// private-use character. A private-use code point means what the font it is set in says: an icon font's glyph (Material
+/// Icons' `U+E145`, an embedded face the DOM names by reference, not by family) or an app's own face. The system's fonts do
+/// not draw it for a stack that opens with faces in memory, and a stack that opens with a system family is asked for
+/// whatever its characters are: without this exception every icon of an app made the stacks of its text wait.
 fn chars_needing_a_glyph(chars: &std::collections::BTreeSet<char>) -> Vec<char> {
     chars
         .iter()
         .copied()
-        .filter(|c| crate::text3::cache::needs_own_glyph(*c))
+        .filter(|c| crate::text3::cache::needs_own_glyph(*c) && !is_private_use(*c))
         .collect()
+}
+
+/// Whether `c` is in a private-use area (U+E000..U+F8FF, U+F0000..U+FFFFD, U+100000..U+10FFFD).
+const fn is_private_use(c: char) -> bool {
+    matches!(c as u32, 0xE000..=0xF8FF | 0xF_0000..=0xF_FFFD | 0x10_0000..=0x10_FFFD)
 }
 
 /// What the faces in memory of one stack do with the characters a face has to draw.
@@ -7450,12 +7459,9 @@ fn stack_verdict(
     }
     let undrawn = wanted.iter().find(|c| {
         let cp = u32::from(**c);
-        !leading.iter().any(|face| {
-            face.font_match
-                .unicode_ranges
-                .iter()
-                .any(|range| cp >= range.start && cp <= range.end)
-        })
+        // A binary search: the ranges of a face in memory are sorted and disjoint (`register_named_font` makes them so), and a
+        // face with a big cmap has thousands of them.
+        !leading.iter().any(|face| rust_fontconfig::fallback::covers(&face.font_match.unicode_ranges, cp))
     });
     undrawn.map_or(StackVerdict::Draws, |c| StackVerdict::NotDrawn(*c))
 }
@@ -7490,9 +7496,9 @@ pub fn prune_chain_to_used_chars(
     used_chars: &std::collections::BTreeSet<u32>,
 ) {
     fn fm_covers(fm: &rust_fontconfig::FontMatch, cp: u32) -> bool {
-        fm.unicode_ranges
-            .iter()
-            .any(|r| cp >= r.start && cp <= r.end)
+        // A face's ranges are sorted and disjoint (the cache normalizes them): a binary search, not a walk over the
+        // thousands of ranges of a face with a big cmap for each character.
+        rust_fontconfig::fallback::covers(&fm.unicode_ranges, cp)
     }
     fn prune_script_groups(
         groups: &mut Vec<rust_fontconfig::ScriptFallbackGroup>,
@@ -7611,10 +7617,9 @@ pub fn resolve_font_chains(
     fc_cache: &FcFontCache,
     scripts_hint: Option<&[UnicodeRange]>,
 ) -> ResolvedFontChains {
-    resolve_font_chains_with_registry(
+    resolve_font_chains_with_memory_faces(
         collected,
         fc_cache,
-        None,
         scripts_hint,
         &HashMap::new(),
         &crate::settings::TextSettings::default(),
@@ -7627,11 +7632,11 @@ pub fn resolve_font_chains(
 ///
 /// In-memory fonts are the bundled/embedder/test fonts registered with
 /// [`crate::text3::cache::FontManager::register_named_font`]. They must be
-/// matched here, in azul, because the fast disk resolver
-/// (`FcFontRegistry::request_fonts_fast`) only walks file paths and cannot
-/// see them at all. Matching is on the NORMALIZED family name, which also
-/// makes `font-family: "Foo Bar"` (the CSS parser keeps the quotes) match
-/// the registered `Foo Bar`.
+/// matched here, in azul, before the disk is asked: the cache's own resolver
+/// finds a family by name among the faces it parsed from files. Matching is
+/// on the NORMALIZED family name, which also makes
+/// `font-family: "Foo Bar"` (the CSS parser keeps the quotes) match the
+/// registered `Foo Bar`.
 fn split_memory_matches(
     font_families: &[String],
     memory_families: &HashMap<String, Vec<crate::text3::cache::MemoryFace>>,
@@ -7973,32 +7978,25 @@ pub fn font_coordinates(
     coordinates
 }
 
-/// Registry-aware variant of [`resolve_font_chains`].
+/// The chains of `collected` over the snapshot `fc_cache`, with the faces held in memory (`memory_families`: azul's
+/// own, the app's, the ones registered while it runs) taken first, as CSS orders them.
 ///
-/// When `registry`
-/// is `Some`, each chain resolution goes through
-/// [`rust_fontconfig::registry::FcFontRegistry::request_and_resolve_with_scripts`]
-/// which priority-bumps the builder for families not yet in the
-/// snapshot and waits for them — the "scout-on-demand" path that
-/// avoids the eager common-stack pre-parse.
-///
-/// When `registry` is `None`, falls back to
-/// [`rust_fontconfig::FcFontCache::resolve_font_chain_with_scripts`]
-/// against the passed-in snapshot, which is what
-/// [`resolve_font_chains`] does and what every code path did before
-/// Phase 3.
+/// [`resolve_font_chains`] is this with no memory faces. Each stack is resolved with
+/// [`rust_fontconfig::FcFontCache::resolve_font_chain_with_scripts`] against the passed-in snapshot: the resolver of
+/// every window.
 #[allow(clippy::implicit_hasher)] // internal; memory_families always uses the default hasher
 #[must_use]
-pub fn resolve_font_chains_with_registry(
+pub fn resolve_font_chains_with_memory_faces(
     collected: &CollectedFontStacks,
     fc_cache: &FcFontCache,
-    registry: Option<&rust_fontconfig::registry::FcFontRegistry>,
     scripts_hint: Option<&[UnicodeRange]>,
     memory_families: &HashMap<String, Vec<crate::text3::cache::MemoryFace>>,
     // What the resolution is traced under (`FontManager::settings`).
     settings: &crate::settings::TextSettings,
 ) -> ResolvedFontChains {
-    let _probe = crate::probe::Probe::span("font_chain_resolve");
+    // Its own name: the span of the caller (`font_chain_resolve`, which also collects the stacks and prunes and extends the
+    // chains) holds this one, and a table that adds up the spans of one name counted the resolver twice.
+    let _probe = crate::probe::Probe::span("font_chain_resolve_stacks");
     let mut chains = HashMap::new();
     // The chains whose variable faces are still to be drawn as instances, with the request each is drawn at.
     let mut instance_requests: Vec<(FontChainKeyOrRef, FontRequest)> = Vec::new();
@@ -8046,32 +8044,18 @@ pub fn resolve_font_chains_with_registry(
         let (mem_groups, disk_families, mem_fallbacks) =
             split_memory_matches(&font_families, memory_families, &canonical_key.request);
 
-        // Registry-aware resolve: scout-on-demand path when available.
-        // See `resolve_font_chains_with_registry` doc for rationale.
         let mut chain = if disk_families.is_empty() {
             FontFallbackChain::empty(&font_families)
         } else {
-            registry.map_or_else(
-                || {
-                    let mut trace = Vec::new();
-                    fc_cache.resolve_font_chain_with_scripts(
-                        &disk_families,
-                        weight,
-                        italic,
-                        oblique,
-                        scripts_hint,
-                        &mut trace,
-                    )
-                },
-                |reg| {
-                    reg.request_and_resolve_with_scripts(
-                        &disk_families,
-                        weight,
-                        italic,
-                        oblique,
-                        scripts_hint,
-                    )
-                },
+            let _span = crate::probe::Probe::span("font_chain_build");
+            let mut trace = Vec::new();
+            fc_cache.resolve_font_chain_with_scripts(
+                &disk_families,
+                weight,
+                italic,
+                oblique,
+                scripts_hint,
+                &mut trace,
             )
         };
         // With nothing installed, the resolver's last resort ranks every font
@@ -8184,10 +8168,13 @@ pub fn resolve_font_chains_with_registry(
         unresolved_families: unresolved,
         last_resort_chains: 0,
     };
-    ensure_chains_nonempty(&mut out, fc_cache);
+    {
+        let _span = crate::probe::Probe::span("font_chain_nonempty");
+        ensure_chains_nonempty(&mut out, fc_cache);
+    }
     if let Some(t0) = trace_t0 {
         eprintln!(
-            "[paginate]   resolve_font_chains_with_registry {:?}: {} chain(s), {} unresolved \
+            "[paginate]   resolve_font_chains_with_memory_faces {:?}: {} chain(s), {} unresolved \
              family name(s), {} last-resort chain(s)",
             t0.elapsed(),
             out.chains.len(),
@@ -8358,11 +8345,6 @@ pub fn collect_and_resolve_font_chains_covering<T: ParsedFontTrait>(
         &collected,
         fc_cache,
         font_manager,
-        || {
-            let mut used_chars = collect_used_codepoints_all(styled_dom);
-            used_chars.extend(also.iter().copied());
-            used_chars
-        },
         || scripts_present_in_styled_dom(styled_dom),
         || {
             let mut used_chars = collect_used_codepoints(styled_dom);
@@ -8393,7 +8375,6 @@ pub(crate) fn resolve_font_stacks_covering<T: ParsedFontTrait>(
         &collected,
         fc_cache,
         font_manager,
-        || chars.clone(),
         || scripts_present_in_chars(chars.iter().copied()),
         || {
             chars
@@ -8408,70 +8389,47 @@ pub(crate) fn resolve_font_stacks_covering<T: ParsedFontTrait>(
 /// The chain resolution both [`collect_and_resolve_font_chains_covering`] (the
 /// stacks of a DOM) and [`resolve_font_stacks_covering`] (given stacks) end in.
 ///
-/// What the text holds is asked for by closure, each only on the path that
-/// reads it: `all_chars` every character (what the registry's cmap probe asks
-/// the candidate faces for), `scripts` the fallback scripts it is set in and
-/// `prune_chars` the characters from U+0080 on (and those the caller keeps
-/// covered) the pattern-map resolver trims its chains to.
+/// What the text holds is asked for by closure: `scripts` the fallback scripts it
+/// is set in and `prune_chars` the characters from U+0080 on (and those the
+/// caller keeps covered) the resolver trims its chains to.
 fn resolve_collected_stacks_covering<T: ParsedFontTrait>(
     collected: &CollectedFontStacks,
     fc_cache: &FcFontCache,
     font_manager: &crate::text3::cache::FontManager<T>,
-    all_chars: impl FnOnce() -> std::collections::BTreeSet<char>,
     scripts: impl FnOnce() -> Vec<UnicodeRange>,
     prune_chars: impl FnOnce() -> std::collections::BTreeSet<u32>,
 ) -> ResolvedFontChains {
     // The faces the app registered while it runs match by family like the
     // manager's own (`text3::fontreg`), put into this cache first.
-    let memory_families = font_manager
-        .registered_fonts
-        .with_runtime_faces(&font_manager.memory_families, fc_cache);
+    let memory_families = {
+        let _span = crate::probe::Probe::span("font_chain_memory_faces");
+        font_manager
+            .registered_fonts
+            .with_runtime_faces(&font_manager.memory_families, fc_cache)
+    };
 
-    // Fast path (rust-fontconfig 4.2): when a registry is attached
-    // we can resolve each stack by cmap-probing candidate files
-    // against the codepoints the DOM actually uses, instead of
-    // letting `request_fonts` eagerly parse every CSS fallback
-    // via allsorts. On excel.html this drops `font_chain_resolve`
-    // from ~128 ms / 49 faces parsed to ~5 ms / 3 faces.
-    //
-    // Falls back to the legacy pattern-map resolver when:
-    //   - no registry is present (offline `FcFontCache` callers)
-    //   - the DOM has no text codepoints (no shaping to be done, so cmap-probing has nothing to
-    //     check and partial-cover entries would be surprising)
-    if let Some(registry) = font_manager.registry.as_deref() {
-        let used_chars = all_chars();
-        if !used_chars.is_empty() {
-            // The registry's cache loads what the probe resolves.
-            drop(font_manager.registered_fonts.ensure_in(&registry.shared_cache()));
-            let mut fast =
-                resolve_font_chains_fast(
-                    collected,
-                    registry,
-                    &used_chars,
-                    &memory_families,
-                    &font_manager.settings,
-                );
-            extend_chains_to_cover(&mut fast, &used_chars, fc_cache, Some(registry));
-            return fast;
-        }
-    }
-
-    // Legacy path: pattern-map resolver. Only reached when the
-    // caller passes an `FcFontCache` without a live registry
-    // (ad-hoc tests, the PDF writer, etc.).
-    let scripts = scripts();
-    let mut resolved = resolve_font_chains_with_registry(
+    // The resolver over the window's snapshot of the registry's cache: the one every layout takes.
+    let scripts = {
+        let _span = crate::probe::Probe::span("font_chain_scripts");
+        scripts()
+    };
+    let mut resolved = resolve_font_chains_with_memory_faces(
         collected,
         fc_cache,
-        font_manager.registry.as_deref(),
         Some(&scripts),
         &memory_families,
         &font_manager.settings,
     );
 
-    let used_chars = prune_chars();
-    for chain in resolved.chains.values_mut() {
-        prune_chain_to_used_chars(chain, &used_chars);
+    let used_chars = {
+        let _span = crate::probe::Probe::span("font_chain_used_chars");
+        prune_chars()
+    };
+    {
+        let _span = crate::probe::Probe::span("font_chain_prune");
+        for chain in resolved.chains.values_mut() {
+            prune_chain_to_used_chars(chain, &used_chars);
+        }
     }
     // AFTER the prune (the prune keeps faces for the chars the DOM uses; this
     // adds faces for the chars nothing in the chain covers — Hebrew, Thai,
@@ -8480,190 +8438,27 @@ fn resolve_collected_stacks_covering<T: ParsedFontTrait>(
         .iter()
         .filter_map(|cp| char::from_u32(*cp))
         .collect();
-    extend_chains_to_cover(
-        &mut resolved,
-        &used_chars,
-        fc_cache,
-        font_manager.registry.as_deref(),
-    );
+    {
+        let _span = crate::probe::Probe::span("font_chain_extend");
+        extend_chains_to_cover(&mut resolved, &used_chars, fc_cache);
+    }
     // No last-resort step here: the resolver already applied
     // `ensure_chains_nonempty`, and the face it added sits on
     // `last_resort`, which the prune above never touches.
     resolved
 }
 
-/// Fast-path resolver backed by [`FcFontRegistry::request_fonts_fast`].
-///
-/// Iterates `collected.font_stacks`, shapes each `(stack, weight,
-/// italic, oblique)` combo into a cmap-probe request carrying the
-/// DOM's codepoint set, calls the registry, and returns a
-/// `ResolvedFontChains` keyed by `FontChainKeyOrRef::Chain` — the
-/// same keys the legacy resolver emits, so downstream code
-/// (`load_missing_for_chains`, `shape_with_font_fallback`) is
-/// unchanged.
-#[allow(clippy::implicit_hasher)] // internal; memory_families always uses the default hasher
-pub fn resolve_font_chains_fast(
-    collected: &CollectedFontStacks,
-    registry: &rust_fontconfig::registry::FcFontRegistry,
-    codepoints: &std::collections::BTreeSet<char>,
-    memory_families: &HashMap<String, Vec<crate::text3::cache::MemoryFace>>,
-    // What the resolution is traced under (`FontManager::settings`).
-    settings: &crate::settings::TextSettings,
-) -> ResolvedFontChains {
-    use rust_fontconfig::PatternMatch;
-
-    let dbg = settings.trace_font_resolve;
-
-    let mut chains: HashMap<FontChainKeyOrRef, FontFallbackChain> = HashMap::new();
-    // The chains whose variable faces are still to be drawn as instances, with the request each is drawn at.
-    let mut instance_requests: Vec<(FontChainKeyOrRef, FontRequest)> = Vec::new();
-    let mut unresolved: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    // The cache the probe registers its faces in, and so the one a variable
-    // face's weight instance is registered in (a shallow clone: same state).
-    let shared_cache = registry.shared_cache();
-
-    for font_stack in &collected.font_stacks {
-        if font_stack.is_empty() {
-            continue;
-        }
-
-        // (2026-06-10) Build the key through the ONE canonical constructor
-        // (FontChainKey::from_selectors — first-wins dedup + the same empty-stack
-        // fallback) so the stored key always matches the shaping-time lookup key.
-        let canonical_key = FontChainKey::from_selectors(font_stack);
-        let font_families = canonical_key.font_families.clone();
-
-        // The weight BUCKET picks the static files of the family; the whole
-        // request is what a variable face is drawn at (below).
-        let weight = canonical_key.request.fc_weight();
-        let is_italic = canonical_key.request.is_italic();
-
-        let cache_key = FontChainKeyOrRef::Chain(canonical_key.clone());
-
-        if chains.contains_key(&cache_key) {
-            continue;
-        }
-
-        let italic_match = if is_italic {
-            PatternMatch::True
-        } else {
-            PatternMatch::False
-        };
-
-        // ── MEMORY FONTS FIRST ──────────────────────────────────────────
-        // `request_fonts_fast` only knows about fonts that exist as FILES
-        // (it walks the registry's `known_paths`). A family registered via
-        // `FontManager::register_named_font` (bundled embedder font, the
-        // built-in mock test fonts) lives only in the `FcFontCache`'s
-        // memory-font table and is INVISIBLE to it — such a family silently
-        // fell through to a system fallback on every production build
-        // (production always has a live registry, so it always took this
-        // path). Match memory families by name here, in CSS order, and only
-        // hand the remaining families to the disk probe.
-        let (mut css_fallbacks, disk_families, mem_fallbacks) =
-            split_memory_matches(&font_families, memory_families, &canonical_key.request);
-
-        let request = vec![(disk_families.clone(), codepoints.clone())];
-        let mut chains_out = if disk_families.is_empty() {
-            Vec::new()
-        } else {
-            registry.request_fonts_fast(&request, weight, italic_match)
-        };
-        if dbg {
-            let total_fonts: usize = chains_out
-                .iter()
-                .map(|c| c.css_fallbacks.iter().map(|g| g.fonts.len()).sum::<usize>())
-                .sum();
-            eprintln!(
-                "[FAST] stack {:?} w={:?} i={:?} → {} groups, {} faces",
-                font_families,
-                weight,
-                italic_match,
-                chains_out.first().map_or(0, |c| c.css_fallbacks.len()),
-                total_fonts,
-            );
-        }
-        // Merge: memory-matched groups (in CSS order) + whatever the disk
-        // probe found for the remaining families.
-        let mut chain = chains_out
-            .pop()
-            .unwrap_or_else(|| FontFallbackChain::empty(&font_families));
-        if !css_fallbacks.is_empty() {
-            css_fallbacks.append(&mut chain.css_fallbacks);
-            chain.css_fallbacks = css_fallbacks;
-        }
-        if !mem_fallbacks.is_empty() {
-            place_fallback_tier_groups(
-                &mut chain.css_fallbacks,
-                mem_fallbacks,
-                &font_families,
-                &shared_cache.fallback_config(),
-            );
-        }
-
-        // A family AHEAD of the first matched one produced no group: it
-        // matched NOTHING, and the text renders in a later family instead.
-        // Record it — a silently-unmatched family is the root cause of
-        // "every font-family renders in the same fallback font".
-        //
-        // Families BEHIND the first match are not judged: the probe stops as
-        // soon as the requested chars are covered and skips a family whose
-        // faces add no new coverage, so an installed "DejaVu Sans" listed
-        // after "Liberation Sans" produces no group either. Reporting those
-        // was a wall of false "UNRESOLVED" lines for fonts that are on disk.
-        let matched = |family: &String| {
-            chain
-                .css_fallbacks
-                .iter()
-                .any(|g| g.css_name.eq_ignore_ascii_case(family) && !g.fonts.is_empty())
-        };
-        for family in font_families.iter().take_while(|f| !matched(f)) {
-            if !is_generic_family(family) {
-                unresolved.insert(family.clone());
-            }
-        }
-
-        // A variable face a family matched is drawn as its static instance at
-        // the coordinates the request asks (macOS's SFNS.ttf for every bold
-        // system face, and SF Pro Text below 17px), the default instance
-        // included: shaping and the PDF never see a variable font. Done below,
-        // for all the chains together (the instances are made in parallel).
-        instance_requests.push((cache_key.clone(), canonical_key.request.clone()));
-
-        chains.insert(cache_key, chain);
-    }
-
-    prefetch_variable_instances(&chains, &instance_requests, &shared_cache);
-    for (key, request) in &instance_requests {
-        if let Some(chain) = chains.get_mut(key) {
-            select_variable_instances(chain, request, &shared_cache);
-        }
-    }
-
-    let mut out = ResolvedFontChains {
-        chains,
-        unresolved_families: unresolved,
-        last_resort_chains: 0,
-    };
-    ensure_chains_nonempty(&mut out, &registry.shared_cache());
-    report_unresolved_families(&out);
-    out
-}
-
 /// Give every chain a face for each of the DOM's codepoints it cannot draw.
 ///
-/// Both resolvers leave gaps. `request_fonts_fast` expands the stack through
-/// the fallback config (the generic's families plus the script candidates
-/// for the SEVEN default scripts) and probes those files' cmaps against the
-/// DOM's codepoints; a codepoint outside those scripts that no listed family
-/// covers is a miss for the shaper's .notdef - Hebrew or Thai in a Latin
-/// `sans-serif` stack, on a machine whose sans list has no such face. The
-/// legacy resolver attaches script fallbacks only for the blocks
-/// `scripts_present_in_styled_dom` reports, with the same gap. And neither
-/// resolver knows the in-memory fonts. [`faces_covering`] runs the
-/// script-aware lookup for exactly the chars left uncovered and what it
-/// finds is appended as one more unicode-fallback group; the steady state
-/// for a document in a script its stack covers is no work at all.
+/// The resolver leaves gaps. It attaches script fallbacks only for the
+/// blocks `scripts_present_in_styled_dom` reports (and prunes the chain to
+/// the characters of the text), so a codepoint outside those scripts that no
+/// listed family covers is a miss for the shaper's .notdef - Hebrew or Thai
+/// in a Latin `sans-serif` stack, on a machine whose sans list has no such
+/// face. [`faces_covering`] runs the script-aware lookup for exactly the
+/// chars left uncovered and what it finds is appended as one more
+/// unicode-fallback group; the steady state for a document in a script its
+/// stack covers is no work at all.
 ///
 /// Coverage is judged by [`covering_font`], which does NOT count the
 /// last-resort face: that face is there so SOMETHING draws, not because it
@@ -8678,7 +8473,6 @@ fn extend_chains_to_cover(
     resolved: &mut ResolvedFontChains,
     used_chars: &std::collections::BTreeSet<char>,
     fc_cache: &FcFontCache,
-    registry: Option<&rust_fontconfig::registry::FcFontRegistry>,
 ) {
     use crate::text3::cache::{
         append_coverage_faces, covering_font, faces_covering, needs_own_glyph,
@@ -8696,15 +8490,19 @@ fn extend_chains_to_cover(
         let FontChainKeyOrRef::Chain(key) = key else {
             continue;
         };
-        let uncovered: std::collections::BTreeSet<char> = wanted
-            .iter()
-            .copied()
-            .filter(|c| covering_font(chain, *c).is_none())
-            .collect();
+        // Apart from the lookup's own spans (`faces_covering`): the question of each wanted character to each face of the chain.
+        let uncovered: std::collections::BTreeSet<char> = {
+            let _span = crate::probe::Probe::span("font_chain_extend_uncovered");
+            wanted
+                .iter()
+                .copied()
+                .filter(|c| covering_font(chain, *c).is_none())
+                .collect()
+        };
         if uncovered.is_empty() {
             continue;
         }
-        let added = faces_covering(key, chain, uncovered, fc_cache, registry, &|_, _| None);
+        let added = faces_covering(key, chain, uncovered, fc_cache, &|_, _| None);
         append_coverage_faces(chain, added);
     }
 }
@@ -12283,6 +12081,33 @@ mod autotest_generated {
         assert_eq!(chain.css_fallbacks[0].fonts[1].id, FontId(2));
     }
 
+    /// A face with the cmap of a big font (four thousand ranges) is asked the way the prune asks it: with a binary search over its
+    /// sorted ranges, at the first and last code point of a range, one before the first and one after the last.
+    #[test]
+    fn prune_chain_to_used_chars_asks_the_ranges_of_a_face_with_a_big_cmap_exactly() {
+        // 10 * i ..= 10 * i + 4 for i in 0..4000: a code point is drawn when its last digit is 0 to 4 and it is below 40_000.
+        let big: Vec<(u32, u32)> = (0..4000).map(|i| (10 * i, 10 * i + 4)).collect();
+        let drawn = |cp: u32| cp < 40_000 && cp % 10 <= 4;
+        let group = || {
+            chain_with(
+                vec![CssFallbackGroup {
+                    css_name: "A".to_string(),
+                    fonts: vec![font_match(1, &big), font_match(2, &[(0, 0x10_FFFF)])],
+                    script_fonts: Vec::new(),
+                }],
+                Vec::new(),
+            )
+        };
+        for cp in [0, 4, 5, 9, 10, 13, 39_990, 39_994, 39_995, 40_000, 0x10_FFFF] {
+            let mut chain = group();
+            let used: std::collections::BTreeSet<u32> = [cp].into_iter().collect();
+            prune_chain_to_used_chars(&mut chain, &used);
+            // The first face keeps the group at one face when it draws the code point; otherwise the walk goes on to the second.
+            let kept = chain.css_fallbacks[0].fonts.len();
+            assert_eq!(kept, if drawn(cp) { 1 } else { 2 }, "U+{cp:04X}: the faces kept");
+        }
+    }
+
     #[test]
     fn prune_chain_to_used_chars_keeps_the_whole_group_when_nothing_ever_covers_the_codepoint() {
         let mut chain = chain_with(
@@ -13946,10 +13771,9 @@ mod memory_font_tier_tests {
             hash_to_index: HashMap::new(),
             font_refs: HashMap::new(),
         };
-        let resolved = resolve_font_chains_with_registry(
+        let resolved = resolve_font_chains_with_memory_faces(
             &collected,
             &fonts.fc_cache,
-            None,
             Some(&[]),
             &fonts.memory_families,
             &fonts.settings,
@@ -13983,29 +13807,36 @@ mod memory_font_tier_tests {
         assert!(fallback.is_empty());
     }
 
-    /// A registry over one directory holding `files` (name, bytes), scanned:
-    /// the "installed" fonts of a test, found the way the desktop finds them.
-    fn registry_over(
+    /// The cache of the "installed" fonts of a test: each `(family, bytes)` is a font file in a temporary
+    /// directory, parsed as the scan parses it and put in the cache under `family` (the mock faces name
+    /// themselves "Azul Mock Prop"), with the fallback `config`.
+    fn installed_cache(
         dir_name: &str,
         files: &[(&str, &[u8])],
         config: rust_fontconfig::FcFallbackConfig,
-    ) -> std::sync::Arc<rust_fontconfig::registry::FcFontRegistry> {
+    ) -> FcFontCache {
         let dir = std::env::temp_dir().join(format!("{dir_name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a temp font dir");
-        for (name, bytes) in files {
-            std::fs::write(dir.join(name), bytes).expect("a temp font file");
+        let cache = FcFontCache::default().with_fallback_config(config);
+        for (family, bytes) in files {
+            let path = dir.join(format!("{family}.ttf"));
+            std::fs::write(&path, bytes).expect("a temp font file");
+            let patterns = rust_fontconfig::FcParseFontPatterns(bytes).expect("the face parses");
+            for (index, mut pattern) in patterns.into_iter().enumerate() {
+                pattern.name = Some((*family).to_string());
+                pattern.family = Some((*family).to_string());
+                cache.insert_fast_pattern(
+                    pattern,
+                    rust_fontconfig::FcFontPath {
+                        path: path.to_string_lossy().into_owned(),
+                        font_index: index,
+                        bytes_hash: 0,
+                    },
+                );
+            }
         }
-        let registry = rust_fontconfig::registry::FcFontRegistry::new_with_configs(
-            rust_fontconfig::config::FcScanConfig {
-                font_dirs: vec![dir],
-                priority_families: Vec::new(),
-            },
-            config,
-        );
-        registry.spawn_scout_and_builders();
-        registry.wait_for_scout();
-        registry
+        cache
     }
 
     /// The FontId of the upright regular memory face of `family` (one azul
@@ -14027,8 +13858,8 @@ mod memory_font_tier_tests {
     /// AzDrive's stack names Calmet UI (the app's) and EB Garamond (azul's),
     /// neither installed, before Georgia (installed on every Mac): its
     /// letters are Calmet's, the characters Calmet lacks are Garamond's, and
-    /// Georgia draws nothing. The desktop resolves through the registry,
-    /// which knows only font files, so this is its path.
+    /// Georgia draws nothing. The desktop resolves over the cache the scan
+    /// filled, which knows only font files, so this is its path.
     #[test]
     fn a_bundled_face_stands_where_its_family_stands_in_the_stack() {
         use crate::text3::cache::{covering_font, FontManager, FontSelector};
@@ -14037,9 +13868,9 @@ mod memory_font_tier_tests {
             "/tests/fonts/azul-mock-prop.ttf"
         ))
         .expect("tests/fonts/azul-mock-prop.ttf");
-        let registry = registry_over(
+        let installed = installed_cache(
             "azul-bundled-face-order",
-            &[("Georgia.ttf", &mock)],
+            &[("Georgia", &mock)],
             rust_fontconfig::FcFallbackConfig::empty(),
         );
         let mut fonts =
@@ -14069,15 +13900,13 @@ mod memory_font_tier_tests {
             hash_to_index: HashMap::new(),
             font_refs: HashMap::new(),
         };
-        let used: std::collections::BTreeSet<char> = ['a', '#'].into_iter().collect();
-        let resolved =
-            resolve_font_chains_fast(
-                &collected,
-                &registry,
-                &used,
-                &fonts.memory_families,
-                &fonts.settings,
-            );
+        let resolved = resolve_font_chains_with_memory_faces(
+            &collected,
+            &installed,
+            Some(&[]),
+            &fonts.memory_families,
+            &fonts.settings,
+        );
         let chain = resolved.chains.values().next().expect("the stack's chain");
         assert!(
             chain
@@ -14116,7 +13945,7 @@ mod memory_font_tier_tests {
         config
             .generic_families
             .insert(rust_fontconfig::GenericFamily::SansSerif, vec!["Georgia".to_string()]);
-        let registry = registry_over("azul-generic-stand-in-order", &[("Georgia.ttf", &mock)], config);
+        let installed = installed_cache("azul-generic-stand-in-order", &[("Georgia", &mock)], config);
         let mut fonts =
             FontManager::<azul_css::props::basic::FontRef>::new(FcFontCache::default())
                 .expect("font manager");
@@ -14134,15 +13963,13 @@ mod memory_font_tier_tests {
             hash_to_index: HashMap::new(),
             font_refs: HashMap::new(),
         };
-        let used: std::collections::BTreeSet<char> = ['a'].into_iter().collect();
-        let resolved =
-            resolve_font_chains_fast(
-                &collected,
-                &registry,
-                &used,
-                &fonts.memory_families,
-                &fonts.settings,
-            );
+        let resolved = resolve_font_chains_with_memory_faces(
+            &collected,
+            &installed,
+            Some(&[]),
+            &fonts.memory_families,
+            &fonts.settings,
+        );
         let chain = resolved.chains.values().next().expect("the stack's chain");
         let a = covering_font(chain, 'a');
         assert!(a.is_some(), "premise: the stack covers 'a'");
@@ -14168,9 +13995,9 @@ mod memory_font_tier_tests {
             &mut config,
             rust_fontconfig::OperatingSystem::Linux,
         );
-        let registry = registry_over(
+        let installed = installed_cache(
             "azul-metric-twin",
-            &[("DejaVuSans.ttf", &mock), ("LiberationSans-Regular.ttf", &mock)],
+            &[("DejaVu Sans", &mock), ("Liberation Sans", &mock)],
             config,
         );
         let fonts = FontManager::<azul_css::props::basic::FontRef>::new(FcFontCache::default())
@@ -14186,22 +14013,23 @@ mod memory_font_tier_tests {
             hash_to_index: HashMap::new(),
             font_refs: HashMap::new(),
         };
-        let used: std::collections::BTreeSet<char> = ['a'].into_iter().collect();
-        let resolved =
-            resolve_font_chains_fast(
-                &collected,
-                &registry,
-                &used,
-                &fonts.memory_families,
-                &fonts.settings,
-            );
+        let resolved = resolve_font_chains_with_memory_faces(
+            &collected,
+            &installed,
+            Some(&[]),
+            &fonts.memory_families,
+            &fonts.settings,
+        );
         let chain = resolved.chains.values().next().expect("the stack's chain");
+        // The first face of the chain is the metric twin's, whatever the group that holds it is called.
         let first = chain
             .css_fallbacks
             .iter()
-            .find(|g| !g.fonts.is_empty())
-            .map(|g| g.css_name.as_str());
-        assert_eq!(first, Some("Liberation Sans"), "{:?}", chain.css_fallbacks);
+            .flat_map(|g| g.fonts.first())
+            .next()
+            .and_then(|face| installed.get_metadata_by_id(&face.id))
+            .and_then(|pattern| pattern.family);
+        assert_eq!(first.as_deref(), Some("Liberation Sans"), "{:?}", chain.css_fallbacks);
     }
 }
 
