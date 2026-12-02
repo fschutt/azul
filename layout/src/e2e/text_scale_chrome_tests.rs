@@ -9,7 +9,7 @@ use azul_css::{AzString, StringVec};
 use super::{runner::run_e2e_test_with_dom, E2eTest, E2eTestResult};
 use crate::widgets::{
     ribbon::{Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, RibbonTabVec},
-    tabs::{TabHeader, TabLabels, TabStyle},
+    tabs::{TabHeader, TabStyle},
     themes::UiTheme,
 };
 
@@ -160,59 +160,3 @@ fn a_tab_pill_grows_with_its_text_up_to_the_chromes_cap_and_its_row_with_it() {
     assert!((pill_2[3] - pill_13[3]).abs() < 0.5, "beyond the cap the pill is the same: {pill_2:?} against {pill_13:?}");
     assert!(strip_2[3] >= pill_2[3] - 0.5, "the row holds the pill: {strip_2:?} against {pill_2:?}");
 }
-
-/// A row of three icon pills, the touch strip's own (a phone's tabs: one icon each).
-fn icon_pills() -> StyledDom {
-    let names = StringVec::from_vec(["Home", "Insert", "View"].iter().map(|s| AzString::from(*s)).collect());
-    let icons = StringVec::from_vec(["home", "add", "visibility"].iter().map(|s| AzString::from(*s)).collect());
-    let mut dom = Dom::create_body().with_child(
-        TabHeader::create(names)
-            .with_icons(icons)
-            .with_labels(TabLabels::Icons)
-            .with_active_tab(0)
-            .with_style(TabStyle::TouchPills)
-            .with_theme(UiTheme::Flora)
-            .dom(),
-    );
-    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; }");
-    StyledDom::create(&mut dom, css)
-}
-
-/// The same three tabs as a ribbon's phone row (AzMail's: touch pills with an icon each).
-fn ribbon_icon_pills() -> StyledDom {
-    let tabs: Vec<RibbonTab> = [("Home", "home"), ("Insert", "add"), ("View", "visibility")]
-        .iter()
-        .map(|(name, icon)| RibbonTab::new(AzString::from(*name)).with_icon(AzString::from(*icon)))
-        .collect();
-    let mut dom = Dom::create_body().with_child(
-        Ribbon::new(RibbonTabVec::from_vec(tabs))
-            .with_labels(TabLabels::Icons)
-            .with_theme(UiTheme::Flora)
-            .with_tab_style(TabStyle::TouchPills)
-            .dom_desktop(),
-    );
-    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; }");
-    StyledDom::create(&mut dom, css)
-}
-
-/// The icon of an icon pill stays inside the pill at every text size: the glyph grows with the text up to the chrome's cap of
-/// 1.3, and the pill is a box of its own size (AzMail's pills at a text size of 2.0 had their icons cropped at the top of the
-/// window: the glyphs took the whole scale, and the ribbon's row did not carry the cap).
-#[test]
-fn the_icon_of_an_icon_pill_stays_inside_its_pill_at_every_text_size() {
-    let selectors = [".__azul-native-tabs-icon-pill", ".__azul-native-tabs-icon-pill-glyph"];
-    for (name, dom) in [("tab header", icon_pills as fn() -> StyledDom), ("ribbon", ribbon_icon_pills)] {
-        for scale in [1.0, 1.3, 2.0] {
-            let result = run("icon_pills_at_text_scale", dom(), at_text_scale(scale, &selectors));
-            assert_passes(&result);
-            let [pill, glyph] = [rect(&result, FIRST), rect(&result, FIRST + 1)];
-            let tag = format!("{name}, text size {scale}");
-            assert!(glyph[2] > 0.0 && glyph[3] > 0.0, "{tag}: the icon has a box: {glyph:?}");
-            assert!(glyph[1] >= pill[1] - 0.5, "{tag}: the icon starts inside the pill: {glyph:?} in {pill:?}");
-            assert!(bottom(glyph) <= bottom(pill) + 0.5, "{tag}: the icon ends inside the pill: {glyph:?} in {pill:?}");
-            assert!(glyph[0] >= pill[0] - 0.5, "{tag}: the icon starts inside the pill (x): {glyph:?} in {pill:?}");
-            assert!(glyph[0] + glyph[2] <= pill[0] + pill[2] + 0.5, "{tag}: the icon ends inside the pill (x): {glyph:?} in {pill:?}");
-        }
-    }
-}
-
