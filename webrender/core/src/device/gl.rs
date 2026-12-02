@@ -1154,6 +1154,9 @@ pub struct Experiments {
     /// Every pixel of every textured-quad program is painted by its flags: red = the textured flag as the fragment stage sees it, green = 1,
     /// blue = the edge flag: a quad that is drawn shows, one that is not leaves the tile as it was; whether the flag arrives is the red.
     pub txt_quad_flag: bool,
+    /// Every pixel of every textured-quad program is painted with an alpha of one half: purple where the fragment stage sees the textured
+    /// flag unset, green where it is set; a quad drawn with blending (the alpha pass) shows over the one under it, one that is not drawn does not.
+    pub txt_quad_alpha: bool,
     /// The depth test is off while blending is on (the alpha pass), and as it was in the opaque pass.
     pub alpha_depth_off: bool,
     /// Blending is never switched on.
@@ -1192,6 +1195,7 @@ impl Experiments {
                 "txt_quad_uv" => e.txt_quad_uv = true,
                 "txt_quad_texel" => e.txt_quad_texel = true,
                 "txt_quad_texel_alpha" => e.txt_quad_texel_alpha = true,
+                "txt_quad_alpha" => e.txt_quad_alpha = true,
                 "alpha_depth_off" => e.alpha_depth_off = true,
                 "blend_off" => e.blend_off = true,
                 "txt_flags_highp" => e.txt_flags_highp = true,
@@ -1217,6 +1221,7 @@ impl Experiments {
             || self.txt_quad_texel_alpha
             || self.txt_flags_highp
             || self.txt_quad_flag
+            || self.txt_quad_alpha
             || self.txt_no_aa
     }
 
@@ -1290,6 +1295,9 @@ impl Experiments {
             // Every pixel of the quad, whatever it says about its texture: the flags as the fragment stage sees them.
             if textured_quad_fragment && self.txt_quad_flag && trimmed.starts_with("oFragColor = output_color;") {
                 text = "    oFragColor = vec4(float(v_flags.x != 0), 1.0, float(v_flags.w != 0), 1.0);".to_owned();
+            }
+            if textured_quad_fragment && self.txt_quad_alpha && trimmed.starts_with("oFragColor = output_color;") {
+                text = "    oFragColor = (v_flags.x != 0) ? vec4(0.0, 0.5, 0.0, 0.5) : vec4(0.5, 0.0, 0.5, 0.5);".to_owned();
             }
             out.push_str(&text);
             out.push('\n');
