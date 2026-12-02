@@ -3,13 +3,15 @@
 # (Windows: positioned reads through `seek_read`; wasm: no clock; Android and iOS: the platforms of the scan).
 #
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/rfc_test.sh feat/scan-stats'
+#   Several refs in one job, the build of the dependencies kept between them (RFC_TARGET: a target directory of its own):
+#   scripts/remote.sh run <sha> ubuntu-22.04 'export RFC_TARGET=$RUNNER_TEMP/rfc-target; for r in pr/a-scan-stats pr/b-sparse-reads; do bash scripts/ci/rfc_test.sh $r; done'
 set +e
 ref="${1:?a rust-fontconfig ref}"
 dir="${RUNNER_TEMP:-/tmp}/rfc-test"
 rm -rf "$dir"
 git clone -q --branch "$ref" https://github.com/fschutt/rust-fontconfig "$dir" || { echo "cannot clone $ref"; exit 3; }
 cd "$dir" || exit 3
-export CARGO_TARGET_DIR="$dir/target"
+export CARGO_TARGET_DIR="${RFC_TARGET:-$dir/target}"
 echo "=== rust-fontconfig at $(git rev-parse --short HEAD) ($ref)"
 status=0
 echo "##### cargo test (cache, async-registry, parsing)"
