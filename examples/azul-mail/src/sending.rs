@@ -283,9 +283,11 @@ mod tests {
     #[test]
     fn applying_the_form_keeps_every_other_setting() {
         crate::l10n::in_english();
-        let mut settings = SendSettings::default();
-        settings.helo_name = String::from("mail.example.org");
-        settings.direct_port = 2526;
+        let settings = SendSettings {
+            helo_name: String::from("mail.example.org"),
+            direct_port: 2526,
+            ..SendSettings::default()
+        };
         let form = SendingForm {
             smtp: true,
             host: String::from("localhost"),

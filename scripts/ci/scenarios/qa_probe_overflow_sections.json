@@ -1,0 +1,142 @@
+[
+  {
+    "name": "qa_probe_sections_of_the_showcase_that_cross_the_right_edge_of_a_phone",
+    "description": "QA's probe (2 Dec 2026) for the INFO findings of the Android audit of AzWidgets on master 181b930466 (run 46914063408): the engine's frame of every section whose nodes lie beyond the right edge of a 411 dp window: Navigation > Pagination (div.__azul-native-pagination, node 1371, 459 px wide), Dialogs (MessageBox, AboutDialog, ProgressDialog, LoginDialog, FindReplaceDialog: 400 px wide dialogs in two columns, nodes 2402, 2434, 2469, 2493, 2529), Every input type in a Form (the datetime-local picker, node 3275, ends at x 441) and Raw HTML inputs (the second column, nodes 3654.., x 274..514), plus the first screenful at rest (the radio group Option A / B lies under the navigation bar). No assertion: the pictures are the finding. Run: bash scripts/ci/e2e_job.sh android AzWidgets scripts/ci/scenarios/qa_probe_overflow_sections.json",
+    "config": {
+      "continue_on_failure": true
+    },
+    "steps": [
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Azul Widget Showcase",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Pagination",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "MessageBox, AboutDialog",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "ProgressDialog, LoginDialog",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "FindReplaceDialog",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Meeting · type=datetime-local",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Built in Rust (Dom::create_input)",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "text": "Parsed from XML (Dom::create_from_parsed_xml)",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

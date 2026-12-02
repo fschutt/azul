@@ -403,7 +403,7 @@ fn classify(name: &str) -> Tag {
         "mark",
     ];
     if let Some(same) = SAME.iter().find(|t| **t == name) {
-        return Tag::Keep(*same);
+        return Tag::Keep(same);
     }
     match name {
         "font" | "label" => Tag::Keep("span"),
