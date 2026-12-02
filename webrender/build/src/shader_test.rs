@@ -65,12 +65,12 @@ fn a_shader_without_an_external_feature_declares_no_external_sampler() {
             let (vertex, fragment) = build_shader_strings(ShaderVersion::GlEs, &features, name, &source_of);
             for (kind, text) in [("vertex", &vertex), ("fragment", &fragment)] {
                 let found = external_declarations(text);
-                assert!(found.is_empty(), "the {kind} shader of {name} [{config}] declares an external sampler: {found:?}");
+                assert!(found.is_empty(), "the {} shader of {} [{}] declares an external sampler: {:?}", kind, name, config, found);
             }
             checked += 1;
         }
     }
-    assert!(checked > 40, "only {checked} programs were looked at: the feature list is not what it was");
+    assert!(checked > 40, "only {} programs were looked at: the feature list is not what it was", checked);
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn a_shader_of_external_images_declares_its_three_samplers_in_both_stages() {
         for text in [&vertex, &fragment] {
             for sampler in ["sColor0", "sColor1", "sColor2"] {
                 let declaration = format!("uniform {kind} {sampler};");
-                assert!(text.contains(&declaration), "{feature}: `{declaration}` is not in the text");
+                assert!(text.contains(&declaration), "{}: `{}` is not in the text", feature, declaration);
             }
         }
     }
