@@ -521,7 +521,7 @@ video) sets `WindowFlags::extend_into_safe_area` (the browser's `viewport-fit=co
 inside `info.get_safe_area_insets()`. The soft keyboard is a separate inset (`SafeAreaInsets::keyboard`): it
 does not shrink the root, the engine scrolls the focused text field into view above it when the keyboard comes up
 or grows (every scroll container, the page's own included, aims at the part of itself above the keyboard; the caret
-that follows typing too; the page glides to its place where the system reports the keyboard once, iOS, and follows the keyboard's frames where it reports every one, Android). A page that does not scroll (a chat with its input at the bottom) sets
+that follows typing too; the page glides to its place where the system reports the keyboard once, iOS, and follows the keyboard's frames where it reports every one, Android; Android 10 and older report no keyboard height, so the engine does not hear of the keyboard there). A page that does not scroll (a chat with its input at the bottom) sets
 `WindowFlags::resize_by_keyboard` (Android's `adjustResize`): the root then ends above the keyboard and the bottom
 bar sits on it, so such an app does not lift the bar by the keyboard itself. The e2e ops `set_keyboard_inset` and
 `assert_above_keyboard` put a keyboard up in a scenario and check that a node is above it, on a desktop as on a phone.
