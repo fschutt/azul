@@ -20,6 +20,7 @@
 # scripts/azdashboard_e2e.py and scripts/azmonitor_e2e.py, each with its own exit code and its log in demo-out/drivers/<app>.txt. They are not in
 # the CI matrix; they read the DataTable's DOM (its header and rows are the DOM of the table's VirtualView), so whoever changes that shape runs them.
 # A drivers-only job: WPD_GATE=none WPD_ONLY=none WPD_DRIVERS=1.
+# WPD_TEST_APPS='AzERP AzDashboard AzMonitor' also runs the unit tests of the other two apps that use the DataTable (the gate's `apps` step).
 set -uo pipefail
 # a runner is disposable: the room the debug builds of the gate and the QA build of the host both need
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then

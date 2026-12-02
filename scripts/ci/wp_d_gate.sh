@@ -14,7 +14,8 @@
 #   check        codegen, then `cargo check --lib --tests` and clippy -D warnings of the app over the bindings: no libazul is built, so this is the
 #                fast loop (the step `apps` below links the app's tests against a built libazul and runs them)
 #   apps         the app over the bindings: cargo check --lib --tests and the app's own unit tests; libazul is built once in a
-#                folder of its own (the apps link it over the C ABI, as the CI's lib tests do)
+#                folder of its own (the apps link it over the C ABI, as the CI's lib tests do); WPD_TEST_APPS (space separated) names
+#                the apps whose check and unit tests run instead (AzERP AzDashboard AzMonitor: the three that use the DataTable)
 #   apps_clippy  clippy -D warnings of the app alone (--no-deps: the path dependencies are not this app's to lint)
 #   autofix      api.json through azul-doc (when this branch adds API): `autofix add` of the functions listed in this script, patches
 #                until none, normalize, a second round that must change nothing; the result is api.json and api.diff (artifacts to
@@ -171,9 +172,11 @@ apps() {
   cabi="$(mktemp -d)"
   cp target/debug/libazul.so "$cabi/"
   export AZ_LINK_PATH="$cabi"
-  for p in $apps; do packages+=(-p "$p"); done
+  # WPD_TEST_APPS adds the apps whose tests read the DataTable's DOM (AzDashboard, AzMonitor): their unit tests run here, their lints are not this branch's
+  local tested="${WPD_TEST_APPS:-$apps}"
+  for p in $tested; do packages+=(-p "$p"); done
   cargo check "${packages[@]}" --lib --tests || code=1
-  for p in $apps; do
+  for p in $tested; do
     cargo test -p "$p" --lib --no-fail-fast 2>&1 | tee "$p-tests.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
     ./scripts/zero_test_guard.sh --strict "$p-tests.txt" || code=1
