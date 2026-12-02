@@ -207,11 +207,12 @@ def body(args, logs, out):
         # lies between the two ends' latitudes (the sidebar shifts it west, not north or south).
         travel = app.last("AZMAPS_TRAVEL").split()
         dest = tuple(float(v) for v in travel[2].split(","))
-        start = (48.2082, 16.3738)
+        # (not `start`: that is the function that starts the app, and the second start below calls it)
+        start_at = (48.2082, 16.3738)
 
         def frames_both():
             v = view(app)
-            return bool(v) and min(start[0], dest[0]) < v[0] < max(start[0], dest[0])
+            return bool(v) and min(start_at[0], dest[0]) < v[0] < max(start_at[0], dest[0])
         app.until("the map frames the route typed as coordinates", frames_both)
         app.until("the distance", lambda: app.has_id("__azmaps_travel-distance"))
         # Both ends are places: the route worker answers, off the UI thread.
