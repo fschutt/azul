@@ -15,7 +15,8 @@
 #   widgets_check  the AzWidgets example type-checks over the C ABI (after the autofix step's api.json)
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests
 #   doc_tests  the CI's azul-doc tests (release, `--bins`: the e2e ops' classification, the guide link lint, the module map)
-#   dll_default_tests  the CI's `cd dll && cargo test` (default features)
+#   dll_contracts  the dll's source-scanning contract tests (dll/tests/ files that use only std) with plain rustc: seconds, no codegen
+#   dll_default_tests  the CI's `cd dll && cargo test` (default features), --no-fail-fast: the whole target, every red at once
 #   dll_tests  the dll's headless window tests of the work (localization_headless, android_language_contract, touch floor)
 #   apps_tests the CI's AzWidgets lib tests (against libazul.so) and azul-appkit's two test runs (source sweeps over every example)
 #   srcgate    the srcgate tests alone (the env gate, the speech gate, ...): no bindings needed, a few minutes
@@ -176,11 +177,17 @@ doc_tests() {
 }
 run doc_tests doc_tests
 
-# the CI's "Run DLL tests": every test of the dll with its default features
+# the dll's source-scanning contract tests (the files of dll/tests/ that use only std), compiled one by one with plain rustc: the shells'
+# sources and the shared window code are restructured by every work package, and a test that names a method by its text goes red
+# in the CI's whole-target run, which a subset of test targets never shows (the funnel split of the system style, 2026-12-02)
+run dll_contracts bash scripts/ci/dll_contracts.sh
+
+# the CI's "Run DLL tests": every test of the dll with its default features, every test binary to its end (--no-fail-fast: the first red
+# binary must not hide the ones after it)
 dll_default_tests() {
   local code
   cargo run -r -p azul-doc -- codegen all || return 1
-  (cd dll && cargo test 2>&1) | tee dll-default-tests.txt
+  (cd dll && cargo test --no-fail-fast 2>&1) | tee dll-default-tests.txt
   code=${PIPESTATUS[0]}
   ./scripts/zero_test_guard.sh dll-default-tests.txt || code=1
   return "$code"
