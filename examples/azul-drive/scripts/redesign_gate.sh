@@ -7,7 +7,9 @@
 # Steps (AZDRIVE_ONLY names them; none named = all of them, in this order):
 #   autofix     api.json through azul-doc as scripts/ci/sidebar_gate.sh does it (`SIDEBAR_ONLY=autofix`): only while the committed
 #               api.json lacks the types of the work (the SidebarRow's glyph and drop fields, the family of widgets)
-#   check       codegen of the bindings from the api.json as it stands, then `cargo check -p AzDrive --lib --tests`
+#   check       codegen of the bindings from the api.json as it stands, then `cargo check -p AzDrive --all-targets` (no library is linked)
+#   clippy      `cargo clippy -p AzDrive --all-targets --no-deps -- -D warnings`, the apps' lint gate (scripts/ci/sheet_gate.sh `apps_clippy`);
+#               lint_summary.py prints the findings of AzDrive's own files (the count per lint first)
 #   build       the desktop QA build of AzDrive (scripts/ci/desktop_e2e_build.sh linux AzDrive): the shipped libazul with the debug
 #               server, the e2e executor and the test hooks, and the app linked against it (demo-out/apps/AzDrive-e2e-linux)
 #   tests       the tests of AzDrive's lib (all of them; AZDRIVE_TEST_FILTER narrows), linked against the libazul of the bindings (a debug build-dll)
@@ -53,16 +55,37 @@ dll() {
   cp target/debug/libazul.so "$LIBDIR/" || code=1
   return "$code"
 }
+# a compile or lint pass links nothing: an empty stub libazul in a folder of its own satisfies the build script of azul-dll (it refuses a
+# library inside the cargo profile directory), so the real library (a long build) is only for the tests
+STUBDIR="$PWD/demo-out/azdrive-stub"
+bindings() {
+  cargo run -r -p azul-doc -- codegen all 2>&1 | tail -3
+  mkdir -p "$STUBDIR"
+  : > "$STUBDIR/libazul.so"
+}
 check() {
-  dll || return 1
-  AZ_LINK_PATH="$LIBDIR" cargo check -p AzDrive --lib --tests --message-format short > azdrive-check.txt 2>&1
+  bindings
+  AZ_LINK_PATH="$STUBDIR" cargo check -p AzDrive --all-targets --message-format json > azdrive-check.json 2> azdrive-check.txt
   local code=$?
-  echo "AZDRIVE check exit $code: $(grep -c 'error' azdrive-check.txt) lines with error, $(grep -c 'warning' azdrive-check.txt) with warning"
-  grep -E 'error(\[|:)' azdrive-check.txt | sort -u | head -300
+  echo "AZDRIVE check exit $code"
+  grep -E '^error' azdrive-check.txt | sort -u | head -100
+  python3 examples/azul-drive/scripts/lint_summary.py azdrive-check.json | head -150
   tail -3 azdrive-check.txt
   return "$code"
 }
 run check check
+
+# the apps' lint gate: -D warnings, --no-deps (the path dependencies of the app are not AzDrive's to lint), every target
+clippy() {
+  bindings
+  AZ_LINK_PATH="$STUBDIR" cargo clippy -p AzDrive --all-targets --no-deps --message-format json -- -D warnings > azdrive-clippy.json 2> azdrive-clippy.txt
+  local code=$?
+  echo "AZDRIVE clippy exit $code"
+  grep -E '^error' azdrive-clippy.txt | sort -u | head -20
+  python3 examples/azul-drive/scripts/lint_summary.py azdrive-clippy.json | head -400
+  return "$code"
+}
+run clippy clippy
 
 build() {
   cargo run -r -p azul-doc -- codegen all 2>&1 | tail -3
