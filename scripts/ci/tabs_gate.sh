@@ -8,7 +8,7 @@
 # Steps (TABS_ONLY names them; none named = all of them):
 #   tests      the tests of the work by name, in azul-core and azul-layout, with the CI's feature list
 #   workspace  the CI's workspace test command of css, core, layout and webrender in full (the gate before a push)
-#   clippy     the CI's clippy line of the three crates, the test targets included
+#   clippy     the CI's two clippy lines of the three crates (default features, then the tests' feature set), -D warnings, no lint allowed
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the
 #              result is api.json (upload it) and api.diff (what it changed); then a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
@@ -62,24 +62,15 @@ workspace() {
 run workspace workspace
 
 clippy() {
-  # CLIPPY_ALLOW: lints (comma separated, without the clippy:: prefix) that do not fail the step - except on a line this
-  # branch changed - while the rest of the tree is not clean (the doc lints of the 2026-12-01 docs rewrite:
-  # doc_markdown,too_long_first_doc_paragraph,missing_safety_doc). `-A clippy::doc_markdown` on the command line does
-  # nothing here: the crates set `#![warn(clippy::pedantic)]` in their lib.rs and a level in the source outranks the
-  # command line; scripts/ci/clippy_filtered.py caps the lints to warnings and sorts them.
-  if [ -n "${CLIPPY_ALLOW:-}" ]; then
-    local base=()
-    if git fetch -q --depth=1 origin master && git rev-parse -q --verify FETCH_HEAD >/dev/null; then
-      base=(--base FETCH_HEAD)
-    else
-      echo "clippy: could not fetch origin master: the allowed lints are not checked on the changed lines"
-    fi
-    python3 scripts/ci/clippy_filtered.py --allow "$CLIPPY_ALLOW" "${base[@]}" -- \
-      -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" 2>&1 | tee clippy.txt
-    return "${PIPESTATUS[0]}"
-  fi
-  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy.txt
-  return "${PIPESTATUS[0]}"
+  # The CI's clippy job as it runs (.github/workflows/rust.yml, "Clippy"): -D warnings and no lint allowed, since master is
+  # clippy-green again (2026-12-02): the default features first, then the feature set the tests compile. A doc lint on a line
+  # this work wrote is this work's to fix.
+  local code=0
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy-features.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
 }
 run clippy clippy
 
