@@ -2804,6 +2804,12 @@ pub enum DebugEvent {
         #[serde(default)]
         args: serde_json::Value,
     },
+    /// A `CallbackInfo` method called by its own name, e.g.
+    /// `{"op": "move_cursor_left", "target": "#editor", "extend_selection": false}`
+    /// (see `callback_api`). Never written as `"op": "callback_api"`: an op name
+    /// no other variant has is read as one of these.
+    #[serde(skip)]
+    CallbackApi(super::callback_api::CallbackApiOp),
     /// Every op the application added: its commands' `E2eOpDef`s and the
     /// schema of its catch-all handler, so a plugin or an agent can see what
     /// the app answers without calling anything.
@@ -4857,7 +4863,7 @@ const MAX_NAMED_MATCHES: usize = 6;
 /// everything that hung below it - is never a match: only nodes whose parents
 /// lead up to the root count.
 #[cfg(feature = "std")]
-fn strict_matches(
+pub(crate) fn strict_matches(
     callback_info: &azul_layout::callbacks::CallbackInfo,
     dom_id: azul_core::dom::DomId,
     op: &str,
@@ -5200,7 +5206,7 @@ fn text_node_of_element(
 /// Builds a CSS selector string for a node (e.g., "div#my-id.class1.class2")
 /// Returns a selector that can be used to find this node again
 #[cfg(feature = "std")]
-fn build_selector_for_node(
+pub(crate) fn build_selector_for_node(
     callback_info: &azul_layout::callbacks::CallbackInfo,
     dom_id: azul_core::dom::DomId,
     node_id: azul_core::id::NodeId,
@@ -5317,6 +5323,7 @@ pub enum SwipeDir {
 
 #[derive(Debug, Clone, Copy, Default)]
 #[cfg_attr(feature = "std", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(feature = "std", serde(from = "ModifiersWire"))]
 // The four modifier keys of the wire format (`shift`, `ctrl`, `alt`, `meta`): independent keys, not one state.
 #[allow(clippy::struct_excessive_bools)]
 pub struct Modifiers {
@@ -5328,6 +5335,38 @@ pub struct Modifiers {
     pub alt: bool,
     #[serde(default)]
     pub meta: bool,
+}
+
+/// `Modifiers` as a scenario writes them. `primary` is the platform's shortcut
+/// key (Cmd under macOS conventions, Ctrl elsewhere), so one scenario presses
+/// "undo" on every host: `{"key": "z", "modifiers": {"primary": true}}`.
+#[cfg(feature = "std")]
+#[derive(serde::Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+struct ModifiersWire {
+    #[serde(default)]
+    shift: bool,
+    #[serde(default)]
+    ctrl: bool,
+    #[serde(default)]
+    alt: bool,
+    #[serde(default)]
+    meta: bool,
+    #[serde(default)]
+    primary: bool,
+}
+
+#[cfg(feature = "std")]
+impl From<ModifiersWire> for Modifiers {
+    fn from(w: ModifiersWire) -> Self {
+        let mac = azul_core::window::mac_shortcut_conventions();
+        Self {
+            shift: w.shift,
+            ctrl: w.ctrl || (w.primary && !mac),
+            alt: w.alt,
+            meta: w.meta || (w.primary && mac),
+        }
+    }
 }
 
 // ==================== Global State ====================
@@ -7303,7 +7342,7 @@ pub fn send_ok(
 /// (`set_node_image` / `add_image_to_cache`) — JSON cannot carry an `ImageRef`,
 /// so the op smuggles `{width, height, color}` in, same discipline as
 /// `add_timer` supplying the fn pointer JSON cannot express.
-fn synthesize_solid_image(
+pub(crate) fn synthesize_solid_image(
     width: u32,
     height: u32,
     color: &str,
@@ -8821,9 +8860,15 @@ fn json_path_segments(path: &str) -> Option<Vec<JsonPathSegment>> {
     Some(out)
 }
 
+/// What `assert_response` with a `path` compares the value with.
+pub const RESPONSE_CHECKS: &[&str] = &[
+    "equals", "not_equals", "at_least", "at_most", "len", "contains", "not_contains", "type",
+];
+
 /// `assert_response` with a `path`: one value of the previous step's
 /// response, compared with `equals`, `not_equals`, `at_least`, `at_most`,
-/// `len`, `contains` or `not_contains` (every one given must hold).
+/// `len`, `contains`, `not_contains` or `type` (`null`, `bool`, `number`,
+/// `string`, `array`, `object`; every one given must hold).
 ///
 /// The path starts inside the response's `value` (a command's answer is
 /// then `result.<field>`), or at the response itself when it has none.
@@ -8831,7 +8876,7 @@ fn json_path_segments(path: &str) -> Option<Vec<JsonPathSegment>> {
 fn eval_response_path(response: &serde_json::Value, params: &serde_json::Value) -> AssertionResult {
     let path = params.get("path").and_then(|v| v.as_str()).unwrap_or_default();
     let root = response.get("value").unwrap_or(response);
-    let checks = ["equals", "not_equals", "at_least", "at_most", "len", "contains", "not_contains"];
+    let checks = RESPONSE_CHECKS;
     if !checks.iter().any(|k| params.get(*k).is_some()) {
         return AssertionResult::fail(format!(
             "assert_response: path '{path}' needs one of {}",
@@ -8859,6 +8904,23 @@ fn eval_response_path(response: &serde_json::Value, params: &serde_json::Value) 
         );
     };
     let text = actual.to_string();
+    if let Some(want) = params.get("type") {
+        let got = match actual {
+            serde_json::Value::Null => "null",
+            serde_json::Value::Bool(_) => "bool",
+            serde_json::Value::Number(_) => "number",
+            serde_json::Value::String(_) => "string",
+            serde_json::Value::Array(_) => "array",
+            serde_json::Value::Object(_) => "object",
+        };
+        if want.as_str() != Some(got) {
+            return AssertionResult::fail_with(
+                format!("assert_response: '{path}' has the wrong JSON type"),
+                want.to_string(),
+                format!("{got}: {text}"),
+            );
+        }
+    }
     if let Some(want) = params.get("equals") {
         if !json_values_equal(actual, want) {
             return AssertionResult::fail_with(
@@ -17960,6 +18022,33 @@ extern "C" fn e2e_tick_timer_callback(
     }
 }
 
+/// The properties one CSS declaration sets: one for a plain property
+/// ("width"), several for a shorthand ("background", "margin", "border",
+/// "font", ...). A shorthand is read first, as the stylesheet parser does:
+/// `background` names a plain property too, but only the shorthand also sets
+/// the colour.
+#[cfg(feature = "std")]
+pub(crate) fn parse_css_declaration(
+    property: &str,
+    value: &str,
+) -> Result<Vec<azul_css::props::property::CssProperty>, String> {
+    use azul_css::props::property::{
+        get_css_key_map, parse_combined_css_property, CombinedCssPropertyType, CssPropertyType,
+    };
+    let key_map = get_css_key_map();
+    if let Some(combined) = CombinedCssPropertyType::from_str(property, &key_map) {
+        parse_combined_css_property(combined, value).map_err(|e| {
+            format!("Failed to parse CSS value '{value}' for shorthand property '{property}': {e:?}")
+        })
+    } else if let Some(prop_type) = CssPropertyType::from_str(property, &key_map) {
+        azul_css::props::property::parse_css_property(prop_type, value)
+            .map(|p| vec![p])
+            .map_err(|e| format!("Failed to parse CSS value '{value}' for property '{property}': {e:?}"))
+    } else {
+        Err(format!("Unknown CSS property: '{property}'"))
+    }
+}
+
 /// Parse one op (`{"op": "...", ...}`) the way the dispatcher takes it.
 ///
 /// An op name no engine op has becomes [`DebugEvent::CustomOp`] with the
@@ -17976,11 +18065,22 @@ pub fn parse_debug_event(cmd: serde_json::Value) -> Result<DebugEvent, String> {
                 .get("op")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string);
+            let unknown = name
+                .as_ref()
+                .is_some_and(|name| message.starts_with(&format!("unknown variant `{name}`")));
+            // A name no debug op has may be a `CallbackInfo` method's op.
+            if unknown {
+                match serde_json::from_value::<super::callback_api::CallbackApiOp>(cmd.clone()) {
+                    Ok(op) => return Ok(DebugEvent::CallbackApi(op)),
+                    Err(e) if !e.to_string().starts_with("unknown variant") => {
+                        return Err(e.to_string())
+                    }
+                    Err(_) => {}
+                }
+            }
             match (name, cmd) {
                 // serde's own wording for a tag no variant has.
-                (Some(name), serde_json::Value::Object(mut fields))
-                    if message.starts_with(&format!("unknown variant `{name}`")) =>
-                {
+                (Some(name), serde_json::Value::Object(mut fields)) if unknown => {
                     fields.remove("op");
                     Ok(DebugEvent::CustomOp {
                         name,
@@ -19679,6 +19779,13 @@ fn serve_debug_event(
             };
             if finish_builder_op(request, callback_info, result) {
                 needs_update = true;
+            }
+        }
+
+        DebugEvent::CallbackApi(op) => {
+            match super::callback_api::run(op, callback_info, target_dom(request)) {
+                Ok(answer) => send_ok(request, None, Some(ResponseData::Json(answer))),
+                Err(why) => send_err(request, why),
             }
         }
 
@@ -23599,7 +23706,6 @@ fn serve_debug_event(
             value,
         } => {
             use azul_core::{dom::DomId, id::NodeId};
-            use azul_css::props::property::{get_css_key_map, CssPropertyType};
 
             let dom_id = target_dom(request);
             let target_node_id = match resolve_mutation_target(
@@ -23626,37 +23732,7 @@ fn serve_debug_event(
             if target_node_id.index() >= node_count {
                 send_err(request, format!("Node {node_id} not found"));
             } else {
-                use azul_css::props::property::{
-                    parse_combined_css_property, CombinedCssPropertyType,
-                };
-                let key_map = get_css_key_map();
-                // A CSS name is either a plain property ("width") or a
-                // COMBINED/shorthand one ("background", "margin", "border",
-                // "font", …), which lives in a different enum and expands to
-                // several plain properties. A shorthand is read first, as the
-                // stylesheet parser does: `background` names a plain property
-                // too, but only the shorthand also sets the colour.
-                let parsed: Result<Vec<azul_css::props::property::CssProperty>, String> =
-                    if let Some(combined) = CombinedCssPropertyType::from_str(property, &key_map)
-                    {
-                        parse_combined_css_property(combined, value).map_err(|e| {
-                            format!(
-                                "Failed to parse CSS value '{value}' for shorthand property \
-                                 '{property}': {e:?}"
-                            )
-                        })
-                    } else if let Some(prop_type) = CssPropertyType::from_str(property, &key_map) {
-                        azul_css::props::property::parse_css_property(prop_type, value)
-                            .map(|p| vec![p])
-                            .map_err(|e| {
-                                format!(
-                                    "Failed to parse CSS value '{value}' for property \
-                                     '{property}': {e:?}"
-                                )
-                            })
-                    } else {
-                        Err(format!("Unknown CSS property: '{property}'"))
-                    };
+                let parsed = parse_css_declaration(property, value);
 
                 match parsed {
                     Ok(css_props) => {

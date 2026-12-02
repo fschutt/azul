@@ -23,6 +23,10 @@
 mod full;
 pub use full::*;
 
+// One op per `CallbackInfo` method, named like the method (generated ops.rs).
+mod callback_api;
+pub use callback_api::{CallbackApiOp, CALLBACK_API_OPS, NOT_AN_OP};
+
 // AzBuilder's document model (drag and drop, undo, convert-to-component,
 // template components, palette thumbnails) behind the `builder_*` ops.
 mod builder;
