@@ -1,11 +1,11 @@
-//! What Android's storage framework says, in the engine's words: the PURE half of the phone's `Documents` backend.
+//! What Android's storage framework says, in the engine's words: the pure half of the phone's `Documents` backend.
 //!
 //! The backend itself (`azul-dll`, `desktop/extra/documents/android.rs`) talks to `ContentResolver` and `DocumentsContract`
-//! through JNI. Everything that is a DECISION lives here, where a host test can reach it without a phone:
+//! through JNI. Everything that is a decision lives here, where a host test can reach it without a phone:
 //!
 //! * [`DocumentRow`] -> [`DocumentEntry`] ([`entry_from_row`]): which of a provider's flag bits mean "the app may write /
 //!   delete / rename", a folder by its MIME type, a size a provider does not know, a name a provider does not give;
-//! * the LOCATOR of a document: `content://<authority>/tree/<tree id>` (the root of a folder the person granted),
+//! * the locator of a document: `content://<authority>/tree/<tree id>` (the root of a folder the person granted),
 //!   `.../tree/<tree id>/document/<document id>` (a document inside it) and `content://<authority>/document/<document id>` (one
 //!   document the person picked, and any other `content://` URI a provider made) are parsed and built here ([`Locator`]), with the framework's own percent-encoding
 //!   ([`android_encode`]), so that the locator of a child is made by text and equals the one `DocumentsContract` would build;
@@ -13,7 +13,7 @@
 //!   (`Denied`, ask for the folder again), a `FileNotFoundException` is "it vanished" (`NotFound`) unless its text is the
 //!   `EACCES` of the descriptor (`Denied`), an `IllegalStateException` "already exists" is `Exists`, and so on.
 //!
-//! The values of the framework's constants (the column names, the flag bits, the folder MIME type) are READ from the framework
+//! The values of the framework's constants (the column names, the flag bits, the folder MIME type) are read from the framework
 //! at run time by the backend (`DocumentsContract.Document.*`), never copied here: a number written down from memory is a
 //! bug that only a phone finds.
 

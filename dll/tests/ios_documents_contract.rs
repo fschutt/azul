@@ -1,6 +1,6 @@
-//! What the iOS `Documents` backend says, pinned in source (the Objective-C cannot run where the tests run). Ledger WP-F, step 3b.
+//! What the iOS `Documents` backend says, pinned in source (the Objective-C cannot run where the tests run).
 //!
-//! * a folder the person grants is kept as a BOOKMARK in the app's own small file (`PlacesStore`), made when the document picker
+//! * a folder the person grants is kept as a bookmark in the app's own small file (`PlacesStore`), made when the document picker
 //!   answers a folder request, and resolved again (security-scoped, access started once) when the places are listed, so that it is
 //!   there after a restart; a stale bookmark is made again, one that does not resolve is not listed and not deleted;
 //! * every call on a path is the desktop's backend (the resolved folder's path is an ordinary path once its access is open);

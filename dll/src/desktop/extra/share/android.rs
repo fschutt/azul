@@ -7,12 +7,12 @@
 //!
 //! What happens, on the thread the callback runs on:
 //!
-//! 1. the files of the plan are COPIED into `<cache>/azul-share/<token>/` ([`ShareArea::stage`]): the receiver gets
+//! 1. the files of the plan are copied into `<cache>/azul-share/<token>/` ([`ShareArea::stage`]): the receiver gets
 //!    exactly these files under the names the app gave them, never the app's own folder;
 //! 2. each copy gets the URI `content://<package>.azul.share/<token>/<encoded name>` ([`content_uri`]), which the
 //!    provider of the app serves read-only;
 //! 3. the intent: `ACTION_SEND` (one file or only text), `ACTION_SEND_MULTIPLE` (several files) or, for "open with",
-//!    `ACTION_VIEW` of the one file; the URIs are in `EXTRA_STREAM` AND in a `ClipData` (the chooser copies the clip data
+//!    `ACTION_VIEW` of the one file; the URIs are in `EXTRA_STREAM` and in a `ClipData` (the chooser copies the clip data
 //!    and the grant flag of its target intent, which is what lets the chosen app read them), `FLAG_GRANT_READ_URI_PERMISSION`,
 //!    `EXTRA_TEXT` / `EXTRA_SUBJECT` / `EXTRA_TITLE` where the request has a text or a title;
 //! 4. `Intent.createChooser` and `startActivity`, whose exception (no app can take it, the system refused) is the

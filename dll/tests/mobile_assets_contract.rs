@@ -1,6 +1,6 @@
-//! The files an app built OUTSIDE this checkout is built from (`azul-doc`'s embedded mobile assets, `doc/src/mobile/assets.rs`) are the
+//! The files an app built outside this checkout is built from (`azul-doc`'s embedded mobile assets, `doc/src/mobile/assets.rs`) are the
 //! files the build scripts use: a Java class `AzulActivity` imports that is missing from the bundle fails `javac` for every such app, and
-//! a script a build calls that is missing fails the build. Ledger WP-F: the share provider, the intent hand-over and the generator of
+//! a script a build calls that is missing fails the build. The share provider, the intent hand-over and the generator of
 //! the intent filters were each added to the checkout and not to the bundle.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/mobile_assets_contract.rs -o /tmp/t && /tmp/t

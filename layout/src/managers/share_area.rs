@@ -1,7 +1,7 @@
-//! The area the files of a share are COPIED into, and how a URI of the share provider is mapped back to one of them.
+//! The area the files of a share are copied into, and how a URI of the share provider is mapped back to one of them.
 //!
 //! A share never hands another app the app's own file: it hands a copy, staged in a folder of its own
-//! (`<cache>/azul-share/<token>/<name>`), so that the receiver can read exactly the files of THIS share, under the name the app
+//! (`<cache>/azul-share/<token>/<name>`), so that the receiver can read exactly the files of this share, under the name the app
 //! gave them, and nothing else of the app's data. On Android the receiver reads them through the app's `ContentProvider`
 //! (`com.azul.share.AzulShareProvider`: `content://<package>.azul.share/<token>/<name>`), which serves only a path of this
 //! shape that stays inside the area; on iOS the sheet is given the staged files' URLs.

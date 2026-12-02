@@ -1,9 +1,9 @@
-//! iOS: `Documents` over paths: the app's own storage, and the folders the person granted, kept as BOOKMARKS.
+//! iOS: `Documents` over paths: the app's own storage, and the folders the person granted, kept as bookmarks.
 //!
 //! A folder chosen with the document picker (`FileDialog::open_folder`) is a security-scoped URL that is good until the process ends.
-//! To use it again after a restart the app keeps a BOOKMARK of it (opaque bytes the system makes from the URL), in a small file of its
+//! To use it again after a restart the app keeps a bookmark of it (opaque bytes the system makes from the URL), in a small file of its
 //! own ([`PlacesStore`], `Library/Application Support/azul/places.tsv`), and resolves the bookmarks when the places are listed: the
-//! resolved URL is security-scoped again, its access is started once for the life of the process, and from then on its PATH is an
+//! resolved URL is security-scoped again, its access is started once for the life of the process, and from then on its path is an
 //! ordinary path (`std::fs` reads it), so every call is the desktop's backend over paths ([`LocalDocuments`]).
 //!
 //! A bookmark the system says is stale (the folder moved, the volume changed) is made again from the resolved URL and the store is

@@ -1,7 +1,7 @@
-//! The folders a person granted that the APP keeps a list of: bookmarks, for a platform whose system keeps no list of grants for it.
+//! The folders a person granted that the app keeps a list of: bookmarks, for a platform whose system keeps no list of grants for it.
 //!
 //! Android lists the grants itself (`ContentResolver.getPersistedUriPermissions`); iOS gives a picked folder as a security-scoped URL that
-//! is good until the process ends, and the way to use it again after a restart is a BOOKMARK (opaque bytes the system made from the URL).
+//! is good until the process ends, and the way to use it again after a restart is a bookmark (opaque bytes the system made from the URL).
 //! The app keeps them in a small file of its own, in the app's storage: this module is that file. It knows nothing of bookmarks beyond
 //! "bytes": making them and resolving them is the platform's (`azul-dll`, `desktop/extra/documents/apple.rs`).
 //!
@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// How many folders the app keeps: a person has a handful. Past this the OLDEST goes (and is returned, so that the platform releases it).
+/// How many folders the app keeps: a person has a handful. Past this the oldest goes (and is returned, so that the platform releases it).
 pub const MAX_PLACES: usize = 64;
 
 /// One kept folder.

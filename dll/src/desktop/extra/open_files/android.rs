@@ -8,11 +8,11 @@
 //!    take, ends here;
 //! 2. where the sender offered a grant that outlives the activity (`FLAG_GRANT_PERSISTABLE_URI_PERMISSION`),
 //!    `ContentResolver.takePersistableUriPermission` is asked for each file (a refusal is logged, not fatal);
-//! 3. a WORKER thread does the rest: it asks the content resolver for the name, size and type of each file, opens it with
+//! 3. a worker thread does the rest: it asks the content resolver for the name, size and type of each file, opens it with
 //!    `openFileDescriptor`, copies it into `<files>/azul-inbox/<token>/<name>` ([`azul_layout::open_inbox`]: the limits, the
 //!    names), builds the [`OpenRequest`] (an item that could not be copied is still an item, with its reason) and parks it in the
 //!    app's open queue, where the loop's pump runs the app's handler. A request that comes before the App is registered (the intent
-//!    that STARTED the app) waits for it, up to ten seconds.
+//!    that started the app) waits for it, up to ten seconds.
 //!
 //! The worker owns a global reference to the content resolver and a handle on the VM: it never touches the activity.
 
@@ -276,9 +276,9 @@ fn prepare(env: &mut JNIEnv<'_>, activity: &JObject<'_>, plan: OpenPlan, flags: 
     })
 }
 
-/// A PICKER's answer (`ACTION_OPEN_DOCUMENT`) imported the way a file the system opens the app with is: the persistable grants asked
+/// A picker's answer (`ACTION_OPEN_DOCUMENT`) imported the way a file the system opens the app with is: the persistable grants asked
 /// where the picker offered them, the files copied into the inbox (`<files>/azul-inbox/<token>/<name>`, with the same limits and the
-/// same reasons for an item that could not be copied) on a WORKER thread, and `done` called there with the request that holds one
+/// same reasons for an item that could not be copied) on a worker thread, and `done` called there with the request that holds one
 /// item per file. The one thing `done` must not do is wait for the UI thread. `Err` when the worker could not be started or the
 /// content resolver could not be reached (nothing was started; `done` is not called).
 ///

@@ -74,7 +74,7 @@ pub trait DocumentBackend: Send + Sync + fmt::Debug {
 /// The handle an app holds: clone it, move it to a worker, call it. Every clone shares the one backend, which is dropped with the last
 /// of them.
 ///
-/// The handle is ONE pointer to the shared backend (a `Box` around the `Arc`, so that it is thin) and a flag, like the other handles
+/// The handle is one pointer to the shared backend (a `Box` around the `Arc`, so that it is thin) and a flag, like the other handles
 /// of the API (`HttpClient`): that is the shape that crosses the C ABI.
 #[repr(C)]
 pub struct Documents {
@@ -409,9 +409,9 @@ const FINISHED: u8 = 1;
 const ABANDONED: u8 = 2;
 
 /// Runs the calls of a backend that cannot be cancelled (a binder call into another app's provider, a network share) on a worker
-/// with a DEADLINE: the caller gets the answer, or [`DocumentError::TimedOut`] when the deadline passes first, and goes on. The
+/// with a deadline: the caller gets the answer, or [`DocumentError::TimedOut`] when the deadline passes first, and goes on. The
 /// call itself cannot be stopped; its late answer is dropped (what it opened is closed with it), and while calls that outlived
-/// their deadline are still inside the provider they are COUNTED, so that a provider that never answers is refused
+/// their deadline are still inside the provider they are counted, so that a provider that never answers is refused
 /// ([`MAX_STUCK_CALLS`]) instead of collecting a thread per retry. The count belongs to the guard (to its backend), not to the
 /// process.
 #[derive(Debug, Clone)]
@@ -497,7 +497,7 @@ impl CallGuard {
                 "{what}: the call stopped without an answer"
             )))),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // counted BEFORE the worker can see the flag, so that its decrement never runs first
+                // counted before the worker can see the flag, so that its decrement never runs first
                 self.stuck.fetch_add(1, Ordering::AcqRel);
                 if state.compare_exchange(RUNNING, ABANDONED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                     return Err(DocumentError::TimedOut(AzString::from(alloc::format!(

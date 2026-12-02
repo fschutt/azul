@@ -48,7 +48,7 @@ fn a_folder_row_is_a_folder_by_its_type_and_creates_where_a_file_writes() {
     assert_eq!(e.mime.as_str(), "inode/directory", "the engine's word for a folder, not the framework's");
     assert!(e.size.as_option().is_none(), "a folder has no size");
     assert!(e.can_write && e.can_delete && !e.can_rename);
-    // the write bit of a FILE does not make a folder writable
+    // the write bit of a file does not make a folder writable
     r.flags = BITS.write;
     assert!(!entry_from_row("u".to_string(), &r, DIR, BITS).can_write);
 }

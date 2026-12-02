@@ -1,5 +1,5 @@
 //! The share sheet and the open requests of a scenario (`share`, `assert_shared`, `simulate_open`), run through the real dispatcher on a
-//! headless window: a request is CHECKED against the limits and recorded, `assert_shared` reads it back, a request the platform would
+//! headless window: a request is checked against the limits and recorded, `assert_shared` reads it back, a request the platform would
 //! refuse fails its step with the reason, and `simulate_open` queues what it is given and refuses what is no request.
 
 use azul_core::{refany::RefAny, resources::AppConfig};

@@ -1,9 +1,9 @@
-//! What the iOS share and open path says, pinned in source (the Simulator proof is `scripts/ci/ios_files_proof.sh`). Ledger WP-F.
+//! What the iOS share and open path says, pinned in source (the Simulator proof is `scripts/ci/ios_files_proof.sh`).
 //!
 //! * the app delegate takes `application:openURL:options:` and hands it to `extra::open_files::apple`, and tells it when the app
-//!   became active (a request before that is the one that STARTED the app);
+//!   became active (a request before that is the one that started the app);
 //! * the share sheet is presented anchored (an iPad's popover without a source terminates the app), from the main thread only;
-//! * the build writes the document types, the types the app defines, in-place opening and the URL schemes ONLY from the app's
+//! * the build writes the document types, the types the app defines, in-place opening and the URL schemes only from the app's
 //!   declaration (`AZ_DOCUMENTS`), never from the template;
 //! * no `.m` / `.mm` / `.swift` file is added for any of it (the rule of the glue: objc2 only).
 //!

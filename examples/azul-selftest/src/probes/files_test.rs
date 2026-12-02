@@ -1,4 +1,4 @@
-//! The bytes the `files.*` rows write and the digest the open handler logs are the SAME numbers the emulator proof computes in Python
+//! The bytes the `files.*` rows write and the digest the open handler logs are the same numbers the emulator proof computes in Python
 //! (`scripts/ci/android_files_proof.py`): the constants below were computed there, so a change on either side fails here.
 
 use super::*;

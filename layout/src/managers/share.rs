@@ -2,11 +2,11 @@
 //!
 //! The data model is `azul_core::share`. This module is what is pure and shared by every platform:
 //!
-//! * the LIMITS of a request (how many items, how large, how long a name) and the check of a request against them
+//! * the limits of a request (how many items, how large, how long a name) and the check of a request against them
 //!   ([`plan`]), which answers `ShareStatus::Refused` with the reason for a request that is not one and gives the
 //!   backends a [`SharePlan`]: the request with its names made safe and unique, its types decided and its sizes read;
 //! * the slot the platform's backend is installed in ([`ShareChannel`], a field of `AppServices`), which the shells fill
-//!   at the start the way they install the system clipboard's reader - or, for a headless / scripted run, the RECORDER,
+//!   at the start the way they install the system clipboard's reader - or, for a headless / scripted run, the recorder,
 //!   which keeps every request instead of showing a system sheet (`assert_shared` of the e2e scenarios reads it).
 //!
 //! The copies a share hands over are staged by [`super::share_area`]; the OS plumbing is `azul-dll`'s
@@ -26,13 +26,13 @@ use azul_core::{
 
 use crate::mime;
 
-/// What one share may carry. Every limit is a CAP with a diagnostic, never a crash: a request over it is refused with
+/// What one share may carry. Every limit is a cap with a diagnostic, never a crash: a request over it is refused with
 /// the number and the limit in the reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShareLimits {
     /// Items in one request.
     pub max_items: usize,
-    /// One file, in bytes: a share is a COPY, and the receiver reads it through a provider.
+    /// One file, in bytes: a share is a copy, and the receiver reads it through a provider.
     pub max_file_bytes: u64,
     /// All files of a request together, in bytes.
     pub max_total_bytes: u64,
@@ -356,7 +356,7 @@ struct Inner {
 }
 
 /// The app's share slot: the installed backend, the limits, and the recorder of a scripted run. The windows of one app
-/// share one (`AppServices::share`); a clone is another handle on the SAME slot.
+/// share one (`AppServices::share`); a clone is another handle on the same slot.
 #[derive(Debug, Clone, Default)]
 pub struct ShareChannel {
     inner: Arc<Mutex<Inner>>,
@@ -383,7 +383,7 @@ impl ShareChannel {
         self.lock().limits = Some(limits);
     }
 
-    /// Record every request instead of showing a sheet (a headless run, an e2e scenario): the request is still CHECKED
+    /// Record every request instead of showing a sheet (a headless run, an e2e scenario): the request is still checked
     /// against the limits, so a scenario catches a request the platform would refuse.
     pub fn record_instead(&self) {
         self.lock().recording = true;
@@ -435,7 +435,7 @@ impl ShareChannel {
     /// up (on the thread the callback runs on, where the platform allows it).
     #[must_use]
     pub fn share(&self, request: &ShareRequest) -> ShareStatus {
-        // copied out: the backend runs OUTSIDE the lock (it may take as long as a copy of 500 MB)
+        // copied out: the backend runs outside the lock (it may take as long as a copy of 500 MB)
         let (backend, recording, limits) = {
             let inner = self.lock();
             (inner.backend, Self::recording_in(&inner), inner.limits.unwrap_or_default())

@@ -15,7 +15,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 
-/** Receives a share or an "open with" and says, in ONE log line, exactly what arrived and what could be read of it. */
+/** Receives a share or an "open with" and says, in one log line, exactly what arrived and what could be read of it. */
 public final class ReceiveActivity extends Activity {
     private static final String TAG = "AzShareLab";
     private TextView view;
@@ -123,7 +123,7 @@ public final class ReceiveActivity extends Activity {
 
     /**
      * The /proc/self/fd question, settled on a real provider file: the descriptor a provider gave this app works (it is read above), but does
-     * the PATH of that descriptor (`/proc/self/fd/N`, a magic link) open again? Answer: "ok <n> bytes" or the exception's text.
+     * the path of that descriptor (`/proc/self/fd/N`, a magic link) open again? Answer: "ok <n> bytes" or the exception's text.
      * Handing such a path to code that wants a path (a decoder, std::fs) is only worth anything when this says ok, for every provider.
      */
     private String reopenThroughProc(Uri uri) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# files_gate.sh: the gate of the files / sharing / open-with work (ledger WP-F) on one Ubuntu runner (or the box), every step with
+# files_gate.sh: the gate of the files / sharing / open-with work on one Ubuntu runner (or the box), every step with
 # its REAL exit code.
 #
 #   scripts/remote.sh run <full sha or ci-wip ref> ubuntu-22.04 'FILES_ONLY=<step>,<step> bash scripts/ci/files_gate.sh' [--codegen] \

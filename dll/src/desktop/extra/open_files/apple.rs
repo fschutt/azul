@@ -4,7 +4,7 @@
 //! The delegate method (declared in `shell2/ios/mod.rs` on the app's delegate class, one line) calls [`did_open_url`] on the main
 //! thread. A link is queued as it is. A file is copied by a worker thread into the app's own inbox
 //! (`<Library>/Application Support/azul-inbox/<token>/<name>`, [`azul_layout::open_inbox`]) - with the security scope started on
-//! the worker for a file opened IN PLACE (`UIApplicationOpenURLOptionsOpenInPlaceKey`: the original, which only the scope makes
+//! the worker for a file opened in place (`UIApplicationOpenURLOptionsOpenInPlaceKey`: the original, which only the scope makes
 //! readable, and the origin the app may write back to) and stopped when the copy is done. A file the system already placed in the
 //! app's own container (`Documents/Inbox/`, a copy made by the system when the app does not open in place) is used where it is.
 //! The request is queued into the app's open queue; the display tick's pump runs the app's handler.
@@ -108,7 +108,7 @@ pub unsafe fn did_open_url(url: *mut AnyObject, options: *mut AnyObject) -> bool
     true
 }
 
-/// Whether the system opened the file IN PLACE (`options[UIApplicationOpenURLOptionsOpenInPlaceKey]` is YES).
+/// Whether the system opened the file in place (`options[UIApplicationOpenURLOptionsOpenInPlaceKey]` is true).
 unsafe fn open_in_place(options: *mut AnyObject) -> bool {
     if options.is_null() {
         return false;

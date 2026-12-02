@@ -1,7 +1,7 @@
 //! The folder the working copies of what the system opened the app with live in, and the limits of making them.
 //!
 //! A file another app shares to this one is a `content://` URI (Android) or a security-scoped URL (iOS): neither opens with
-//! `std::fs`, and the permission the sender gave may end with the activity. So the engine makes a WORKING COPY in the app's own
+//! `std::fs`, and the permission the sender gave may end with the activity. So the engine makes a working copy in the app's own
 //! folder - `<files>/azul-inbox/<token>/<name>` - on a worker thread, and the app opens that. The copy is the app's: it may
 //! edit it, keep it or delete it; the engine only removes folders of copies that nobody has touched for a month, so that an
 //! app that opens a hundred attachments does not fill the phone.
@@ -53,7 +53,7 @@ pub struct Inbox {
     root: PathBuf,
 }
 
-/// The folder of ONE request and what has been copied into it so far.
+/// The folder of one request and what has been copied into it so far.
 #[derive(Debug)]
 pub struct InboxRequest {
     dir: PathBuf,
@@ -151,7 +151,7 @@ impl InboxRequest {
         self.total
     }
 
-    /// Copy what `reader` yields into a new file called (about) `wanted` and answer where it is, or WHY not: too large (before a
+    /// Copy what `reader` yields into a new file called (about) `wanted` and answer where it is, or why not: too large (before a
     /// byte is read when the size is known, else when the cap is crossed: the partial file is removed), the request's budget
     /// is used up, the reader failed, the file could not be written. A name is made safe and unique inside this request.
     ///
@@ -214,7 +214,7 @@ impl InboxRequest {
     }
 }
 
-/// Where a working copy came from: what a save writes BACK to.
+/// Where a working copy came from: what a save writes back to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
     /// The locator `Documents` takes (a `content://` document URI on Android).

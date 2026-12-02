@@ -1,10 +1,10 @@
 //! What the Android `Documents` backend says, pinned in source (a phone cannot be driven where the tests run; the emulator proof is
-//! `scripts/ci/android_files_proof.py`). Ledger WP-F, step 3.
+//! `scripts/ci/android_files_proof.py`).
 //!
 //! * the backend is installed into the App's services at the start, on Android only; no global state holds it;
 //! * every call into another app's provider runs on a worker with a deadline (a provider that never answers must not freeze the
 //!   caller): the only direct JNI entry besides that is the page of "All files access", which asks no provider;
-//! * the framework's constants are READ from `DocumentsContract.Document` at run time, never copied (a flag bit written down from
+//! * the framework's constants are read from `DocumentsContract.Document` at run time, never copied (a flag bit written down from
 //!   memory is a bug that only a phone finds), and the decisions about them (rows, flags, exceptions, locators) are the pure
 //!   functions of `azul_layout::documents_saf`, not text matching in the JNI file;
 //! * a write truncates and ends with the descriptor's own `close()` (a provider that checks the data at close reports from there); a

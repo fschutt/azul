@@ -6,7 +6,7 @@
 //!
 //! | | Android | iOS |
 //! |---|---|---|
-//! | where it arrives | `AzulActivity.onCreate` (the intent that STARTED the app) and `onNewIntent` (the app runs): `AzulOpenIntent.nativeOnIntent` | `application:openURL:options:` of the app delegate |
+//! | where it arrives | `AzulActivity.onCreate` (the intent that started the app) and `onNewIntent` (the app runs): `AzulOpenIntent.nativeOnIntent` | `application:openURL:options:` of the app delegate |
 //! | what is read | the action, type, data, `EXTRA_STREAM`, `ClipData`, `EXTRA_TEXT`, flags - on the UI thread, nothing slow | the URL; a file URL is security-scoped when it was opened in place |
 //! | the copy | a worker thread: `ContentResolver.openFileDescriptor` -> a `File` -> [`azul_layout::open_inbox`] | a worker thread: the file at the URL -> the inbox (a file already inside the app's `Documents/Inbox` is used where it is) |
 //! | the handler | the loop thread's pump, [`pump`] | the display tick's pump, [`pump`] |

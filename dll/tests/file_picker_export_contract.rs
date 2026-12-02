@@ -1,11 +1,11 @@
 //! What an export on a phone may say, pinned in source (the Android and iOS code cannot run where the tests run; the emulator proof
-//! is `scripts/ci/android_files_proof.py`). Ledger WP-F, step 3a, FP-5.
+//! is `scripts/ci/android_files_proof.py`).
 //!
-//! `FileDialog::export_bytes` answers a NAME only after the bytes were written where the person chose:
+//! `FileDialog::export_bytes` answers a name only after the bytes were written where the person chose:
 //!
 //! * the engine's mobile arm answers from the picker's status and writes nothing itself (the old `save_bytes` wrote the app's private
 //!   folder and said `true`);
-//! * Android: the system's "save as" creates the (empty) document, the bytes are written through it by a WORKER, the answer is the
+//! * Android: the system's "save as" creates the (empty) document, the bytes are written through it by a worker, the answer is the
 //!   name after the write, and a failed write deletes the empty document again;
 //! * iOS: the export picker copies a file of the bytes (`asCopy:YES`) and the answer is the name it was saved under; the file of the
 //!   bytes is removed whatever the person did.

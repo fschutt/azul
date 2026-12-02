@@ -12,7 +12,7 @@
 //!
 //! A desktop has no system share sheet this engine shows: the app is told so (`Unsupported`, with the reason, and
 //! `CallbackInfo::can_share` is `false`), never a silent nothing. The macOS `NSSharingServicePicker` and the Windows share
-//! UI are the natural next backends (ledger WP-F).
+//! UI are the natural next backends.
 
 use azul_core::share::ShareStatus;
 use azul_layout::managers::{

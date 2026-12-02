@@ -1,14 +1,14 @@
-//! Files, sharing and being opened with a file (ledger WP-F): what the app hands to another app, and what another app hands to it.
+//! Files, sharing and being opened with a file: what the app hands to another app, and what another app hands to it.
 //!
 //! * `files.share_status`: the platform says whether it has a share sheet (`can_share`); a platform without one answers the
-//!   request with the REASON (`Unsupported`), which is what this row reports as unavailable. No sheet is shown: it runs in every
+//!   request with the reason (`Unsupported`), which is what this row reports as unavailable. No sheet is shown: it runs in every
 //!   unattended run.
 //! * `files.share_one`, `files.share_many`, `files.open_with`: the app writes known files into its own folder and shows the system's
 //!   chooser for them (one file, two files of one name, "open with" of one file). A person (a harness, in the emulator proof:
 //!   `scripts/ci/android_files_proof.py`, which picks ShareLab, a second app that reads what it is given the way a mail app does)
-//!   chooses the receiver; what the receiver read is checked THERE, byte for byte. Here the verdict is that the sheet was shown.
+//!   chooses the receiver; what the receiver read is checked there, byte for byte. Here the verdict is that the sheet was shown.
 //! * `files.open_in`: another app shares a file to this one, or opens it with this one; the app's open handler
-//!   (`CallbackInfo::set_open_handler`) heard it. The handler logs ONE line `AZ_SELFTEST_OPEN {json}` per request (the harness reads it)
+//!   (`CallbackInfo::set_open_handler`) heard it. The handler logs one line `AZ_SELFTEST_OPEN {json}` per request (the harness reads it)
 //!   and keeps `[requests, items, files with a copy, bytes of the first file, fnv-1a of its bytes]` in the running row's scratch.
 //!
 //! The bytes of every file are a function of nothing but this file (`share_one_bytes` ...): the harness computes the same bytes.
@@ -160,7 +160,7 @@ fn folder() -> std::path::PathBuf {
     home.unwrap_or_else(std::env::temp_dir).join(FOLDER)
 }
 
-/// The file the open handler appends its lines to, next to the files of the rows: a request that STARTED the app (the system opened
+/// The file the open handler appends its lines to, next to the files of the rows: a request that started the app (the system opened
 /// it, nobody captured its console) is read from here.
 pub const OPEN_LOG: &str = "open.log";
 
@@ -572,7 +572,7 @@ pub struct OpenSummary {
     pub first_copy: Option<(String, bool)>,
 }
 
-/// Describe `request` the way the harness reads it: every item with the working copy READ back (its length and digest), so that the
+/// Describe `request` the way the harness reads it: every item with the working copy read back (its length and digest), so that the
 /// line proves what the app can open and not what the engine claims.
 #[must_use]
 pub fn summarize(request: &OpenRequest) -> OpenSummary {

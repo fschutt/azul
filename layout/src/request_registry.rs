@@ -1,7 +1,7 @@
 //! Requests that wait for the platform to answer, owned by the App: the picker that is on the screen, the export whose bytes wait
 //! for the place the person chooses.
 //!
-//! A phone answers a request LATER and on another thread (an activity result, a delegate): the shell parks what it needs to
+//! A phone answers a request later and on another thread (an activity result, a delegate): the shell parks what it needs to
 //! finish the request here under an id, hands the id to the platform (an Android request code, an iOS delegate's tag) and takes
 //! the entry back when the answer arrives. The registry replaces the process-wide `static Mutex<BTreeMap>` and `AtomicU64` the
 //! pickers used to keep: it is a field of `AppServices` (`pickers`), so two Apps in one process (a test, a companion) never share
@@ -40,7 +40,7 @@ struct Inner {
     entries: BTreeMap<u64, Entry>,
 }
 
-/// The parked requests of one App. Cloning gives another handle on the SAME registry.
+/// The parked requests of one App. Cloning gives another handle on the same registry.
 #[derive(Clone)]
 pub struct RequestRegistry {
     inner: Arc<Mutex<Inner>>,

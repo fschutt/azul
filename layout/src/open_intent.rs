@@ -3,7 +3,7 @@
 //! The shell reads a few strings off the `Intent` (its action, type, data, the URIs of `EXTRA_STREAM` and of its `ClipData`, the
 //! text of `EXTRA_TEXT`, its flags) and [`classify`] turns them into the plan the worker carries out: which of them are files
 //! to copy, which are links, which is a text, what the sender wants done, and whether it granted the app anything that outlives
-//! the activity (a persistable grant) or a write. A launch from the launcher (`ACTION_MAIN`) is NOT an open request.
+//! the activity (a persistable grant) or a write. A launch from the launcher (`ACTION_MAIN`) is not an open request.
 
 use alloc::{string::String, vec::Vec};
 
@@ -46,7 +46,7 @@ pub struct OpenPlan {
     pub links: Vec<String>,
     /// Shared texts.
     pub texts: Vec<String>,
-    /// The sender granted the app to WRITE the files back.
+    /// The sender granted the app to write the files back.
     pub write: bool,
     /// The sender offered a grant that outlives the activity: `takePersistableUriPermission` may be asked.
     pub persistable: bool,
@@ -147,7 +147,7 @@ pub fn classify(info: &IntentInfo) -> Option<OpenPlan> {
     })
 }
 
-/// What a PICKER answered (the result intent of `ACTION_OPEN_DOCUMENT`: one URI in the data, several in the clip data): the files to
+/// What a picker answered (the result intent of `ACTION_OPEN_DOCUMENT`: one URI in the data, several in the clip data): the files to
 /// take, in order, without repeats, at most [`MAX_ITEMS_PER_REQUEST`] (`truncated` counts the rest). `None` when the intent holds
 /// no file (a result the picker cancelled). A URI of another scheme is not a file the person picked and is left out.
 #[must_use]

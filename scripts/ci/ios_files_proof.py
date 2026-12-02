@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ios_files_proof.py: the iOS Simulator proof of the share / open-with work (ledger WP-F), with pictures (standard library only).
+"""ios_files_proof.py: the iOS Simulator proof of the share / open-with work, with pictures (standard library only).
 
     python3 scripts/ci/ios_files_proof.py --app AzSelfTest-e2e-ios-sim.app [--device "iPhone 16 Pro"] [--out ios-files]
 

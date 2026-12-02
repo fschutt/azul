@@ -1,13 +1,13 @@
 // The ContentProvider that serves the files of a share (`CallbackInfo::share`, dll/src/desktop/extra/share/android.rs) to the
 // app the user picked in the chooser.
 //
-// A share hands over COPIES: the engine stages them in <cache>/azul-share/<token>/<name> and gives the receiver
+// A share hands over copies: the engine stages them in <cache>/azul-share/<token>/<name> and gives the receiver
 // content://<package>.azul.share/<token>/<name>. This class serves exactly such paths, read-only, and nothing else of the
 // app: a URI that is not <token>/<name> (a token of 32 lower-case hexadecimal characters, a plain visible file name), whose
-// canonical file is not inside the area, or that is not a regular file is "not found". The provider is NOT exported: another
-// app reaches it only through the read grant the chooser gives for the URIs of THIS share (grantUriPermissions).
+// canonical file is not inside the area, or that is not a regular file is "not found". The provider is not exported: another
+// app reaches it only through the read grant the chooser gives for the URIs of this share (grantUriPermissions).
 //
-// Why this is Java and has no native method: a provider is created in EVERY process start of the app, before the activity
+// Why this is Java and has no native method: a provider is created in every process start of the app, before the activity
 // has prepared the app's folders (AzulActivity.prepareAppDirs), and it may be asked in a process that never ran the engine (a
 // mail app reads an attachment hours after the sheet, from a cold process). Loading the engine's library from here would run
 // the app's load-time constructor at the wrong moment and in a process with no window; the rules below are the same as

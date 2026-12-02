@@ -1,6 +1,6 @@
 //! MIME types and file-name extensions, both ways.
 //!
-//! What another app is told a shared file IS (`ShareRequest`, the type the chooser filters its targets by), and what an
+//! What another app is told a shared file is (`ShareRequest`, the type the chooser filters its targets by), and what an
 //! app's file dialog asks the system for (`*.md` -> `text/markdown`), come from this one table: a file the app gives no MIME
 //! type for is described by its name's extension, and an extension the table does not know is `application/octet-stream`
 //! (what the platform says of a file it cannot name), never a guess.

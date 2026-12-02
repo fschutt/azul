@@ -4,7 +4,7 @@
 //! entry points - Android's `onCreate` / `onNewIntent`, iOS's `application:openURL:options:` - on a thread of the system's
 //! choosing, after a worker made the working copies. This is the lifecycle's shape (a [mailbox](OpenQueue::push), the
 //! [handler](OpenQueue::set_handler) the app installed, the [current request](OpenQueue::with_current) a delivery runs
-//! for, which `CallbackInfo::get_open_request` reads) with ONE difference: an app that has no handler YET keeps what it was
+//! for, which `CallbackInfo::get_open_request` reads) with one difference: an app that has no handler yet keeps what it was
 //! sent. The intent that starts an app arrives before the app's first callback has had the chance to install a handler, and
 //! dropping it would lose the file the person tapped; so requests are held (at most [`MAX_HELD_REQUESTS`], the oldest dropped
 //! and counted) until a handler is set.
@@ -37,7 +37,7 @@ struct Inner {
 }
 
 /// The open requests of one app: the held ones, the app's handler and the request whose delivery runs right now. The windows of
-/// the app share one (`AppServices::open`); a clone is another handle on the SAME queue, handler and slot.
+/// the app share one (`AppServices::open`); a clone is another handle on the same queue, handler and slot.
 #[derive(Debug, Clone)]
 pub struct OpenQueue {
     inner: Arc<Mutex<Inner>>,
@@ -94,7 +94,7 @@ impl OpenQueue {
         true
     }
 
-    /// The app became active (iOS `applicationDidBecomeActive:`): a request that comes before it is the one that STARTED the app.
+    /// The app became active (iOS `applicationDidBecomeActive:`): a request that comes before it is the one that started the app.
     pub fn note_active(&self) {
         self.lock().was_active = true;
     }
@@ -147,12 +147,12 @@ impl OpenQueue {
     }
 
     /// Give back deliveries that had no window to run against (the first request arrives before the first window): they go to
-    /// the FRONT, in their order, so nothing overtakes them.
+    /// the front, in their order, so nothing overtakes them.
     pub fn defer(&self, deliveries: Vec<OpenDelivery>) {
         let mut inner = self.lock();
         for delivery in deliveries.into_iter().rev() {
             if inner.held.len() >= MAX_HELD_REQUESTS {
-                // the newest of the deferred ones would overflow: the OLDEST held request makes room at the back
+                // the newest of the deferred ones would overflow: the oldest held request makes room at the back
                 inner.held.pop_back();
                 inner.dropped += 1;
             }

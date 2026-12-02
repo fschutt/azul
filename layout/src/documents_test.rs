@@ -275,7 +275,7 @@ fn the_handle_moves_to_a_worker_thread_and_the_slot_hands_out_the_installed_back
     assert!(matches!(slot.handle().stat(az("content://x")), Err(DocumentError::Denied(_))));
     assert!(matches!(slot.handle().children(az("content://x")), Err(DocumentError::TimedOut(_))));
     assert_eq!(slot.handle().all_files_access(), AllFilesAccess::Unavailable);
-    // a handle taken BEFORE the install keeps the backend it was taken with: a handle is a snapshot
+    // a handle taken before the install keeps the backend it was taken with: a handle is a snapshot
     assert_eq!(snapshot.backend_name().as_str(), "local");
 }
 

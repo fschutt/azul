@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ios_files_job.sh: the iOS Simulator proof of the share / open-with work (ledger WP-F) in ONE macOS job: the QA library and the
+# ios_files_job.sh: the iOS Simulator proof of the share / open-with work in one macOS job: the QA library and the
 # AzSelfTest app built for the Simulator from THIS tree (what scripts/ci/ios_sim_selftest_job.sh builds), then
 # scripts/ci/ios_files_proof.py drives the rows and the links with pictures.
 #

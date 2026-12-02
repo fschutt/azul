@@ -1,14 +1,14 @@
 //! Android: `Documents` over the storage access framework, through JNI.
 //!
-//! A locator on this platform is one of two things: a PATH (the app's own storage, the device's shared storage once the person
+//! A locator on this platform is one of two things: a path (the app's own storage, the device's shared storage once the person
 //! gave "All files access") handled by the desktop's backend over `std::fs`, or a `content://` document URI inside a folder the
 //! person granted (`ACTION_OPEN_DOCUMENT_TREE`, kept with `takePersistableUriPermission`), handled here with `ContentResolver` and
-//! `DocumentsContract`. The persisted grants ARE the list of places: `ContentResolver.getPersistedUriPermissions()`, no second
+//! `DocumentsContract`. The persisted grants are the list of places: `ContentResolver.getPersistedUriPermissions()`, no second
 //! file.
 //!
 //! No Java of ours is involved: every call is a framework call made from Rust, where it can be read, and the decisions in it
 //! (a row's flags, a provider's exception, the shape of a locator) are the pure functions of `azul_layout::documents_saf`, which
-//! have host tests. The framework's constants (column names, flag bits, the folder type) are READ from
+//! have host tests. The framework's constants (column names, flag bits, the folder type) are read from
 //! `DocumentsContract.Document` at run time, never copied.
 //!
 //! # Threads and time
@@ -85,7 +85,7 @@ fn take_exception(env: &mut JNIEnv<'_>) -> Option<String> {
         return None;
     }
     let throwable = env.exception_occurred().ok()?;
-    // cleared BEFORE the next JNI call: `toString` must not run with the exception pending
+    // cleared before the next JNI call: `toString` must not run with the exception pending
     let _ = env.exception_clear();
     let text = env.call_method(&throwable, "toString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
     let text: String = env.get_string(&JString::from(text)).ok()?.into();
@@ -492,7 +492,7 @@ fn write(
     };
     let resolver = resolver(env, activity)?;
     let uri = parse_uri(env, &parsed.document_uri())?;
-    // "wt": write and TRUNCATE ("w" alone does not truncate from Android 10)
+    // "wt": write and truncate ("w" alone does not truncate from Android 10)
     let descriptor = open_descriptor(env, &resolver, &uri, "wt", what)?;
     let fd = env.call_method(&descriptor, "getFd", "()I", &[]).and_then(|v| v.i()).jx(env)?;
     let written = write_descriptor(fd, bytes);

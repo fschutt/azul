@@ -1,7 +1,7 @@
 //! What the Android share path says, pinned in source (an APK cannot be installed where the tests run; the emulator proof is
-//! `scripts/ci/android_files_proof.py`). Ledger WP-F, steps 1 and 2.
+//! `scripts/ci/android_files_proof.py`).
 //!
-//! * the manifest names ONE provider, the app's share provider: not exported, a grant per URI, no wide path map of the app's data
+//! * the manifest names one provider, the app's share provider: not exported, a grant per URI, no wide path map of the app's data
 //!   (the classic leak of a FileProvider rooted at the data folder), the authority `<package>.azul.share` the Rust side builds;
 //! * the provider is Java with no native method (it runs before the app's folders are prepared and in processes that never ran the
 //!   engine), serves only `<token>/<name>` of the share area, read-only, behind a canonical-path check, and names the same token
@@ -174,7 +174,7 @@ fn the_chooser_carries_the_uris_in_a_clip_with_a_read_grant_and_never_a_file_uri
     assert!(!rust.contains("file://") && !rust.contains("fromFile"), "no file URI leaves the app");
     // a staged copy that never reached a sheet is removed again
     assert!(rust.contains("remove_dir_all"));
-    // the share is staged in the CACHE directory, the one the provider serves
+    // the share is staged in the cache directory, the one the provider serves
     assert!(rust.contains("getCacheDir"));
 }
 
@@ -192,9 +192,9 @@ fn the_app_installs_the_share_backend_when_it_starts_its_services() {
     );
 }
 
-// ---- step 2: share IN / open with ----
+// ---- step 2: share in / open with ----
 
-/// The activity is ONE instance whoever starts it, and takes the filters the build generates from the app's declaration.
+/// The activity is one instance whoever starts it, and takes the filters the build generates from the app's declaration.
 ///
 /// Mutation: `launchMode="singleTop"` back (the state of 96d83ae2e0: an intent from another app started a second `AzulActivity`,
 /// a second `android_main`, a black window); the placeholder removed (no filter reaches the manifest).
@@ -224,7 +224,7 @@ fn the_activity_is_single_task_and_takes_the_generated_open_filters() {
 
 /// Both intents reach the engine, and an auth redirect is not read as a file or a link.
 ///
-/// Mutation: the forward in `onCreate` removed (the intent that STARTED the app is lost); the forward in `onNewIntent` moved before
+/// Mutation: the forward in `onCreate` removed (the intent that started the app is lost); the forward in `onNewIntent` moved before
 /// the auth check (a sign-in redirect would reach the app's open handler as a link).
 #[test]
 fn the_activity_forwards_the_intent_that_started_it_and_the_ones_that_reach_it() {

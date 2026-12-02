@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# android_files_job.sh: the emulator proof of the files / sharing / open-with work (ledger WP-F) in ONE job on ONE Linux runner:
+# android_files_job.sh: the emulator proof of the files / sharing / open-with work in one job on one Linux runner:
 # AzSelfTest (the QA build, with the `files.*` rows) built from THIS tree, ShareLab (scripts/ci/sharelab: the test target and sender),
 # the QA's x86_64 emulator, and scripts/ci/android_files_proof.py driving the steps with pictures.
 #

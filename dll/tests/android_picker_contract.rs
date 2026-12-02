@@ -1,9 +1,9 @@
 //! What the Android file picker says, pinned in source (a phone cannot be driven where the tests run; the emulator proof is
-//! `scripts/ci/android_files_proof.py`). Ledger WP-F, step 3a (rows FP-1 .. FP-4 of 2026-11-28).
+//! `scripts/ci/android_files_proof.py`).
 //!
 //! * the request on the screen is parked in the App's own registry (`AppServices::pickers`), not in a process-wide map and counter:
 //!   two Apps in one process never share an id, and a late answer finds nothing;
-//! * the intent is built and started from Rust; the Java class is a stateless hand-over of the activity result to ONE native, and
+//! * the intent is built and started from Rust; the Java class is a stateless hand-over of the activity result to one native, and
 //!   both sides name the same request-code window;
 //! * a request that could not be started is taken back out of the registry and answered with the reason (never left waiting for an
 //!   answer that cannot come); a cancel is answered at once; the files are imported by the shared worker.
@@ -127,7 +127,7 @@ fn a_request_that_could_not_start_is_answered_and_a_cancel_is_answered_at_once()
     assert!(native.contains("classify_pick(&info)"), "the files are what the pure classifier says");
 }
 
-/// A picked FILE is copied (its grant is not kept: a folder is what a persisted grant is for); a folder's grant is kept.
+/// A picked file is copied (its grant is not kept: a folder is what a persisted grant is for); a folder's grant is kept.
 #[test]
 fn a_picked_file_is_copied_and_does_not_burn_a_persisted_grant() {
     let rust = code(RUST);

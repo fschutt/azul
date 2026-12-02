@@ -26,7 +26,7 @@ public final class DocsProvider extends ContentProvider {
             write(dir, "unicode \u00e4\u00f6\u00fc \uD83D\uDE00.txt", "umlauts and an emoji in the name\n".getBytes(StandardCharsets.UTF_8));
             write(dir, "big.bin", new byte[3 * 1024 * 1024]);
             write(dir, "card.vcf", "BEGIN:VCARD\nVERSION:3.0\nFN:Lab Contact\nEND:VCARD\n".getBytes(StandardCharsets.UTF_8));
-            // the one document an app may WRITE (the proof of "open, edit, save back"); it starts from the same text every time
+            // the one document an app may write (the proof of "open, edit, save back"); it starts from the same text every time
             write(dir, "edit.md", "# Edit me\n\nThe text before an app saved it back.\n".getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             return false;
