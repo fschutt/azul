@@ -854,9 +854,9 @@ impl IOSWindow {
         Ok(())
     }
 
-    /// One display tick of the warm-up, in place of a frame: the GL layer is hidden, WebRender compiles programs for [`WARM_UP_SLICE`], the window shows
-    /// the CPU renderer's picture of the layout, and the next tick is asked for. When the list is compiled the layer is shown again and the next tick
-    /// draws the first GPU frame.
+    /// One display tick of the warm-up, in place of a frame: the GL layer is hidden, WebRender compiles programs for [`WARM_UP_SLICE`] (not in the first
+    /// tick, which only puts the picture up), the window shows the CPU renderer's picture of the layout, and the next tick is asked for. When the list is
+    /// compiled the layer is shown again and the next tick draws the first GPU frame.
     fn gpu_warm_up_tick(&mut self) -> Result<(), GpuFallback> {
         let tick_started = Instant::now();
         let first = {
@@ -880,8 +880,10 @@ impl IOSWindow {
             );
             self.common.app.startup().mark_once("frame:warm_up_begin");
         }
+        // the first tick only puts the picture up: Core Animation shows it when this callback returns, so a compile in it would delay it
         let done = match self.common.renderer.as_mut() {
-            Some(renderer) => renderer.warm_up_shaders(WARM_UP_SLICE),
+            Some(renderer) if !first => renderer.warm_up_shaders(WARM_UP_SLICE),
+            Some(_) => false,
             None => true,
         };
         // the CPU renderer's picture of the layout as it is now: the window is not black while the GPU path gets ready
