@@ -222,6 +222,27 @@ def scrolled_column(values):
     return None
 
 
+def layers_key_verdict(now, later, window):
+    """WP-E2 / main, 2 Dec 2026: the layers key of AzMaps opens nothing on a phone with a REAL tap, and it opens on the host (a Pixel 8 sized host window: popup_count 1 after the tap, the popover drawn inside
+    the window below the key). Three candidates: (A) the real tap never reaches the invoker's click, (B) the popup opens and closes in the same pass (an 'outside' dismiss or a focus move after the tap),
+    (C) it opens but the real screen does not paint the inline popup. `now` / `later` = popup_state() right after the tap and 2 s later, `window` = (width, height) in dp.
+    -> (code, sentence): 'A/B' never seen open, 'B-late' open at first and closed within 2 s, 'C' open and staying open, 'offscreen' open with its box outside the window, 'late' opened after the first look,
+    '?' the op failed."""
+    if "error" in now or "error" in later:
+        return "?", f"list_popups failed: {now.get('error') or later.get('error')}"
+    n, l = int(now.get("popup_count") or 0), int(later.get("popup_count") or 0)
+    box = now.get("menu_box") or ((now.get("popups") or [{}])[0].get("rect") if n else None)
+    if n and l:
+        if isinstance(box, dict) and window and (box.get("x", 0) + box.get("width", 0) <= 0 or box.get("y", 0) + box.get("height", 0) <= 0 or box.get("x", 0) >= window[0] or box.get("y", 0) >= window[1]):
+            return "offscreen", f"the engine has the popup open (popup_count {n}, then {l}) but its box {box} lies outside the {window[0]:.0f} x {window[1]:.0f} dp window"
+        return "C", f"the engine has the popup open right after the tap and 2 s later (popup_count {n}, then {l}; box {box}): the real screen does not paint it when the device picture did not change"
+    if n and not l:
+        return "B-late", f"the popup was open right after the tap (popup_count {n}) and closed again within 2 s (popup_count {l}): a dismiss after the tap"
+    if l:
+        return "late", f"the popup was not open right after the tap but 2 s later (popup_count {l}): slower than the first look"
+    return "A/B", "no popup was open right after the tap or 2 s later: the real tap did not reach the key's click (A), or the popup opened and closed within the same pass (B); the logcat of the tap tells which"
+
+
 def e2e_session(args):
     run = q.Run(args.out, args.platform, {"label": args.label, "port": args.port, "kind": "e2e"})
     if args.platform == "android":
@@ -654,6 +675,25 @@ def e2e_session(args):
         dev.tap(x, y)
         return x, y
 
+    def popup_state(label, menu_selector="#__azmaps_layers-menu"):
+        """What the ENGINE says about open popups right now (`list_popups`: popup_count and each popup's selector, box, anchor, dismiss) and the box of the menu node when it has one (an open
+        popover's node has a rect; a closed one has none). -> a small dict kept in logs/maps-layers-popups.json."""
+        state = {"label": label}
+        try:
+            answer = srv.op("list_popups", timeout=30)
+            state["popup_count"] = find_key(answer, "popup_count")
+            state["popups"] = [{k: p.get(k) for k in ("selector", "rect", "anchor", "dismiss", "shown", "covers_window")} for p in (find_key(answer, "popups") or [])[:4]]
+        except Exception as e:  # noqa: BLE001
+            state["error"] = str(e)[:120]
+            return state
+        try:
+            menu = srv.op("get_node_layout", selector=menu_selector, timeout=30)
+            state["menu_box"] = find_key(menu, "screen_rect") or find_key(menu, "rect")
+        except Exception as e:  # noqa: BLE001
+            state["menu_box"] = None
+            state["menu_note"] = str(e)[:80]
+        return state
+
     def find_named(name, role=None):
         """The centre (device pixels) of the first node the ENGINE's accessibility tree names `name` (role optional), or None. Not uiautomator: it
         waits for an idle app and finds nothing in one that redraws all the time."""
@@ -757,8 +797,24 @@ def e2e_session(args):
         layers = tap_node(s, "#__azmaps_layers")
         if layers:
             s.note("the layers key is #__azmaps_layers: the refactored AzMaps (no sidebar)")
+            # WP-E2 / main (2 Dec 2026): what does the ENGINE say right after the REAL tap (before the first settle: a popup that opens and closes again is seen open here) and 2 s later; the engine's own frame
+            # and the device's picture are kept so that (C) 'open in the engine, not on the screen' is read from the two
+            now = popup_state("right after the real tap")
             dev.settle(2.0)
+            later = popup_state("2 s after the real tap")
             popover = device_shot(s, "maps-layers-popover")
+            engine_frame(s, "maps-layers-engine-frame")
+            try:
+                dev.save_log("maps-layers-nodes-layout.json", json.dumps(srv.op("get_all_nodes_layout", timeout=90)))
+            except Exception as e:  # noqa: BLE001
+                s.note(f"get_all_nodes_layout after the tap: {str(e)[:100]}")
+            window_dp = (float(find_key(srv.op("get_state"), "logical_width") or 0), float(find_key(srv.op("get_state"), "logical_height") or 0))
+            code, sentence = layers_key_verdict(now, later, window_dp)
+            dev.save_log("maps-layers-popups.json", json.dumps({"now": now, "later": later, "window_dp": window_dp, "verdict": code, "sentence": sentence,
+                                                                "device_picture_differs_from_before": q.sig_diff(popover, before)}, indent=2))
+            s.note(f"LAYERS KEY after a real tap: {code}: {sentence}; the device picture differs from the one before by {q.sig_diff(popover, before):.3f}")
+            s.check("the engine has the layers popup open right after a real tap (list_popups popup_count 1)", int(now.get("popup_count") or 0) >= 1,
+                    f"popup_count {now.get('popup_count')}, 2 s later {later.get('popup_count')}; {code}: {sentence}", required=False)
             # the layers key opens nothing on the phone (the picture equals the one before) and WP-P's inline popups are on master since 964f022e73: an OPEN QUESTION FOR WP-E2 (asked 2 Dec 2026), so these two stay informational until it answers
             s.check("the layers key opens something (the picture changes)", q.sig_diff(popover, before) > q.SAME_BELOW, f"the picture differs {q.sig_diff(popover, before):.3f}; "
                     "an open question for WP-E2: WP-P's inline popups are on master", required=False)

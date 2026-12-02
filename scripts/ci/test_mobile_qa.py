@@ -1632,6 +1632,44 @@ class LiveLanguageTests(unittest.TestCase):
         self.assertLess(body.index("if lb[\"changed\"] == 0:\n            return"), body.index("a cold start back in English"))
 
 
+class LayersKeyVerdictTests(unittest.TestCase):
+    """WP-E2 / main, 2 Dec 2026: the layers key of AzMaps opens nothing with a REAL tap on a phone and opens on the host: A (the tap never reaches the click), B (opens and closes in the same pass),
+    C (open in the engine, not painted on the screen)"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+    WINDOW = (411.4, 914.3)
+
+    def test_a_popup_that_stays_open_in_the_engine_is_candidate_c(self):
+        import mobile_e2e as e
+        now = {"popup_count": 1, "popups": [{"rect": {"x": 300.0, "y": 120.0, "width": 100.0, "height": 160.0}}], "menu_box": {"x": 300.0, "y": 120.0, "width": 100.0, "height": 160.0}}
+        code, sentence = e.layers_key_verdict(now, dict(now), self.WINDOW)
+        self.assertEqual(code, "C")
+        self.assertIn("does not paint it", sentence)
+
+    def test_an_open_popup_whose_box_is_outside_the_window_is_a_placement_problem(self):
+        import mobile_e2e as e
+        now = {"popup_count": 1, "popups": [{"rect": {"x": 500.0, "y": 120.0, "width": 100.0, "height": 160.0}}], "menu_box": {"x": 500.0, "y": 120.0, "width": 100.0, "height": 160.0}}
+        self.assertEqual(e.layers_key_verdict(now, dict(now), self.WINDOW)[0], "offscreen")
+
+    def test_open_then_closed_is_b_late_and_never_open_is_a_or_b(self):
+        import mobile_e2e as e
+        opened, closed = {"popup_count": 1, "popups": [{}], "menu_box": None}, {"popup_count": 0, "popups": [], "menu_box": None}
+        self.assertEqual(e.layers_key_verdict(opened, closed, self.WINDOW)[0], "B-late")
+        self.assertEqual(e.layers_key_verdict(closed, dict(closed), self.WINDOW)[0], "A/B")
+        self.assertEqual(e.layers_key_verdict(closed, opened, self.WINDOW)[0], "late")
+        self.assertEqual(e.layers_key_verdict({"error": "timeout"}, closed, self.WINDOW)[0], "?")
+
+    def test_the_maps_script_asks_the_engine_right_after_the_real_tap_before_the_first_settle(self):
+        body = self.TEXT[self.TEXT.index("def s_script_maps(s):"):self.TEXT.index("# the app before the refactor: a double tap on the map")]
+        self.assertLess(body.index('layers = tap_node(s, "#__azmaps_layers")'), body.index('now = popup_state("right after the real tap")'))
+        self.assertLess(body.index('now = popup_state("right after the real tap")'), body.index("dev.settle(2.0)"))
+        self.assertLess(body.index("dev.settle(2.0)"), body.index('later = popup_state("2 s after the real tap")'))
+        self.assertIn('engine_frame(s, "maps-layers-engine-frame")', body)
+        self.assertIn("maps-layers-popups.json", body)
+        self.assertIn("maps-layers-nodes-layout.json", body)
+        self.assertIn('menu_selector="#__azmaps_layers-menu"', self.TEXT)
+        self.assertIn('"the engine has the layers popup open right after a real tap (list_popups popup_count 1)"', body)
+
+
 class FoldedTabContentAuditTests(unittest.TestCase):
     """TABS, 2 Dec 2026: a compact-height window starts with the tab content folded; the landscape audit is taken folded (the start) and, when it was folded, unfolded too"""
     TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
