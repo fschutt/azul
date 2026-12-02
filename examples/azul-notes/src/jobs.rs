@@ -15,12 +15,11 @@ use azul::{
     time::{Duration, SystemTimeDiff},
     vec::U8VecRef,
 };
-use azul_appkit::l10n::{t_args, Arg};
+use azul_appkit::l10n::{t_args, t_phrase, Arg};
 use azul_storage::Drive;
 
 use crate::{
-    arrive::{self, Refusal},
-    editor,
+    arrive, editor,
     model::{self, Note, Scope},
     store::{self, Job, Outcome, SaveJob},
     AppState, Overlay, Screen, Status,
@@ -332,25 +331,6 @@ pub fn new_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
     focus_editor_soon(info);
 }
 
-/// The words for a file that did not become a page: its name and the reason.
-fn refusal_words(name: &str, refusal: &Refusal) -> String {
-    match refusal {
-        Refusal::TooLarge { bytes } => t_args(
-            "aznotes-open-too-large",
-            &[
-                ("name", Arg::from(name)),
-                ("size", Arg::from(arrive::mebibytes(*bytes))),
-                ("limit", Arg::from(arrive::mebibytes(arrive::MAX_FILE_BYTES))),
-            ],
-        ),
-        Refusal::NotText => t_args("aznotes-open-not-text", &[("name", Arg::from(name))]),
-        Refusal::Unreadable(why) => t_args(
-            "aznotes-open-unreadable",
-            &[("name", Arg::from(name)), ("why", Arg::from(why.as_str()))],
-        ),
-    }
-}
-
 /// Text files arrive - dropped on the window, picked in File's "Open a file" and, once the engine's
 /// open handler is wired, sent by the system ("Open with", "Share to"): each becomes a page of the
 /// shown notebook (`arrive.rs` decides which files, how large, how many), the last one opens and
@@ -373,7 +353,7 @@ pub fn open_text_files(info: &mut CallbackInfo, app: &RefAny, state: &mut AppSta
             }
             Err(refusal) => {
                 eprintln!("AzNotes: {name} was not opened: {refusal:?}");
-                said.push(refusal_words(&name, &refusal));
+                said.push(t_phrase(&refusal.phrase(&name)));
             }
         }
     }

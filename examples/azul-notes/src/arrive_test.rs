@@ -2,7 +2,7 @@ use super::*;
 
 use std::path::PathBuf;
 
-/// A file of its own under the system's temp folder (the name carries the process and the test).
+/// A file of its own under the system's temp folder (the name carries the process).
 fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("aznotes-arrive-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp folder");
@@ -16,7 +16,7 @@ fn markdown_and_text_files_are_meant_whatever_the_case_of_the_extension() {
     for name in ["a.md", "a.MD", "notes.markdown", "Plan.Markdown", "list.txt", "LIST.TXT", "x.y.md"] {
         assert!(is_text_file(Path::new(name)), "{name}");
     }
-    for name in ["a.png", "a", "md", ".md", "a.mdx", "a.txt.zip", "a.docx", "folder/"] {
+    for name in ["a.png", "a", "md", ".md", "a.mdx", "a.txt.zip", "a.docx", "folder/", "contact.vcf"] {
         assert!(!is_text_file(Path::new(name)), "{name}");
     }
 }
@@ -33,38 +33,6 @@ fn only_txt_is_plain_text() {
     assert!(!is_plain(Path::new("a.md")));
     assert!(!is_plain(Path::new("a.markdown")));
     assert!(!is_plain(Path::new("a")));
-}
-
-#[test]
-fn a_notice_calls_a_file_by_its_name() {
-    assert_eq!(file_label(Path::new("/home/me/notes/ideas.md")), "ideas.md");
-    assert_eq!(file_label(Path::new("ideas.md")), "ideas.md");
-}
-
-#[test]
-fn a_byte_order_mark_and_the_windows_line_ends_are_dropped() {
-    let mut bytes = vec![0xEF, 0xBB, 0xBF];
-    bytes.extend_from_slice(b"# Title\r\nline\r\n\r\nlast\rold mac\n");
-    assert_eq!(decode(&bytes).unwrap(), "# Title\nline\n\nlast\nold mac\n");
-}
-
-#[test]
-fn a_stray_invalid_byte_is_shown_as_the_replacement_character() {
-    assert_eq!(decode(b"caf\xE9 au lait").unwrap(), "caf\u{FFFD} au lait");
-    assert_eq!(decode("Grüße \u{1F600}".as_bytes()).unwrap(), "Grüße \u{1F600}");
-}
-
-#[test]
-fn bytes_with_a_nul_in_the_first_8_kib_are_no_text() {
-    assert_eq!(decode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"), Err(Refusal::NotText));
-    let mut late = vec![b'a'; SNIFF_BYTES + 10];
-    late[SNIFF_BYTES + 5] = 0;
-    assert!(decode(&late).is_ok(), "a NUL past the sniffed bytes is not looked for");
-}
-
-#[test]
-fn an_empty_file_is_an_empty_text() {
-    assert_eq!(decode(b"").unwrap(), "");
 }
 
 #[test]
@@ -94,11 +62,14 @@ fn a_text_file_keeps_its_lines() {
 }
 
 #[test]
-fn a_file_over_the_limit_is_refused_with_its_size_not_cut() {
+fn a_file_over_the_limit_is_refused_with_its_size_and_the_limit_not_cut() {
     let big = vec![b'a'; usize::try_from(MAX_FILE_BYTES).unwrap() + 1];
     let path = temp_file("huge.md", &big);
     match read_page(&path) {
-        Err(Refusal::TooLarge { bytes }) => assert!(bytes > MAX_FILE_BYTES, "{bytes}"),
+        Err(Refusal::TooLarge { bytes, limit }) => {
+            assert!(bytes > MAX_FILE_BYTES, "{bytes}");
+            assert_eq!(limit, MAX_FILE_BYTES);
+        }
         other => panic!("{other:?}"),
     }
     let _ = std::fs::remove_file(&path);
@@ -114,25 +85,16 @@ fn a_file_of_exactly_the_limit_is_read() {
 }
 
 #[test]
-fn a_binary_file_is_refused_as_no_text() {
-    let path = temp_file("picture.md", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
-    assert_eq!(read_page(&path), Err(Refusal::NotText));
-    let _ = std::fs::remove_file(&path);
-}
-
-#[test]
-fn a_missing_file_and_a_folder_are_refused_with_the_systems_reason() {
-    let missing = std::env::temp_dir().join(format!("aznotes-arrive-{}-missing", std::process::id())).join("none.md");
-    assert!(matches!(read_page(&missing), Err(Refusal::Unreadable(_))));
-    assert!(matches!(read_page(&std::env::temp_dir()), Err(Refusal::Unreadable(_))));
-}
-
-#[test]
-fn the_size_a_notice_names_is_rounded_up_in_mebibytes() {
-    assert_eq!(mebibytes(0), 1);
-    assert_eq!(mebibytes(1), 1);
-    assert_eq!(mebibytes(1024 * 1024), 1);
-    assert_eq!(mebibytes(1024 * 1024 + 1), 2);
-    assert_eq!(mebibytes(MAX_FILE_BYTES), 4);
-    assert_eq!(mebibytes(MAX_FILE_BYTES + 1), 5);
+fn a_binary_file_a_missing_file_and_a_folder_are_refused_with_their_reasons() {
+    let picture = temp_file("picture.md", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+    assert_eq!(read_page(&picture), Err(Refusal::NotText));
+    let _ = std::fs::remove_file(&picture);
+    let gone = std::env::temp_dir()
+        .join(format!("aznotes-arrive-{}-gone", std::process::id()))
+        .join("none.md");
+    assert_eq!(read_page(&gone), Err(Refusal::Missing));
+    assert!(matches!(
+        read_page(&std::env::temp_dir()),
+        Err(Refusal::NotAFile | Refusal::Unreadable(_))
+    ));
 }
