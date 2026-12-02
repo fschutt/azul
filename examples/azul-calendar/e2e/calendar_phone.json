@@ -1052,6 +1052,37 @@
     "op": "print_response"
    },
    {
+    "op": "wait",
+    "ms": 1000
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "hit_test",
+    "x": 205,
+    "y": 765
+   },
+   {
+    "op": "print_response"
+   },
+   {
+    "op": "hit_test",
+    "x": 205,
+    "y": 808
+   },
+   {
+    "op": "print_response"
+   },
+   {
+    "op": "hit_test",
+    "x": 205,
+    "y": 861
+   },
+   {
+    "op": "print_response"
+   },
+   {
     "op": "click",
     "x": 205,
     "y": 808
