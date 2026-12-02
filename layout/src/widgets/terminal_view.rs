@@ -3225,6 +3225,12 @@ const fn select_event(
 /// of the scrollback, or bytes for the program - which keeps the key from
 /// everything else (no spatial navigation, no shortcut of the window).
 extern "C" fn on_terminal_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    // The system's BACK reaches the app as an Escape (`CallbackInfo::is_system_back`), and what it means is the app's - a drawer, a
+    // sheet or a popup closes, a pushed view pops - not the shell's ESC byte: the view leaves it alone, no byte for the program and
+    // the key neither consumed nor stopped, so the window's own BACK handling sees it. A keyboard's Escape is still the program's.
+    if info.is_system_back() {
+        return Update::DoNothing;
+    }
     let Some(s) = snap(&mut data) else {
         return Update::DoNothing;
     };
@@ -3802,6 +3808,125 @@ mod build_tests {
         };
         assert!(pins(&fixtures::sample().dom().root.style), "the host node");
         assert!(pins(&screen_dom().root.style), "the root of the screen");
+    }
+
+    /// A BACK reaches the view as an Escape: the program's ESC byte is not what it means (the app's drawer, sheet or popup closes on
+    /// it), so the view's key handler leaves it alone - no byte, the key neither consumed (`prevent_default`) nor stopped - while a
+    /// keyboard's Escape is still the program's ESC. The handler is the one the view registers, driven with a real `CallbackInfo`.
+    #[test]
+    fn the_system_back_is_left_to_the_app_and_a_keyboards_escape_is_the_programs() {
+        use std::{
+            collections::BTreeMap,
+            sync::{Arc, Mutex},
+        };
+
+        use azul_core::{
+            dom::{DomId, DomNodeId, EventFilter, FocusEventFilter},
+            geom::OptionLogicalPosition,
+            gl::OptionGlContextPtr,
+            hit_test::ScrollPosition,
+            refany::OptionRefAny,
+            resources::RendererResources,
+            styled_dom::NodeHierarchyItemId,
+            window::{MonitorVec, RawWindowHandle, VirtualKeyCode},
+        };
+        use rust_fontconfig::FcFontCache;
+
+        #[cfg(feature = "icu")]
+        use crate::icu::IcuLocalizerHandle;
+        use crate::{
+            callbacks::{CallbackChange, CallbackInfoRefData, ExternalSystemCallbacks},
+            window::LayoutWindow,
+            window_state::FullWindowState,
+        };
+
+        /// The bytes the app was handed for the program, one entry per input.
+        struct Heard(Vec<Vec<u8>>);
+
+        #[allow(clippy::needless_pass_by_value)] // the callback's own signature
+        extern "C" fn heard(mut data: RefAny, _info: CallbackInfo, event: TerminalViewEvent) -> Update {
+            if event.kind == TerminalViewEventKind::Input {
+                if let Some(mut log) = data.downcast_mut::<Heard>() {
+                    log.0.push(event.bytes.as_slice().to_vec());
+                }
+            }
+            Update::DoNothing
+        }
+
+        // One Escape through the view's own key handler; `back`: the key pass of the system's BACK. Returns what the app heard for the
+        // program and what the handler pushed onto the transaction log.
+        let press = |back: bool| -> (Vec<Vec<u8>>, Vec<CallbackChange>) {
+            let log = RefAny::new(Heard(Vec::new()));
+            let dom = fixtures::sample()
+                .with_on_event(log.clone(), heard as TerminalViewOnEventCallbackType)
+                .dom();
+            let state = dom
+                .root
+                .callbacks
+                .as_ref()
+                .iter()
+                .find(|c| c.event == EventFilter::Focus(FocusEventFilter::VirtualKeyDown))
+                .expect("the host node registers the key handler")
+                .refany
+                .clone();
+
+            let mut layout_window = LayoutWindow::new(FcFontCache::default()).expect("LayoutWindow::new failed");
+            layout_window.set_back_key_pass(back);
+            let layout_window = layout_window;
+            let renderer_resources = RendererResources::default();
+            let previous_window_state: Option<FullWindowState> = None;
+            let mut current_window_state = FullWindowState::default();
+            current_window_state.keyboard_state.current_virtual_keycode = Some(VirtualKeyCode::Escape).into();
+            let gl_context = OptionGlContextPtr::None;
+            let scroll_states: BTreeMap<DomId, BTreeMap<NodeHierarchyItemId, ScrollPosition>> = BTreeMap::new();
+            let window_handle = RawWindowHandle::Unsupported;
+            let system_callbacks = ExternalSystemCallbacks::rust_internal();
+            let ref_data = CallbackInfoRefData {
+                layout_window: &layout_window,
+                renderer_resources: &renderer_resources,
+                previous_window_state: &previous_window_state,
+                current_window_state: &current_window_state,
+                gl_context: &gl_context,
+                current_scroll_manager: &scroll_states,
+                current_window_handle: &window_handle,
+                system_callbacks: &system_callbacks,
+                system_style: Arc::new(azul_css::system::SystemStyle::default()),
+                monitors: Arc::new(Mutex::new(MonitorVec::from_const_slice(&[]))),
+                #[cfg(feature = "icu")]
+                icu_localizer: IcuLocalizerHandle::default(),
+                ctx: core::cell::RefCell::new(OptionRefAny::None),
+            };
+            let changes: Arc<Mutex<Vec<CallbackChange>>> = Arc::new(Mutex::new(Vec::new()));
+            let info = CallbackInfo::new(
+                &ref_data,
+                &changes,
+                DomNodeId { dom: DomId::ROOT_ID, node: NodeHierarchyItemId::NONE },
+                OptionLogicalPosition::None,
+                OptionLogicalPosition::None,
+            );
+            let _ = on_terminal_key(state, info);
+            let pushed = info.take_changes();
+            let mut log = log;
+            let heard = log.downcast_ref::<Heard>().expect("the app's log").0.clone();
+            (heard, pushed)
+        };
+        let consumed = |changes: &[CallbackChange]| {
+            changes.iter().any(|c| matches!(c, CallbackChange::PreventDefault))
+                && changes.iter().any(|c| matches!(c, CallbackChange::StopPropagation))
+        };
+        let touched = |changes: &[CallbackChange]| {
+            changes
+                .iter()
+                .any(|c| matches!(c, CallbackChange::PreventDefault | CallbackChange::StopPropagation))
+        };
+
+        let (heard, changes) = press(false);
+        assert_eq!(heard, vec![vec![0x1b]], "a keyboard's Escape is the program's ESC byte");
+        assert!(consumed(&changes), "and the view takes the key: it is neither the page's nor the window's");
+
+        let (heard, changes) = press(true);
+        assert!(heard.is_empty(), "the system's BACK sends the program nothing: {heard:?}");
+        assert!(!touched(&changes), "and leaves the key unconsumed and unstopped, so the app's handlers and the window's BACK see it");
     }
 
     #[test]

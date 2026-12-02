@@ -7,7 +7,8 @@
 #
 # Steps (A11Y_ONLY names them; none named = all of them), the shape of scripts/ci/tabs_gate.sh:
 #   tests      the tests of the work by name, in azul-css, azul-core and azul-layout, with the CI's feature list
-#   workspace  the CI's workspace test command of css, core, layout and webrender in full (the gate before a push)
+#   workspace  the CI's workspace test command of css, core, layout, webrender and webrender_build in full (`--lib --tests`: layout/tests/ reads the SOURCE of the
+#              example apps, so a change of an example can turn a layout test red: the gate of every change that touches an example or layout runs it)
 #   clippy     the CI's clippy lines of the three crates, the test targets included, default features and the test feature set
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the
 #              result is api.json (upload it) and api.diff (what it changed); then a SECOND round that must change nothing
@@ -59,7 +60,7 @@ run tests tests
 workspace() {
   sudo apt-get update -qq || true
   sudo apt-get install -y fonts-liberation fonts-dejavu-core || true
-  AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-css -p azul-core -p azul-layout -p webrender --lib --tests \
+  AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-css -p azul-core -p azul-layout -p webrender -p webrender_build --lib --tests \
     --features "$features" --no-fail-fast 2>&1 | tee workspace-tests.txt
   local code=${PIPESTATUS[0]}
   ./scripts/zero_test_guard.sh workspace-tests.txt || code=1
