@@ -12,7 +12,8 @@
 #               lint_summary.py prints the findings of AzDrive's own files (the count per lint first)
 #   clippy_fix  (only when named) `cargo clippy --fix` over AzDrive: the patch of what clippy fixes by itself, azdrive-clippy-fix.patch
 #   build       the desktop QA build of AzDrive (scripts/ci/desktop_e2e_build.sh linux AzDrive): the shipped libazul with the debug
-#               server, the e2e executor and the test hooks, and the app linked against it (demo-out/apps/AzDrive-e2e-linux)
+#               server, the e2e executor and the test hooks, and the app linked against it (demo-out/apps/AzDrive-e2e-linux);
+#               AZDRIVE_REUSE_RUN=<run id> takes the one an earlier run uploaded instead (rounds of scenarios or battery only)
 #   tests       the tests of AzDrive's lib (all of them; AZDRIVE_TEST_FILTER narrows), linked against the libazul of the bindings (a debug build-dll)
 #   scenarios   examples/azul-drive/e2e/redesign*.json (examples/azul-drive/scripts/e2e_redesign.sh), the pictures in
 #               demo-out/azdrive-shots; redesign_diag*.json assert nothing and print what the windows hold
@@ -129,6 +130,15 @@ clippy_fix() {
 run clippy_fix clippy_fix
 
 build() {
+  # AZDRIVE_REUSE_RUN=<run id>: the QA build of an earlier run (its artifact holds demo-out/apps/AzDrive-e2e-linux), for the
+  # rounds that change scenarios or the Python battery and no Rust: a minute instead of half an hour
+  if [ -n "${AZDRIVE_REUSE_RUN:-}" ]; then
+    mkdir -p demo-out/reuse demo-out/apps
+    gh run download "$AZDRIVE_REUSE_RUN" --repo "${GITHUB_REPOSITORY:-fschutt/azul}" --name remote-Linux --dir demo-out/reuse || return 1
+    cp demo-out/reuse/demo-out/apps/AzDrive-e2e-linux demo-out/apps/AzDrive-e2e-linux || return 1
+    chmod +x demo-out/apps/AzDrive-e2e-linux
+    return 0
+  fi
   cargo run -r -p azul-doc -- codegen all 2>&1 | tail -3
   bash scripts/ci/desktop_e2e_build.sh linux AzDrive 2>&1 | tail -60
   return "${PIPESTATUS[0]}"

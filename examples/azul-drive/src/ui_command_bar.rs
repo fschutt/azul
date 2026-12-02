@@ -1139,11 +1139,34 @@ pub(crate) fn clear_search(info: &mut CallbackInfo, s: &mut DriveState) {
 /// Ctrl+F: the line opens with a `?` in it and takes the keyboard: what is typed next is searched.
 pub(crate) fn start_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     open(info, app, s);
-    if !s.command_bar.input.trim_start().starts_with('?') {
+    let fresh = !s.command_bar.input.trim_start().starts_with('?');
+    if fresh {
         s.command_bar.input = String::from("?");
         set_input_text(info, "?");
     }
     focus_input(info);
+    if fresh {
+        caret_to_end(info);
+    }
+}
+
+/// The caret goes behind the text of the line, which the app has just set: the engine keeps the caret of an empty
+/// field where it was, before the text it was given, and what is typed next belongs after the `?`. The changes of a
+/// callback are applied in order, so this follows the focus the line was given.
+fn caret_to_end(info: &mut CallbackInfo) {
+    let dom = DomId { inner: 0 };
+    let node = info.get_node_id_by_id_attribute(dom, AzString::from(INPUT_ID));
+    if node.into_raw() == 0 {
+        return;
+    }
+    let container = DomNodeId { dom, node };
+    // the line's text leaf, where `TextInput::set_text_in` writes
+    let leaf = info
+        .get_first_child(container)
+        .into_option()
+        .and_then(|line| info.get_first_child(line).into_option())
+        .unwrap_or(container);
+    info.move_cursor_to_document_end(leaf, false);
 }
 
 /// The bar opens (and its history is read the first time).

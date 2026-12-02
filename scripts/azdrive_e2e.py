@@ -1065,6 +1065,10 @@ def run(args, logs):
                 app.screenshot(os.path.join(out, "12-list-thumbnails.png"))
                 app.after("Details again", "AZDRIVE_LAYOUT", r"details",
                           lambda: app.key("6", primary=True, shift=True))
+                # A folder opens with its first row selected and previewed (gradient.png is the first of Pictures): another
+                # picture first, so that selecting gradient.png is a change the preview answers
+                app.after("another picture's preview", "AZDRIVE_PREVIEW", r"image Pictures/tower\.png",
+                          lambda: select_item(app, "tower.png"))
                 app.after("an image preview", "AZDRIVE_PREVIEW", r"image Pictures/gradient\.png",
                           lambda: select_item(app, "gradient.png"))
                 app.until("the image in the preview", lambda: app.has("#" + I("preview-image")))
