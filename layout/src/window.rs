@@ -24178,7 +24178,7 @@ impl LayoutWindow {
     /// a shell syncs that copy only after the layout call returns, so at the end of a layout it still holds the state of the
     /// pass before. The first layout of a window made with the density the system reported (2.625 on a Pixel 8) was
     /// published at the density the window had before it (1.0): every bound of the tree in dp instead of px, until the next
-    /// layout happened to repair it (WP-E1's E16: an AzReader whose library screen has no second layout kept dp bounds for a
+    /// layout happened to repair it (WP-E1's E16: an `AzReader` whose library screen has no second layout kept dp bounds for a
     /// screen reader).
     #[cfg(feature = "a11y")]
     fn update_a11y_tree_after_layout(&mut self, window_state: &FullWindowState) {

@@ -1,7 +1,7 @@
 //! The accessibility tree holds ONE unit, physical pixels, whatever the density was when a node was built.
 //!
 //! A window lays out first at the density it was made with (1.0 before the shell knows the real one) and again at the
-//! density the system reports (2.625 on a Pixel 8). WP-E1's audit of AzReader on the Android emulator found the nodes of
+//! density the system reports (2.625 on a Pixel 8). WP-E1's audit of `AzReader` on the Android emulator found the nodes of
 //! the first layout in dp and the nodes built later in px in the one tree (E16): a screen reader's focus rectangles 2.6
 //! times too small. A node that is the same node at another density is another node: its bounds are the box times the
 //! density, in every pass.
