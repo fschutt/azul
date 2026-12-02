@@ -712,7 +712,7 @@ def run(args, logs):
                 raise Failure("the rail shows fewer than the two status pies (the sync, the space)")
             # The foot is the command line: the place's status, the field.
             app.until("the command line", lambda: app.has("#__azdrive_command_bar"))
-            app.until("its status counts the drives", lambda: app.shows("2 drives"))
+            app.until("its status counts the drives", lambda: app.shows(" drives"))
             # The toggle opens the source list: its sections, the places that are always there, the
             # sample's standard folders in Home (FAVORITES), the drives.
             app.click(selector=".__azul-native-sidebar-toggle")

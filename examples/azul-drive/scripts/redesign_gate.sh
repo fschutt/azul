@@ -10,6 +10,7 @@
 #   check       codegen of the bindings from the api.json as it stands, then `cargo check -p AzDrive --all-targets` (no library is linked)
 #   clippy      `cargo clippy -p AzDrive --all-targets --no-deps -- -D warnings`, the apps' lint gate (scripts/ci/sheet_gate.sh `apps_clippy`);
 #               lint_summary.py prints the findings of AzDrive's own files (the count per lint first)
+#   clippy_fix  (only when named) `cargo clippy --fix` over AzDrive: the patch of what clippy fixes by itself, azdrive-clippy-fix.patch
 #   build       the desktop QA build of AzDrive (scripts/ci/desktop_e2e_build.sh linux AzDrive): the shipped libazul with the debug
 #               server, the e2e executor and the test hooks, and the app linked against it (demo-out/apps/AzDrive-e2e-linux)
 #   tests       the tests of AzDrive's lib (all of them; AZDRIVE_TEST_FILTER narrows), linked against the libazul of the bindings (a debug build-dll)
@@ -31,6 +32,10 @@ compiled=1
 run() {
   local name="$1"
   shift
+  # a step that edits the checkout runs only when it is named
+  if [ "$name" = clippy_fix ] && [ -z "$only" ]; then
+    return 0
+  fi
   case ",$only," in
     ",,") ;;
     *",$name,"*) ;;
@@ -103,6 +108,19 @@ clippy() {
   return "$code"
 }
 run clippy clippy
+
+# the lint fixes clippy can apply by itself, as a patch to apply on the Mac (only when named: it edits the checkout)
+clippy_fix() {
+  bindings
+  AZ_LINK_PATH="$STUBDIR" cargo clippy --fix --allow-dirty --allow-no-vcs -p AzDrive --all-targets --no-deps \
+    > azdrive-clippy-fix.txt 2>&1
+  local code=$?
+  git diff -- examples/azul-drive > azdrive-clippy-fix.patch
+  echo "AZDRIVE clippy --fix exit $code: $(git diff --stat -- examples/azul-drive | tail -1)"
+  tail -5 azdrive-clippy-fix.txt
+  return 0
+}
+run clippy_fix clippy_fix
 
 build() {
   cargo run -r -p azul-doc -- codegen all 2>&1 | tail -3
