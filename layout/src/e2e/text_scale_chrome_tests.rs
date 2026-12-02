@@ -79,8 +79,9 @@ fn bottom(r: [f64; 4]) -> f64 {
 fn ribbon() -> StyledDom {
     let group = RibbonGroup::new(AzString::from("Clipboard")).with_items(
         vec![
-            RibbonItem::LargeButton(RibbonButton::new(AzString::from("content_paste"), AzString::from("Paste"))),
-            RibbonItem::LargeButton(RibbonButton::new(AzString::from("content_copy"), AzString::from("Copy"))),
+            // two words each: a label of two words is set on two lines in a block of its own (the class the test looks for)
+            RibbonItem::LargeButton(RibbonButton::new(AzString::from("content_paste"), AzString::from("Paste text"))),
+            RibbonItem::LargeButton(RibbonButton::new(AzString::from("content_copy"), AzString::from("Copy text"))),
         ]
         .into(),
     );

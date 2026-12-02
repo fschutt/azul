@@ -9721,8 +9721,9 @@ mod tests {
                     inner: FloatValue::const_new(0),
                 }),
                 // The one height of every tab's band, whatever the look: it was 92 px here before
-                // the band had one number (`TAB_BAND_PX`).
-                P::const_height(LayoutHeight::const_px(crate::widgets::tabs::TAB_BAND_PX)),
+                // the band had one number (`TAB_BAND_PX`), and it is the least the band is tall: it grows
+                // with its groups at a larger text size.
+                P::const_min_height(LayoutMinHeight::const_px(crate::widgets::tabs::TAB_BAND_PX)),
                 P::const_background_content(bg_vec(WHITE)),
                 // And it scrolls sideways, with no scrollbar, where its groups do not fit.
                 P::const_overflow_x(LayoutOverflow::Auto),
