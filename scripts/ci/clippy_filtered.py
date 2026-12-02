@@ -100,6 +100,13 @@ def main(argv):
     cargo_args = args.cargo_args[1:] if args.cargo_args[:1] == ["--"] else args.cargo_args
     allow = {name.strip().removeprefix("clippy::") for name in args.allow.split(",") if name.strip()}
     mine = changed_lines(args.base) if args.base else None
+    if mine is None:
+        print("clippy_filtered: no --base, so an allowed lint is ignored on every line", file=sys.stderr)
+    else:
+        print(
+            f"clippy_filtered: {sum(len(v) for v in mine.values())} changed line(s) in {len(mine)} file(s) against {args.base}",
+            file=sys.stderr,
+        )
 
     command = ["cargo", "clippy", *cargo_args, "--message-format=json", "--", "--cap-lints", "warn"]
     print("+", " ".join(command), file=sys.stderr, flush=True)

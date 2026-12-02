@@ -69,8 +69,10 @@ clippy() {
   # command line; scripts/ci/clippy_filtered.py caps the lints to warnings and sorts them.
   if [ -n "${CLIPPY_ALLOW:-}" ]; then
     local base=()
-    if git fetch -q --depth=1 origin master 2>/dev/null && git rev-parse -q --verify FETCH_HEAD >/dev/null; then
+    if git fetch -q --depth=1 origin master && git rev-parse -q --verify FETCH_HEAD >/dev/null; then
       base=(--base FETCH_HEAD)
+    else
+      echo "clippy: could not fetch origin master: the allowed lints are not checked on the changed lines"
     fi
     python3 scripts/ci/clippy_filtered.py --allow "$CLIPPY_ALLOW" "${base[@]}" -- \
       -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" 2>&1 | tee clippy.txt
