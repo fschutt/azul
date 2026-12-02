@@ -1362,7 +1362,7 @@ impl Experiments {
                     out.push_str("    v_dbg2 = vec4(seg.rect.p0, seg.rect.p1);\n");
                     out.push_str("    v_dbg3 = vec4(seg.uv_rect.p0, seg.uv_rect.p1);\n");
                     out.push_str("    v_dbg4 = vec4(local_coverage_rect.p0, local_coverage_rect.p1);\n");
-                    out.push_str("    v_dbg5 = vec4(prim.clip.p0, prim.clip.p1);\n");
+                    out.push_str("    v_dbg5 = vec4((transform.m * vec4(local_pos, 0.0, 1.0)).xyz, float(qh.transform_id));\n");
                     out.push_str("    v_dbg6 = vec4(task.task_rect.p0, task.content_origin);\n");
                     out.push_str("    v_dbg7 = vec4(task.task_rect.p1, task.device_pixel_scale, z);\n");
                 }
@@ -4549,7 +4549,7 @@ impl Device {
                 .collect();
             let v = vertex(0);
             self.probe_note(format!(
-                "tf draw {number} instance {instance}: ndc {} | part {} segment {} quad_flags {} edge_flags {} | seg.rect {} seg.uv_rect {} coverage {} clip {} | task {} content_origin ({:.1},{:.1}) task.p1 ({:.1},{:.1}) scale {:.3} z {:.1}",
+                "tf draw {number} instance {instance}: ndc {} | part {} segment {} quad_flags {} edge_flags {} | seg.rect {} seg.uv_rect {} coverage {} world ({:.2},{:.2},{:.2}) transform_id {} | task {} content_origin ({:.1},{:.1}) task.p1 ({:.1},{:.1}) scale {:.3} z {:.1}",
                 ndc.join(" "),
                 v[4],
                 v[5],
@@ -4558,7 +4558,10 @@ impl Device {
                 rect(&v[8..12]),
                 rect(&v[12..16]),
                 rect(&v[16..20]),
-                rect(&v[20..24]),
+                v[20],
+                v[21],
+                v[22],
+                v[23],
                 format!("({:.1},{:.1})", v[24], v[25]),
                 v[26],
                 v[27],
