@@ -220,7 +220,7 @@ const VERTEX_FETCH_FS: &str = "#version 300 es\nprecision highp float;\nin vec4 
 /// WebRender's `gpu_cache_update`: one point per texel, written into a float texture (the GPU cache of every phone's frame).
 const SCATTER_VS: &str = "#version 300 es\nin vec4 aValue;\nin vec2 aPosition;\nout highp vec4 vData;\nvoid main() {\n    vData = aValue;\n    gl_Position = vec4(aPosition * 2.0 - 1.0, 0.0, 1.0);\n    gl_PointSize = 1.0;\n}\n";
 const SCATTER_FS: &str = "#version 300 es\nprecision highp float;\nin highp vec4 vData;\nout vec4 oValue;\nvoid main() {\n    oValue = vData;\n}\n";
-const VEC_NEQ_VS: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nuniform sampler2D sData;\nlayout(location = 0) in vec2 aPosition;\nlayout(location = 1) in ivec4 aData;\nflat out lowp ivec4 v_flags;\nstruct RectWithEndpoint { vec2 p0; vec2 p1; };\nstruct QuadSegment { RectWithEndpoint rect; RectWithEndpoint uv_rect; };\nvoid main() {\n    vec4 t0 = texelFetch(sData, ivec2(aData.x, 0), 0);\n    vec4 t1 = texelFetch(sData, ivec2(aData.x, 1), 0);\n    QuadSegment seg;\n    seg.rect = RectWithEndpoint(t0.xy, t0.zw);\n    seg.uv_rect = RectWithEndpoint(t1.xy, t1.zw);\n    v_flags = ivec4(7, 7, 7, 7);\n    if (aData.y == 0) {\n        if (seg.uv_rect.p0 != seg.uv_rect.p1) {\n            v_flags.x = 1;\n        } else {\n            v_flags.x = 0;\n        }\n    } else if (aData.y == 1) {\n        if (any(notEqual(seg.uv_rect.p0, seg.uv_rect.p1))) {\n            v_flags.x = 1;\n        } else {\n            v_flags.x = 0;\n        }\n    } else {\n        if (seg.uv_rect.p0.x != seg.uv_rect.p1.x || seg.uv_rect.p0.y != seg.uv_rect.p1.y) {\n            v_flags.x = 1;\n        } else {\n            v_flags.x = 0;\n        }\n    }\n    vec2 pos = mix(seg.rect.p0, seg.rect.p1, aPosition);\n    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);\n}\n";
+const VEC_NEQ_VS: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nuniform sampler2D sData;\nlayout(location = 0) in vec2 aPosition;\nlayout(location = 1) in ivec4 aData;\nflat out lowp ivec4 v_flags;\nstruct RectWithEndpoint { vec2 p0; vec2 p1; };\nstruct QuadSegment { RectWithEndpoint rect; RectWithEndpoint uv_rect; };\nvoid main() {\n    vec4 t0 = texelFetch(sData, ivec2(aData.x, 0), 0);\n    vec4 t1 = texelFetch(sData, ivec2(aData.x, 1), 0);\n    QuadSegment seg;\n    seg.rect = RectWithEndpoint(t0.xy, t0.zw);\n    seg.uv_rect = RectWithEndpoint(t1.xy, t1.zw);\n    if (aData.z == 0) {\n        v_flags = ivec4(7, 7, 7, 7);\n    } else {\n        v_flags.z = 0;\n        v_flags.w = 1;\n    }\n    if (aData.y == 0) {\n        if (seg.uv_rect.p0 != seg.uv_rect.p1) {\n            v_flags.x = 1;\n        } else {\n            v_flags.x = 0;\n        }\n    } else if (aData.y == 1) {\n        if (any(notEqual(seg.uv_rect.p0, seg.uv_rect.p1))) {\n            v_flags.x = 1;\n        } else {\n            v_flags.x = 0;\n        }\n    } else {\n        if (seg.uv_rect.p0.x != seg.uv_rect.p1.x || seg.uv_rect.p0.y != seg.uv_rect.p1.y) {\n            v_flags.x = 1;\n        } else {\n            v_flags.x = 0;\n        }\n    }\n    vec2 pos = mix(seg.rect.p0, seg.rect.p1, aPosition);\n    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);\n}\n";
 const VEC_NEQ_FS: &str = "#version 300 es\nprecision highp float;\nflat in lowp ivec4 v_flags;\nout vec4 oColour;\nvoid main() {\n    oColour = (v_flags.x == 1) ? vec4(0.0, 1.0, 0.0, 1.0) : ((v_flags.x == 0) ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0));\n}\n";
 const PRECISION_HIGHP_FS: &str = "#version 300 es\nprecision highp float;\nuniform highp sampler2D sTex;\nin vec2 vUv;\nout vec4 oColour;\nvoid main() {\n    oColour = texture(sTex, vUv);\n}\n";
 const PRECISION_MEDIUMP_FS: &str = "#version 300 es\nprecision highp float;\nuniform mediump sampler2D sTex;\nin vec2 vUv;\nout vec4 oColour;\nvoid main() {\n    oColour = texture(sTex, vUv);\n}\n";
@@ -939,7 +939,8 @@ fn phase_sampler_precision(gl: &GenericGlContext, target: Target) -> Row {
 /// 4h. `vec2 != vec2` of struct members (WebRender's `ps_quad_textured` decides whether a quad samples a texture with
 /// `info.segment.uv_rect.p0 != info.segment.uv_rect.p1`): five rectangles (equal, different in both, different in y only, different in x only,
 /// equal again) in three spellings (`!=` on the vectors, `any(notEqual())`, the scalars with `||`), the flag written to a `flat lowp ivec4`
-/// varying. Equal rectangles must come out red, different ones green (blue: the flag did not arrive).
+/// varying, the varying written whole first or by components only (as the quad shader does: `.z`, `.w`, then `.x`, never `.y`). Equal
+/// rectangles must come out red, different ones green (blue: the flag did not arrive).
 fn phase_vec_neq(gl: &GenericGlContext, target: Target, programs: &Programs) -> Row {
     let program = match &programs.vec_neq {
         Ok(program) => *program,
@@ -1007,11 +1008,12 @@ fn phase_vec_neq(gl: &GenericGlContext, target: Target, programs: &Programs) -> 
     let sampler = gl.get_uniform_location(program, "sData");
     gl.uniform_1i(sampler, 0);
     let (w, h) = (int(size.0), int(size.1));
-    let third = h / 3;
-    for spelling in 0..3_i32 {
+    let sixth = h / 6;
+    for band in 0..6_i32 {
+        let (spelling, mode) = (band / 2, band % 2);
         let mut record_bytes: Vec<u8> = Vec::new();
         for case in 0..5_i32 {
-            for v in [case, spelling, 0, 0] {
+            for v in [case, spelling, mode, 0] {
                 record_bytes.extend(v.to_ne_bytes());
             }
         }
@@ -1025,20 +1027,27 @@ fn phase_vec_neq(gl: &GenericGlContext, target: Target, programs: &Programs) -> 
         gl.vertex_attrib_i_pointer(1, 4, glconst::INT, 16, 0);
         gl.enable_vertex_attrib_array(1);
         gl.vertex_attrib_divisor(1, 1);
-        gl.viewport(0, spelling * third, w, third);
+        gl.viewport(0, band * sixth, w, sixth);
         gl.draw_elements_instanced(glconst::TRIANGLES, 6, glconst::UNSIGNED_SHORT, 0, 5);
     }
     gl.finish();
 
     let (uw, uh) = (size.0.max(15), size.1.max(15));
-    let spellings = ["`!=` on the vectors", "any(notEqual())", "the scalars with ||"];
+    let spellings = [
+        "`!=` on the vectors, the flags written whole first",
+        "`!=` on the vectors, the flags written by component only",
+        "any(notEqual()), the flags written whole first",
+        "any(notEqual()), the flags written by component only",
+        "the scalars with ||, the flags written whole first",
+        "the scalars with ||, the flags written by component only",
+    ];
     let case_names = ["equal zeros", "different in x and y", "different in y only", "different in x only", "equal again"];
     let expected = [RED, GREEN, GREEN, GREEN, RED];
     let mut owned: Vec<(String, [u8; 4], [u8; 4])> = Vec::new();
     for (si, spelling) in spellings.iter().enumerate() {
         for (ci, case) in case_names.iter().enumerate() {
             let x = uw * (2 * u32::try_from(ci).unwrap_or(0) + 1) / 10;
-            let y = uh * (2 * u32::try_from(si).unwrap_or(0) + 1) / 6;
+            let y = uh * (2 * u32::try_from(si).unwrap_or(0) + 1) / 12;
             owned.push((format!("{spelling}, {case}"), expected[ci], px(gl, x, y)));
         }
     }
