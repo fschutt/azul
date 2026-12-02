@@ -28352,14 +28352,6 @@
                                         "callback": "CallbackType"
                                     }
                                 ],
-                                "arg_docs": {
-                                    "data": [
-                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
-                                    ],
-                                    "callback": [
-                                        "Callback of type `CallbackType` invoked by `CallbackInfo::set_open_handler` (`CallbackType` callback wrapper)."
-                                    ]
-                                },
                                 "fn_body": "object.set_open_handler(data, azul_layout::callbacks::Callback::create(callback).to_core())"
                             },
                             "share": {

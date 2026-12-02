@@ -131,7 +131,8 @@ fn the_one_installer_names_every_installer_of_the_extra_modules() {
     installers.sort();
     installers.dedup();
     assert!(installers.len() >= 7, "the scan finds the installers of the seven backends, not {installers:?}");
-    let all = body(&code("dll/src/desktop/extra/mod.rs"), "pub fn ensure_platform_backends");
+    let extra = code("dll/src/desktop/extra/mod.rs");
+    let all = body(&extra, "pub fn ensure_platform_backends");
     for name in &installers {
         assert!(identifiers(all).contains(&name.as_str()), "`{name}` is an installer of an extra module that ensure_platform_backends does not call");
     }

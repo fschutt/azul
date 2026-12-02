@@ -292,7 +292,7 @@ storage() {
   local stub
   stub="$(mktemp -d)"
   : > "$stub/libazul.so"
-  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p azul-storage --features azul --all-targets -- -A clippy::all -D warnings 2>&1 | tee storage-azul-clippy.txt
+  AZ_LINK_PATH="$stub/libazul.so" cargo clippy -p azul-storage --features azul --all-targets --no-deps -- -A clippy::all -D warnings 2>&1 | tee storage-azul-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   return "$code"
 }

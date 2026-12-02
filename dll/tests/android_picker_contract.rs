@@ -78,7 +78,8 @@ fn the_pickers_on_the_screen_are_the_apps_own_and_not_a_process_wide_map() {
 /// `files.folder_grant` answered "cancelled" 315 ms after the start, `files.export` said "no file picker backend is installed").
 #[test]
 fn the_picker_backend_is_installed_with_the_apps_services_and_not_only_by_the_first_layout() {
-    let all = body(&code("dll/src/desktop/extra/mod.rs"), "pub fn ensure_platform_backends");
+    let extra = code("dll/src/desktop/extra/mod.rs");
+    let all = body(&extra, "pub fn ensure_platform_backends");
     assert!(
         all.contains("file_picker::ensure_file_picker_backend()"),
         "the installer App::run calls with the other services names the picker's dispatchers"
