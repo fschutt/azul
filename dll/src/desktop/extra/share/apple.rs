@@ -290,10 +290,12 @@ unsafe fn open_in(
 /// `objc_setAssociatedObject(owner, key, value, OBJC_ASSOCIATION_RETAIN_NONATOMIC)`: `value` lives as long as `owner` (or until
 /// the next call with the same `owner`, which replaces it).
 unsafe fn keep_alive(owner: *mut AnyObject, value: *mut AnyObject) {
+    // the same declaration as the file picker's (`file_picker/ios.rs`): two declarations of one symbol must agree, and the two files
+    // use two Objective-C crates, so the objects are plain pointers here
     extern "C" {
-        fn objc_setAssociatedObject(object: *mut AnyObject, key: *const c_void, value: *mut AnyObject, policy: usize);
+        fn objc_setAssociatedObject(object: *mut c_void, key: *const c_void, value: *mut c_void, policy: usize);
     }
     // the address of a constant is the key
     static KEY: u8 = 0;
-    objc_setAssociatedObject(owner, core::ptr::addr_of!(KEY).cast(), value, 1);
+    objc_setAssociatedObject(owner.cast(), core::ptr::addr_of!(KEY).cast(), value.cast(), 1);
 }

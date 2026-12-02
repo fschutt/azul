@@ -346,17 +346,14 @@ unsafe fn key_root_view_controller() -> *mut Object {
 /// (`OBJC_ASSOCIATION_RETAIN_NONATOMIC = 1`), since UIKit delegate properties are weak.
 #[cfg(target_os = "ios")]
 unsafe fn associate_strong(picker: *mut Object, delegate: *mut Object) {
+    // The same declaration as the share sheet's (`share/apple.rs`, objc2 there): two declarations of one symbol must agree, so the
+    // objects are plain pointers in both.
     extern "C" {
-        fn objc_setAssociatedObject(
-            object: *mut Object,
-            key: *const c_void,
-            value: *mut Object,
-            policy: usize,
-        );
+        fn objc_setAssociatedObject(object: *mut c_void, key: *const c_void, value: *mut c_void, policy: usize);
     }
     // Static address used as the associated-object key.
     static KEY: u8 = 0;
-    objc_setAssociatedObject(picker, &KEY as *const u8 as *const c_void, delegate, 1);
+    objc_setAssociatedObject(picker.cast(), &KEY as *const u8 as *const c_void, delegate.cast(), 1);
 }
 
 // Public entry points
