@@ -28,8 +28,8 @@ pub fn video_widget_dom(widget: azul_layout::widgets::video::VideoWidget) -> azu
     widget.dom()
 }
 
-/// Registers [`video_decode_worker`] once with `azul-layout` (called per frame and from
-/// [`video_widget_dom`]).
+/// Registers [`video_decode_worker`] once with `azul-layout` (called by `App::run` with the other
+/// backends, `extra::ensure_platform_backends`, and from [`video_widget_dom`]).
 pub fn ensure_video_decoder() {
     static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     DONE.get_or_init(|| {

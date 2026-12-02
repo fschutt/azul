@@ -6,7 +6,8 @@ use azul_css::{corety::OptionString, AzString, StringVec};
 
 use super::{
     export_result_from_status, export_unavailable, export_without_backend, folder_result_from_status, folder_without_backend,
-    multi_result_from_status, open_result_from_status, save_result_from_status, FilePickerStatus, SaveTargetKind,
+    multi_result_from_status, multi_without_backend, open_result_from_status, open_without_backend, save_result_from_status,
+    save_without_backend, FilePickerStatus, SaveTargetKind,
 };
 
 fn s(text: &str) -> AzString {
@@ -149,15 +150,26 @@ fn an_export_that_failed_saved_nothing_and_is_not_a_cancel() {
 }
 
 /// The emulator proof's first run asked for a folder and for an export on the first tick, before the backend was installed: the folder
-/// request answered "cancelled" (nobody had been asked), the export said why. Both say why.
+/// request answered "cancelled" (nobody had been asked), the export said why. Every dialog says why, none cancels.
 #[test]
-fn a_build_without_the_picker_backend_fails_a_folder_and_an_export_and_does_not_cancel_them() {
+fn a_build_without_the_picker_backend_fails_every_dialog_and_does_not_cancel_any() {
     let folder = folder_without_backend();
     assert_eq!(folder.locator, OptionString::None);
     let reason = folder.error.as_ref().expect("a folder request nobody could answer says why").as_str().to_string();
-    assert!(reason.contains("no file picker backend"), "{reason}");
+    assert!(reason.contains("no folder dialog") && reason.contains("no file picker backend"), "{reason}");
     let export = export_without_backend();
     assert_eq!(export.saved_as, OptionString::None);
     let reason = export.error.as_ref().expect("an export nobody could answer says why").as_str().to_string();
-    assert!(reason.contains("no file picker backend"), "{reason}");
+    assert!(reason.contains("no export dialog") && reason.contains("no file picker backend"), "{reason}");
+    for (what, answer) in [("file", open_without_backend("file")), ("folder", open_without_backend("folder"))] {
+        assert!(answer.path.as_ref().is_none(), "{what}: no path");
+        let reason = answer.error.as_ref().unwrap_or_else(|| panic!("{what}: a failure, not a cancel")).as_str().to_string();
+        assert!(reason.contains(&format!("no {what} dialog")), "{reason}");
+    }
+    let many = multi_without_backend();
+    assert!(many.paths.as_ref().is_empty());
+    assert!(many.error.as_ref().is_some(), "the several files: a failure, not a cancel");
+    let save = save_without_backend();
+    assert!(save.target.as_ref().is_none());
+    assert!(save.error.as_ref().is_some(), "the save target: a failure, not a cancel");
 }

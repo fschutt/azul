@@ -1122,13 +1122,9 @@ impl FileDialog {
                         Box::new(move || open_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
-                // A shell that registered no picker: resolve as cancelled
-                // instead of leaving the request open forever.
-                None => request::complete(
-                    data,
-                    on_result,
-                    FileOpenResult::new(OptionFilePath::None),
-                ),
+                // A build that installed no picker: resolve as a failure that says so
+                // instead of leaving the request open forever (a cancel is what a person does).
+                None => request::complete(data, on_result, open_without_backend("file")),
             }
         }
     }
@@ -1205,11 +1201,7 @@ impl FileDialog {
                         Box::new(move || open_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
-                None => request::complete(
-                    data,
-                    on_result,
-                    FileOpenResult::new(OptionFilePath::None),
-                ),
+                None => request::complete(data, on_result, open_without_backend("folder")),
             }
         }
     }
@@ -1428,11 +1420,7 @@ impl FileDialog {
                         Box::new(move || multi_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
-                None => request::complete(
-                    data,
-                    on_result,
-                    FileOpenMultiResult::new(FilePathVec::from_vec(Vec::new())),
-                ),
+                None => request::complete(data, on_result, multi_without_backend()),
             }
         }
     }
@@ -1523,11 +1511,7 @@ impl FileDialog {
                         Box::new(move || save_result_from_status(handle.poll()).map(RefAny::new)),
                     )
                 }
-                None => request::complete(
-                    data,
-                    on_result,
-                    SaveTargetResult::new(OptionSaveTarget::None),
-                ),
+                None => request::complete(data, on_result, save_without_backend()),
             }
         }
     }
@@ -1583,17 +1567,41 @@ impl FileDialog {
     }
 }
 
-/// The answer of a folder request on a phone where no picker backend is installed: a failure that says so, never a cancel (a cancel is
+/// Why a request of a phone's file dialog found no picker: no backend is installed. A failure that says so, never a cancel (a cancel is
 /// what a person does; a build without the backend did not ask anyone).
 #[cfg(any(target_os = "android", target_os = "ios", test))]
-pub(crate) fn folder_without_backend() -> FolderPickResult {
-    FolderPickResult::failed(AzString::from("this build has no folder dialog (no file picker backend is installed)"))
+fn no_picker_backend(dialog: &str) -> AzString {
+    AzString::from(format!("this build has no {dialog} dialog (no file picker backend is installed)"))
 }
 
-/// The answer of an export request on a phone where no picker backend is installed: a failure that says so, never a cancel.
+/// The answer of a file or folder request (`open_file`, `open_directory`) where no picker backend is installed.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn open_without_backend(dialog: &str) -> FileOpenResult {
+    FileOpenResult::failed(no_picker_backend(dialog))
+}
+
+/// The answer of `open_multiple_files` where no picker backend is installed.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn multi_without_backend() -> FileOpenMultiResult {
+    FileOpenMultiResult::failed(no_picker_backend("file"))
+}
+
+/// The answer of `save_file` where no picker backend is installed.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn save_without_backend() -> SaveTargetResult {
+    SaveTargetResult::failed(no_picker_backend("save"))
+}
+
+/// The answer of a folder request (`open_folder`) where no picker backend is installed.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn folder_without_backend() -> FolderPickResult {
+    FolderPickResult::failed(no_picker_backend("folder"))
+}
+
+/// The answer of an export request (`export_bytes`) where no picker backend is installed.
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 pub(crate) fn export_without_backend() -> ExportResult {
-    ExportResult::failed(AzString::from("this build has no export dialog (no file picker backend is installed)"))
+    ExportResult::failed(no_picker_backend("export"))
 }
 
 /// Why [`FileDialog::save_bytes`] answers `false` on a phone: nothing was written, because there is no dialog yet that
@@ -2448,10 +2456,11 @@ mod autotest_generated {
     }
 
     // A mobile build whose shell registered no picker backend resolves every
-    // file dialog as cancelled - never a request that stays open forever.
+    // file dialog as a failure that says so (never a cancel: nobody was asked) -
+    // never a request that stays open forever.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     #[test]
-    fn mobile_file_dialogs_without_a_backend_resolve_as_cancelled() {
+    fn mobile_file_dialogs_without_a_backend_resolve_as_failures_that_say_so() {
         if has_file_picker_backend() {
             return;
         }
@@ -2469,18 +2478,21 @@ mod autotest_generated {
             .into_option()
             .expect("a FileOpenResult");
         assert!(open.path.is_none());
+        assert!(open.error.as_ref().is_some(), "a failure, not a cancel");
 
         FileDialog::open_directory(s("t"), OptionString::None, RefAny::new(()), cb.clone());
         let dir = FileOpenResult::downcast(take_single_result())
             .into_option()
             .expect("a FileOpenResult");
         assert!(dir.path.is_none());
+        assert!(dir.error.as_ref().is_some(), "a failure, not a cancel");
 
         FileDialog::save_file(s("t"), s("doc.md"), RefAny::new(()), cb.clone());
         let save = SaveTargetResult::downcast(take_single_result())
             .into_option()
             .expect("a SaveTargetResult");
         assert!(save.target.is_none());
+        assert!(save.error.as_ref().is_some(), "a failure, not a cancel");
 
         FileDialog::open_multiple_files(
             s("t"),
@@ -2493,6 +2505,7 @@ mod autotest_generated {
             .into_option()
             .expect("a FileOpenMultiResult");
         assert!(many.paths.as_ref().is_empty());
+        assert!(many.error.as_ref().is_some(), "a failure, not a cancel");
     }
 }
 
