@@ -260,8 +260,9 @@ fn a_dialog_is_a_sheet_at_the_bottom_of_a_narrow_window() {
         (title.origin.x - sheet.origin.x).abs() <= 1.5 && (sheet.size.width - title.size.width).abs() <= 3.0,
         "the title band spans the card, edge to edge (not past it): {title:?} in {sheet:?}"
     );
+    // (the skin puts it 3 px - flora - or 8 px - flat - below the top of the card's padding box, inside the 1 px border)
     assert!(
-        close.origin.y >= sheet.origin.y - 8.0 && close.origin.y <= sheet.origin.y + 8.0,
+        close.origin.y >= sheet.origin.y && close.origin.y <= sheet.origin.y + 12.0,
         "the close box hangs from the top of the title band: {close:?} in {sheet:?}"
     );
     assert!(close.size.width >= 44.0 && close.size.height >= 44.0, "a finger can hit it: {close:?}");
