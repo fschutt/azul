@@ -126,6 +126,13 @@ On the File tab the ... beside the location's name opens File's old items (Impor
 2. The settings page (Mod+,) replaces the window
 3. Escape: the window again
 
+## contacts_desktop_settings_page_switches_the_mode
+
+Mod+, opens the kit's settings page in the window (General: the appearance, the language); choosing Dark and OK leaves the page and the window is dark.
+
+1. The settings page: the categories at the left, General's options (theme, mode, language)
+2. Dark chosen and kept with OK: the window is dark
+
 ## contacts_desktop_file_menu_runs_an_item
 
 The menu behind the ... of the location runs a row's command: Import contacts opens the import screen.

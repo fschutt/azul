@@ -263,3 +263,9 @@ azcontacts-arrive-left-out = { $count ->
     [one] 1 weitere Kontaktdatei wurde ausgelassen: es öffnet immer nur eine Datei.
    *[other] { $count } weitere Kontaktdateien wurden ausgelassen: es öffnet immer nur eine Datei.
  }
+azcontacts-remove-phone = Diese Telefonnummer entfernen
+azcontacts-remove-email = Diese E-Mail-Adresse entfernen
+azcontacts-remove-address = Diese Adresse entfernen
+azcontacts-remove-field = Dieses Feld entfernen
+azcontacts-merge-previous = Vorheriges Paar
+azcontacts-merge-next = Nächstes Paar

@@ -16,7 +16,8 @@
 //! `azcontacts_load_sample` does the same, `e2e_ops.rs`); a `.vcf` given on the command line opens
 //! the import preview.
 //!
-//! On stdout, for scripts/azcontacts_e2e.py and scripts/wp_b_audit.py: `AZCONTACTS_LOADED <n>`,
+//! On stdout, for scripts/wp_b_audit.py and the log of a scenario run (the scenarios themselves ask the
+//! state op, `e2e_ops.rs`): `AZCONTACTS_LOADED <n>`,
 //! `AZCONTACTS_VIEW <n>` (the list's length after a search or a filter),
 //! `AZCONTACTS_SELECTED <uid> <name>`, `AZCONTACTS_SAVED <uid>`,
 //! `AZCONTACTS_DELETED <uid>`, `AZCONTACTS_PROBLEMS <text>`,
@@ -38,7 +39,7 @@ use azul::{
         TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType,
     },
     dialog::{FileDialog, FileOpenResult},
-    dom::ClipboardContent,
+    dom::{AccessibilityInfo, AccessibilityRole, ClipboardContent},
     error::ResultRawImageDecodeImageError,
     image::{ImageRef, RawImage},
     option::{OptionFileTypeList, OptionString},
@@ -102,7 +103,7 @@ pub const ABOUT: AboutInfo = AboutInfo {
 };
 
 /// The keys (the group and what each does are keys of the resources).
-pub const SHORTCUTS: [Shortcut; 10] = [
+pub static SHORTCUTS: [Shortcut; 10] = [
     Shortcut::new("azcontacts-contacts", "Mod+N", "azcontacts-new-contact"),
     Shortcut::new("azcontacts-contacts", "Mod+E", "azcontacts-shortcut-edit"),
     Shortcut::new("azcontacts-contacts", "Mod+S", "azcontacts-shortcut-save"),
@@ -116,13 +117,13 @@ pub const SHORTCUTS: [Shortcut; 10] = [
 ];
 
 /// The app's category of the settings page (said by `azcontacts-category-contacts`).
-const APP_CATEGORIES: [&str; 1] = ["Contacts"];
+static APP_CATEGORIES: [&str; 1] = ["Contacts"];
 
 /// The labels the edit form offers: vCard's words, kept in the files as they are; the window
 /// says them by `azcontacts-label-<label>` ([`label_word`]).
-pub const PHONE_LABELS: [&str; 6] = ["mobile", "work", "home", "main", "fax", "other"];
-pub const EMAIL_LABELS: [&str; 3] = ["home", "work", "other"];
-pub const ADDRESS_LABELS: [&str; 3] = ["home", "work", "other"];
+pub static PHONE_LABELS: [&str; 6] = ["mobile", "work", "home", "main", "fax", "other"];
+pub static EMAIL_LABELS: [&str; 3] = ["home", "work", "other"];
+pub static ADDRESS_LABELS: [&str; 3] = ["home", "work", "other"];
 
 const TAG_LOAD: u64 = 1;
 pub(crate) const TAG_WRITE: u64 = 2;
@@ -667,11 +668,19 @@ fn label_drop(app: &RefAny, kind: RowKind, index: usize, labels: &[&str], curren
 }
 
 fn remove_button(app: &RefAny, kind: RowKind, index: usize, id: AzString) -> Dom {
+    // an icon alone: its words are what a screen reader says
+    let name = t(match kind {
+        RowKind::Phone => "azcontacts-remove-phone",
+        RowKind::Email => "azcontacts-remove-email",
+        RowKind::Address => "azcontacts-remove-address",
+        RowKind::Custom | RowKind::Group => "azcontacts-remove-field",
+    });
     Button::create("")
         .with_icon("remove_circle_outline")
         .with_on_click(RefAny::new(RowKindRef { app: app.clone(), kind, index }), on_remove_row as ButtonOnClickCallbackType)
         .dom()
         .with_id(id)
+        .with_accessibility_assign(AccessibilityInfo::named(name, AccessibilityRole::PushButton))
 }
 
 fn add_button(app: &RefAny, kind: RowKind, text: &str, id: AzString) -> Dom {
@@ -1197,7 +1206,8 @@ pub(crate) fn merge_view(s: &ContactsApp, app: &RefAny, st: &MergeState) -> Dom 
                     "font-size: 1.125rem; font-weight: 600; flex-grow: 1;",
                     text(t_args("azcontacts-duplicates-count", &[("count", Arg::from(st.pairs.len()))])),
                 ),
-                button("\u{2039}", ids::MERGE_PREV, app, on_merge_prev),
+                button("\u{2039}", ids::MERGE_PREV, app, on_merge_prev)
+                    .with_accessibility_assign(AccessibilityInfo::named(t("azcontacts-merge-previous"), AccessibilityRole::PushButton)),
                 block(
                     "font-size: 0.8125rem;",
                     text(t_args(
@@ -1206,7 +1216,8 @@ pub(crate) fn merge_view(s: &ContactsApp, app: &RefAny, st: &MergeState) -> Dom 
                     )),
                 )
                 .with_id(ids::MERGE_POSITION),
-                button("\u{203a}", ids::MERGE_NEXT, app, on_merge_next),
+                button("\u{203a}", ids::MERGE_NEXT, app, on_merge_next)
+                    .with_accessibility_assign(AccessibilityInfo::named(t("azcontacts-merge-next"), AccessibilityRole::PushButton)),
             ],
         ),
         block(

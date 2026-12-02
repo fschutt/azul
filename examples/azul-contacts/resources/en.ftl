@@ -263,3 +263,9 @@ azcontacts-arrive-left-out = { $count ->
     [one] 1 more contacts file was left out: one file opens at a time.
    *[other] { $count } more contacts files were left out: one file opens at a time.
  }
+azcontacts-remove-phone = Remove this phone number
+azcontacts-remove-email = Remove this email address
+azcontacts-remove-address = Remove this address
+azcontacts-remove-field = Remove this field
+azcontacts-merge-previous = Previous pair
+azcontacts-merge-next = Next pair
