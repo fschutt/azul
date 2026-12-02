@@ -49,7 +49,7 @@
 //! worker, `AZMAPS_ROUTE <mode> <km>
 //! <minutes> <compute_ms>` when its route comes back from the route worker,
 //! `AZMAPS_PANEL open|closed` (the desktop panel folded or shown), `AZMAPS_CHIP <n> <words>`, `AZMAPS_SHARE <link>`,
-//! `AZMAPS_STYLE <key>` (the layers' menu), `AZMAPS_LIMIT search|pins <max>` (a text longer than the search takes was refused; the oldest dropped pins were cut). With `--stats` (`args.rs`): `AZMAPS_LAYOUT
+//! `AZMAPS_STYLE <key>` (the layers' menu), `AZMAPS_LIMIT search|source|pins <max>` (a text longer than the search or the GPS source's field takes was refused; the oldest dropped pins were cut). With `--stats` (`args.rs`): `AZMAPS_LAYOUT
 //! <n> <us>` for every window rebuild (how long `layout` took), `AZMAPS_PAN
 //! map <us>` for every step of a pan (how long AzMaps took for it), and the map widget's `AZ_MAP_TILES` /
 //! `AZ_MAP_RENDER` / `AZ_MAP_TILE` counters.

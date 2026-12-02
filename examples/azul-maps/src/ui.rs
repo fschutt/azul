@@ -20,6 +20,12 @@
 //! away to its search key; a phone holds the search bar and the chips on top of the map and the views
 //! in a sheet dragged between a peek, half the screen and the full height. The zoom, locate and map
 //! style keys float at the right of the map in both.
+//!
+//! Which of the two is chosen by the engine's threshold query `window_width_less_than` (recorded, so a
+//! resize across the width builds the window again: [`Frame::wide`]); the text size is read in
+//! layout (`get_accessibility_preferences`) and the boxes that stand for lines of text - the bar,
+//! the sheet's peek, what the full sheet leaves above itself - grow with it ([`Frame::scale`]): the
+//! text itself grows by the engine's own rule, a box sized in px does not.
 
 use azul::{
     callbacks::{

@@ -1081,7 +1081,23 @@ extern "C" fn on_device(mut app: RefAny, mut info: CallbackInfo, index: usize) -
     Update::RefreshDom
 }
 
+/// The longest text the GPS source's field takes, in characters: a gpsd address or the path of a file is far shorter. A longer text (a
+/// pasted page) is refused with a diagnostic line, the field keeps what it had.
+pub(crate) const MAX_SOURCE_CHARS: usize = 1024;
+
+/// Whether `text` is no longer than [`MAX_SOURCE_CHARS`] (looks at no more of it than that).
+pub(crate) fn source_text_fits(text: &str) -> bool {
+    text.chars().nth(MAX_SOURCE_CHARS).is_none()
+}
+
 extern "C" fn on_source_text(mut app: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    if !source_text_fits(state.get_text().as_str()) {
+        println!("AZMAPS_LIMIT source {MAX_SOURCE_CHARS}");
+        return OnTextInputReturn {
+            update: Update::DoNothing,
+            valid: TextInputValid::No,
+        };
+    }
     if let Some(mut s) = app.downcast_mut::<MapState>() {
         s.drive.source_text = state.get_text().as_str().to_string();
     }
@@ -1106,3 +1122,7 @@ extern "C" fn on_source_apply(mut app: RefAny, mut info: CallbackInfo) -> Update
     choose_source(&mut app, &mut info, source);
     Update::RefreshDom
 }
+
+#[cfg(test)]
+#[path = "drive_ui_test.rs"]
+mod drive_ui_test;
