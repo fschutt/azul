@@ -1151,6 +1151,9 @@ pub struct Experiments {
     pub txt_quad_texel: bool,
     /// ... paints the alpha of the texel it samples as grey.
     pub txt_quad_texel_alpha: bool,
+    /// Every pixel of every textured-quad program is painted by its flags: red = the textured flag as the fragment stage sees it, green = 1,
+    /// blue = the edge flag: a quad that is drawn shows, one that is not leaves the tile as it was; whether the flag arrives is the red.
+    pub txt_quad_flag: bool,
     /// The flags varying of the quads is `highp` instead of `lowp`.
     pub txt_flags_highp: bool,
     /// The quads do not antialias their edges.
@@ -1186,6 +1189,7 @@ impl Experiments {
                 "txt_quad_texel" => e.txt_quad_texel = true,
                 "txt_quad_texel_alpha" => e.txt_quad_texel_alpha = true,
                 "txt_flags_highp" => e.txt_flags_highp = true,
+                "txt_quad_flag" => e.txt_quad_flag = true,
                 "txt_no_aa" => e.txt_no_aa = true,
                 _ => {}
             }
@@ -1206,6 +1210,7 @@ impl Experiments {
             || self.txt_quad_texel
             || self.txt_quad_texel_alpha
             || self.txt_flags_highp
+            || self.txt_quad_flag
             || self.txt_no_aa
     }
 
@@ -1273,6 +1278,9 @@ impl Experiments {
                 };
                 if let Some(debug) = debug {
                     text = format!("    oFragColor = (v_flags.x != 0) ? {debug} : output_color;");
+                }
+                if self.txt_quad_flag {
+                    text = "    oFragColor = vec4(float(v_flags.x != 0), 1.0, float(v_flags.w != 0), 1.0);".to_owned();
                 }
             }
             out.push_str(&text);
