@@ -27,7 +27,7 @@ step() {
     echo "=== $name: $*"
     "$@" > "out/gate-$name.log" 2>&1
     local rc=$?
-    grep -E "^test result|^error(\[E[0-9]+\])?:|^ +--> |FAILED|panicked at|could not compile|^\[(ok|FAIL|skip)\]|^CHECK |^clippy findings read|^  allowed |^[^ :]+:[0-9]+: \[" "out/gate-$name.log" | head -80
+    grep -E "^test result|^error(\[E[0-9]+\])?:|^ +--> |FAILED|panicked at|could not compile|^\[(ok|FAIL|skip)\]|^CHECK |^clippy: |on a line this branch changed|^  allowed, not on a changed line" "out/gate-$name.log" | head -80
     echo "GATE $name: exit $rc"
     results+=("$name:$rc")
 }
