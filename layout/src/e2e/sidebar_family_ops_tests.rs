@@ -568,3 +568,47 @@ fn escape_gives_the_edit_up() {
     assert_passes(&result, &told);
     assert_eq!(location_kinds(&told).first().map(|k| k.0), Some(LocationEventKind::EditCancelled), "{}", told_text(&told));
 }
+
+// ---- DIAGNOSTIC (temporary): what the engine says about the slop and the field ----
+
+fn responses(result: &E2eTestResult) -> String {
+    result
+        .steps
+        .iter()
+        .map(|s| format!("step {} {} [{}] error={:?} response={}", s.step_index, s.op, s.status, s.error, s.response.as_ref().map(ToString::to_string).unwrap_or_default()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn diag_slop() {
+    let steps = vec![
+        frame(),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-slop" }),
+        serde_json::json!({ "op": "hit_test", "x": 18.0, "y": 19.0 }),
+        serde_json::json!({ "op": "hit_test", "x": 8.0, "y": 19.0 }),
+        serde_json::json!({ "op": "hit_test", "x": 30.0, "y": 19.0 }),
+        serde_json::json!({ "op": "hit_test", "x": 48.0, "y": 19.0 }),
+        serde_json::json!({ "op": "click", "selector": ".__azul-native-sidebar-slop" }),
+        frame(),
+        serde_json::json!({ "op": "get_cursor_state" }),
+    ];
+    let (result, told) = run("diag_slop", DESKTOP, DESKTOP_WINDOW, &steps);
+    panic!("DIAG slop\n{}\n{}", responses(&result), told_text(&told));
+}
+
+#[test]
+fn diag_field() {
+    let steps = vec![
+        frame(),
+        frame(),
+        serde_json::json!({ "op": "get_focus_state" }),
+        serde_json::json!({ "op": "key_down", "key": "x", "text": "x" }),
+        serde_json::json!({ "op": "key_up", "key": "x" }),
+        frame(),
+        serde_json::json!({ "op": "get_focus_state" }),
+        serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-location-edit" }),
+    ];
+    let (result, told) = run_page("diag_field", (600, 120), &steps, |t| location_page(t, true));
+    panic!("DIAG field\n{}\n{}", responses(&result), told_text(&told));
+}

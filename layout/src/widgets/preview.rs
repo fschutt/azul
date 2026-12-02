@@ -1290,10 +1290,11 @@ fn build(i: Preview) -> Dom {
     )
         .with_callbacks(
             alloc::vec![
-                // the press must land on the Preview; everything after it is followed wherever the pointer goes
+                // the press must land on the Preview; everything after it is followed wherever the pointer goes (`MouseMove`:
+                // the pointer moved; `MouseOver` is the entry of a node and does not come again while the pointer stays in it)
                 cb(EventFilter::Hover(HoverEventFilter::MouseDown), state.clone(), on_press),
                 cb(EventFilter::Hover(HoverEventFilter::TouchStart), state.clone(), on_press),
-                cb(EventFilter::Window(WindowEventFilter::MouseOver), state.clone(), on_move),
+                cb(EventFilter::Window(WindowEventFilter::MouseMove), state.clone(), on_move),
                 cb(EventFilter::Window(WindowEventFilter::TouchMove), state.clone(), on_move),
                 cb(EventFilter::Window(WindowEventFilter::MouseUp), state.clone(), on_release),
                 cb(EventFilter::Window(WindowEventFilter::TouchEnd), state.clone(), on_release),

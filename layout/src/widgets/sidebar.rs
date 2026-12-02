@@ -2655,7 +2655,7 @@ fn build(sb: Sidebar) -> Dom {
                     // the press must land on the rail; the moves and the end are followed wherever the pointer goes
                     callback(EventFilter::Hover(HoverEventFilter::MouseDown), swipe.clone(), on_swipe_press),
                     callback(EventFilter::Hover(HoverEventFilter::TouchStart), swipe.clone(), on_swipe_press),
-                    callback(EventFilter::Window(WindowEventFilter::MouseOver), swipe.clone(), on_swipe_mouse_move),
+                    callback(EventFilter::Window(WindowEventFilter::MouseMove), swipe.clone(), on_swipe_mouse_move),
                     callback(EventFilter::Window(WindowEventFilter::TouchMove), swipe.clone(), on_swipe_touch_move),
                     callback(EventFilter::Window(WindowEventFilter::MouseUp), swipe.clone(), on_swipe_end),
                     callback(EventFilter::Window(WindowEventFilter::TouchEnd), swipe.clone(), on_swipe_end),

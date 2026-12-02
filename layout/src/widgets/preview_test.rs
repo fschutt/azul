@@ -241,13 +241,17 @@ fn the_size_property_is_width_for_the_right_dock_and_height_for_the_bottom() {
 fn the_container_listens_for_the_mouse_and_the_finger() {
     let dom = preview().with_form(FormFactor::Phone).dom();
     let events: Vec<EventFilter> = dom.root.get_callbacks().as_ref().iter().map(|c| c.event).collect();
+    // the press lands on the container; the moves and the end are window-level: the pointer leaves the border, a finger outruns the
+    // pane, and a touch is delivered to the node under it only
     for filter in [
         EventFilter::Hover(HoverEventFilter::MouseDown),
-        EventFilter::Hover(HoverEventFilter::MouseOver),
-        EventFilter::Hover(HoverEventFilter::MouseUp),
         EventFilter::Hover(HoverEventFilter::TouchStart),
-        EventFilter::Hover(HoverEventFilter::TouchMove),
-        EventFilter::Hover(HoverEventFilter::TouchEnd),
+        EventFilter::Window(WindowEventFilter::MouseMove),
+        EventFilter::Window(WindowEventFilter::TouchMove),
+        EventFilter::Window(WindowEventFilter::MouseUp),
+        EventFilter::Window(WindowEventFilter::TouchEnd),
+        EventFilter::Window(WindowEventFilter::TouchCancel),
+        EventFilter::Hover(HoverEventFilter::MouseLeave),
     ] {
         assert!(events.contains(&filter), "{filter:?}");
     }

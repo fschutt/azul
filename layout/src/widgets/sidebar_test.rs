@@ -973,7 +973,7 @@ fn a_rail_with_an_app_callback_listens_for_the_swipe_and_one_without_does_not() 
     for filter in [
         EventFilter::Hover(HoverEventFilter::MouseDown),
         EventFilter::Hover(HoverEventFilter::TouchStart),
-        EventFilter::Window(WindowEventFilter::MouseOver),
+        EventFilter::Window(WindowEventFilter::MouseMove),
         EventFilter::Window(WindowEventFilter::TouchMove),
         EventFilter::Window(WindowEventFilter::MouseUp),
         EventFilter::Window(WindowEventFilter::TouchEnd),
