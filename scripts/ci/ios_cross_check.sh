@@ -21,9 +21,12 @@ set -uo pipefail
 
 target="${AZ_IOS_CHECK_TARGET:-aarch64-apple-ios-sim}"
 features="${1:-std,logging,link-static,a11y,map-tiles,pdf}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$here/sdk_install.sh"
 cd "$(dirname "$0")/../.."
 
-rustup target add "$target" >/dev/null 2>&1 || true
+# (it was `rustup target add ... >/dev/null 2>&1 || true`: a target that did not arrive showed up as a link error much later)
+az_rustup_target_add "$target" || { echo "rustup target $target could not be installed (the lines of the tries are above)"; exit 3; }
 
 if [ "$(uname -s)" != "Darwin" ]; then
   # cc-rs reads CC_<target with underscores>, CXX_ and AR_ first
