@@ -265,3 +265,9 @@ AzContacts on a phone under the SYSTEM text size, which the run sets before it s
 1. The list, the rail and the pane at this text size
 2. The drawer at this text size
 3. A contact's sheet at this text size
+
+## contacts_phone_the_a_to_z_strip
+0. The A-Z strip on a phone: a finger wide (48 dp), the letters narrow and dimmed where no contact starts with them
+1. A finger down on the strip: the letter under it is lit, a bubble beside the strip names it, the list shows that letter's section
+2. Dragged down the strip: the bubble follows the finger, the list follows the letter
+3. The finger lifted: the bubble is gone, the list stays at the letter
