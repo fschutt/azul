@@ -3685,6 +3685,9 @@ pub(crate) fn touch_pill(
 /// icon-only pills of a strip by.
 pub const ICON_PILL_CLASS: &str = "__azul-native-tabs-icon-pill";
 
+/// The class of the icon inside an icon pill: what a test finds its box by.
+pub const ICON_PILL_GLYPH_CLASS: &str = "__azul-native-tabs-icon-pill-glyph";
+
 /// The size of an icon pill's icon, in px: the glyph of a 32 px pill.
 const ICON_PILL_GLYPH: isize = 20;
 
@@ -3693,9 +3696,11 @@ const ICON_PILL_GLYPH: isize = 20;
 #[must_use]
 pub(crate) fn icon_pill_body(icon: &str) -> Dom {
     crate::widgets::widget_p_chrome().with_child(
-        Dom::create_icon(AzString::from(icon)).with_css(&format!(
-            "font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;"
-        )),
+        Dom::create_icon(AzString::from(icon))
+            .with_class(AzString::from_const_str(ICON_PILL_GLYPH_CLASS))
+            .with_css(&format!(
+                "font-size: {ICON_PILL_GLYPH}px; line-height: 1; flex-grow: 0; user-select: none;"
+            )),
     )
 }
 
