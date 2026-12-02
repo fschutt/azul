@@ -14,6 +14,7 @@
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
 #   widgets_check  the AzWidgets example builds over the C ABI (the QA build, scripts/ci/desktop_e2e_build.sh; after the autofix step's api.json)
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests (no --codegen needed)
+#   dll_tests  the bindings, then `cd dll && cargo test` as the CI's "DLL tests" step (the flora window's mask test is one of them)
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the
 # script is 0 only when every step that ran passed.
 set -uo pipefail
@@ -61,7 +62,10 @@ workspace() {
 run workspace workspace
 
 clippy() {
-  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy.txt
+  # CLIPPY_EXTRA: lint flags added after `-D warnings` (the doc lints of the 2026-12-01 docs rewrite, until the crates are clean:
+  # `-A clippy::doc_markdown -A clippy::too_long_first_doc_paragraph -A clippy::missing_safety_doc`)
+  # shellcheck disable=SC2086
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings ${CLIPPY_EXTRA:-} 2>&1 | tee clippy.txt
   return "${PIPESTATUS[0]}"
 }
 run clippy clippy
@@ -162,6 +166,18 @@ dll_check() {
   return "$code"
 }
 run dll_check dll_check
+
+# The unit and integration tests of azul-dll in its default features, as the CI's "DLL tests" step runs them (the bindings of the
+# api.json as it stands first: azul-dll does not build without them). The tests of the flora window's masks, the shells' pure
+# logic (android_core, ios_logic) and the compositor live here, not in the three crates the `workspace` step tests.
+dll_tests() {
+  cargo run -r -p azul-doc -- codegen all || return 1
+  (cd dll && cargo test --no-fail-fast 2>&1 | tee ../dll-tests.txt)
+  local code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh dll-tests.txt || code=1
+  return "$code"
+}
+run dll_tests dll_tests
 
 # AzWidgets over the C ABI: the page of this work builds against the bindings of the api.json as it stands. Not
 # `cargo check -p AzWidgets`: azul-dll refuses the `link-dynamic` feature the example asks for without the shipped library, which
