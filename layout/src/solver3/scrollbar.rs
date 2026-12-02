@@ -14,9 +14,57 @@ use azul_core::{
     dom::{DomId, NodeId, ScrollbarOrientation},
     geom::{LogicalPosition, LogicalRect, LogicalSize},
 };
-use azul_css::props::style::scrollbar::LayoutScrollbarWidth;
+use azul_css::props::{layout::LayoutOverflow, style::scrollbar::LayoutScrollbarWidth};
 
-use crate::solver3::{geometry::EdgeSizes, getters::ComputedScrollbarStyle};
+use crate::{
+    font_traits::ParsedFontTrait,
+    solver3::{
+        geometry::EdgeSizes,
+        getters::{get_layout_scrollbar_width_px, get_overflow_y, ComputedScrollbarStyle},
+        layout_tree::{LayoutNodeId, LayoutTree},
+        LayoutContext,
+    },
+};
+
+/// The width a scroll container takes out of its children's containing block for its vertical scrollbar, in px.
+///
+/// `overflow-y: scroll` reserves it always: the bar is there whether or not anything overflows. `auto` reserves it only where the
+/// node's last layout found a bar needed (`LayoutNodeWarm::scrollbar_info`): the first layout reserves nothing, and the layout
+/// that finds the bar lays the children out again inside the gutter - the block formatting context asks the pass for another
+/// one, a flex or grid item does it itself (`taffy_bridge`). A bar that overlays the content (a phone's, `scrollbar-width: none`)
+/// reserves nothing.
+///
+/// The one rule of every formatting context that scrolls: the block's (`fc::bfc`) and taffy's (`taffy_bridge`).
+#[must_use]
+pub(crate) fn scrollbar_reservation<T: ParsedFontTrait>(
+    ctx: &LayoutContext<'_, T>,
+    tree: &LayoutTree,
+    node_index: usize,
+    dom_id: NodeId,
+) -> f32 {
+    let styled_node_state = ctx
+        .styled_dom
+        .styled_nodes
+        .as_container()
+        .get(dom_id)
+        .map(|s| s.styled_node_state)
+        .unwrap_or_default();
+    match get_overflow_y(ctx.styled_dom, dom_id, &styled_node_state).unwrap_or_default() {
+        LayoutOverflow::Scroll => get_layout_scrollbar_width_px(ctx, dom_id, &styled_node_state),
+        LayoutOverflow::Auto => {
+            let already_needs = tree
+                .warm(LayoutNodeId::new(node_index))
+                .and_then(|w| w.scrollbar_info.as_ref())
+                .is_some_and(|s| s.needs_vertical);
+            if already_needs {
+                get_layout_scrollbar_width_px(ctx, dom_id, &styled_node_state)
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
+    }
+}
 
 /// Does `node` of `dom` carry the VIEWPORT's scrollbar?
 ///

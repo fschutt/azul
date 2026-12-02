@@ -8,7 +8,7 @@
 # Steps (SIDEBAR_ONLY names them; none named = all of them):
 #   tests      the tests of the family by name, in azul-layout, with the CI's feature list
 #   workspace  the CI's workspace test command of css, core, layout and webrender in full (the gate before a push)
-#   clippy     the CI's clippy line of azul-layout, the test targets included
+#   clippy     the two clippy lines of the CI (azul-core, azul-css, azul-layout, the test targets included), `-D warnings` both
 #   autofix    api.json through azul-doc: `autofix add` for the new functions, patches until there are none, normalize; the result is
 #              api.json (upload it) and api.diff; then a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
@@ -41,7 +41,7 @@ features="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-se
 
 tests() {
   AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-layout --lib --features "$features" --no-fail-fast -- \
-    sidebar preview location_bar action_sheet app_frame pie_marker ribbon tab_ tabs:: 2>&1 | tee sidebar-tests.txt
+    sidebar preview location_bar action_sheet app_frame pie_marker ribbon tab_ tabs:: flex_item taffy_bridge 2>&1 | tee sidebar-tests.txt
   return "${PIPESTATUS[0]}"
 }
 run tests tests
@@ -57,8 +57,13 @@ workspace() {
 run workspace workspace
 
 clippy() {
-  cargo clippy -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy.txt
-  return "${PIPESTATUS[0]}"
+  # the two lines of the CI's clippy job (rust.yml), `-D warnings` both: the default features, then the features the tests compile
+  local code=0
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee clippy-features.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  return "$code"
 }
 run clippy clippy
 

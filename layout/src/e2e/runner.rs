@@ -3064,6 +3064,28 @@ impl Runner {
                 ProcessEventResult::ShouldReRenderCurrentWindow
             }
 
+            // The runner has no window stack and shows no overlays: BACK does what Escape does to a popup.
+            CallbackChange::PressBack => {
+                if self.layout_window.dismiss_top_overlay_on_escape() {
+                    ProcessEventResult::ShouldRegenerateDomCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
+            // The shells' arm: Ctrl+A over the host of the node (`LayoutWindow::select_all_text`).
+            CallbackChange::SelectAllText { dom_id, node_id } => {
+                let target = DomNodeId {
+                    dom: *dom_id,
+                    node: NodeHierarchyItemId::from_crate_internal(Some(*node_id)),
+                };
+                if self.layout_window.select_all_text(target) {
+                    ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                } else {
+                    ProcessEventResult::DoNothing
+                }
+            }
+
             // === Multi-cursor / selection ===
             CallbackChange::AddCursor {
                 dom_id,
