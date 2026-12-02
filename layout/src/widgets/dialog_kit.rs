@@ -22,7 +22,9 @@ use alloc::vec::Vec;
 
 use azul_core::dom::{Dom, DomVec, IdOrClass, IdOrClass::Class, IdOrClassVec, NodeType};
 use azul_css::{
-    dynamic_selector::{CssPropertyWithConditions, CssPropertyWithConditionsVec},
+    dynamic_selector::{
+        CssPropertyWithConditions, CssPropertyWithConditionsVec, DynamicSelector, MinMaxRange,
+    },
     props::{
         basic::length::FloatValue,
         layout::{
@@ -36,6 +38,22 @@ use azul_css::{
 };
 
 use crate::widgets::themes::{decl::simple, OptionUiTheme, UiTheme};
+
+/// A window at most this wide (a phone is 360 to 430 dp) is narrower than a dialog body's minimum width and the room around it.
+pub(crate) const PHONE_WINDOW_MAX_PX: f32 = 480.0;
+
+/// The `min-width: 0` that a dialog body takes in a window of a phone's width, after the theme's own minimum.
+///
+/// The themes give the body a minimum of 360 px (and 20 px of padding on each side): a dialog of the AzWidgets page, in a column
+/// of 327 dp on a phone, was 400 dp wide and crossed the window's edge (the Android audit, 2026-12-02). In such a window the
+/// body takes the width it has.
+#[must_use]
+pub(crate) fn phone_window_drops_the_minimum_width() -> CssPropertyWithConditions {
+    CssPropertyWithConditions::with_condition(
+        CssProperty::const_min_width(LayoutMinWidth::const_px(0)),
+        DynamicSelector::ViewportWidth(MinMaxRange::with_max(PHONE_WINDOW_MAX_PX)),
+    )
+}
 
 /// What a theme decides about the dialog widgets: the SKIN of every part,
 /// laid over the part's base (its structure, the kit's own) by each

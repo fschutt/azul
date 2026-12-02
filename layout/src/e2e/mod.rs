@@ -119,6 +119,11 @@ mod sidebar_family_ops_tests;
 #[cfg(test)]
 mod flex_item_ops_tests;
 
+// Widgets in the column of a card on a phone (411 dp): the pagination wraps, a dialog's minimum width gives way, no node crosses the
+// right edge of its column.
+#[cfg(test)]
+mod phone_width_ops_tests;
+
 // A vertical swipe on a tab panel (`TabContent::with_flip_of`): the touch ops, the flip told to the app as a tap
 // on a pill is, the tab-change sound once per tab crossed, a fling's momentum (timers), through the real dispatcher.
 #[cfg(test)]

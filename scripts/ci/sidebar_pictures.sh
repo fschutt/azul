@@ -7,7 +7,8 @@
 #   BOX_BY=sidebar python3 box.py run <ref> 'bash scripts/ci/sidebar_pictures.sh' --codegen --artifacts 'demo-out/sidebar-shots/**
 #   demo-out/e2e-sidebar/**
 #   demo-out/results/*.json
-#   demo-out/sidebar-textsize-shots/**'
+#   demo-out/sidebar-textsize-shots/**
+#   demo-out/phone-shots/**'
 #
 # Steps do not stop each other; the last lines are one `STEP <name> <exit>` each, the exit code is 0 only when all passed.
 set -uo pipefail
@@ -38,6 +39,10 @@ step pictures env AZ_E2E_SHOT_DIR="$PWD/demo-out/sidebar-shots" $matrix --only s
 # the system's text size: asserts and pictures (needs the accessibility ops of the engine: set_system_accessibility)
 mkdir -p demo-out/sidebar-textsize-shots
 step text_size env AZ_E2E_SHOT_DIR="$PWD/demo-out/sidebar-textsize-shots" $matrix --only sidebar_text_size --out demo-out/e2e-sidebar/text_size
+
+# the page at the width of a phone: the four sections of the Android audit of 2026-12-02 that crossed the window's right edge
+mkdir -p demo-out/phone-shots
+step phone_sections env AZ_E2E_SHOT_DIR="$PWD/demo-out/phone-shots" $matrix --only phone_sections --out demo-out/e2e-sidebar/phone
 
 echo
 bad=0
