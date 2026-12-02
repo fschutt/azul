@@ -1,9 +1,9 @@
-// The activity-result proxy of the file picker. Nothing else of the picker is Java: the intents are built and started FROM RUST
+// The activity-result proxy of the file picker. Nothing else of the picker is Java: the intents are built and started from Rust
 // (dll/src/desktop/extra/file_picker/android.rs: ACTION_OPEN_DOCUMENT through JNI and Activity.startActivityForResult), the state of
 // a request on the screen is in the App's own registry (AppServices::pickers) under an id that rides in the low bits of the request
 // code, and the picked files are imported by Rust on a worker thread (the same inbox as a file the system opens the app with).
 //
-// Why a Java class exists at all: the system delivers an activity result to a METHOD of the activity (AzulActivity.onActivityResult),
+// Why a Java class exists at all: the system delivers an activity result to a method of the activity (AzulActivity.onActivityResult),
 // and that method has to hand it to native code. This class is that hand-over: it keeps no state, copies nothing and builds no intent.
 //
 // Compiled outside Gradle together with AzulActivity (scripts/build-android.sh).

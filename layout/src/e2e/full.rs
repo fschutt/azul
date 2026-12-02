@@ -3530,7 +3530,7 @@ pub enum DebugEvent {
     /// `{ "op": "share", "files": ["/path/report.pdf"], "title": "Send the report" }` - what an app's Share button
     /// does: hand files, a text (`text`) and / or a link (`url`) to the system's share sheet
     /// (`CallbackInfo::share`). `mime` (optional) types every file, `open_with` (optional) is "Open with..." for the
-    /// one file. In a headless / scripted run nothing is shown: the request is CHECKED against the limits and
+    /// one file. In a headless / scripted run nothing is shown: the request is checked against the limits and
     /// recorded (`assert_shared` reads it); on a phone the real chooser / activity view comes up. An error with the
     /// status when the sheet could not be shown (`unsupported`, `failed` or `refused`, and why).
     Share {
@@ -3549,7 +3549,7 @@ pub enum DebugEvent {
     },
     /// `{ "op": "simulate_open", "action": "view", "files": ["/path/a.md"], "urls": ["mailto:a@b.c"], "texts": ["a line"],
     /// "launched_app": false }` - what the system asks the app to open, as a phone's shell reports it: `action` is `view`, `edit` or
-    /// `send`; every path of `files` is an EXISTING file (the working copy the shell would have made: its name, type and size are
+    /// `send`; every path of `files` is an existing file (the working copy the shell would have made: its name, type and size are
     /// taken from it; `mime` and `uri` (optional) override the type and name where it came from); `urls` are links, `texts` are
     /// shared texts. The request is queued into the app's open queue (`AppServices::open`); the dll's event pass runs the handler the
     /// app set with `CallbackInfo::set_open_handler`, which reads it with `CallbackInfo::get_open_request`, before the next
@@ -10036,7 +10036,7 @@ fn eval_assert_notification(
 
 /// `assert_shared`: what the recorder of a scripted run kept of `CallbackInfo::share` (no system sheet is shown there).
 ///
-/// Every given parameter must hold for ONE recorded share (`title`: the sheet's title, `file`: a file of that shown name,
+/// Every given parameter must hold for one recorded share (`title`: the sheet's title, `file`: a file of that shown name,
 /// `files`: the number of files, `mime`: the type of the whole share, `text`: a text or link that contains it,
 /// `open_with`: whether it was "Open with..."); without any, some share must have been recorded. `count` is how many
 /// recorded shares satisfy the others.

@@ -1790,7 +1790,7 @@ pub struct FilePickerBackend {
     pub save_file: fn(AzString, OptionString) -> FilePickerHandle,
     /// `(title, default_path)`.
     pub open_directory: fn(AzString, OptionString) -> FilePickerHandle,
-    /// `(title, default_path)`: a folder the person GRANTS, answered as the locator `Documents` takes (Android: a persisted tree grant).
+    /// `(title, default_path)`: a folder the person grants, answered as the locator `Documents` takes (Android: a persisted tree grant).
     pub open_folder: fn(AzString, OptionString) -> FilePickerHandle,
     /// `(suggested name, MIME type, bytes)`: the system's export dialog; the backend writes the bytes where the person chose and
     /// answers `Selected(name it was saved under)` only after they were written.

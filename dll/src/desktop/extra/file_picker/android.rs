@@ -161,8 +161,8 @@ fn open_intent<'a>(
     let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])?;
     let category = env.new_string(CATEGORY_OPENABLE)?;
     env.call_method(&intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&category)])?;
-    // read access to what is picked, and write access where the provider gives it (a copy of such a file is saved BACK where it came
-    // from: `Documents::write_back`); the grants are not kept (the file is COPIED: a folder is what a persisted grant is for)
+    // read access to what is picked, and write access where the provider gives it (a copy of such a file is saved back where it came
+    // from: `Documents::write_back`); the grants are not kept (the file is copied: a folder is what a persisted grant is for)
     env.call_method(
         &intent,
         "addFlags",
@@ -459,7 +459,7 @@ fn status_of_folder(
     }
 }
 
-/// Write the bytes of an export through the document the system created, on a WORKER thread (a provider may be slow), and answer
+/// Write the bytes of an export through the document the system created, on a worker thread (a provider may be slow), and answer
 /// with the name the file was saved under: only after the write came back. A write that failed leaves no empty document behind: it
 /// is deleted again, and the answer says why.
 #[cfg(target_os = "android")]
