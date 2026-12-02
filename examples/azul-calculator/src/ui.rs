@@ -825,7 +825,7 @@ fn programmer_panel(s: &CalcApp, app: &RefAny) -> Dom {
                     AccessibilityRole::PushButton,
                 ))
                 .with_tab_index(TabIndex::Auto)
-                .with_child(Dom::create_div_with_text(base.label()).with_css("width: 40px; flex-shrink: 0;"))
+                .with_child(Dom::create_div_with_text(base.label()).with_css("min-width: 40px; flex-shrink: 0;"))
                 .with_child(
                     Dom::create_div_with_text(AzString::from(text))
                         .with_css("flex-grow: 1; min-width: 0px; overflow: hidden;"),
