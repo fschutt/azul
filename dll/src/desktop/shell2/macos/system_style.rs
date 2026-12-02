@@ -9,12 +9,14 @@
 use core::ffi::c_void;
 
 use azul_css::{
+    accessibility::AccessibilityPreferences,
+    accessibility_raw::RawMacos,
     corety::AzString,
     dynamic_selector::{BoolCondition, OsVersion},
     props::basic::color::{ColorU, OptionColorU},
     system::{
-        defaults, AccessibilitySettings, InputMetrics, Platform, ScrollbarPreferences,
-        ScrollbarTrackClick, ScrollbarVisibility, SystemStyle, TextRenderingHints, DarkLightMode,
+        defaults, InputMetrics, Platform, ScrollbarPreferences, ScrollbarTrackClick,
+        ScrollbarVisibility, SystemStyle, TextRenderingHints, DarkLightMode,
     },
 };
 
@@ -243,6 +245,102 @@ fn nsstring_to_string(lib: &ObjcLib, nsstr: Id) -> Option<String> {
     }
 }
 
+// ── The accessibility flags of the workspace ─────────────────────────────
+
+/// `[target sel]` as a `BOOL`, `None` where this AppKit does not answer the selector (an unknown
+/// selector is an uncaught Objective-C exception, not a nil: asking first is what keeps an older
+/// macOS from aborting).
+unsafe fn workspace_flag(lib: &ObjcLib, target: Id, selector: &[u8]) -> Option<bool> { unsafe {
+    if target.is_null() {
+        return None;
+    }
+    let sel = lib.sel(selector);
+    // `respondsToSelector:` sent to the object itself: the instance answers for its own methods
+    if !lib.responds_to(target, sel) {
+        return None;
+    }
+    Some(lib.send_bool(target, sel))
+}}
+
+/// What `NSWorkspace` (and `NSApplication`) answer of the user's accessibility settings: reduce
+/// motion, increase contrast, reduce transparency, differentiate without colour, invert colours,
+/// VoiceOver, Switch Control, Full Keyboard Access. A flag this macOS does not know is `None`.
+///
+/// MAIN THREAD ONLY (AppKit), and cheap: eight message sends.
+fn read_workspace_flags(lib: &ObjcLib) -> RawMacos {
+    // SAFETY: the selectors are NUL-terminated byte strings; every send is guarded by
+    // `respondsToSelector:`; the workspace and the application are the process's singletons.
+    unsafe {
+        let workspace = lib.send_id(lib.cls(b"NSWorkspace\0"), lib.sel(b"sharedWorkspace\0"));
+        let application = lib.send_id(lib.cls(b"NSApplication\0"), lib.sel(b"sharedApplication\0"));
+        RawMacos {
+            reduce_motion: workspace_flag(lib, workspace, b"accessibilityDisplayShouldReduceMotion\0"),
+            increase_contrast: workspace_flag(
+                lib,
+                workspace,
+                b"accessibilityDisplayShouldIncreaseContrast\0",
+            ),
+            reduce_transparency: workspace_flag(
+                lib,
+                workspace,
+                b"accessibilityDisplayShouldReduceTransparency\0",
+            ),
+            differentiate_without_color: workspace_flag(
+                lib,
+                workspace,
+                b"accessibilityDisplayShouldDifferentiateWithoutColor\0",
+            ),
+            invert_colors: workspace_flag(
+                lib,
+                workspace,
+                b"accessibilityDisplayShouldInvertColors\0",
+            ),
+            voice_over: workspace_flag(lib, workspace, b"isVoiceOverEnabled\0"),
+            switch_control: workspace_flag(lib, workspace, b"isSwitchControlEnabled\0"),
+            full_keyboard_access: workspace_flag(lib, application, b"isFullKeyboardAccessEnabled\0"),
+            scrollers_always_shown: None,
+        }
+    }
+}
+
+/// The accessibility preferences the workspace answers now, for the poll that notices a change
+/// (`NSWorkspace.accessibilityDisplayOptionsDidChangeNotification` is posted on the workspace's own
+/// notification centre; the 2 s poll the appearance already has reads them as well, so no
+/// observer object is needed). `None` where AppKit is not there.
+pub(crate) fn probe_preferences() -> Option<AccessibilityPreferences> {
+    with_probe_lib(|lib| Some(read_workspace_flags(lib).into_preferences()))
+}
+
+/// The language of the user's locale as `NSLocale` names it now: `autoupdatingCurrentLocale`, whose
+/// `localeIdentifier` follows the settings of a running process (`currentLocale` is the one object
+/// the process made at its start), resolved by the engine's own function with the app's `known`
+/// languages (their right-to-left-ness). `None` where AppKit or the locale is not there.
+fn language_of_lib(
+    lib: &ObjcLib,
+    known: &[azul_css::system::SystemLanguage],
+) -> Option<azul_css::system::SystemLanguage> {
+    // SAFETY: Foundation's `NSLocale` class method and the `localeIdentifier` of what it answers,
+    // each checked for nil before the next message; the string is copied before this returns.
+    let ident = unsafe {
+        let nslocale = lib.cls(b"NSLocale\0");
+        let current = lib.send_id(nslocale, lib.sel(b"autoupdatingCurrentLocale\0"));
+        if current.is_null() {
+            return None;
+        }
+        nsstring_to_string(lib, lib.send_id(current, lib.sel(b"localeIdentifier\0")))?
+    };
+    azul_css::system::SystemLanguage::from_platform_tag(&ident, known)
+        .or_else(|| Some(azul_css::system::SystemLanguage::resolve(&ident, known)))
+}
+
+/// The language the user's locale names now (see [`language_of_lib`]), for the poll that notices a
+/// change. MAIN THREAD, like the other probes: a handful of messages on the handle they share.
+pub(crate) fn probe_language(
+    known: &[azul_css::system::SystemLanguage],
+) -> Option<azul_css::system::SystemLanguage> {
+    with_probe_lib(|lib| language_of_lib(lib, known))
+}
+
 // ── Public entry point ───────────────────────────────────────────────────
 
 /// Discover the macOS system style by loading AppKit via dlopen.
@@ -446,38 +544,12 @@ pub(crate) fn discover_timed(
         };
 
         // ── 6. Accessibility from NSWorkspace ────────────────────────
-        let nsworkspace = lib.cls(b"NSWorkspace\0");
-        let ws = lib.send_id(nsworkspace, lib.sel(b"sharedWorkspace\0"));
-        if !ws.is_null() {
-            native_accessibility = true;
-            let reduce_motion =
-                lib.send_bool(ws, lib.sel(b"accessibilityDisplayShouldReduceMotion\0"));
-            let increase_contrast =
-                lib.send_bool(ws, lib.sel(b"accessibilityDisplayShouldIncreaseContrast\0"));
-            let reduce_transparency = lib.send_bool(
-                ws,
-                lib.sel(b"accessibilityDisplayShouldReduceTransparency\0"),
-            );
-
-            if reduce_motion {
-                style.prefers_reduced_motion = BoolCondition::True;
-            }
-            if increase_contrast {
-                style.prefers_high_contrast = BoolCondition::True;
-            }
-
-            style.accessibility = AccessibilitySettings {
-                prefers_reduced_motion: reduce_motion,
-                prefers_high_contrast: increase_contrast,
-                prefers_reduced_transparency: reduce_transparency,
-                text_scale_factor: 1.0,
-                ..Default::default()
-            };
-
-            style.text_rendering.increased_contrast = increase_contrast;
-
-            // ── 6b. Animation metrics from accessibility ─────────────
-            style.animation.animations_enabled = !reduce_motion;
+        // Every flag AppKit answers, as the typed preferences (a selector this macOS does not
+        // answer stays unknown, never off); `set_preferences` writes the older mirrors too.
+        let raw = read_workspace_flags(&lib);
+        native_accessibility = raw != RawMacos::default();
+        if native_accessibility {
+            style.set_preferences(raw.into_preferences());
         }
 
         startup.mark("style:input_scrollbar_accessibility_read");
@@ -510,17 +582,10 @@ pub(crate) fn discover_timed(
         }
 
         // ── 8. System language from NSLocale ─────────────────────────
-        let nslocale = lib.cls(b"NSLocale\0");
-        let cur_locale = lib.send_id(nslocale, lib.sel(b"currentLocale\0"));
-        if !cur_locale.is_null() {
-            if let Some(ident) = nsstring_to_string(
-                &lib,
-                lib.send_id(cur_locale, lib.sel(b"localeIdentifier\0")),
-            ) {
-                // "en_US" → "en-US", RTL-ness from the app's known languages
-                style.language =
-                    azul_css::system::SystemLanguage::resolve(&ident, known_languages);
-            }
+        // "en_US" → "en-US", RTL-ness from the app's known languages: the same reading the
+        // poll that notices a change makes (`probe_language`), so the two agree.
+        if let Some(language) = language_of_lib(&lib, known_languages) {
+            style.language = language;
         }
     }
 
@@ -551,11 +616,17 @@ pub(crate) fn discover_timed(
 
     // Only shell out to `defaults read` if `NSWorkspace` failed to answer accessibility flags.
     use crate::desktop::shell2::common::style_discovery::cli_fallback_wanted;
-    if cli_fallback_wanted(native_accessibility, style.prefers_reduced_motion) {
-        style.prefers_reduced_motion = detect_macos_reduced_motion();
-    }
-    if cli_fallback_wanted(native_accessibility, style.prefers_high_contrast) {
-        style.prefers_high_contrast = detect_macos_high_contrast();
+    if cli_fallback_wanted(native_accessibility, style.prefers_reduced_motion)
+        || cli_fallback_wanted(native_accessibility, style.prefers_high_contrast)
+    {
+        let mut preferences = style.preferences;
+        preferences.reduced_motion = azul_css::accessibility::SettingState::from_bool(
+            detect_macos_reduced_motion() == BoolCondition::True,
+        );
+        preferences.contrast = azul_css::accessibility_raw::contrast_of(Some(
+            detect_macos_high_contrast() == BoolCondition::True,
+        ));
+        style.set_preferences(preferences);
     }
 
     // User stylesheets (`~/.azul/css/<theme>/` and legacy Application Support paths) are loaded
@@ -792,6 +863,11 @@ fn detect_language_macos() -> AzString {
 /// Queries `NSApp.effectiveAppearance` on the main thread (AppKit must stay on the loop thread;
 /// reading it is a fast in-process `objc_msgSend` without IPC or subprocesses).
 pub(crate) fn probe_effective_appearance() -> Option<DarkLightMode> {
+    with_probe_lib(probe_with)
+}
+
+/// Runs `probe` with the AppKit handle every poll shares.
+fn with_probe_lib<T>(probe: impl FnOnce(&ObjcLib) -> Option<T>) -> Option<T> {
     // Cache `ObjcLib` per thread so periodic polls do not repeatedly `dlopen`/`dlclose` AppKit
     // (AppKit is main-thread-only, avoiding `Sync` requirements on raw handles).
     std::thread_local! {
@@ -800,7 +876,7 @@ pub(crate) fn probe_effective_appearance() -> Option<DarkLightMode> {
 
     LIB.with(|lib| {
         let lib = lib.as_ref()?;
-        probe_with(lib)
+        probe(lib)
     })
 }
 
@@ -870,16 +946,35 @@ fn adopt_probed_theme(
 ) -> Option<alloc::sync::Arc<SystemStyle>> {
     use azul_core::window::DarkLightMode;
 
-    let theme = probe_effective_appearance()?;
-    let theme = match theme {
+    // The appearance AND the accessibility preferences (reduce motion, increase contrast, ...):
+    // either moving is a change of the system's style. The preferences are compared with what the
+    // platform reported the last time (`detected_preferences`), not with what the window shows
+    // (the environment's pins and the window's own override are laid over those).
+    let theme = probe_effective_appearance().map(|theme| match theme {
         DarkLightMode::Dark => DarkLightMode::Dark,
         DarkLightMode::Light => DarkLightMode::Light,
+    });
+    let reported = probe_preferences();
+    let known = common.languages_known();
+    // The language the user's locale names now, against what the platform reported the last time.
+    // (A person changes the system's languages in System Settings > General > Language & Region; the
+    // process sees the new list at once, though the system asks to restart apps to change theirs.)
+    let language_moved =
+        probe_language(&known).is_some_and(|language| language != common.detected_language);
+    let theme_moved = theme.is_some_and(|theme| common.desktop_theme() != theme);
+    let preferences_moved = reported.is_some_and(|reported| reported != common.detected_preferences);
+    if !theme_moved && !preferences_moved && !language_moved {
+        return None;
+    }
+    let Some(theme) = theme.filter(|_| theme_moved) else {
+        // Only the accessibility settings or the language moved: the style is discovered again (an
+        // increased contrast and a reduced transparency change the system colours too), nothing of
+        // the window's theme is touched.
+        common.snapshot_window_state_baseline("macos.adopt_observed_preferences");
+        return Some(alloc::sync::Arc::new(discover(&known)));
     };
     // Track desktop appearance separately from pinned window themes so switching back to
     // system-following mode restores the current desktop theme immediately.
-    if common.desktop_theme() == theme {
-        return None;
-    }
     let window_theme = common.adopt_desktop_theme(theme);
 
     // The diff pipeline compares against previous_window_state to decide that a
@@ -892,12 +987,9 @@ fn adopt_probed_theme(
     }
 
     // Re-discover the full `SystemStyle` (matching Windows `WM_THEMECHANGED`) so dynamic colors
-    // and metrics update, preserving the resolved startup language for RTL detection.
-    let held_language = common.system_style.language.clone();
-    Some(rediscovered_style_for(
-        theme,
-        core::slice::from_ref(&held_language),
-    ))
+    // and metrics update; the app's known languages and the held one keep the right-to-left-ness
+    // of the resolved language.
+    Some(rediscovered_style_for(theme, &known))
 }
 
 /// Caches the re-discovered `SystemStyle` per theme switch so multiple windows on the same

@@ -103,10 +103,12 @@ pub fn get_element_font_size(
     // CSS `zoom` scales the font size by the node's effective zoom (the
     // cascade's value is unzoomed: an inherited size is the parent's
     // UNZOOMED one, so the product never applies a zoom twice); em lengths
-    // follow it (LAYOUT7).
+    // follow it (LAYOUT7). The user's TEXT SCALE (the system's text size
+    // setting) multiplies it the same way, once, here: every size a widget or
+    // an app wrote in px, pt, em or rem follows it, and nothing scales twice.
     memoised_font_size(styled_dom, dom_id, node_state)
         .unwrap_or_else(|| resolve_font_size_slow(styled_dom, dom_id, node_state))
-        * get_effective_zoom(styled_dom, dom_id)
+        * get_effective_text_zoom(styled_dom, dom_id)
 }
 
 /// The memoised font size of `dom_id` (`resolved_font_sizes_px`: every node's,
@@ -188,7 +190,7 @@ pub fn get_element_font_size_in_viewport(
         .unwrap_or_else(|| {
             resolve_font_size_slow_in_viewport(styled_dom, dom_id, node_state, viewport)
         })
-        * get_effective_zoom(styled_dom, dom_id)
+        * get_effective_text_zoom(styled_dom, dom_id)
 }
 
 /// Whether the DOM's compact cache says that NO node declares the property
@@ -274,6 +276,129 @@ pub fn document_has_zoom(styled_dom: &StyledDom) -> bool {
             .resolved_zooms
             .get_or_init(|| compute_all_zooms(styled_dom))
             .is_empty()
+    }
+}
+
+/// The text scale of the window this document is laid out for: what the user chose in the
+/// system's text size setting (`SystemStyle::preferences`, carried by the dynamic-selector
+/// context of the cascade), 1.0 without one - a document no window has adopted yet (headless
+/// styling, PDF export, a test) is not scaled.
+///
+/// THE one reader of the setting in the layout. It scales TEXT: font sizes, and the absolute
+/// line heights and spacings of text ([`get_effective_text_zoom`]); a box that is sized in px
+/// keeps its size, and a box sized in em / rem or by its content follows the text.
+#[must_use]
+pub fn get_text_scale(styled_dom: &StyledDom) -> f32 {
+    styled_dom
+        .css_property_cache
+        .ptr
+        .dynamic_context
+        .as_deref()
+        .map_or(1.0, |context| context.preferences.effective_text_scale())
+}
+
+/// The custom property (written `--azul-text-scale-max`) that caps the user's text scale for the
+/// subtree it is declared on, and for everything below it (custom properties inherit).
+///
+/// The text scale is for CONTENT. Chrome that must not grow with it - a collapsed rail of icon glyphs,
+/// a status-bar band, a tab strip's pill - declares `--azul-text-scale-max: 1.3` and its text takes
+/// `min(scale, 1.3)`. A cap below 1.0 is read as 1.0 (it limits GROWTH: smaller text is the
+/// user's choice and stays), and a value that is not a number caps nothing.
+pub const TEXT_SCALE_MAX_PROPERTY: &str = "azul-text-scale-max";
+
+/// Every node's cap of the text scale ([`TEXT_SCALE_MAX_PROPERTY`]) in one pass; `f32::INFINITY`
+/// for a node with none. EMPTY when no node has one (the common document: it has no variables or
+/// none of this name).
+#[cfg_attr(feature = "web_lift", allow(dead_code))]
+fn compute_all_text_scale_caps(styled_dom: &StyledDom) -> Vec<f32> {
+    let envs = &styled_dom.css_property_cache.ptr.custom_property_envs;
+    if envs.is_empty() {
+        return Vec::new();
+    }
+    let n = styled_dom.node_data.len();
+    let mut caps: Vec<f32> = Vec::new();
+    for idx in 0..n {
+        let cap = envs
+            .get(
+                idx,
+                azul_css::dynamic_selector::PseudoStateType::Normal,
+                TEXT_SCALE_MAX_PROPERTY,
+            )
+            .and_then(|value| value.trim().parse::<f32>().ok())
+            .filter(|cap| cap.is_finite() && *cap > 0.0);
+        if let Some(cap) = cap {
+            if caps.is_empty() {
+                caps = vec![f32::INFINITY; n];
+            }
+            caps[idx] = cap;
+        }
+    }
+    caps
+}
+
+/// The text scale of ONE node: the window's ([`get_text_scale`]) under the cap of its subtree
+/// ([`TEXT_SCALE_MAX_PROPERTY`]). The cap limits growth only.
+#[must_use]
+pub fn get_node_text_scale(styled_dom: &StyledDom, dom_id: NodeId) -> f32 {
+    let scale = get_text_scale(styled_dom);
+    if scale <= 1.0 {
+        return scale;
+    }
+    // The memo's `OnceLock` mis-lifts on the web lift (see `get_element_font_size`): no caps there.
+    #[cfg(feature = "web_lift")]
+    {
+        let _ = dom_id;
+        scale
+    }
+    #[cfg(not(feature = "web_lift"))]
+    {
+        styled_dom
+            .css_property_cache
+            .ptr
+            .resolved_text_scale_caps
+            .get_or_init(|| compute_all_text_scale_caps(styled_dom))
+            .get(dom_id.index())
+            .map_or(scale, |cap| scale.min(cap.max(1.0)))
+    }
+}
+
+/// Whether the document is laid out under a text scale other than 1.0 (the font-size memo then
+/// answers through the scale, and the style of a node is resolved by [`get_element_font_size`]).
+#[must_use]
+pub fn document_has_text_scale(styled_dom: &StyledDom) -> bool {
+    styled_dom
+        .css_property_cache
+        .ptr
+        .dynamic_context
+        .as_deref()
+        .is_some_and(|context| context.preferences.text_scale_is_active())
+}
+
+/// The factor every length OF TEXT takes on a node: its effective CSS `zoom` times the window's
+/// text scale ([`get_text_scale`]).
+#[must_use]
+pub fn get_effective_text_zoom(styled_dom: &StyledDom, dom_id: NodeId) -> f32 {
+    get_effective_zoom(styled_dom, dom_id) * get_node_text_scale(styled_dom, dom_id)
+}
+
+/// [`zoomed_length`] for a length of TEXT (a line height, a letter or word spacing): an absolute
+/// length also takes the window's text scale. An `em` follows the font size, which carries it
+/// already; a `rem` follows the root's, which carries it too.
+#[must_use]
+pub fn text_zoomed_length(
+    styled_dom: &StyledDom,
+    dom_id: NodeId,
+    metric: azul_css::props::basic::SizeMetric,
+    resolved: f32,
+) -> f32 {
+    use azul_css::props::basic::SizeMetric;
+
+    let zoomed = zoomed_length(styled_dom, dom_id, metric, resolved);
+    match metric {
+        SizeMetric::Px | SizeMetric::Pt | SizeMetric::In | SizeMetric::Cm | SizeMetric::Mm => {
+            zoomed * get_node_text_scale(styled_dom, dom_id)
+        }
+        _ => zoomed,
     }
 }
 
@@ -2175,8 +2300,26 @@ pub fn get_font_variation_settings_list(
         .unwrap_or_default()
 }
 
+/// The weight `weight` becomes under the user's "Bold text" setting (`SystemStyle::preferences`):
+/// the platform's own adjustment added (Android's `fontWeightAdjustment`, 300), capped at 1000;
+/// unchanged without the setting, and in a document no window adopted.
+#[must_use]
+pub fn weight_under_bold_text(styled_dom: &StyledDom, weight: f32) -> f32 {
+    let step = styled_dom
+        .css_property_cache
+        .ptr
+        .dynamic_context
+        .as_deref()
+        .map_or(0, |context| context.preferences.bold_weight_step());
+    if step <= 0 {
+        weight
+    } else {
+        (weight + f32::from(step)).min(1000.0)
+    }
+}
+
 /// What the node asks of its faces - the exact weight (`bolder` and
-/// `lighter` resolved against the parent's), the stretch, the style with the
+/// `lighter` resolved against the parent's, the "Bold text" step added), the stretch, the style with the
 /// angle of an `oblique`, and the explicit `font-variation-settings` - and
 /// nothing of its font size: the optical size is added where the size is
 /// known ([`font_optical_sizing_is_auto`], [`FontRequest::at_font_size`]).
@@ -2193,7 +2336,7 @@ pub fn font_request_of_node(
 ) -> FontRequest {
     let weight = get_computed_font_weight(styled_dom, node_id, node_state);
     let request = FontRequest::default()
-        .with_weight(weight.number())
+        .with_weight(weight_under_bold_text(styled_dom, weight.number()))
         .with_stretch(get_font_stretch_percent(styled_dom, node_id, node_state));
     let request = match get_font_style_property(styled_dom, node_id, node_state) {
         MultiValue::Exact(StyleFontStyle::Italic) => request.with_style(FontStyle::Italic),
@@ -3000,12 +3143,11 @@ pub fn get_background_color(
     node_id: NodeId,
     node_state: &StyledNodeState,
 ) -> ColorU {
-    background_contents_as_declared(styled_dom, node_id, node_state)
+    // A `system:` colour is a solid colour too, once resolved against the theme the cascade
+    // evaluated; the layers are the ones that are painted (the user's settings applied).
+    get_background_contents(styled_dom, node_id, node_state)
         .into_iter()
         .next()
-        // A `system:` colour is a solid colour too, once resolved against
-        // the theme the cascade evaluated.
-        .map(|bottom| system_colors_resolved(styled_dom, bottom))
         .and_then(|bottom| match bottom {
             azul_css::props::style::StyleBackgroundContent::Color(color) => Some(color),
             _ => None, // an image or a gradient: no solid colour
@@ -3171,10 +3313,18 @@ pub fn get_background_contents(
     node_id: NodeId,
     node_state: &StyledNodeState,
 ) -> Vec<azul_css::props::style::StyleBackgroundContent> {
-    background_contents_as_declared(styled_dom, node_id, node_state)
+    let layers: Vec<_> = background_contents_as_declared(styled_dom, node_id, node_state)
         .into_iter()
         .map(|layer| system_colors_resolved(styled_dom, layer))
-        .collect()
+        .collect();
+    // The user's contrast and transparency settings (`solver3::presentation`): free when none is on.
+    let presentation = super::presentation::Presentation::of(styled_dom);
+    if !presentation.is_active() {
+        return layers;
+    }
+    let frosted = presentation.opaque
+        && super::presentation::is_frosted(styled_dom, node_id, node_state);
+    super::presentation::present_layers(styled_dom, node_id, frosted, layers)
 }
 
 /// The `background-clip` boxes of `node_id` (CSS Backgrounds 3 s3.7), one per
@@ -3367,9 +3517,26 @@ fn inherited_color_override(styled_dom: &StyledDom, dom_id: NodeId) -> Option<Co
 /// transition, [`inherited_color_override`]), else the compact cache's
 /// inherited value, else the cascade, else the themed UA default;
 /// `system:` keywords resolved against the theme the cascade evaluated.
-#[allow(clippy::cast_possible_truncation)] // the packed 0xRRGGBBAA bytes
+///
+/// Under the user's increased contrast it is the colour the text can be read in on the surface
+/// behind it ([`super::presentation::present_ink`]); the inherited value the cascade keeps is the
+/// colour the page declared.
 #[must_use]
 pub fn get_used_text_color(
+    styled_dom: &StyledDom,
+    dom_id: NodeId,
+    node_state: &StyledNodeState,
+) -> ColorU {
+    super::presentation::present_ink(
+        styled_dom,
+        dom_id,
+        used_text_color_as_declared(styled_dom, dom_id, node_state),
+    )
+}
+
+/// [`get_used_text_color`] as the page declared it: no setting of the user applied.
+#[allow(clippy::cast_possible_truncation)] // the packed 0xRRGGBBAA bytes
+fn used_text_color_as_declared(
     styled_dom: &StyledDom,
     dom_id: NodeId,
     node_state: &StyledNodeState,
@@ -3404,7 +3571,7 @@ pub fn get_used_text_color(
                     .parent_id()
                     .map(|parent| {
                         let state = &styled_dom.styled_nodes.as_container()[parent].styled_node_state;
-                        get_used_text_color(styled_dom, parent, state)
+                        used_text_color_as_declared(styled_dom, parent, state)
                     })
                     .or_else(|| Some(initial_text_color(cache))),
                 CssPropertyValue::Initial => Some(initial_text_color(cache)),
@@ -3532,6 +3699,22 @@ pub fn get_border_info(
     used_side!(right, LayoutBorderRightWidth, StyleBorderRightColor, get_border_right_color);
     used_side!(bottom, LayoutBorderBottomWidth, StyleBorderBottomColor, get_border_bottom_color);
     used_side!(left, LayoutBorderLeftWidth, StyleBorderLeftColor, get_border_left_color);
+    // Increased contrast: a border is seen at 4.5:1 on what lies behind the box.
+    if super::presentation::Presentation::of(styled_dom).more_contrast {
+        macro_rules! present_side {
+            ($side:ident, $Color:ident) => {
+                if let Some(CssPropertyValue::Exact(color)) = info.colors.$side {
+                    info.colors.$side = Some(CssPropertyValue::Exact($Color {
+                        inner: super::presentation::present_edge(styled_dom, node_id, color.inner),
+                    }));
+                }
+            };
+        }
+        present_side!(top, StyleBorderTopColor);
+        present_side!(right, StyleBorderRightColor);
+        present_side!(bottom, StyleBorderBottomColor);
+        present_side!(left, StyleBorderLeftColor);
+    }
     info
 }
 
@@ -5377,8 +5560,12 @@ pub fn get_style_properties_for_state_with(
     // In a document with a CSS `zoom` the text takes the ONE zoom-aware
     // resolution the layout's lengths use (`get_element_font_size`): the
     // fast path below mixes the parent's ZOOMED size with unzoomed px.
-    let font_size = if document_has_zoom(styled_dom) {
-        get_element_font_size(styled_dom, dom_id, node_state)
+    //
+    // The same for a window under a text scale (the system's text size): the one
+    // resolution multiplies the size once, where this fast path would scale the
+    // parent's size twice.
+    let font_size = if document_has_zoom(styled_dom) || document_has_text_scale(styled_dom) {
+        get_element_font_size_in_viewport(styled_dom, dom_id, node_state, viewport_size)
     } else {
         // FAST PATH: compact cache for normal state.
         // Sentinel/inherit/initial → inherit from parent directly (which is
@@ -5502,7 +5689,7 @@ pub fn get_style_properties_for_state_with(
     // Get letter-spacing from CSS
     // CSS `zoom` (LAYOUT7): the compact cache's spacings are computed px;
     // a cascaded length scales by the zoom rule.
-    let zoom = get_effective_zoom(styled_dom, dom_id);
+    let zoom = get_effective_text_zoom(styled_dom, dom_id);
     let letter_spacing = {
         // FAST PATH: compact cache for letter-spacing (i16 resolved px × 10)
         let mut fast_ls = None;
@@ -5521,7 +5708,7 @@ pub fn get_style_properties_for_state_with(
                     let px_value = v
                         .inner
                         .resolve_with_context(&font_size_context, PropertyContext::FontSize);
-                    spacing_of_px(zoomed_length(
+                    spacing_of_px(text_zoomed_length(
                         styled_dom,
                         dom_id,
                         v.inner.metric,
@@ -5551,7 +5738,7 @@ pub fn get_style_properties_for_state_with(
                     let px_value = v
                         .inner
                         .resolve_with_context(&font_size_context, PropertyContext::FontSize);
-                    spacing_of_px(zoomed_length(
+                    spacing_of_px(text_zoomed_length(
                         styled_dom,
                         dom_id,
                         v.inner.metric,
@@ -9563,7 +9750,8 @@ pub fn get_used_line_height(
     // `font_size_px` already; a length scales by the zoom rule - the compact
     // cache's px are computed lengths (an em the cascade computed against the
     // UNZOOMED font size included), so they take the node's zoom whole.
-    let zoom = get_effective_zoom(styled_dom, dom_id);
+    // The window's text scale joins it: the line height is a length of TEXT.
+    let zoom = get_effective_text_zoom(styled_dom, dom_id);
     if node_state.is_normal() {
         if let Some(ref cc) = cache.compact_cache {
             match cc.get_line_height(dom_id.index()) {
@@ -9587,7 +9775,7 @@ pub fn get_used_line_height(
             )?;
             Some(match lh {
                 azul_css::props::style::text::StyleLineHeight::Length(length) => {
-                    zoomed_length(styled_dom, dom_id, length.metric, resolved)
+                    text_zoomed_length(styled_dom, dom_id, length.metric, resolved)
                 }
                 _ => resolved,
             })
@@ -9917,9 +10105,23 @@ pub fn get_filter(
 }
 
 /// Get backdrop-filter property. Returns Option with cloned filter list, its
-/// `system:` colours resolved.
+/// `system:` colours resolved. `None` while the user has the transparency effects off: a frosted
+/// surface paints no blur then (and an opaque fill, `solver3::presentation`).
 #[must_use]
 pub fn get_backdrop_filter(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+) -> Option<azul_css::props::style::filter::StyleFilterVec> {
+    if super::presentation::Presentation::of(styled_dom).opaque {
+        return None;
+    }
+    get_backdrop_filter_declared(styled_dom, node_id, node_state)
+}
+
+/// [`get_backdrop_filter`] as the page declared it: the user's settings not applied.
+#[must_use]
+pub fn get_backdrop_filter_declared(
     styled_dom: &StyledDom,
     node_id: NodeId,
     node_state: &StyledNodeState,
@@ -10069,6 +10271,12 @@ pub fn get_box_shadows(
     {
         if !shadows.contains(&shadow) {
             shadows.push(shadow);
+        }
+    }
+    // Increased contrast: a ring (a focus halo, a border drawn as a shadow) is seen at 4.5:1.
+    if super::presentation::Presentation::of(styled_dom).more_contrast {
+        for shadow in &mut shadows {
+            *shadow = super::presentation::present_shadow(styled_dom, node_id, *shadow);
         }
     }
     // CSS `zoom` (LAYOUT7): a shadow's lengths are paint lengths.
@@ -14233,3 +14441,7 @@ mod audit_a3_solver_tests {
 #[cfg(test)]
 #[path = "getters_test.rs"]
 mod getters_test;
+
+#[cfg(test)]
+#[path = "text_scale_test.rs"]
+mod text_scale_test;

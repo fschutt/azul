@@ -114,6 +114,18 @@ pub mod shape;
 pub mod shape_parser;
 /// Environment-derived settings (`AZ_RICING`, `AZ_THEME`, `AZ_MODE`, desktop session).
 pub mod settings;
+/// The accessibility and display-comfort preferences of the system, typed.
+///
+/// Text size, bold text, contrast, reduced motion, ...: with the override the tests and the
+/// environment pin.
+pub mod accessibility;
+/// What each platform's readers hand over, and the typed preferences it means.
+///
+/// UIKit, the Android framework, the registry, gsettings, AppKit: the mappings, pure and tested on
+/// every host.
+pub mod accessibility_raw;
+/// What the user's contrast and transparency settings do to a colour about to be painted.
+pub mod presentation;
 /// Native OS theme discovery: system colors, fonts, and DPI.
 pub mod system;
 /// The theme chain (`xyz:pink -> xyz -> flat`): which app themes are live.
