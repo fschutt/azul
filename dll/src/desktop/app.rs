@@ -856,7 +856,11 @@ impl AppInternal {
             // azul writes the manifest and its key file together (the persist thread below); the registry's own
             // write at the end of every scan, a hit's included, would leave a manifest the key file does not describe.
             registry.set_persist_on_complete(false);
-            // TODO(rust-fontconfig#35): limit builder threads to 1 on Android/iOS to avoid starving first-frame layout.
+            // TODO(rust-fontconfig#35 and the scan pull requests of 2026-12-02): do NOT limit the builders to one thread on a phone: a
+            // cold scan with one builder takes 2.5 times as long as with three (Linux 1.1 s against 0.43 s, 1943 faces) and uses the
+            // same processor time, the builders mostly wait for the disk. Run them at a lower priority instead
+            // (`registry.set_builder_low_priority(true)`, the scheduler then gives the processor to the first frame first); see the
+            // ledger E73b of the engine for the measurements. Not called before the release that has it.
             let cache_key = crate::desktop::font_cache_guard::Key::current(
                 rust_fontconfig::disk_cache::FontManifest::CURRENT_VERSION,
                 registry.scan_dirs(),

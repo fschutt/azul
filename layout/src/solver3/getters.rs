@@ -7942,7 +7942,6 @@ pub fn resolve_font_chains_with_memory_faces(
 
     // The instances of all the chains' variable faces: the distinct ones made together, then each chain drawn
     // at them (the cache answers; same chains as when each was made in turn).
-    let _instances = crate::probe::Probe::span("font_chain_instances");
     prefetch_variable_instances(&chains, &instance_requests, fc_cache);
     for (key, request) in &instance_requests {
         let Some(chain) = chains.get_mut(key) else {
@@ -7978,7 +7977,6 @@ pub fn resolve_font_chains_with_memory_faces(
     // style.font_stack for FontStack::Ref and uses the font data directly.
     // No entries are inserted into `chains` for them.
 
-    drop(_instances);
     let mut out = ResolvedFontChains {
         chains,
         unresolved_families: unresolved,
