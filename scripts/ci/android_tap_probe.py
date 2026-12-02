@@ -3,18 +3,20 @@
 
 The overlays scenario (examples/azul-widgets/e2e/overlays_phone.json) opens every popup through the debug server, which synthesizes the pointer
 events inside the engine. A finger takes the Android shell's touch path first (touch down / up, the tap slop, the pointer that leaves the window
-once the finger is gone). This probe starts the QA variant of AzWidgets (the debug server is on, no scenario runs), finds the controls in the screen's
-accessibility dump, brings them on the screen with real swipes and taps them with real taps. After every tap it asks two witnesses: the engine
-(`list_popups` of the debug server: what the engine thinks is open) and the screen (the accessibility dump and the device's own picture: what a
-person sees). Where they disagree, the engine's log lines of the tap (`AZ_LOG=debug`: `[Android] motion`, `[transient]`) say why.
+once the finger is gone). This probe starts the QA variant of AzWidgets (the debug server is on, no scenario runs), finds the controls in the
+engine's accessibility tree (uiautomator when the tree does not name them), brings them on the screen with real swipes and taps them with real
+taps. After every tap it asks the witnesses: the engine (`list_popups` of the debug server: what the engine thinks is open, right after the tap and
+3 s later) and the screen (the text of the popup in uiautomator's dump or in the engine's tree, and the device's own picture: what a person sees).
+Where they disagree, the engine's log lines of the tap (`AZ_LOG=debug`: `[Android] motion`, `[transient]`) say why.
 
   1. the Popover (a non-modal Dialog under its button): "Open popover" opens it; a tap on the label above it (outside it) closes it; opened again,
      the system's BACK closes it;
   2. the modal Dialog with a text field: "Rename file..." opens it (its scrim covers the window); BACK closes it (a second BACK when the first one
      only took the keyboard down).
 
-Every step says what it saw; the pictures are shots/NN-<name>.png, the dumps ui/<name>.xml, the debug server's answers popups.json, the engine's log
-lines of each tap logs/<name>.txt; the verdicts are in steps.json. Exit 0 always: a probe's answer is a result, not a failure of the job.
+Every step says what it saw; the pictures are shots/NN-<name>.png, the uiautomator dumps ui/<name>.xml, the engine's answers popups.json, the named
+nodes of its tree logs/<name>-tree.json, its log lines of each tap logs/<name>.txt; the verdicts are in steps.json. Exit 0 always: a probe's answer is a
+result, not a failure of the job.
 
   python3 scripts/ci/android_tap_probe.py --out <dir> --apk <AzWidgets e2e apk> [--tag portrait]
 """
@@ -23,10 +25,11 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mobile_qa as q  # noqa: E402
-from android_azmail import dump_ui, find_label, package_and_activity  # noqa: E402
+from android_azmail import find_label, package_and_activity  # noqa: E402
 from mobile_e2e import Server  # noqa: E402
 
 PORT = 8795
@@ -42,7 +45,7 @@ ENGINE_LINES = ("[android] motion", "[transient]", "[overlay]", "[menu]", "popup
 
 def swipe_for(y, width, height):
     """The real swipe that brings a node centred at `y` (px) to the middle of the screen, or None when it is in the band a finger can tap.
-    A node that is not in the dump at all (y is None) is somewhere further down the page: a swipe forward. -> (x1, y1, x2, y2, ms) | None"""
+    A node that is not known at all (y is None) is somewhere further down the page: a swipe forward. -> (x1, y1, x2, y2, ms) | None"""
     x = width // 2
     top, bottom = height * 0.14, height * 0.86
     if y is None:
@@ -68,10 +71,10 @@ def popup_count(answer):
 
 def classify(now, later, on_screen):
     """What became of a popup after a real tap, from what the engine said right after it (`now`), what it said a few seconds later (`later`; counts or
-    None) and whether the screen shows it (`on_screen`, the accessibility dump). Candidates of the same names as scripts/ci/mobile_e2e.py's layers key:
-    'open' (engine and screen agree, whether it was open right after the tap or opened a moment later), 'C' (open in the engine, not on the screen),
-    'B-late' (open at first, closed again), 'A/B' (never seen open: the tap did not reach the control's click, or the popup opened and closed within
-    one pass), '?' (no answer)."""
+    None) and whether the screen shows it (`on_screen`). Candidates of the same names as scripts/ci/mobile_e2e.py's layers key: 'open' (engine and
+    screen agree, whether it was open right after the tap or opened a moment later), 'C' (open in the engine, not on the screen), 'B-late' (open at
+    first, closed again), 'A/B' (never seen open: the tap did not reach the control's click, or the popup opened and closed within one pass), '?'
+    (no answer)."""
     if now is None or later is None:
         return "?", "the debug server did not answer"
     if later:
@@ -87,23 +90,61 @@ def has_label(xml, wanted):
     return find_label(xml, wanted) is not None
 
 
+def tree_nodes(answer):
+    """The nodes of the ENGINE's accessibility tree (the debug server's `get_accessibility_tree`: data.value.nodes, boxes in window physical px, the
+    same px `adb input tap` takes) as (name, hidden, (x0, y0, x1, y1)). The tree is the first witness: uiautomator waits for an idle app and finds
+    nothing in one that redraws all the time (scripts/ci/mobile_e2e.py asks the tree for the same reason)."""
+    data = answer.get("data") if isinstance(answer, dict) else None
+    value = data.get("value") if isinstance(data, dict) else None
+    out = []
+    for n in (value or {}).get("nodes") or []:
+        box = n.get("bounds")
+        if isinstance(box, list) and len(box) == 4:
+            out.append((str(n.get("name") or ""), bool(n.get("hidden")), tuple(float(v) for v in box)))
+    return out
+
+
+def find_in_tree(nodes, wanted, window=None):
+    """(label, x, y) of the first node of the engine's tree that is not hidden, has a box and is named like one of `wanted` (the exact name first, then
+    a substring: the rule of find_label); the centre in device px. With `window` = (width, height) only a node whose centre is inside it counts
+    (what is on the screen); without it a node scrolled out of the window counts too (where to swipe to)."""
+    def usable(node):
+        name, hidden, (x0, y0, x1, y1) = node
+        if not name or hidden or x1 <= x0 or y1 <= y0:
+            return False
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        return window is None or (0 < cx < window[0] and 0 < cy < window[1])
+
+    def centre(node):
+        return node[0], int((node[2][0] + node[2][2]) / 2), int((node[2][1] + node[2][3]) / 2)
+
+    found = [n for n in nodes if usable(n)]
+    for want in wanted:
+        for n in found:
+            if n[0] == want:
+                return centre(n)
+    for want in wanted:
+        for n in found:
+            if want.lower() in n[0].lower():
+                return centre(n)
+    return None
+
+
 def picture_changed(diff):
     return diff is not None and diff > q.SAME_BELOW
 
 
-def shown_after(xml_before, xml_after, wanted, diff):
-    """Does the screen show what the tap opened? The accessibility dump is the witness when the text it looks for was NOT in the dump before the tap
-    (a closed dialog's text that is in the dump anyway proves nothing): the text is in it now. Else the device picture: it must differ from the one
-    before the tap."""
-    if not has_label(xml_before, wanted):
-        return has_label(xml_after, wanted)
+def shown_after(was_there, is_there, diff):
+    """Does the screen show what the tap opened? The text it looks for (in the tree or the dump) is the witness when it was NOT there before the tap
+    (a closed dialog's text that is there anyway proves nothing): it is there now. Else the device picture: it must differ from the one before."""
+    if not was_there:
+        return is_there
     return picture_changed(diff)
 
 
-def gone_after(xml_after, wanted, diff):
-    """Does the screen show that a popup closed? Its text is out of the dump, or (the text is in the dump whether the popup is open or not) the
-    picture changed."""
-    return not has_label(xml_after, wanted) or picture_changed(diff)
+def gone_after(is_there, diff):
+    """Does the screen show that a popup closed? Its text is gone, or (the text is there whether the popup is open or not) the picture changed."""
+    return not is_there or picture_changed(diff)
 
 
 def engine_lines(log, limit=160):
@@ -131,6 +172,8 @@ def main(argv):
     steps = []
     popups_seen = {}
     logs = run.logs_dir
+    ui = out / "ui"
+    ui.mkdir(parents=True, exist_ok=True)
     screen = {"w": 1080, "h": 2400}
     tag = f"-{args.tag}" if args.tag else ""
 
@@ -157,8 +200,11 @@ def main(argv):
         """How much two pictures differ (0..1), or None when one of them is missing."""
         return q.sig_diff(after, before) if after is not None and before is not None else None
 
+    def changed(diff):
+        return "the device picture was not taken" if diff is None else f"the device picture differs {diff:.3f} from the one before"
+
     def engine_popups(name):
-        """What the engine says is open (`list_popups`), kept under `name`. -> the count or None."""
+        """What the engine says is open (`list_popups`), kept under `name`. -> the number of overlays, or None."""
         try:
             answer = srv.op("list_popups", timeout=15)
         except Exception as e:  # noqa: BLE001 - a debug server that does not answer is the finding
@@ -167,21 +213,46 @@ def main(argv):
         popups_seen[name] = answer
         return popup_count(answer)
 
+    def tree(name=None):
+        """The engine's accessibility tree as (name, hidden, box) rows ([] when the server does not answer); the named ones kept in logs/<name>-tree.json."""
+        try:
+            nodes = tree_nodes(srv.op("get_accessibility_tree", timeout=60))
+        except Exception:  # noqa: BLE001
+            return []
+        if name:
+            named = [[n, h, list(b)] for n, h, b in nodes if n]
+            (logs / f"{name}{tag}-tree.json").write_text(json.dumps(named), encoding="utf-8")
+        return nodes
+
+    def dump(name):
+        """uiautomator's dump of the screen -> ui/<name>.xml; its text ('' when it could not dump: an app that redraws all the time never idles)."""
+        dev.sh("uiautomator dump /sdcard/tap-probe-ui.xml", timeout=30)
+        xml = dev.sh("cat /sdcard/tap-probe-ui.xml", timeout=30)
+        (ui / f"{name}{tag}.xml").write_text(xml, encoding="utf-8")
+        return xml
+
     def keep_engine_log(name):
         """The engine's lines about touches and popups since the last clear into logs/<name>.txt, the last 400 lines of the engine's log whatever
         they say into logs/<name>-raw.txt; clears the buffer."""
         log = dev.adb("logcat", "-d", "-v", "threadtime", "azul:V", "RustStdoutStderr:I", "*:S", timeout=120)
-        lines = engine_lines(log)
-        (logs / f"{name}{tag}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (logs / f"{name}{tag}.txt").write_text("\n".join(engine_lines(log)) + "\n", encoding="utf-8")
         (logs / f"{name}{tag}-raw.txt").write_text("\n".join(log.splitlines()[-400:]) + "\n", encoding="utf-8")
         dev.adb("logcat", "-c")
-        return lines
+
+    def present(xml, nodes, wanted):
+        """Is `wanted` on the screen: in uiautomator's dump or in the engine's tree (a node of the window). -> (bool, which witnesses said so)"""
+        in_dump = has_label(xml, wanted)
+        in_tree = find_in_tree(nodes, wanted, (screen["w"], screen["h"])) is not None
+        return in_dump or in_tree, f"dump {'yes' if in_dump else 'no'}, engine tree {'yes' if in_tree else 'no'}"
+
+    def locate(wanted, name):
+        """Where `wanted` is (label, x, y in device px): the engine's tree first (always answers), uiautomator when the tree does not name it."""
+        return find_in_tree(tree(), wanted) or find_label(dump(name), wanted)
 
     def scroll_to(wanted, name):
-        """Real swipes, and a dump after each, until a node of `wanted` is in the band a finger can tap. -> (label, x, y) | None"""
+        """Real swipes until a node of `wanted` is in the band a finger can tap. -> (label, x, y) | None"""
         for turn in range(24):
-            xml = dump_ui(dev, out, f"{name}-{turn}{tag}")
-            hit = find_label(xml, wanted)
+            hit = locate(wanted, f"{name}-{turn}")
             move = swipe_for(hit[2] if hit else None, screen["w"], screen["h"])
             if hit and move is None:
                 return hit
@@ -212,84 +283,72 @@ def main(argv):
             shot(f"{note}-page")
         return ok
 
-    def tap_and_look(name, hit):
-        """A real tap at the node `hit`; what the engine says right after it (a popup that opens and closes again is seen open here) and 3 s later,
-        then what the screen shows. -> (engine count right after, engine count later, dump before, dump after, how much the device picture changed)"""
+    def act_and_look(name, wanted, action):
+        """Does `action` (a real tap, the system's BACK) and looks: the engine right after it (a popup that opens and closes again is seen open here)
+        and 3 s later, then the screen. `wanted` is the text of the popup. -> the look"""
         before = shot(f"{name}-before")
-        xml_before = dump_ui(dev, out, f"{name}-before{tag}")
+        was_there, _how = present(dump(f"{name}-before"), tree(), wanted)
         dev.adb("logcat", "-c")
-        dev.tap(hit[1], hit[2])
+        action()
         now = engine_popups(f"{name}-right-after")
         time.sleep(3.0)
         later = engine_popups(name)
         diff = differs(shot(name), before)
-        xml = dump_ui(dev, out, f"{name}{tag}")
+        xml, nodes = dump(name), tree(name)
+        is_there, how = present(xml, nodes, wanted)
         keep_engine_log(name)
-        return now, later, xml_before, xml, diff
+        return SimpleNamespace(now=now, later=later, was_there=was_there, is_there=is_there, how=how, diff=diff, xml=xml, nodes=nodes)
 
-    def changed(diff):
-        return "the device picture was not taken" if diff is None else f"the device picture differs {diff:.3f} from the one before the tap"
-
-    def find_and_tap(button, what):
-        """Real swipes until `button` can be tapped, then a real tap on it. -> (node, count right after, count later, dump before, dump after, picture
-        change) or six Nones"""
+    def find_and_tap(button, what, wanted):
+        """Real swipes until `button` can be tapped, then a real tap on it. -> (node, look) or (None, None)"""
         hit = scroll_to(button, f"find-{what}")
         if not hit:
-            step(f"find-{what}", False, f"no {button[0]!r} in the dump after 24 real swipes")
-            return None, None, None, None, None, None
+            step(f"find-{what}", False, f"no {button[0]!r} named by the engine's tree or in the dump after 24 real swipes")
+            return None, None
         step(f"find-{what}", True, f"{hit[0]!r} at {hit[1]},{hit[2]} (screen {screen['w']}x{screen['h']})")
-        now, later, xml_before, xml, diff = tap_and_look(f"{what}-tapped", hit)
-        return hit, now, later, xml_before, xml, diff
+        return hit, act_and_look(f"{what}-tapped", wanted, lambda: dev.tap(hit[1], hit[2]))
+
+    def verdict(look):
+        return classify(look.now, look.later, shown_after(look.was_there, look.is_there, look.diff))
 
     # 1. the Popover, opened by a finger
     if start("start"):
         before = engine_popups("popover-before-the-tap")
         step("nothing-is-open-at-the-start", before == 0, f"the engine says {before} overlays are open")
-        hit, now, later, xml0, xml, diff = find_and_tap(POPOVER_BUTTON, "popover-button")
+        hit, look = find_and_tap(POPOVER_BUTTON, "popover-button", POPOVER_BODY)
         if hit:
-            code, why = classify(now, later, shown_after(xml0, xml, POPOVER_BODY, diff))
-            witness = "the popover's text was not in the dump before the tap" if not has_label(xml0, POPOVER_BODY) else "the popover's text is in the dump when it is closed too: the picture is the witness"
-            step("popover-opens-on-a-real-tap", code == "open", f"{code}: {why}; {changed(diff)}; {witness}")
-            if later:
-                label = find_label(xml, POPOVER_LABEL)
+            code, why = verdict(look)
+            known = "was NOT there before the tap" if not look.was_there else "was there before the tap too: the picture is the witness"
+            step("popover-opens-on-a-real-tap", code == "open", f"{code}: {why}; {changed(look.diff)}; the popover's text {known} ({look.how})")
+            if look.later:
+                label = find_in_tree(look.nodes, POPOVER_LABEL, (screen["w"], screen["h"])) or find_label(look.xml, POPOVER_LABEL)
                 if label:
-                    now2, later2, _xml0, xml2, diff2 = tap_and_look("popover-tapped-outside", label)
-                    gone = gone_after(xml2, POPOVER_BODY, diff2)
-                    step("a-real-tap-outside-closes-it", later2 == 0 and gone, f"the engine says {later2} open ({now2} right after); the screen shows it {'closed' if gone else 'still open'}; {changed(diff2)}")
+                    outside = act_and_look("popover-tapped-outside", POPOVER_BODY, lambda: dev.tap(label[1], label[2]))
+                    gone = gone_after(outside.is_there, outside.diff)
+                    step("a-real-tap-outside-closes-it", outside.later == 0 and gone,
+                         f"the engine says {outside.later} open ({outside.now} right after); the screen shows it {'closed' if gone else 'still open'} ({outside.how}); {changed(outside.diff)}")
                 else:
-                    step("a-real-tap-outside-closes-it", False, "the label above the popover is not in the dump (nothing to tap outside)")
-                hit2, _now3, later3, _xml30, xml3, _diff3 = find_and_tap(POPOVER_BUTTON, "popover-button-again")
-                if hit2 and later3:
-                    before_back = shot("popover-before-back")
-                    dev.adb("logcat", "-c")
-                    dev.back()
-                    time.sleep(3.0)
-                    count4 = engine_popups("popover-after-back")
-                    diff4 = differs(shot("popover-after-back"), before_back)
-                    gone = gone_after(dump_ui(dev, out, f"popover-after-back{tag}"), POPOVER_BODY, diff4)
-                    keep_engine_log("popover-after-back")
-                    step("back-closes-the-popover", count4 == 0 and gone, f"the engine says {count4} open; the screen shows it {'closed' if gone else 'still open'}; {changed(diff4)}")
+                    step("a-real-tap-outside-closes-it", False, "the label above the popover is named neither by the tree nor in the dump (nothing to tap outside)")
+                hit2, look2 = find_and_tap(POPOVER_BUTTON, "popover-button-again", POPOVER_BODY)
+                if hit2 and look2.later:
+                    back = act_and_look("popover-back", POPOVER_BODY, dev.back)
+                    gone = gone_after(back.is_there, back.diff)
+                    step("back-closes-the-popover", back.later == 0 and gone,
+                         f"the engine says {back.later} open ({back.now} right after); the screen shows it {'closed' if gone else 'still open'} ({back.how}); {changed(back.diff)}")
     write_steps()
 
     # 2. the modal Dialog with a text field, opened by a finger (a fresh start: the page is where it began)
     if start("start-again"):
-        hit, now, later, xml0, xml, diff = find_and_tap(RENAME_BUTTON, "rename-button")
+        hit, look = find_and_tap(RENAME_BUTTON, "rename-button", RENAME_TITLE)
         if hit:
-            code, why = classify(now, later, shown_after(xml0, xml, RENAME_TITLE, diff))
-            step("dialog-opens-on-a-real-tap", code == "open", f"{code}: {why}; {changed(diff)}")
-            if later:
-                dev.adb("logcat", "-c")
-                dev.back()
-                time.sleep(3.0)
-                remaining = engine_popups("rename-after-back-1")
-                note = "the first BACK closed it"
+            code, why = verdict(look)
+            step("dialog-opens-on-a-real-tap", code == "open", f"{code}: {why}; {changed(look.diff)} ({look.how})")
+            if look.later:
+                back = act_and_look("rename-back", RENAME_TITLE, dev.back)
+                remaining, note = back.later, "the first BACK closed it"
                 if remaining:
-                    dev.back()
-                    time.sleep(3.0)
-                    remaining = engine_popups("rename-after-back-2")
-                    note = "the first BACK took the keyboard down, the second closed it"
-                shot("rename-after-back")
-                keep_engine_log("rename-after-back")
+                    second = act_and_look("rename-back-again", RENAME_TITLE, dev.back)
+                    remaining, note = second.later, "the first BACK took the keyboard down, the second closed it"
                 step("back-closes-the-dialog", remaining == 0, f"the engine says {remaining} open ({note})")
     write_steps()
 

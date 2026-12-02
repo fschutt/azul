@@ -719,7 +719,8 @@ def main(argv):
         return 2
     logs = Path(argv[0])
     logs = logs / "logs" if (logs / "logs").is_dir() else logs
-    orients = [a for a in argv[1:] if a in ("portrait", "landscape", "landscape-unfolded")] or ["portrait", "landscape", "landscape-unfolded"]     # the last one only when the run unfolded the tab content
+    known = ("portrait", "landscape", "landscape-unfolded", "portrait-text-2.0")        # the last two exist only when the run unfolded the tab content / audited at font scale 2.0
+    orients = [a for a in argv[1:] if a in known] or list(known)
     audits = [x for x in (load_dir(logs, o) for o in orients) if x]
     if not audits:
         print(f"no nodes-layout-<orientation>.json in {logs}")
