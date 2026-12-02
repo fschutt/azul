@@ -28,24 +28,22 @@
 //! is the widget family's (`sidebar_edge`, read from one `Handedness`).
 
 use azul::{prelude::*, widgets::AppFrame};
-use azul_appkit::{
-    form::{is_phone, touch_platform, Strip},
-    insets::Insets,
-};
+use azul_appkit::{form::Strip, insets::Insets};
 
 use crate::{ids, look::Look, ui_page, ui_ribbon, ui_sheet, ui_sidebar, ui_status, AppState};
 
-/// Whether the window is a phone's now (what an event handler asks: the width is the last layout's).
+/// Whether the window is a phone's now: what the last layout was (an event handler asks it; the
+/// layout itself decided it by the engine's rule, `azul_appkit::form::phone_of`).
 #[must_use]
 pub(crate) fn phone_now(s: &AppState) -> bool {
-    is_phone(s.form, s.window_width, touch_platform())
+    s.phone
 }
 
 /// The frame of the notes window.
 pub(crate) fn frame(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo, look: &Look) -> Dom {
     let width = info.get_window_width();
     let insets = azul_appkit::ui::title_insets(info);
-    let phone = is_phone(s.form, width, touch_platform());
+    let phone = s.phone;
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the
     // window's controls.
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);

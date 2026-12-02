@@ -9,10 +9,12 @@
 //! - [`form_of`] / [`form_from_env`]: `phone` / `desktop` (any case) in an environment variable
 //!   (`AZNOTES_FORM`, ...) is what the scenarios and the pictures of a desktop window use for the
 //!   phone preset; anything else is [`FormFactor::Auto`], the window decides;
-//! - [`is_phone`]: `Phone` always, `Desktop` never, `Auto` where the platform is a touch one and the
-//!   window is narrower than [`PHONE_MAX_WIDTH`] (a desktop window narrowed stays a desktop's, a
-//!   tablet or a phone on its side at 600 dp and more is a desktop's: text headers beside the slim
-//!   rail);
+//! - [`phone_of`]: whether the window being laid out is a phone's, by the engine's one rule
+//!   (`Phone` always, `Desktop` never, `Auto` on a touch platform or a simulated phone narrower than
+//!   [`PHONE_MAX_WIDTH`]; a desktop window narrowed stays a desktop's, a tablet or a phone on its side
+//!   at 600 dp and more is a desktop's: text headers beside the slim rail); the app records it in its
+//!   state for its event handlers. [`is_phone`] is the same rule for a real device from a recorded
+//!   width, without the simulation;
 //! - [`initial_sidebar`] / [`after_choice`]: a phone starts with the drawer shut (the rail), a desktop
 //!   as it was left; choosing a row closes a phone's drawer and nothing else;
 //! - [`Strip`] / [`strip_offsets`]: the room the tab strip keeps before its first tab (macOS's
@@ -50,9 +52,23 @@ pub const fn touch_platform() -> bool {
     cfg!(any(target_os = "android", target_os = "ios"))
 }
 
-/// Whether a window `width` wide is built as a phone's: `Phone` always, `Desktop` never, `Auto`
-/// where the platform is a touch one (`touch`) and the window is narrower than
-/// [`PHONE_MAX_WIDTH`]. A width that is not measured yet (0, NaN) is not narrow.
+/// Whether the window being laid out NOW is built as a phone's: the engine's ONE rule
+/// (`FormFactor::resolved`), the one the frame, the sidebar and the tab strip decide by themselves, so
+/// that the app's own pieces (the ribbon's face, the sheets) always agree with them: `Phone` always,
+/// `Desktop` never, `Auto` on a touch platform - or on a desktop window that simulates a phone
+/// (`set_display_preset`, what the scenarios and the audit pictures use) - narrower than
+/// [`PHONE_MAX_WIDTH`]. It reads the window being built, so ask it in the layout callback only; an event
+/// handler asks what the last layout recorded (keep the answer in the app's state).
+#[must_use]
+pub fn phone_of(form: FormFactor) -> bool {
+    matches!(form.resolved(), FormFactor::Phone)
+}
+
+/// Whether a window `width` wide is built as a phone's on a platform of known kind: `Phone` always,
+/// `Desktop` never, `Auto` where the platform is a touch one (`touch`) and the window is narrower than
+/// [`PHONE_MAX_WIDTH`]. A width that is not measured yet (0, NaN) is not narrow. This is the rule of a
+/// real device only: a desktop window that simulates a phone is not seen by it - [`phone_of`] is the
+/// engine's own answer.
 #[must_use]
 pub fn is_phone(form: FormFactor, width: f32, touch: bool) -> bool {
     match form {

@@ -58,9 +58,9 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         matches!(info.get_mode(), DarkLightMode::Dark),
     );
     let app = data.clone();
-    // The width the window is laid out in: what an event handler asks whether it is a phone's by.
+    // Whether this layout is a phone's: what an event handler asks (the engine's rule reads the window being built).
     if let Some(mut s) = data.downcast_mut::<AppState>() {
-        s.window_width = info.get_window_width();
+        s.phone = azul_appkit::form::phone_of(s.form);
     }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();

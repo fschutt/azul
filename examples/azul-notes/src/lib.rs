@@ -324,9 +324,9 @@ pub struct AppState {
     pub status: Status,
     /// Desktop or phone: `AZNOTES_FORM`, else the window decides.
     pub form: FormFactor,
-    /// The width the window was last laid out in: what an event handler asks whether the window is
-    /// a phone's by.
-    pub window_width: f32,
+    /// Whether the last layout was a phone's (`azul_appkit::form::phone_of`: the engine's rule, which
+    /// sees a desktop window that simulates a phone): what an event handler asks.
+    pub phone: bool,
     /// The sidebar's state: the rail, expanded, or the handle.
     pub sidebar: SidebarState,
     /// The phone's quick-action sheet, when one is open.
@@ -440,7 +440,7 @@ pub fn start(args: Args) {
         closing: false,
         status: Status::Idle,
         form,
-        window_width: 0.0,
+        phone: false,
         sidebar: azul_appkit::form::initial_sidebar(form, azul_appkit::form::touch_platform(), false),
         sheet: None,
         ribbon_tab: 1,

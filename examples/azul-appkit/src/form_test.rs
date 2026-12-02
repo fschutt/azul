@@ -28,6 +28,14 @@ fn a_chosen_form_is_the_form_whatever_the_window_and_the_platform_are() {
 }
 
 #[test]
+fn the_engines_rule_follows_a_chosen_form_and_asks_the_window_for_auto() {
+    // outside a layout no window is being built: a chosen form is itself, `Auto` is no phone
+    assert!(phone_of(FormFactor::Phone));
+    assert!(!phone_of(FormFactor::Desktop));
+    assert!(!phone_of(FormFactor::Auto), "no window is being laid out: nothing simulates a phone");
+}
+
+#[test]
 fn auto_is_a_phone_only_on_a_touch_platform_in_a_window_under_600() {
     assert!(is_phone(FormFactor::Auto, 411.0, true), "412 dp");
     assert!(!is_phone(FormFactor::Auto, 411.0, false), "a narrow desktop window is no phone");
