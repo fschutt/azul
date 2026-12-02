@@ -142,7 +142,7 @@ fn call_pane(view: &CallView, app: &RefAny, actions: &Actions) -> Dom {
     match view.panel {
         PanelView::People => ui::people(view, app, actions),
         PanelView::Statistics | PanelView::Closed => ui::statistics(view),
-        PanelView::Chat => ui::chat(view, app, actions, true),
+        PanelView::Chat => ui::chat(view, app, actions),
     }
 }
 
