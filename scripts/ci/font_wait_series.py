@@ -126,15 +126,26 @@ def parse_plan(text):
     return out
 
 
-def blocks_of(plan):
-    """[(variant, build, path, mode)]: per variant, per build in order: miss, then hit."""
+def blocks_of(plan, counterbalance=False):
+    """[(variant, build, path, mode)]: per variant, per build in order: miss, then hit. With `counterbalance` the builds of every SECOND variant come in the reverse order (A B for the first variant,
+    B A for the second): a machine that gets slower or faster over the run then does not sit entirely on one build."""
     variants = list(dict.fromkeys(v for v, _b, _p in plan))
     out = []
-    for variant in variants:
-        for v, build, path in plan:
-            if v == variant:
-                out += [(variant, build, path, "miss"), (variant, build, path, "hit")]
+    for n, variant in enumerate(variants):
+        entries = [(build, path) for v, build, path in plan if v == variant]
+        if counterbalance and n % 2 == 1:
+            entries.reverse()
+        for build, path in entries:
+            out += [(variant, build, path, "miss"), (variant, build, path, "hit")]
     return out
+
+
+def interleaved_miss_order(builds, count):
+    """The order of the MISS starts of several builds: A B B A A B B A ... (`count` starts each): every build sees the drift of the machine alike. -> [(build, path)]"""
+    order = []
+    for k in range(count):
+        order += list(builds) if k % 2 == 0 else list(reversed(builds))
+    return order
 
 
 def report_markdown(results, label=""):
@@ -182,12 +193,35 @@ def run_block(start, prepare, variant, build, path, mode, count, out, log=print)
         texts.append(text)
         rows.append(parse_start(text))
         log(f"   first_present {rows[-1]['first_present_ms'] if rows[-1] else 'none'} ms  {rows[-1]['cache'] if rows[-1] else ''}  wait: {rows[-1]['wait'] if rows[-1] else ''}")
+    return finish_block(variant, build, mode, path, rows, texts, out)
+
+
+def finish_block(variant, build, mode, path, rows, texts, out):
+    """The timelines of a block into <out>/starts/ and its result dict."""
     kept = Path(out) / "starts"
     kept.mkdir(parents=True, exist_ok=True)
     for i, text in enumerate(texts, 1):
         lines = [l for l in (text or "").splitlines() if KEPT.search(l)]
         (kept / f"{variant}-{build}-{mode}-{i:02d}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {"variant": variant, "build": build, "mode": mode, "path": str(path), "summary": summarize(rows), "starts": rows}
+
+
+def run_interleaved_miss(start, prepare, variant, builds, count, out, log=print):
+    """The MISS blocks of all the builds of one variant, their starts taken in turn (A B B A A B B A ...: a drift of the machine sits on every build alike). Each start installs its build
+    first (`prepare`), then starts from an empty font cache (`start(True)`); one uncounted warm-up start per build comes first. -> one result dict per build, in the order of `builds`."""
+    for build, path in builds:
+        log(f"== {variant} {build} miss (interleaved): warm-up {path}")
+        prepare(path)
+        start(True)
+    rows = {b: [] for b, _p in builds}
+    texts = {b: [] for b, _p in builds}
+    for build, path in interleaved_miss_order(builds, count):
+        prepare(path)
+        text = start(True)
+        texts[build].append(text)
+        rows[build].append(parse_start(text))
+        log(f"   {variant} {build} miss: first_present {rows[build][-1]['first_present_ms'] if rows[build][-1] else 'none'} ms")
+    return [finish_block(variant, build, "miss", path, rows[build], texts[build], out) for build, path in builds]
 
 
 # ---- Android ------------------------------------------------------------------------------------------------------------------
@@ -278,6 +312,8 @@ def main(argv):
         p.add_argument("--plan", required=True)
         p.add_argument("--starts", type=int, default=10)
         p.add_argument("--label", default="")
+        p.add_argument("--interleave", action="store_true",
+                       help="the MISS starts of the builds of a variant are taken in turn (A B B A ...) and the second variant runs its builds in the reverse order: drift of the machine does not sit on one build")
         if name == "android":
             p.add_argument("--package", required=True)
             p.add_argument("--activity", required=True)
@@ -293,10 +329,24 @@ def main(argv):
     else:
         prepare, start = ios_runner(a.udid, a.bundle, out)
     results = []
-    for variant, build, path, mode in blocks_of(plan):
-        results.append(run_block(start, prepare, variant, build, path, mode, a.starts, out))
+
+    def save():
         (out / "font-wait.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
         (out / "font-wait.md").write_text(report_markdown(results, a.label), encoding="utf-8")
+
+    if a.interleave:
+        variants = list(dict.fromkeys(v for v, _b, _p in plan))
+        for n, variant in enumerate(variants):
+            builds = [(b, p) for v, b, p in plan if v == variant]
+            results += run_interleaved_miss(start, prepare, variant, builds, a.starts, out)
+            save()
+            for build, path in (list(reversed(builds)) if n % 2 == 1 else builds):
+                results.append(run_block(start, prepare, variant, build, path, "hit", a.starts, out))
+                save()
+    else:
+        for variant, build, path, mode in blocks_of(plan):
+            results.append(run_block(start, prepare, variant, build, path, mode, a.starts, out))
+            save()
     print((out / "font-wait.md").read_text(encoding="utf-8"))
     return 0
 

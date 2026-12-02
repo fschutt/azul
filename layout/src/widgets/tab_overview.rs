@@ -179,7 +179,7 @@ pub struct TabOverview {
     pub title: AzString,
     /// The "New tab" row's words.
     pub new_tab: AzString,
-    /// The "New tab" row's shortcut ("CtrlT").
+    /// The "New tab" row's shortcut (`"CtrlT"`).
     pub new_tab_key: AzString,
     /// The footer's shortcut hints; empty: no footer.
     pub footer: AzString,

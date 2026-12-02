@@ -80,7 +80,7 @@ pub mod decode {
     );
 
     impl ImageDecodeResult {
-        /// Downcast the `result` RefAny delivered to a ResumeCallback.
+        /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
         ///
         /// # Arguments
         ///
@@ -731,7 +731,7 @@ pub mod encode {
     encode_func!(encode_gif, GifEncoder, "gif");
     encode_func!(encode_pnm, PnmEncoder, "pnm");
 
-    /// Encodes the RawImage in the PNG image format
+    /// Encodes the `RawImage` in the PNG image format
     #[cfg(feature = "png")]
     #[must_use]
     pub fn encode_png(image: &RawImage) -> ResultU8VecEncodeImageError {
@@ -782,7 +782,7 @@ pub mod encode {
         ResultU8VecEncodeImageError::Err(EncodeImageError::EncoderNotAvailable)
     }
 
-    /// Encodes the RawImage in the JPG image format.
+    /// Encodes the `RawImage` in the JPG image format.
     /// Quality is a value from 0 to 100.
     #[cfg(feature = "jpeg")]
     #[must_use]
