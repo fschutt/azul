@@ -20,6 +20,12 @@
 //! away to its search key; a phone holds the search bar and the chips on top of the map and the views
 //! in a sheet dragged between a peek, half the screen and the full height. The zoom, locate and map
 //! style keys float at the right of the map in both.
+//!
+//! Which of the two is chosen by the engine's threshold query `window_width_less_than` (recorded, so a
+//! resize across the width builds the window again: [`Frame::wide`]); the text size is read in
+//! layout (`get_accessibility_preferences`) and the boxes that stand for lines of text - the bar,
+//! the sheet's peek, what the full sheet leaves above itself - grow with it ([`Frame::scale`]): the
+//! text itself grows by the engine's own rule, a box sized in px does not.
 
 use azul::{
     callbacks::{
@@ -51,13 +57,19 @@ pub const PANEL_WIDTH: f32 = 340.0;
 const PANEL_LEFT: f32 = 10.0;
 /// What the panel covers of the map's left edge, for the places that are framed beside it (its offset, its width, a gap).
 pub const PANEL_COVER: f32 = PANEL_LEFT + PANEL_WIDTH + 12.0;
-/// A phone's search bar: its height and its gaps, px; what the sheet leaves above itself at the full height.
+/// A phone's search bar: its height and its gaps, px (at the default text size; [`Frame::bar_height`] has it for the size the user chose).
 const BAR_HEIGHT: f32 = 56.0;
 const BAR_GAP: f32 = 8.0;
-/// The sheet's peek, px: its grip, a place's name and its keys.
+/// The chips' row under the bar, px (at the default text size).
+const CHIPS_HEIGHT: f32 = 44.0;
+/// The sheet's peek, px: its grip, a place's name and its keys (at the default text size; [`Frame::peek_height`]).
 pub const PEEK_HEIGHT: f32 = 168.0;
-/// The room above a phone's sheet at the full height, px: the search bar stays in sight.
-const TOP_ROOM: f32 = BAR_HEIGHT + 2.0 * BAR_GAP;
+/// The largest text size the numbers follow ([`Frame::scale`]): the system's range runs further and the text itself grows with it all the
+/// same, but a bar and a sheet that took the whole window for their lines would leave the map no room.
+pub const MAX_TEXT_SCALE: f32 = 2.0;
+/// How much of the text's growth a bar or a sheet's peek takes: a line of text and the glyphs of the keys grow with the text size, the grip,
+/// the gaps, the touch floors and the safe areas do not. An estimate from the parts of a peek; the host pictures at 1.3 and 2.0 check it.
+const GROWTH: f32 = 0.6;
 /// A key's side on a phone, px (a finger's target).
 const KEY: f32 = 48.0;
 /// The gap between a floating key group and the sheet's top edge, px.
@@ -79,7 +91,7 @@ const TOP: &str = "position: absolute; left: 12px; right: 12px; display: flex; f
                    -azul-app-region: no-drag;";
 /// The search bar: the field between its icon and its keys.
 const SEARCH_BAR: &str = "display: flex; flex-direction: row; align-items: center; gap: 4px; padding: 4px 6px 4px 12px; \
-                          box-sizing: border-box; min-height: 56px; border-radius: 28px;";
+                          box-sizing: border-box; border-radius: 28px;";
 /// The search bar inside the panel: no surface of its own.
 const SEARCH_ROW: &str = "display: flex; flex-direction: row; align-items: center; gap: 4px; flex-shrink: 0;";
 const FIELD: &str = "flex-grow: 1; min-width: 0px;";
@@ -89,7 +101,7 @@ const CHIPS: &str = "display: flex; flex-direction: row; gap: 8px; overflow-x: a
 const CHIPS_WRAPPED: &str = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; flex-shrink: 0; padding: 2px 0px;";
 const CHIP: &str = "flex-shrink: 0; display: flex; flex-direction: row;";
 /// What a view holds: it scrolls when it is longer than the panel or the sheet.
-const BODY: &str = "display: flex; flex-direction: column; gap: 10px; flex-grow: 1; min-height: 0px; overflow-y: auto;";
+const BODY: &str = "display: flex; flex-direction: column; gap: 10px; flex-grow: 1; min-height: 0px; overflow-y: auto; overflow-x: hidden;";
 const VIEW: &str = "display: flex; flex-direction: column; gap: 10px; padding: 0px 14px 14px 14px; box-sizing: border-box;";
 const VIEW_IN_PANEL: &str = "display: flex; flex-direction: column; gap: 10px;";
 const HEAD_ROW: &str = "display: flex; flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0;";
@@ -102,8 +114,8 @@ const CONTROLS: &str = "position: absolute; right: 12px; display: flex; flex-dir
 const GROUP: &str = "display: flex; flex-direction: column; border-radius: 8px;";
 /// The styles' menu, the content of the popover the layers key opens.
 const LAYERS_MENU: &str = "display: flex; flex-direction: column; gap: 4px; min-width: 180px;";
-/// The little notice that says a link was copied.
-const TOAST: &str = "position: absolute; left: 12px; right: 84px; display: flex; flex-direction: row; \
+/// The little notice that says a link was copied; [`toast_place`] says where it stands.
+const TOAST: &str = "position: absolute; display: flex; flex-direction: row; \
                      justify-content: center; text-align: center; font-size: 13px; color: #ffffff; \
                      background: rgba(32, 33, 36, 0.92); padding: 8px 12px; border-radius: 8px; \
                      @theme(flora) { color: #F4F2EA; background: rgba(48, 45, 38, 0.94); border-radius: 3px; }";
@@ -118,20 +130,76 @@ pub struct Frame {
     pub insets: Insets,
     /// The room the window's own controls keep at the top (macOS's lights at the left, Windows' caption buttons at the right).
     pub title: kit::TitleInsets,
+    /// How much bigger than its default the user wants text, from the system's settings (1.0 is the default; a layout that reads it is built
+    /// again when the setting changes). What is text grows by itself; this is for the boxes sized in px that stand for lines of it.
+    pub text_scale: f32,
+    /// Whether the window is wide enough for the panel at the left (from [`flow::WIDE_WIDTH`]). Asked of the engine as a threshold query
+    /// (`window_width_less_than`), which the engine records: a resize that crosses the width builds the window again, one that does not only
+    /// reflows it. A width read raw is a dependency the engine cannot see.
+    pub wide: bool,
+    /// Whether the window is narrower than the settings page's stacked form (azul_appkit::look::NARROW_WIDTH), asked the same way.
+    pub narrow: bool,
 }
 
 impl Frame {
+    /// The growth the numbers follow: the system's text size from 1.0 (a small text size makes nothing smaller: a finger does not shrink)
+    /// up to [`MAX_TEXT_SCALE`]; a scale that is no number is the default.
+    #[must_use]
+    pub fn scale(&self) -> f32 {
+        if self.text_scale.is_finite() {
+            self.text_scale.clamp(1.0, MAX_TEXT_SCALE)
+        } else {
+            1.0
+        }
+    }
+
+    /// `base` px as it stands for lines of text under the system's text size (see [`GROWTH`]).
+    fn grown(&self, base: f32) -> f32 {
+        (base * (1.0 + GROWTH * (self.scale() - 1.0))).round()
+    }
+
+    /// A phone's search bar, px.
+    #[must_use]
+    pub fn bar_height(&self) -> f32 {
+        self.grown(BAR_HEIGHT)
+    }
+
+    /// The row of chips under the bar, px (a button with a line of text and its gaps: 44 px at the default text size).
+    #[must_use]
+    pub fn chips_height(&self) -> f32 {
+        self.grown(CHIPS_HEIGHT)
+    }
+
+    /// What the sheet leaves above itself at the full height, px: the bar and the gaps over and under it.
+    #[must_use]
+    pub fn top_room(&self) -> f32 {
+        self.bar_height() + 2.0 * BAR_GAP
+    }
+
+    /// The sheet's peek, px: its grip, a place's name and its keys.
+    #[must_use]
+    pub fn peek_height(&self) -> f32 {
+        self.grown(PEEK_HEIGHT)
+    }
+
     /// Whether the panel stands at the left of the map.
     #[must_use]
     pub fn wide(&self) -> bool {
-        flow::is_wide(self.size.0)
+        self.wide
+    }
+
+    /// Whether the window is as narrow as a phone's: the settings page stacks.
+    #[must_use]
+    pub fn narrow(&self) -> bool {
+        self.narrow
     }
 
     /// The top of what floats: a gap under the root's top edge (the root starts under the status bar and the cutout) on a phone,
-    /// under the window's own controls on a desktop.
+    /// under the window's own controls on a desktop - a desktop window narrower than the panel's width keeps them too (its controls
+    /// stand at one end of the top strip, over a bar that began at the top).
     #[must_use]
     pub fn top(&self) -> f32 {
-        if self.wide() {
+        if self.wide() || self.title.left > 0.0 || self.title.right > 0.0 {
             self.title.height.max(40.0) + 4.0
         } else {
             self.insets.top.max(8.0)
@@ -154,8 +222,8 @@ fn sheet(content: &Dom, detent: SheetDetent, frame: &Frame) -> BottomSheet {
         .with_lowest(SheetDetent::Peek)
         .with_highest(SheetDetent::Full)
         .with_container_height(frame.size.1)
-        .with_peek_height(PEEK_HEIGHT)
-        .with_top_margin(frame.top() + TOP_ROOM)
+        .with_peek_height(frame.peek_height())
+        .with_top_margin(frame.top() + frame.top_room())
         .with_bottom_inset(frame.insets.lift())
         .with_safe_bottom(frame.insets.bottom_clear())
 }
@@ -182,14 +250,35 @@ pub fn floating(s: &MapState, app: &RefAny, frame: &Frame) -> Vec<Dom> {
     }
     if !s.toast.0.is_empty() {
         let above = if frame.wide() { 0.0 } else { sheet_height(s.sheet, frame) + frame.insets.lift() };
+        let panel = if frame.wide() && !s.flow.collapsed { PANEL_COVER } else { 0.0 };
         out.push(
             Dom::create_div()
-                .with_css(format!("{TOAST} bottom: {:.0}px;", above + 70.0).as_str())
+                .with_css(format!("{TOAST} {}", toast_place(frame.wide(), panel, frame.size.0, above)).as_str())
                 .with_id(ids::LINK_COPIED)
                 .with_child(Dom::create_span_with_text(s.toast.0.as_str())),
         );
     }
     out
+}
+
+/// The notice's width beside the panel, px.
+const TOAST_WIDTH: f32 = 360.0;
+/// What the floating keys at the right keep of the map's width (their gap, their side, a gap), px: the notice stays clear of them.
+const KEYS_COVER: f32 = 84.0;
+/// How far above the map's lower edge (or the sheet's top) the notice stands, px: clear of the credit line.
+const TOAST_ABOVE: f32 = 70.0;
+
+/// Where the notice stands: between the map's sides, above the sheet, on a phone; as wide as its words need, centred on the map beside the
+/// panel (not across it and the keys), on a window with a panel. `panel`: what the panel covers at the left (0 when it is folded away);
+/// `above`: what the sheet and the keyboard take of the lower edge.
+fn toast_place(wide: bool, panel: f32, window_width: f32, above: f32) -> String {
+    if wide {
+        let room = (window_width - panel - KEYS_COVER).max(0.0);
+        let width = room.min(TOAST_WIDTH);
+        format!("left: {:.0}px; width: {:.0}px; bottom: {TOAST_ABOVE:.0}px;", panel + (room - width) / 2.0, width)
+    } else {
+        format!("left: 12px; right: {KEYS_COVER:.0}px; bottom: {:.0}px;", above + TOAST_ABOVE)
+    }
 }
 
 // ==== The search bar and the chips ====
@@ -267,6 +356,7 @@ extern "C" fn on_chip(mut data: RefAny, mut info: CallbackInfo) -> Update {
         s.travel.to = query.clone();
         s.travel.to_pick = None;
         s.suggestions = None;
+        s.suggestions_closed = None;
         // The search starts at the next tick: the text counts as typed a while ago.
         s.typed = Some((crate::model::End::To, crate::rested()));
         s.sheet = SheetDetent::Half;
@@ -278,15 +368,7 @@ extern "C" fn on_chip(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 /// The search field's clear key: the text, the results and the place go.
 extern "C" fn on_search_clear(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let update = crate::with_map(&mut data, |s| {
-        s.travel.to.clear();
-        s.travel.to_pick = None;
-        s.suggestions = None;
-        s.typed = None;
-        s.selected = None;
-        s.flow.clear();
-        s.announce_travel();
-    });
+    let update = crate::with_map(&mut data, MapState::clear_search);
     crate::adopt_field_texts(&mut info);
     update
 }
@@ -301,7 +383,7 @@ fn top_bar(s: &MapState, app: &RefAny, frame: &Frame) -> Dom {
     }
     top.add_child(
         Dom::create_div()
-            .with_css(format!("{SEARCH_BAR} {FLOAT}").as_str())
+            .with_css(format!("{SEARCH_BAR} min-height: {:.0}px; {FLOAT}", frame.bar_height()).as_str())
             .with_id(ids::SEARCH_BAR)
             .with_child(Dom::create_div().with_css(FIELD).with_child(search_field(s, app)))
             .with_child(crate::tool(app, "settings", "azmaps-settings", ids::SETTINGS, crate::on_settings_open)),
@@ -509,7 +591,7 @@ fn place_view(s: &MapState, app: &RefAny, card: &PlaceCard) -> Dom {
 fn directions_view(s: &MapState, app: &RefAny) -> Dom {
     let mut view = Dom::create_div().with_css(VIEW_IN_PANEL);
     // On a phone the sheet holds the ends, so the way back is the head of the view; in the panel it is the panel's head.
-    if !flow::is_wide(s.size.get().0) {
+    if !s.frame_of().wide() {
         view.add_child(
             Dom::create_div().with_css(HEAD_ROW).with_child(back_key(app)).with_child(
                 Dom::create_div()

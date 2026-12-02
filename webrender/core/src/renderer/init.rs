@@ -728,6 +728,7 @@ pub fn create_webrender_instance(
         staging_texture_pool,
         texture_resolver,
         renderer_errors: Vec::new(),
+        warm_up_cursor: 0,
         async_frame_recorder: None,
         async_screenshots: None,
         #[cfg(feature = "capture")]
