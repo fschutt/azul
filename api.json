@@ -27481,11 +27481,7 @@
                                     "back swipe, the e2e op `back`), which reaches the app as an Escape.",
                                     "",
                                     "A widget that gives Escape a meaning of its own (a terminal's ESC byte, a field that clears itself) leaves a BACK",
-                                    "alone, so the app's handlers and the window's BACK handling (a popup closes, a pushed view pops) see it.",
-                                    "",
-                                    "# Returns",
-                                    "",
-                                    "`true` during the key pass of a BACK, `false` for a keyboard's Escape and outside a key callback."
+                                    "alone, so the app's handlers and the window's BACK handling (a popup closes, a pushed view pops) see it."
                                 ],
                                 "fn_args": [
                                     {
@@ -27493,7 +27489,10 @@
                                     }
                                 ],
                                 "returns": {
-                                    "type": "bool"
+                                    "type": "bool",
+                                    "doc": [
+                                        "`true` during the key pass of a BACK, `false` for a keyboard's Escape and outside a key callback."
+                                    ]
                                 },
                                 "fn_body": "object.is_system_back()"
                             },
@@ -27503,11 +27502,7 @@
                                     "",
                                     "Typing then replaces the text of an editable field. A `target` outside any editing host selects the",
                                     "selectable text inside `target` itself. To open a field with its text selected, focus it first and select",
-                                    "in the same callback: the changes are applied in order.",
-                                    "",
-                                    "# Arguments",
-                                    "",
-                                    "* `target` - Node inside the text to select (`DomNodeId`, passed as `DomNodeId`)."
+                                    "in the same callback: the changes are applied in order."
                                 ],
                                 "fn_args": [
                                     {
@@ -27517,6 +27512,11 @@
                                         "target": "DomNodeId"
                                     }
                                 ],
+                                "arg_docs": {
+                                    "target": [
+                                        "Node inside the text to select (`DomNodeId`, passed as `DomNodeId`)."
+                                    ]
+                                },
                                 "fn_body": "object.select_all_text(target)"
                             }
                         },
