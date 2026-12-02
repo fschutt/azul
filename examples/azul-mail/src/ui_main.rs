@@ -452,7 +452,6 @@ pub(crate) enum Action {
     LoadPictures,
     AddAccount,
     AccountSettings,
-    CloseBackstage,
     /// The system's BACK, or Escape: closes the nearest layer over the mail view: a phone's sheet,
     /// its open drawer, File's pages (`nav::back_target`).
     Back,
@@ -971,7 +970,6 @@ pub(crate) fn run_action(data: &mut RefAny, info: &mut CallbackInfo, action: Act
             Action::LoadPictures => load_pictures(s, info, &app),
             Action::AddAccount => ui_account::open_wizard(s, None),
             Action::AccountSettings => ui_account::open_settings(s),
-            Action::CloseBackstage => leave_backstage(s),
             Action::Back => back(s),
             Action::Print => ui_backstage::print_now(s, info, app),
             Action::Shortcuts | Action::Options => {

@@ -48,6 +48,8 @@ for scenario in e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:4
   grep -E "^test |^---- |test result|step [0-9]+: " "$out/e2e-$file.txt" | head -80
   [ "$code" = 0 ] || status=1
 done
+# the harness runs the sample's four messages: the long mailbox must not stay set for it
+unset AZMAIL_SAMPLE_MESSAGES
 
 # 2. the harness
 for form in desktop phone; do

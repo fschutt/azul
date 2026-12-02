@@ -1,7 +1,7 @@
 [
   {
     "name": "azmail_a_long_mailbox_names_the_row_at_the_top_edge_exactly",
-    "description": "AzMail with a long sample mailbox (the test hooks: AZMAIL_SAMPLE_MESSAGES=2000 synthetic messages, newest first, one date group, so message k stands at slot k under the group's strip) at text scale 1.0. The list is scrolled to the row that is the 101st, 180th, 480th, 180th, 1st, 1000th, 1900th and 101st message (each time ten pixels into its row, by `scroll_node_by`); after each scroll the selection and the Preview follow the row at the top edge, so the Preview shows exactly that message, and the selected row is exactly 64 px tall. 180 and 480 are past the edge of the 200-row window the app renders: the window slides under the view and the list must not jump. With the old nominal row height (48 px for rows really 61) the 101st message was reported as about the 133rd.",
+    "description": "AzMail with a long sample mailbox (the test hooks: AZMAIL_SAMPLE_MESSAGES=2000 synthetic messages, newest first, one date group, so message k stands at slot k under the group's strip) at text scale 1.0. The list is scrolled by the mouse wheel (`wheel` over the list: a gesture that glides to an exact offset and, when it ends, is reported by the engine to the list, which reports the rows in view to the app) to the row that is the 101st, 180th, 480th, 180th, 1st, 1000th, 1900th and 101st message, each time half a row (32 px) into its row. After each scroll the list stands at exactly that offset (`assert_scroll`: the window of rows the app renders slid under the view and the list did not jump), the selection and the Preview follow the row at the top edge, so the Preview shows exactly that message, and the selected row is exactly 64 px tall. 180 and 480 are past the edge of the 200-row window the app renders. With the old nominal row height (48 px for rows really 61) the 101st message was reported as about the 133rd.",
     "steps": [
       {
         "op": "set_mode",
@@ -30,10 +30,15 @@
         "selector": ".__azul-native-summary-list-row"
       },
       {
-        "op": "scroll_node_by",
-        "selector": ".__azul-native-summary-list-rows",
+        "op": "wheel",
+        "x": 470,
+        "y": 500,
         "delta_x": 0,
-        "delta_y": 6434
+        "delta_y": -6456
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 60000
       },
       {
         "op": "wait_frame"
@@ -43,7 +48,13 @@
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 60000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azul-native-summary-list-rows",
+        "y": 6456,
+        "tolerance": 2
       },
       {
         "op": "assert_dom",
@@ -61,10 +72,15 @@
         "tolerance": 0.6
       },
       {
-        "op": "scroll_node_by",
-        "selector": ".__azul-native-summary-list-rows",
+        "op": "wheel",
+        "x": 470,
+        "y": 502,
         "delta_x": 0,
-        "delta_y": 5056
+        "delta_y": -5056
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 60000
       },
       {
         "op": "wait_frame"
@@ -74,7 +90,13 @@
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 60000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azul-native-summary-list-rows",
+        "y": 11512,
+        "tolerance": 2
       },
       {
         "op": "assert_dom",
@@ -92,10 +114,15 @@
         "tolerance": 0.6
       },
       {
-        "op": "scroll_node_by",
-        "selector": ".__azul-native-summary-list-rows",
+        "op": "wheel",
+        "x": 470,
+        "y": 504,
         "delta_x": 0,
-        "delta_y": 19200
+        "delta_y": -19200
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 60000
       },
       {
         "op": "wait_frame"
@@ -105,7 +132,13 @@
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 60000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azul-native-summary-list-rows",
+        "y": 30712,
+        "tolerance": 2
       },
       {
         "op": "assert_dom",
@@ -123,10 +156,15 @@
         "tolerance": 0.6
       },
       {
-        "op": "scroll_node_by",
-        "selector": ".__azul-native-summary-list-rows",
+        "op": "wheel",
+        "x": 470,
+        "y": 506,
         "delta_x": 0,
-        "delta_y": -19200
+        "delta_y": 19200
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 60000
       },
       {
         "op": "wait_frame"
@@ -136,7 +174,13 @@
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 60000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azul-native-summary-list-rows",
+        "y": 11512,
+        "tolerance": 2
       },
       {
         "op": "assert_dom",
@@ -154,10 +198,15 @@
         "tolerance": 0.6
       },
       {
-        "op": "scroll_node_by",
-        "selector": ".__azul-native-summary-list-rows",
+        "op": "wheel",
+        "x": 470,
+        "y": 508,
         "delta_x": 0,
-        "delta_y": -11456
+        "delta_y": 11456
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 60000
       },
       {
         "op": "wait_frame"
@@ -167,7 +216,13 @@
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 60000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azul-native-summary-list-rows",
+        "y": 56,
+        "tolerance": 2
       },
       {
         "op": "assert_dom",
@@ -185,10 +240,15 @@
         "tolerance": 0.6
       },
       {
-        "op": "scroll_node_by",
-        "selector": ".__azul-native-summary-list-rows",
+        "op": "wheel",
+        "x": 470,
+        "y": 510,
         "delta_x": 0,
-        "delta_y": 63936
+        "delta_y": -63936
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 60000
       },
       {
         "op": "wait_frame"
@@ -198,7 +258,13 @@
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 60000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azul-native-summary-list-rows",
+        "y": 63992,
+        "tolerance": 2
       },
       {
         "op": "assert_dom",
@@ -216,10 +282,15 @@
         "tolerance": 0.6
       },
       {
-        "op": "scroll_node_by",
-        "selector": ".__azul-native-summary-list-rows",
+        "op": "wheel",
+        "x": 470,
+        "y": 512,
         "delta_x": 0,
-        "delta_y": 57600
+        "delta_y": -57600
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 60000
       },
       {
         "op": "wait_frame"
@@ -229,7 +300,13 @@
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 60000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azul-native-summary-list-rows",
+        "y": 121592,
+        "tolerance": 2
       },
       {
         "op": "assert_dom",
@@ -247,10 +324,15 @@
         "tolerance": 0.6
       },
       {
-        "op": "scroll_node_by",
-        "selector": ".__azul-native-summary-list-rows",
+        "op": "wheel",
+        "x": 470,
+        "y": 514,
         "delta_x": 0,
-        "delta_y": -115136
+        "delta_y": 115136
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 60000
       },
       {
         "op": "wait_frame"
@@ -260,7 +342,13 @@
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 60000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azul-native-summary-list-rows",
+        "y": 6456,
+        "tolerance": 2
       },
       {
         "op": "assert_dom",
