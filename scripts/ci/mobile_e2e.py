@@ -304,6 +304,17 @@ def e2e_session(args):
             # the crash buffer first (the session ends here and the emulator goes away with it)
             crash = dev.adb("logcat", "-d", "-b", "crash", "-v", "threadtime", timeout=60)
             dev.save_log("logcat-start-failed.txt", crash + "\n---- the whole log ----\n" + dev.adb("logcat", "-d", "-v", "threadtime", timeout=60))
+            pid = dev.pid()
+            s.note(f"the app's process after the failed start: {pid or 'gone'}")
+            if pid:
+                # alive and silent is a hang: where every thread of it stands (needs a rootable emulator image; the file says so when it is not)
+                dev.adb("root", timeout=30)
+                dev.adb("wait-for-device", timeout=60)
+                native = dev.sh(f"debuggerd -b {pid} 2>&1 | head -c 600000", timeout=90)
+                dev.sh(f"kill -3 {pid}", timeout=30)
+                dev.settle(3.0)
+                art = dev.sh("cat /data/anr/anr_* 2>&1 | head -c 600000", timeout=60)
+                dev.save_log("threads-start-failed.txt", "---- debuggerd -b ----\n" + native + "\n---- SIGQUIT traces (/data/anr) ----\n" + art)
         if took is not None:
             (run.logs_dir / "get_state.json").write_text(json.dumps(answer, indent=2), encoding="utf-8")
             state["get_state"] = answer
