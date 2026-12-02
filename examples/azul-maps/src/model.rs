@@ -181,6 +181,13 @@ impl TravelMode {
     }
 }
 
+/// Whether a late answer of the search for `query` of `end`'s field is to be dropped because the person closed the list of that very text
+/// (`closed`): the online search answers after the local one, and the list must not open again behind a closed Escape.
+#[must_use]
+pub fn is_answer_for_a_closed_list(closed: Option<&(End, String)>, end: End, query: &str) -> bool {
+    closed.is_some_and(|(closed_end, closed_query)| *closed_end == end && closed_query == query)
+}
+
 /// The longest `geo:` link read, in characters: a link is far shorter, a longer text (a pasted page) is no link.
 pub const MAX_GEO_LINK_CHARS: usize = 2048;
 
@@ -762,3 +769,7 @@ mod pins_cap_test;
 #[cfg(test)]
 #[path = "geo_link_test.rs"]
 mod geo_link_test;
+
+#[cfg(test)]
+#[path = "closed_list_test.rs"]
+mod closed_list_test;

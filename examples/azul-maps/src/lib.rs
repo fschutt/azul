@@ -509,6 +509,9 @@ struct MapState {
     /// The typeahead's suggestions, as the geocoder worker answered the
     /// newest search; `None` hides the list.
     suggestions: Option<Suggestions>,
+    /// The field and the text of a list the person closed (Escape): a late answer of the search for that same text (the online
+    /// search comes after the local one) must not open it again. Typing, a chip or the clear key forgets it.
+    suggestions_closed: Option<(End, String)>,
     /// The field whose first suggestion is picked as soon as it comes back:
     /// Return was pressed before the search answered.
     pick_first: Option<End>,
@@ -756,6 +759,7 @@ impl MapState {
         self.travel.to.clear();
         self.travel.to_pick = None;
         self.suggestions = None;
+        self.suggestions_closed = None;
         self.typed = None;
         self.selected = None;
         self.flow.clear();
@@ -976,8 +980,19 @@ fn tool(app: &RefAny, icon: &str, name: &str, id: AzString, on_click: ButtonOnCl
         .with_icon(icon)
         .with_on_click(app.clone(), on_click)
         .dom()
+        // a button is `align-self: flex-start` by itself (it must not stretch in a column): in a row it would stand at the top of a bar
+        // taller than itself (the gear above the bar's middle at the text sizes 1.3 and 2.0)
+        .with_css("align-self: center;")
         .with_id(id)
         .with_accessibility_name(label(name))
+}
+
+/// A button no wider than its row: a long label wraps inside it (a button is as wide as its label by itself and runs out of a narrow panel
+/// at a large text size). The step rows say it with a width of 100 %; this is for the buttons that keep the width of a short label.
+pub(crate) fn within_row(button: Dom) -> Dom {
+    button.with_css_property(CssPropertyWithConditions::simple(CssProperty::max_width(LayoutMaxWidth {
+        inner: PixelValue::percent(100.0),
+    })))
 }
 
 /// One travel field: which one, and the app.
@@ -1255,27 +1270,24 @@ fn suggestion_list(list: &Suggestions, app: &RefAny) -> Dom {
         );
     }
     for (index, place) in list.list.iter().enumerate() {
-        let mut row = Dom::create_div().with_css(SUGGESTION_ROW).with_child(
-            Dom::create_div().with_css(FIELD_GROW).with_child(
-                Button::create(place.label(german))
-                    .with_icon(place.kind.icon())
-                    .with_toggled(index == list.highlighted)
-                    .with_on_click(
-                        RefAny::new(SuggestionRef {
-                            app: app.clone(),
-                            index,
-                        }),
-                        on_suggestion as ButtonOnClickCallbackType,
-                    )
-                    .dom()
-                    .with_id(ids::indexed("suggestion", index))
-                    // The row's own width, not the label's: the label shrinks and wraps (a button that is no wider than the room is
-                    // all there is to the row; its list, for a saved place, goes under it when the two do not fit).
-                    .with_css_property(CssPropertyWithConditions::simple(CssProperty::max_width(LayoutMaxWidth {
-                        inner: PixelValue::percent(100.0),
-                    }))),
-            ),
+        // The row's own width, not the label's: the label wraps (its list, for a saved place, goes under it when the two do not fit).
+        let button = within_row(
+            Button::create(place.label(german))
+                .with_icon(place.kind.icon())
+                .with_toggled(index == list.highlighted)
+                .with_on_click(
+                    RefAny::new(SuggestionRef {
+                        app: app.clone(),
+                        index,
+                    }),
+                    on_suggestion as ButtonOnClickCallbackType,
+                )
+                .dom()
+                .with_id(ids::indexed("suggestion", index)),
         );
+        let mut row = Dom::create_div()
+            .with_css(SUGGESTION_ROW)
+            .with_child(Dom::create_div().with_css(FIELD_GROW).with_child(button));
         // A saved place names its list; the online and the own results are credited in full under the list: a tag on every row
         // ('OSM') stood in the way of the place on a panel as short as a phone's on its side (the list's scrollbar clipped it).
         if let Some(saved) = saved_list_of(&place.source) {
@@ -1954,6 +1966,7 @@ extern "C" fn on_travel_text(
     if let Some(mut s) = app.downcast_mut::<MapState>() {
         *s.travel.text_mut(end) = state.get_text().as_str().to_string();
         s.typed = Some((end, std::time::Instant::now()));
+        s.suggestions_closed = None;
         // Typing in the search leaves the place that is open: what it finds comes in the search view (one rebuild for the
         // first key, none for the rest).
         if end == End::To && s.flow.panel == Panel::Place {
@@ -2015,6 +2028,7 @@ extern "C" fn on_travel_key(
                 Update::RefreshDom
             }
             Some(VirtualKeyCode::Escape) if s.suggestions.is_some() => {
+                s.suggestions_closed = s.suggestions.as_ref().map(|list| (list.end, list.query.clone()));
                 s.suggestions = None;
                 // the key is claimed: a Back that closed the list does not leave the app as well
                 info.prevent_default();
@@ -2086,6 +2100,10 @@ extern "C" fn on_search_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
             return Update::DoNothing;
         };
         if s.search_latest.load(Ordering::Acquire) != id || s.travel.text(end).trim() != query {
+            return Update::DoNothing;
+        }
+        // the person closed the list of this very text: a late answer for it does not open it again
+        if model::is_answer_for_a_closed_list(s.suggestions_closed.as_ref(), end, &query) {
             return Update::DoNothing;
         }
         // Nothing known without the network yet: the list waits for the online search.
@@ -2682,6 +2700,7 @@ pub fn start() {
         route_latest: Arc::new(AtomicU64::new(0)),
         typed: None,
         suggestions: None,
+        suggestions_closed: None,
         pick_first: None,
         search_latest: Arc::new(AtomicU64::new(0)),
         services,

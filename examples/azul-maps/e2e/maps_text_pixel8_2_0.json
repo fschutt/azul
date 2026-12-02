@@ -246,6 +246,30 @@
       },
       {
         "op": "click",
+        "selector": "#__azmaps_back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_search"
+      },
+      {
+        "op": "click",
         "selector": "#__azmaps_settings"
       },
       {

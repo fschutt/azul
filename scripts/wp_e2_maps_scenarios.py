@@ -335,6 +335,8 @@ def text_size_steps(scale, phone, root_top=None, root_height=None, width=None):
     if boxes:
         s += sheet_at(float(grown(168.0, scale)), root_top, root_height)
     s += click("#__azmaps_place-route") + [op("assert_exists", selector="#__azmaps_travel")] + shot()  # 4 the way
+    # a phone's search bar (and its gear) goes while the sheet holds the way: back to the search first
+    s += click("#__azmaps_back") + click("#__azmaps_back") + [op("assert_exists", selector="#__azmaps_search")]
     s += settings_page(width if boxes else None)                                                     # 5 the settings page
     s += [op("set_system_accessibility", reset=True)] + frames(2)
     return s

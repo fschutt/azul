@@ -54,7 +54,8 @@ pub const BAND_BG: &str = "system:window-background";
 pub const QUIET_TEXT: &str = "system:secondary-text";
 /// The header line's icon.
 pub const HEADER_ICON: &str = "system:accent";
-/// The width of the category list (it gives way down to 100 px in a narrow window).
+/// The least width of the category list: it is as wide as its longest name needs (the names grow with the system's text size, a fixed
+/// width cut 'Navigation' to 'Navigati' at twice the size) up to 45 % of the dialog.
 pub const CATEGORY_WIDTH: &str = "180px";
 /// The window width below which the settings dialog stacks: the categories on top as a row that wraps, the options pane under them
 /// across the window, each row's label over its control (a 360 dp phone has no room for a list beside a pane, and a segmented
@@ -169,6 +170,18 @@ pub struct CategoryItem<'a> {
     pub rule_before: bool,
 }
 
+/// The category list's style: at least [`CATEGORY_WIDTH`] wide, as wide as its longest name needs up to 45 % of the dialog; in a narrow
+/// window ([`NARROW`]) the row of the stacked form.
+fn category_list_css() -> String {
+    format!(
+        "width: auto; min-width: {CATEGORY_WIDTH}; max-width: 45%; flex-shrink: 0; min-height: 0px; \
+         padding: 4px 0px; background: {PANE_BG}; border: 1px solid {PANE_EDGE}; \
+         overflow-y: auto; overflow-x: hidden; @theme(flora) {{ background: \
+         system:window-background; }} {NARROW} {{ width: auto; min-width: 0px; max-width: 100%; flex-shrink: 0; \
+         flex-direction: row; flex-wrap: wrap; }}"
+    )
+}
+
 /// The category list: `items` top to bottom, the `chosen` one on the selection's colour. A
 /// click on an item - or Enter / Space on it focused - calls `on_pick` with `data(index)`. A
 /// screen reader hears the items as tabs, the chosen one selected.
@@ -213,17 +226,7 @@ pub fn category_list(
             on_pick,
         ));
     }
-    column(
-        &format!(
-            "width: {CATEGORY_WIDTH}; flex-shrink: 1; min-width: 100px; min-height: 0px; \
-             padding: 4px 0px; background: {PANE_BG}; border: 1px solid {PANE_EDGE}; \
-             overflow-y: auto; overflow-x: hidden; @theme(flora) {{ background: \
-             system:window-background; }} {NARROW} {{ width: auto; min-width: 0px; flex-shrink: 0; \
-             flex-direction: row; flex-wrap: wrap; }}"
-        ),
-        children,
-    )
-    .with_id(id)
+    column(&category_list_css(), children).with_id(id)
 }
 
 /// The options pane right of the list: it scrolls, and holds `children` in one column that

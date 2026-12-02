@@ -356,6 +356,7 @@ extern "C" fn on_chip(mut data: RefAny, mut info: CallbackInfo) -> Update {
         s.travel.to = query.clone();
         s.travel.to_pick = None;
         s.suggestions = None;
+        s.suggestions_closed = None;
         // The search starts at the next tick: the text counts as typed a while ago.
         s.typed = Some((crate::model::End::To, crate::rested()));
         s.sheet = SheetDetent::Half;
