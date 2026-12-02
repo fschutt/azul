@@ -151,7 +151,7 @@ pysuite() {
   mkdir -p demo-out/azdrive-py/tmp
   # shellcheck disable=SC2086
   TMPDIR="$PWD/demo-out/azdrive-py/tmp" AZ_BACKEND=headless python3 scripts/azdrive_e2e.py \
-    --bin demo-out/apps/AzDrive-e2e-linux --out demo-out/azdrive-py/shots --keep-logs ${AZDRIVE_PY_ARGS:-} \
+    --bin demo-out/apps/AzDrive-e2e-linux --out demo-out/azdrive-py/shots --keep-logs --keep-going ${AZDRIVE_PY_ARGS:-} \
     > demo-out/azdrive-py/suite.log 2>&1
   local code=$?
   tail -40 demo-out/azdrive-py/suite.log
