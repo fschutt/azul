@@ -8791,8 +8791,8 @@ mod tests {
             lw.layout_cache.tree.as_ref().map(|t| t.nodes.len()),
         );
         for (i, data) in nodes.internal.iter().enumerate() {
-            let classes: Vec<&str> = data
-                .get_ids_and_classes()
+            let ids_and_classes = data.get_ids_and_classes();
+            let classes: Vec<&str> = ids_and_classes
                 .iter()
                 .filter_map(|c| match c {
                     IdOrClass::Class(s)
