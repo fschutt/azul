@@ -8756,6 +8756,22 @@ mod tests {
             .collect()
     }
 
+    /// Lets the CSS transitions of `window` run out, a frame at a time on the layout window's own clock.
+    ///
+    /// A click that changes a tab's kind starts the fades of its pills (a face over 120 ms, a label that holds its old
+    /// colour for the first part of that and then steps): the frame right after the click paints the held colours, a
+    /// page built in the new state the final ones. The colour a text is painted in is the same in both once the
+    /// transitions have run out, which is what the comparisons below are about.
+    fn settle_transitions(window: &mut HeadlessWindow) {
+        if let Some(lw) = window.common.layout_window.as_mut() {
+            for _ in 0..180 {
+                let _ = lw.tick_animations(1.0 / 60.0);
+                let _ = lw.serve_animation_frame_work();
+            }
+            assert!(lw.css_transitions.is_empty(), "the transitions have run out: {:?}", lw.css_transitions.len());
+        }
+    }
+
     /// Builds a pair of windows at `active_tab = 1`: one reached by clicking, and one initialized
     /// directly there.
     fn switched_and_fresh() -> (HeadlessWindow, HeadlessWindow, f32, f32, FrameDamage) {
@@ -8838,7 +8854,8 @@ mod tests {
     /// glyph-run colors.
     #[test]
     fn clicking_a_ribbon_tab_re_resolves_the_deactivated_tabs_text_colour() {
-        let (window, fresh, x, y, _damage) = switched_and_fresh();
+        let (mut window, fresh, x, y, _damage) = switched_and_fresh();
+        settle_transitions(&mut window);
         let (a, b) = (dl_texts(&window), dl_texts(&fresh));
         assert_eq!(a.len(), b.len(), "same state must emit the same Text items");
         for (i, (ta, tb)) in a.iter().zip(b.iter()).enumerate() {
@@ -9026,6 +9043,7 @@ mod tests {
         };
         click_at(&mut window, x, y);
         window.regenerate_layout().expect("post-click relayout");
+        settle_transitions(&mut window);
 
         let fresh_state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
             active_tab: 1,
