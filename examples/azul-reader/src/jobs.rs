@@ -90,9 +90,13 @@ pub enum Done {
     },
 }
 
+/// What a scan of the library finds: the entries, the cover files (`(id, bytes)`) and what
+/// could not be read.
+pub type Scanned = (Vec<LibraryEntry>, Vec<(String, Vec<u8>)>, Vec<String>);
+
 /// The library on `drive`: the entries, the cover files (`(id, bytes)`) and what could not
 /// be read.
-pub fn scan(drive: &dyn Drive) -> (Vec<LibraryEntry>, Vec<(String, Vec<u8>)>, Vec<String>) {
+pub fn scan(drive: &dyn Drive) -> Scanned {
     let mut errors = Vec::new();
     let keys = match azul_appkit::files::list_all(drive, library::BOOKS) {
         Ok(keys) => keys,

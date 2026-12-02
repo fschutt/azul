@@ -284,7 +284,7 @@ mod tests {
             let (top, height) = pages.span(page);
             let into_line = top % 20.0;
             assert!(
-                into_line < 0.01 || into_line > 19.99,
+                !(0.01..=19.99).contains(&into_line),
                 "page {page} starts {into_line} px into a line (at {top}); the pages are {spans:?}"
             );
             assert!(

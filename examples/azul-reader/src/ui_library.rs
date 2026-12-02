@@ -229,7 +229,7 @@ pub extern "C" fn on_search_text(
 /// Enter filters the grid; Escape clears the search.
 pub extern "C" fn on_search_key(
     mut data: RefAny,
-    mut info: CallbackInfo,
+    info: CallbackInfo,
     state: TextInputState,
 ) -> OnTextInputReturn {
     let keep = OnTextInputReturn {

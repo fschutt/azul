@@ -1504,7 +1504,7 @@ fn settings_sections(s: &CalcApp, app: &RefAny) -> Vec<AppSection> {
     let mut k = s.kit.clone();
     let keep = k
         .downcast_ref::<kit::Kit>()
-        .map_or(true, |k| k.settings.get_bool("history", true));
+        .is_none_or(|k| k.settings.get_bool("history", true));
     let angles: Vec<&str> = AngleUnit::ALL.iter().map(|a| a.label()).collect();
     vec![
         AppSection {
@@ -1676,7 +1676,7 @@ fn reload_settings(app: &mut RefAny, _info: &mut CallbackInfo, settings: &AppSet
 fn keep_history(s: &CalcApp) -> bool {
     let mut k = s.kit.clone();
     k.downcast_ref::<kit::Kit>()
-        .map_or(true, |k| k.settings.get_bool("history", true))
+        .is_none_or(|k| k.settings.get_bool("history", true))
 }
 
 /// Writes the history file (one write at a time; a newer state waits).
