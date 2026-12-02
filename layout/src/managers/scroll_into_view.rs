@@ -74,6 +74,9 @@ struct ScrollableAncestor {
     target_lift: LogicalPosition,
     /// The visible rect of the scroll container (content area)
     visible_rect: LogicalRect,
+    /// How far this container is scrolled NOW: its content is shown that much to the left and up of where
+    /// layout put it, so the next container out sees the target that much to the left and up as well.
+    offset: LogicalPosition,
     /// Whether horizontal scroll is enabled
     scroll_x: bool,
     /// Whether vertical scroll is enabled
@@ -158,6 +161,13 @@ pub(crate) fn scroll_rect_into_view(
             ancestor.scroll_y,
         );
 
+        // The target as the NEXT container out sees it: this container's content is shown `offset` to the left
+        // and up of where layout put it (a strip that is already scrolled to its far pills shows them near its
+        // own start), and moves by the delta applied below. Only the delta was subtracted before, so a click on a
+        // pill of a strip that had been scrolled before scrolled the PAGE to reveal a pill the strip already
+        // showed (the iPhone SE: the page went to its end, 215 pt, and the pill left the window).
+        let mut moved = ancestor.offset;
+
         // Only add adjustment if there's actual scrolling to do
         if delta.x.abs() > SCROLL_DELTA_THRESHOLD || delta.y.abs() > SCROLL_DELTA_THRESHOLD {
             // Resolve scroll behavior
@@ -185,10 +195,13 @@ pub(crate) fn scroll_rect_into_view(
                 behavior,
             });
 
-            // Adjust current_rect for next iteration (relative to new scroll position)
-            current_rect.origin.x -= delta.x;
-            current_rect.origin.y -= delta.y;
+            moved.x += delta.x;
+            moved.y += delta.y;
         }
+
+        // Adjust current_rect for the next iteration (relative to this container's scroll position)
+        current_rect.origin.x -= moved.x;
+        current_rect.origin.y -= moved.y;
     }
 
     adjustments
@@ -449,6 +462,7 @@ fn check_if_scrollable(
         // boundaries were crossed to reach this ancestor.
         target_lift: LogicalPosition::zero(),
         visible_rect,
+        offset: scroll_state.current_offset,
         scroll_x: scroll_x && has_overflow_x,
         scroll_y: scroll_y && has_overflow_y,
     })
@@ -2025,6 +2039,67 @@ mod autotest_generated {
         let outer_offset = sm.get_current_offset(dom_id(0), nid(OUTER)).unwrap();
         assert!(close(inner_offset.y, 500.0), "{inner_offset:?}");
         assert!(close(outer_offset.y, 400.0), "{outer_offset:?}");
+    }
+
+    /// The iPhone SE (2 Dec 2026, QA run 46141904523): a strip of twelve pills in a 291 pt row, already scrolled so that the pill
+    /// "Review" is on show, inside a page that is wider than its 375 pt window. A click reveals its target first
+    /// (`reveal_click_target`): the strip needs nothing, and the page must need nothing either, because the pill shows at
+    /// 927 - 650 = 277 pt, inside the window. The page was scrolled to its end instead (the pill's UNscrolled x, 927, was compared with the window).
+    #[test]
+    fn a_target_the_scrolled_inner_container_already_shows_does_not_scroll_the_outer_one() {
+        let lrs = window(layout_result(chain_dom(SCROLL_CSS)));
+        let mut sm = ScrollManager::new();
+        register(&mut sm, INNER, rect(42.0, 0.0, 291.0, 48.0), size(1149.0, 48.0));
+        register(&mut sm, OUTER, rect(0.0, 0.0, 375.0, 600.0), size(590.0, 600.0));
+        apply_scroll_adjustment(&mut sm, dom_id(0), nid(INNER), pos(650.0, 0.0), ScrollIntoViewBehavior::Instant, now());
+
+        let adjustments = scroll_rect_into_view(
+            rect(927.0, 10.0, 52.0, 30.0),
+            dom_id(0),
+            nid(TARGET),
+            &lrs,
+            &mut sm,
+            opts(
+                ScrollLogicalPosition::Nearest,
+                ScrollLogicalPosition::Nearest,
+                ScrollIntoViewBehavior::Instant,
+            ),
+            now(),
+            &no_hop,
+        );
+
+        assert!(adjustments.is_empty(), "nothing has to move: {adjustments:?}");
+        let outer_offset = sm.get_current_offset(dom_id(0), nid(OUTER)).unwrap_or_default();
+        assert!(close(outer_offset.x, 0.0) && close(outer_offset.y, 0.0), "the page stays: {outer_offset:?}");
+    }
+
+    /// The same strip NOT yet scrolled: the strip moves to show the pill and the page needs nothing (the case that always worked).
+    #[test]
+    fn a_target_far_along_an_unscrolled_inner_container_scrolls_only_that_container() {
+        let lrs = window(layout_result(chain_dom(SCROLL_CSS)));
+        let mut sm = ScrollManager::new();
+        register(&mut sm, INNER, rect(42.0, 0.0, 291.0, 48.0), size(1149.0, 48.0));
+        register(&mut sm, OUTER, rect(0.0, 0.0, 375.0, 600.0), size(590.0, 600.0));
+
+        let adjustments = scroll_rect_into_view(
+            rect(927.0, 10.0, 52.0, 30.0),
+            dom_id(0),
+            nid(TARGET),
+            &lrs,
+            &mut sm,
+            opts(
+                ScrollLogicalPosition::Center,
+                ScrollLogicalPosition::Center,
+                ScrollIntoViewBehavior::Instant,
+            ),
+            now(),
+            &no_hop,
+        );
+
+        assert_eq!(adjustments.len(), 1, "{adjustments:?}");
+        assert_eq!(adjustments[0].scroll_container_node_id, nid(INNER));
+        // centred: the pill's middle (953) is put at the strip's middle (42 + 145.5 = 187.5): 953 - 187.5 = 765.5
+        assert!(close(adjustments[0].delta.x, 765.5), "{:?}", adjustments[0]);
     }
 
     // ==================================================================
