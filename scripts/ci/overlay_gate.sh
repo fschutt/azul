@@ -102,6 +102,22 @@ PY
     echo "TEETH capture: red in the old order, as it must be"
   fi
   git checkout -- layout/src/input_capture.rs
+  # 3. every baked sheet rule goes AFTER the node's own rules, whatever its priority (the order of the copy before the fix)
+  python3 - <<'PY'
+p = "core/src/transient.rs"
+s = open(p).read()
+old = "if p.priority > rule_priority::INLINE {"
+assert old in s, "the priority split of bake_resolved_style moved: update the teeth step"
+open(p, "w").write(s.replace(old, "if true {", 1))
+PY
+  cargo test -p azul-core --lib --features "azul-core/serde-json,azul-core/url" -- baked_style_tests 2>&1 | tee teeth-bake.txt
+  if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+    echo "TEETH bake: the tests PASS with every sheet rule baked after the node's own - they prove nothing"
+    code=1
+  else
+    echo "TEETH bake: red without the fix, as it must be"
+  fi
+  git checkout -- core/src/transient.rs
   return "$code"
 }
 run teeth teeth
