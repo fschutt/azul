@@ -1501,6 +1501,43 @@ class FreshAppTests(unittest.TestCase):
         self.assertIn('export AZ_QA_FRESH_APP="${AZ_QA_FRESH_APP:-1}"', self.JOB)
 
 
+class TextSizeHardTests(unittest.TestCase):
+    """The text size checks become REQUIRED when AZ_QA_TEXT_SIZE_HARD=1 (the job scripts of a SHA with WP-A11Y's text scale set it); until then they are informational and say so in a note"""
+    PLAIN = (Path(__file__).resolve().parent / "mobile_qa.py").read_text(encoding="utf-8")
+    E2E = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_switch_reads_the_environment(self):
+        import os
+        old = os.environ.get("AZ_QA_TEXT_SIZE_HARD")
+        try:
+            os.environ.pop("AZ_QA_TEXT_SIZE_HARD", None)
+            self.assertFalse(q.text_size_hard())
+            os.environ["AZ_QA_TEXT_SIZE_HARD"] = "0"
+            self.assertFalse(q.text_size_hard())
+            os.environ["AZ_QA_TEXT_SIZE_HARD"] = "1"
+            self.assertTrue(q.text_size_hard())
+        finally:
+            if old is None:
+                os.environ.pop("AZ_QA_TEXT_SIZE_HARD", None)
+            else:
+                os.environ["AZ_QA_TEXT_SIZE_HARD"] = old
+
+    def test_both_plain_session_checks_follow_the_switch(self):
+        self.assertIn('"the page reacts to the font scale", sig_diff(big, base) > SAME_BELOW, f"differs {sig_diff(big, base):.3f}", required=text_size_hard())', self.PLAIN)
+        self.assertIn('"the page reacts to the text size", sig_diff(big, base) > SAME_BELOW, f"differs {sig_diff(big, base):.3f}", required=text_size_hard())', self.PLAIN)
+
+    def test_the_e2e_step_asks_the_engine_and_follows_the_switch(self):
+        body = self.E2E[self.E2E.index("def s_text_size(s):"):self.E2E.index('run.step("e31-system-text-size"')]
+        self.assertIn('srv.op("get_system_accessibility")', body)
+        self.assertIn("effective_text_scale", self.E2E)
+        self.assertEqual(body.count("required=hard"), 2)
+        self.assertIn("settings put system font_scale 2.0", body)
+        self.assertIn("settings put system font_scale 1.0", body)          # put back
+
+    def test_the_step_is_an_android_audit_step_like_the_dark_mode_one(self):
+        self.assertIn('if args.platform == "android" and args.audit_only:\n        run.step("e31-system-text-size"', self.E2E)
+
+
 class HoverProbeTests(unittest.TestCase):
     """AZ_QA_PROBES=hover: touch has no hover (TABS 4cd461bdf9): a finger tap and a mouse click through adb on a plain button, three pictures, compared offline"""
     TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
@@ -1520,6 +1557,7 @@ class HoverProbeTests(unittest.TestCase):
 
     def test_the_probe_taps_with_a_finger_and_with_a_mouse_and_keeps_three_pictures(self):
         body = self.TEXT[self.TEXT.index("def s_probe_hover(s):"):self.TEXT.index("# ---- the server survives the lifecycle")]
+        self.assertIn('selector = "#form-reset"', body)                # an element with a screen box (a text node has none)
         self.assertIn("dev.tap(cx, cy)", body)                         # the touchscreen source: a finger
         self.assertIn('input mouse tap', body)                        # the mouse source: its tool type is a mouse
         for name in ("hover-rest", "hover-after-finger-tap", "hover-after-mouse-tap"):
