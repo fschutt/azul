@@ -304,6 +304,13 @@ fn the_field_opens_with_the_name_in_it_unless_the_app_wants_typing_to_replace_it
     // text the app gives is what the field holds, the name still being what it says when it is emptied
     let given = bar().with_name_as_placeholder(true).with_editing(true, AzString::from("Fon")).dom();
     assert_eq!(field_start(&given), ("Fon".to_string(), "Fonts".to_string()));
+    // a placeholder the app wrote is what the empty field says: the name only where the app said nothing
+    let own = bar()
+        .with_name_as_placeholder(true)
+        .with_placeholder(AzString::from("Type a name to filter"))
+        .with_editing(true, AzString::from(""))
+        .dom();
+    assert_eq!(field_start(&own), (String::new(), "Type a name to filter".to_string()));
 }
 
 #[test]

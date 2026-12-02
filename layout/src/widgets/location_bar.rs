@@ -21,7 +21,8 @@
 //! The field opens with the NAME in it and the caret behind it (typing appends: a rename). A
 //! block whose field is where the user types where to GO (a drive's folder, with the list below
 //! narrowing as they type) calls [`LocationBar::with_name_as_placeholder`]: the field opens empty and
-//! says the name, typing replaces it, and Enter on an empty field gives the edit up.
+//! says the name (or the placeholder the app wrote with `with_placeholder`), typing replaces it, and Enter
+//! on an empty field gives the edit up.
 //!
 //! The same block serves every app whose first tab names a place: a drive's folder, a mail
 //! account and its folder ("Outlook Privat / Inbox"), a calendar's year and month, a document's
@@ -667,9 +668,11 @@ fn build(bar: LocationBar) -> Dom {
         let on_input: TextInputOnTextInputCallbackType = on_field_text;
         let on_key: TextInputOnVirtualKeyDownCallbackType = on_field_key;
         let on_blur: TextInputOnFocusLostCallbackType = on_field_blur;
-        // the name in the field, caret behind it (typing appends), or an empty field that says the name (typing replaces)
+        // the name in the field, caret behind it (typing appends), or an empty field that says the name (typing
+        // replaces); a placeholder the app wrote is kept: it says what it asked for, the name only where it said nothing
         let (start, placeholder) = if name_as_placeholder {
-            (text, name)
+            let says = if placeholder.as_str().is_empty() { name } else { placeholder };
+            (text, says)
         } else if text.as_str().is_empty() {
             (name, placeholder)
         } else {
