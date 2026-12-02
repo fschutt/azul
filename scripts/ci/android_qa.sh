@@ -58,8 +58,9 @@ else
 fi
 
 yes | sdkmanager --licenses >/dev/null 2>&1 || true
-sdkmanager --install "emulator" "platform-tools" "build-tools;34.0.0" "$image" >"$out/sdkmanager.log" 2>&1 \
-  || { echo "sdkmanager failed:"; tail -n 20 "$out/sdkmanager.log"; exit 2; }
+. "$(dirname "${BASH_SOURCE[0]}")/sdk_install.sh"
+AZ_SDK_LOG="$out/sdkmanager.log" az_sdk_install sdkmanager "emulator" "platform-tools" "build-tools;34.0.0" "$image" \
+  || { echo "sdkmanager failed (the lines of the failed tries are above and in $out/sdkmanager.log)"; exit 2; }
 emulator -version 2>&1 | head -n 3 | tee "$out/emulator-version.txt"
 
 badging="$("$aapt2" dump badging "$apk" 2>/dev/null || true)"
@@ -73,7 +74,7 @@ printf '%s\n' "$badging" >"$out/badging.txt"
 # Activity, scripts/floor-apk/build.sh) and measures it the same way on the same emulator
 floor_apk=""
 if [ "${AZ_FLOOR:-}" = 1 ]; then
-  yes | sdkmanager --install "platforms;android-34" >>"$out/sdkmanager.log" 2>&1 || true
+  AZ_SDK_LOG="$out/sdkmanager.log" az_sdk_install sdkmanager "platforms;android-34" || echo "platforms;android-34 is missing: the floor APK cannot be built"
   # an ABSOLUTE path: the floor script makes its work directory next to the APK and cd's into it (a relative demo-out/qa/floor-work.X broke the zip)
   out_abs="$(cd "$out" && pwd)"
   if JAVA_HOME="${JAVA_HOME_17_X64:-${JAVA_HOME:-}}" bash "$here/../floor-apk/build.sh" "$out_abs/AzFloor-android.apk" >"$out/floor-build.log" 2>&1; then
