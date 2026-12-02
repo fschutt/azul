@@ -25,6 +25,12 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     ("azul-csd-maximize-restore", "Maximize or restore", "Maximieren oder Wiederherstellen"),
     ("azul-csd-maximize", "Maximize", "Maximieren"),
     ("azul-csd-restore", "Restore", "Wiederherstellen"),
+    // the window's one chevron at the left of the tab row: it names what a press does
+    ("azul-tabs-content-show", "Show the tab content", "Tab-Inhalt anzeigen"),
+    ("azul-tabs-content-hide", "Hide the tab content", "Tab-Inhalt ausblenden"),
+    // the ribbon's chevron of a locked reveal: the band that opens on a hover stays open, or closes again
+    ("azul-ribbon-reveal-close", "Close the tab content", "Tab-Inhalt schlie\u{00DF}en"),
+    ("azul-ribbon-reveal-keep", "Keep the tab content open", "Tab-Inhalt offen halten"),
 ];
 
 /// The engine's word for `key` in `language` (a BCP 47 tag: `de-DE`): German for a `de` language, English for every other one;

@@ -4455,13 +4455,12 @@ impl Ribbon {
                 .with_tab_index(TabIndex::Auto)
                 .with_accessibility_info(AccessibilityInfo {
                     role: AccessibilityRole::PushButton,
-                    accessibility_name: OptionString::Some(AzString::from_const_str(
-                        if view.locked {
-                            "Close the tab content"
-                        } else {
-                            "Keep the tab content open"
-                        },
-                    )),
+                    // A KEY of the engine's words (`engine_words`): the accessibility tree says it in the window's language.
+                    accessibility_name: OptionString::Some(AzString::tr(if view.locked {
+                        "azul-ribbon-reveal-close"
+                    } else {
+                        "azul-ribbon-reveal-keep"
+                    })),
                     ..Default::default()
                 });
             chevron = chevron.with_callbacks(

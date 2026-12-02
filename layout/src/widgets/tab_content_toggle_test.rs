@@ -84,9 +84,10 @@ fn a_window_has_exactly_one_chevron_whatever_its_page_holds() {
 
 #[test]
 fn the_chevron_points_up_while_the_content_shows_and_down_while_it_is_folded() {
+    // The name is a KEY of the engine's words, said in the window's language by the accessibility tree.
     for (hidden, icon, state, name) in [
-        (false, "expand_less", AccessibilityState::Expanded, "Hide the tab content"),
-        (true, "expand_more", AccessibilityState::Collapsed, "Show the tab content"),
+        (false, "expand_less", AccessibilityState::Expanded, "azul-tabs-content-hide"),
+        (true, "expand_more", AccessibilityState::Collapsed, "azul-tabs-content-show"),
     ] {
         let node = chevron(hidden, 28.0);
         let glyph = &node.children.as_ref()[0];
@@ -96,6 +97,10 @@ fn the_chevron_points_up_while_the_content_shows_and_down_while_it_is_folded() {
         );
         let info = node.root.get_accessibility_info().expect("the chevron is named");
         assert_eq!(info.accessibility_name.as_ref().map(AzString::as_str), Some(name));
+        assert!(
+            info.accessibility_name.as_ref().is_some_and(AzString::is_localizable),
+            "hidden={hidden}: the name is a key to translate, not a word of English"
+        );
         assert!(info.states.as_ref().contains(&state), "hidden={hidden}: {state:?}");
         assert!(node.root.get_tab_index().is_some(), "it takes the keyboard");
         assert_eq!(node.root.get_callbacks().as_ref().len(), 2, "a click, and Enter or Space");
