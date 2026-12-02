@@ -1208,10 +1208,12 @@ fn build(i: Preview) -> Dom {
             &format!("position: relative; font-size: 14px; width: 16px; text-align: center; flex-shrink: 0; color: {ink};"),
         ));
     }
+    // in a bottom pane the title stops before the pill that stands in the middle of the bar: 40 % of the bar (`calc(50% - 44px)` was
+    // written here, which is no `max-width` value the parser knows: the declaration was dropped and a long title ran under the pill)
     header_kids.push(styled(
         widget_p_with_text(title.clone()),
         if bottom {
-            "position: relative; flex-grow: 0; flex-shrink: 1; min-width: 0px; max-width: calc(50% - 44px); \
+            "position: relative; flex-grow: 0; flex-shrink: 1; min-width: 0px; max-width: 40%; \
              overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
         } else {
             "flex-grow: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 0px;"
