@@ -20,7 +20,6 @@ use azul_css::{
 };
 use azul_layout::{
     callbacks::ExternalSystemCallbacks,
-    managers::scroll_into_view::ScrollIntoViewBehavior,
     window::{LayoutWindow, ScrollMode, SelectionScrollType},
     window_state::FullWindowState,
 };
@@ -121,7 +120,7 @@ fn a_caret_that_follows_typing_stays_above_the_keyboard() {
 
     let mut with = window();
     // up before anybody is focused: the setter has no node to reveal, the caret reveal is what is measured
-    with.set_safe_area_insets(keyboard(300.0), now(), ScrollIntoViewBehavior::Instant);
+    with.set_safe_area_insets(keyboard(300.0), now(), false);
     type_at_the_caret(&mut with);
     let lifted = offset_y(&with);
     assert!(
@@ -138,7 +137,7 @@ fn a_keyboard_below_the_box_leaves_the_caret_reveal_as_it_was() {
     let plain = offset_y(&without);
 
     let mut with = window();
-    with.set_safe_area_insets(keyboard(60.0), now(), ScrollIntoViewBehavior::Instant);
+    with.set_safe_area_insets(keyboard(60.0), now(), false);
     type_at_the_caret(&mut with);
     assert!((offset_y(&with) - plain).abs() < 0.5, "the keyboard starts at y = 540, below the box's 500: {plain} against {}", offset_y(&with));
 }

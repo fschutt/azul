@@ -82,6 +82,38 @@ fn the_setter_tells_the_scroll_manager_and_reveals_the_focused_node() {
     assert!(body.contains("keyboard<=0.0"), "a keyboard that goes away asks for no scroll");
 }
 
+/// A shell that reports the keyboard once asks for a glide, which the scroll physics carries out: the targets are where the reveal would
+/// leave each container (clamped to the content), queued as `AnimateTo` inputs of the engine's own (keyboard provenance), and only while
+/// the system's animations are on. The page's `ScrollManager` animation is ticked by the desktop shells and the GPU paths only, so a
+/// `Smooth` reveal asked for by a CPU-rendered phone never moved.
+///
+/// Mutation: the glide as a `Smooth` reveal (the state of this change's first version on iOS).
+#[test]
+fn the_glide_is_handed_to_the_scroll_physics() {
+    let layout = code("layout/src/window.rs");
+    let body = block(&layout, "pubfnset_safe_area_insets(");
+    assert!(body.contains("animate&&self.effective_system_animations().caret_scroll_glide"), "the glide needs the shell's ask and the system's animations");
+    assert!(body.contains("self.scroll_into_view_dry_run_clamped("), "the targets are what the reveal would reach, within the content");
+    assert!(body.contains("ScrollInputSource::AnimateTo"), "an absolute target for the physics to seek");
+    assert!(body.contains("ScrollInputDevice::Keyboard"), "the engine's own motion: a person's scroll retires it");
+    assert!(!body.contains("ScrollIntoViewBehavior::Smooth"), "no animation of the scroll manager's own: no shell ticks it on a phone's CPU path");
+}
+
+/// Android reports every frame of the keyboard's animation and moves the page in step with it; iOS reports the final frame once, when
+/// the animation starts, and asks for the glide there. The layout pass's own report of the bars asks for none.
+#[test]
+fn only_the_report_that_comes_once_asks_for_a_glide() {
+    let android = code("dll/src/desktop/shell2/android/mod.rs");
+    assert!(android.contains("lw.set_safe_area_insets(insets,azul_core::task::Instant::now(),false);"), "Android: every frame, no glide");
+    let ios = code("dll/src/desktop/shell2/ios/mod.rs");
+    assert!(ios.contains("lw.set_safe_area_insets(after,azul_core::task::Instant::now(),true);"), "iOS: the notification asks for the glide");
+    assert_eq!(
+        ios.matches("lw.set_safe_area_insets(after,azul_core::task::Instant::now(),false);").count(),
+        1,
+        "iOS: the layout pass's report asks for none"
+    );
+}
+
 /// The keyboard's top edge is read from the window's CURRENT height at every reveal (a rotation changes the height without a word to the
 /// insets): the node reveal, its two dry runs and the caret reveal each take it from `keyboard_top_edge`, and the edge is the height less
 /// the keyboard.

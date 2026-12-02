@@ -2943,11 +2943,7 @@ impl Runner {
             CallbackChange::SetKeyboardInset { height } => {
                 let now = self.now();
                 // The reveal as a shell that reports every frame of the keyboard's animation asks for it: the page moves at once.
-                self.layout_window.set_keyboard_inset(
-                    *height,
-                    now,
-                    azul_layout::managers::scroll_into_view::ScrollIntoViewBehavior::Instant,
-                );
+                self.layout_window.set_keyboard_inset(*height, now, false);
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
 

@@ -22,7 +22,6 @@ use azul_css::{
 };
 use azul_layout::{
     callbacks::ExternalSystemCallbacks,
-    managers::scroll_into_view::ScrollIntoViewBehavior,
     window::{LayoutWindow, ScrollMode, SelectionScrollType},
     window_state::FullWindowState,
 };
@@ -132,7 +131,7 @@ fn offset_after_the_reveal(keyboard_px: Option<f32>) -> f32 {
     seed_scroll(&mut lw, nested, NESTED_SIDEBAR, 60.0, 400.0);
     if let Some(px) = keyboard_px {
         // up before anybody is focused: the setter has no node to reveal, the caret reveal is what is measured
-        lw.set_safe_area_insets(keyboard(px), now(), ScrollIntoViewBehavior::Instant);
+        lw.set_safe_area_insets(keyboard(px), now(), false);
     }
     lw.focus_manager.set_focused_node(Some(dom_node(nested, NESTED_EDITOR)));
     let tree = &lw.get_layout_result(&nested).expect("layout result").layout_tree;

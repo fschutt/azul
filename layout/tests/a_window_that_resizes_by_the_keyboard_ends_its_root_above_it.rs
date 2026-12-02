@@ -19,10 +19,7 @@ use azul_css::{
     props::basic::pixel::{OptionPixelValue, PixelValue},
     system::SafeAreaInsets,
 };
-use azul_layout::{
-    callbacks::ExternalSystemCallbacks, managers::scroll_into_view::ScrollIntoViewBehavior, window::LayoutWindow,
-    window_state::FullWindowState,
-};
+use azul_layout::{callbacks::ExternalSystemCallbacks, window::LayoutWindow, window_state::FullWindowState};
 use rust_fontconfig::FcFontCache;
 
 fn px(v: f32) -> OptionPixelValue {
@@ -87,7 +84,7 @@ fn root_height(lw: &LayoutWindow) -> f32 {
 #[test]
 fn a_root_that_resizes_by_the_keyboard_ends_above_it() {
     let (mut lw, ws) = (window(), state(true));
-    lw.set_safe_area_insets(insets(0.0, 120.0), now(), ScrollIntoViewBehavior::Instant);
+    lw.set_safe_area_insets(insets(0.0, 120.0), now(), false);
     lay_out(&mut lw, &ws);
     assert!((root_height(&lw) - 180.0).abs() < 0.5, "300 px less the 120 px keyboard, got {}", root_height(&lw));
 }
@@ -96,7 +93,7 @@ fn a_root_that_resizes_by_the_keyboard_ends_above_it() {
 #[test]
 fn without_the_flag_the_root_runs_under_the_keyboard() {
     let (mut lw, ws) = (window(), state(false));
-    lw.set_safe_area_insets(insets(0.0, 120.0), now(), ScrollIntoViewBehavior::Instant);
+    lw.set_safe_area_insets(insets(0.0, 120.0), now(), false);
     lay_out(&mut lw, &ws);
     assert!((root_height(&lw) - 300.0).abs() < 0.5, "got {}", root_height(&lw));
 }
@@ -106,12 +103,12 @@ fn without_the_flag_the_root_runs_under_the_keyboard() {
 #[test]
 fn the_keyboard_replaces_the_bottom_inset_instead_of_adding_to_it() {
     let (mut lw, ws) = (window(), state(true));
-    lw.set_safe_area_insets(insets(34.0, 120.0), now(), ScrollIntoViewBehavior::Instant);
+    lw.set_safe_area_insets(insets(34.0, 120.0), now(), false);
     lay_out(&mut lw, &ws);
     assert!((root_height(&lw) - 180.0).abs() < 0.5, "not 146: the 120 px include the bar's 34, got {}", root_height(&lw));
 
     let (mut lw, ws) = (window(), state(true));
-    lw.set_safe_area_insets(insets(34.0, 20.0), now(), ScrollIntoViewBehavior::Instant);
+    lw.set_safe_area_insets(insets(34.0, 20.0), now(), false);
     lay_out(&mut lw, &ws);
     assert!((root_height(&lw) - 266.0).abs() < 0.5, "the bar's 34 px stay, got {}", root_height(&lw));
 }
@@ -123,17 +120,17 @@ fn the_root_follows_the_keyboard_and_a_layout_kept_across_it_is_stale() {
     let (mut lw, ws) = (window(), state(true));
     lay_out(&mut lw, &ws);
     assert!(!lw.safe_area_moved_since_layout(&ws), "no keyboard, nothing moved");
-    lw.set_safe_area_insets(insets(0.0, 120.0), now(), ScrollIntoViewBehavior::Instant);
+    lw.set_safe_area_insets(insets(0.0, 120.0), now(), false);
     assert!(lw.safe_area_moved_since_layout(&ws), "the keyboard came up: the root is to be laid out again");
     lay_out(&mut lw, &ws);
     assert!((root_height(&lw) - 180.0).abs() < 0.5);
-    lw.set_safe_area_insets(SafeAreaInsets::default(), now(), ScrollIntoViewBehavior::Instant);
+    lw.set_safe_area_insets(SafeAreaInsets::default(), now(), false);
     assert!(lw.safe_area_moved_since_layout(&ws), "the keyboard left");
     lay_out(&mut lw, &ws);
     assert!((root_height(&lw) - 300.0).abs() < 0.5, "got {}", root_height(&lw));
 
     let (mut lw, ws) = (window(), state(false));
     lay_out(&mut lw, &ws);
-    lw.set_safe_area_insets(insets(0.0, 120.0), now(), ScrollIntoViewBehavior::Instant);
+    lw.set_safe_area_insets(insets(0.0, 120.0), now(), false);
     assert!(!lw.safe_area_moved_since_layout(&ws), "without the flag the keyboard moves no root");
 }
