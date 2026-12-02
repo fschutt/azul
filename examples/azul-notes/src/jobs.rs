@@ -19,7 +19,7 @@ use azul_storage::Drive;
 
 use crate::{
     editor,
-    model::{self, ListRow, Note, Scope},
+    model::{self, Note, Scope},
     store::{self, Job, Outcome, SaveJob},
     AppState, Overlay, Screen, Status,
 };
@@ -330,16 +330,11 @@ pub fn new_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
     focus_editor_soon(info);
 }
 
-/// The first note the list shows for the current query.
+/// The first page the sidebar lists for the current query.
 fn first_listed(state: &AppState) -> Option<String> {
-    state
-        .library
-        .rows(&state.query, azul_storage::time::now_unix(), AppState::utc_offset())
-        .into_iter()
-        .find_map(|row| match row {
-            ListRow::Note(i) => Some(state.library.notes[i].id.clone()),
-            ListRow::Section(_) => None,
-        })
+    crate::ui_sidebar::pages_listed(state)
+        .first()
+        .map(|&i| state.library.notes[i].id.clone())
 }
 
 // ==== Answers ====
