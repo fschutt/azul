@@ -8645,6 +8645,59 @@ mod tests {
         Dom::create_body().with_child(ribbon.dom()).with_child(doc)
     }
 
+    /// The phone's window of [`ribbon_band_layout`].
+    const BAND_W: f32 = 411.0;
+    const BAND_H: f32 = 800.0;
+
+    /// A ribbon of six tabs in the status bar's band of a Pixel 8 (`TabStyle::TouchPills`, the camera between two lanes),
+    /// the tab shown from [`RibbonUiState::active_tab`]: what the showcase's "Ribbon in the band" and a phone's AzWriter show.
+    extern "C" fn ribbon_band_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+        use azul_core::{
+            display_features::{DisplayFeatures, DisplayPreset},
+            geom::LogicalSize,
+        };
+        use azul_layout::widgets::{
+            ribbon::{Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, RibbonTabVec},
+            tab_strip::StatusBarBand,
+            tabs::TabStyle,
+            themes::UiTheme,
+        };
+
+        let active = data
+            .downcast_ref::<RibbonUiState>()
+            .map(|s| s.active_tab)
+            .unwrap_or(0);
+        let size = LogicalSize::new(BAND_W, BAND_H);
+        let preset = DisplayPreset::Pixel8;
+        let band = StatusBarBand::from_display(
+            &DisplayFeatures::simulate(preset, size),
+            &preset.safe_area(size),
+            size,
+        );
+        let tabs: Vec<RibbonTab> = ["Home", "Insert", "Draw", "Design", "Layout", "Review"]
+            .iter()
+            .map(|name| {
+                RibbonTab::new((*name).into()).with_group(
+                    RibbonGroup::new("Clipboard".into()).with_item(RibbonItem::LargeButton(
+                        RibbonButton::new("content_paste".into(), "Paste".into()),
+                    )),
+                )
+            })
+            .collect();
+        let ribbon = Ribbon::new(RibbonTabVec::from_vec(tabs))
+            .with_active_tab(active)
+            .with_tab_style(TabStyle::TouchPills)
+            .with_theme(UiTheme::Flora)
+            .with_status_bar(band)
+            .with_on_tab_click(
+                data.clone(),
+                on_ribbon_tab as azul_layout::widgets::ribbon::RibbonOnTabClickCallbackType,
+            );
+        Dom::create_body()
+            .with_css("margin: 0px;")
+            .with_child(ribbon.dom_desktop())
+    }
+
     /// On-screen rects of every laid-out node carrying `class`, left to right.
     fn rects_by_class(window: &HeadlessWindow, class: &str) -> Vec<azul_core::geom::LogicalRect> {
         use azul_core::{
@@ -8865,6 +8918,45 @@ mod tests {
                  colour it resolved before the switch"
             );
         }
+    }
+
+    /// A tab of the ribbon in the status bar's band, clicked through the shell's own rebuild (the diff-first reconciliation, the
+    /// states of the click carried over, the marker's `AfterMount`): the row keeps its six pills laid out. On a phone (and on the
+    /// host) both lanes of the row were EMPTY after the first click, the selected tab without a box.
+    #[test]
+    fn clicking_a_tab_of_the_ribbon_in_the_band_keeps_the_pills_laid_out() {
+        let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
+            active_tab: 0,
+            bordered: false,
+        })));
+        let mut window = make_window_sized(&state, ribbon_band_layout, BAND_W, BAND_H);
+        window.regenerate_layout().expect("initial layout");
+        window.regenerate_layout().expect("settle");
+
+        let check = |stage: &str, window: &HeadlessWindow| {
+            let boxes = rects_by_class(window, "__azul-native-ribbon-tab");
+            assert_eq!(boxes.len(), 6, "{stage}: the six tabs are laid out: {boxes:?}");
+            for (i, r) in boxes.iter().enumerate() {
+                assert!(
+                    r.size.width > 0.0 && r.size.height > 0.0 && r.origin.x.is_finite() && r.origin.x < BAND_W * 3.0,
+                    "{stage}: tab {i} has the box {r:?}: {boxes:?}"
+                );
+            }
+            boxes
+        };
+        check("at first", &window);
+        let Some((x, y)) = tab_header_centre(&window, 1) else {
+            panic!("no ribbon tab headers in the layout");
+        };
+        click_at(&mut window, x, y);
+        window.regenerate_layout().expect("post-click relayout");
+        assert_eq!(active_tab_of(&state), Some(1), "the click at ({x}, {y}) did not reach the tab");
+        check("right after the click", &window);
+        settle_transitions(&mut window);
+        let settled = check("after the fades", &window);
+        window.regenerate_layout().expect("one more layout");
+        let again = check("after one more layout", &window);
+        assert_eq!(settled, again, "a layout of an unchanged DOM moves nothing");
     }
 
     /// Verifies that clicking a ribbon tab does not damage the document below (currently ignored
