@@ -312,7 +312,8 @@ contracts() {
     --test ios_documents_contract \
     --test android_jni_symbols_match_the_java_glue \
     --test android_manifest_contract \
-    --test android_extras_java_glue_contract
+    --test platform_backends_contract \
+    --test platform_backends_are_there_on_the_first_tick
 }
 run contracts contracts
 
