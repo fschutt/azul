@@ -5900,6 +5900,11 @@ impl WaylandWindow {
     /// Try to show a context menu under `seat_id`'s hovered node at `position`.
     /// Resolves the front-most hovered node (including nested `VirtualView`s) via `context_menu_under_seat`.
     fn try_show_context_menu_for(&mut self, seat_id: u64, position: LogicalPosition) -> bool {
+        // A window with one surface shows its context menu inside itself: the engine opens it
+        // from the long press / the secondary press the common event pass sees.
+        if crate::desktop::shell2::common::event::PlatformWindow::has_one_surface(&*self) {
+            return false;
+        }
         let Some((owner, context_menu)) = self
             .common
             .layout_window
