@@ -295,6 +295,7 @@ impl ReadingSettings {
     /// The reading column's style at a text width of `width` px: everything that decides
     /// where the lines break, stated on the column itself, so the pagination (where the
     /// column is the root) and the screen (where it sits in the app) lay it out alike.
+    /// The text is set justified only where a line is long enough for it ([`is_justified`]).
     #[must_use]
     pub fn column_css(&self, width: f32, flora: bool) -> String {
         format!(
@@ -306,7 +307,7 @@ impl ReadingSettings {
             self.font.css(flora),
             self.font_px,
             self.line_height(),
-            if self.justify { "justify" } else { "left" },
+            if is_justified(self.justify, width, self.font_px) { "justify" } else { "left" },
         )
     }
 
@@ -325,6 +326,19 @@ impl ReadingSettings {
             if flora { "flora" } else { "flat" }
         )
     }
+}
+
+/// The narrowest column, in em of the type size, that is set justified: under about 33 characters of a serif face to a line the gaps between the words
+/// are wide and uneven (rivers), and nothing here hyphenates to close them. A phone at a large system text size is that narrow.
+pub const JUSTIFY_MIN_EM: f32 = 14.0;
+
+/// Whether a column of `width` px at `font_px` is set justified: the setting says so and a line is long enough for it. A narrower column is set flush left,
+/// whatever the setting says.
+#[must_use]
+pub fn is_justified(justify: bool, width: f32, font_px: u32) -> bool {
+    #[allow(clippy::cast_precision_loss)]
+    let em = font_px as f32;
+    justify && width >= JUSTIFY_MIN_EM * em
 }
 
 /// The pages' geometry in a reading area of `area_w` x `area_h` px.
@@ -501,3 +515,7 @@ mod tests {
         assert_eq!((tiny.text_width, tiny.text_height), (120.0, 120.0));
     }
 }
+
+#[cfg(test)]
+#[path = "settings_test.rs"]
+mod settings_test;
