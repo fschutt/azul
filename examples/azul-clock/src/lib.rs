@@ -18,6 +18,8 @@
 //! [`ui`] is the window on top of it (azul + azul-appkit).
 
 pub mod alarm;
+/// The ops of the scenario files and the debug server (the sample, a ring).
+pub mod e2e_ops;
 pub mod fmt;
 /// The DOM ids and classes (`__azclock_` prefix), each defined once.
 pub mod ids;
@@ -36,4 +38,11 @@ pub mod world;
 /// Starts AzClock (the switches are read from the command line).
 pub fn start() {
     ui::start();
+}
+
+/// The Android entry: the loaded library's constructor starts the app (the other phone apps do the same).
+#[cfg(target_os = "android")]
+#[ctor::ctor]
+fn azul_android_init() {
+    start();
 }
