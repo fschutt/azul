@@ -248,3 +248,154 @@ fn content_that_cannot_give_the_gutter_back_keeps_its_horizontal_bar() {
         "both bars take their thickness out of the scrollport: {clip:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// A scroll box that is a FLEX CONTAINER (found on the AzMaps panel at 914 x 411 on Linux and Windows,
+// where the scrollbars are classic): the same rule, through taffy. Its items were laid out as wide as
+// the box BESIDE the bar, the right edge of every row was cut off and a horizontal bar appeared for it.
+// Neighbours of the block rules above; the block box is the oracle for the width the items must have.
+// ---------------------------------------------------------------------------------------------
+
+/// A flex column scroll box of 200 x 200: its filler must not shrink to the height of the box.
+const FLEX_BOX_CSS: &str =
+    "display: flex; flex-direction: column; width: 200px; height: 200px; overflow: auto;";
+/// What `.fill` adds to keep its height in a column.
+const KEEP: &str = "; flex-shrink: 0";
+
+/// `body > .outer > .box > .fill` in a 600 x 400 window; returns `.fill`'s width.
+fn nested_filler_width(outer_css: &str, box_css: &str, fill_height: &str) -> f32 {
+    let mut dom = Dom::create_body().with_css("margin: 0;").with_child(
+        Dom::create_div().with_css(outer_css).with_child(
+            Dom::create_div().with_css(box_css).with_child(
+                Dom::create_div().with_css(&format!("width: 100%; height: {fill_height};")),
+            ),
+        ),
+    );
+    let styled = StyledDom::create(&mut dom, azul_css::css::Css::empty());
+    let dom_id = styled.dom_id;
+
+    let mut lw = LayoutWindow::new(FcFontCache::build()).unwrap();
+    let mut ws = FullWindowState::default();
+    ws.size.dimensions = LogicalSize::new(600.0, 400.0);
+    lw.current_window_state = ws.clone();
+    lw.layout_and_generate_display_list(
+        styled,
+        &ws,
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut Some(Vec::new()),
+    )
+    .unwrap();
+
+    // body(0) > .outer(1) > .box(2) > .fill(3)
+    lw.get_node_layout_rect(DomNodeId {
+        dom: dom_id,
+        node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(3))),
+    })
+    .expect("the filler was laid out")
+    .size
+    .width
+}
+
+#[test]
+fn a_flex_scroll_box_reserves_the_gutter_its_scrollbar_takes() {
+    let roomy = filler_width(FLEX_BOX_CSS, &format!("100px{KEEP}"));
+    let overflowing = filler_width(FLEX_BOX_CSS, &format!("500px{KEEP}"));
+    assert!(
+        (roomy - 200.0).abs() < 0.5,
+        "nothing overflows, so the filler has the whole box: {roomy}"
+    );
+    assert!(
+        overflowing < roomy - 1.0,
+        "the vertical scrollbar takes its gutter out of the filler's 100%: {overflowing} vs {roomy}"
+    );
+}
+
+#[test]
+fn a_flex_scroll_box_reserves_the_same_gutter_as_the_block_box_does() {
+    let block = filler_width(BOX_CSS, "500px");
+    let flex = filler_width(FLEX_BOX_CSS, &format!("500px{KEEP}"));
+    assert!(
+        (flex - block).abs() < 0.5,
+        "the flex box's gutter ({flex}) is the block box's ({block})"
+    );
+}
+
+#[test]
+fn a_flex_scroll_box_reserves_the_same_gutter_it_would_with_overflow_scroll() {
+    let always = filler_width(
+        "display: flex; flex-direction: column; width: 200px; height: 200px; overflow: scroll;",
+        &format!("500px{KEEP}"),
+    );
+    let discovered = filler_width(FLEX_BOX_CSS, &format!("500px{KEEP}"));
+    assert!(
+        (discovered - always).abs() < 0.5,
+        "the discovered gutter ({discovered}) is the declared one ({always})"
+    );
+}
+
+#[test]
+fn a_flex_scroll_box_that_is_a_flex_item_reserves_its_gutter_too() {
+    let outer = "display: flex; flex-direction: row; width: 600px; height: 300px;";
+    let roomy = nested_filler_width(outer, FLEX_BOX_CSS, &format!("100px{KEEP}"));
+    let overflowing = nested_filler_width(outer, FLEX_BOX_CSS, &format!("500px{KEEP}"));
+    let block = filler_width(BOX_CSS, "500px");
+    assert!((roomy - 200.0).abs() < 0.5, "nothing overflows: {roomy}");
+    assert!(
+        (overflowing - block).abs() < 0.5 && overflowing < roomy - 1.0,
+        "the item's filler gives the gutter back as the block box's does: {overflowing} vs {block}"
+    );
+}
+
+/// The items of the AzMaps panel: a row `[button][tag]` that stretches in a column that scrolls.
+#[test]
+fn a_flex_scroll_box_gives_a_stretched_row_the_width_beside_its_bar() {
+    let mut dom = Dom::create_body().with_css("margin: 0;").with_child(
+        Dom::create_div()
+            .with_css(FLEX_BOX_CSS)
+            .with_child(
+                Dom::create_div()
+                    .with_css("display: flex; flex-direction: row; height: 30px; flex-shrink: 0;")
+                    .with_child(Dom::create_div().with_css("flex-grow: 1; height: 30px;"))
+                    .with_child(Dom::create_div().with_css("width: 40px; height: 30px;")),
+            )
+            .with_child(Dom::create_div().with_css("height: 600px; flex-shrink: 0;")),
+    );
+    let styled = StyledDom::create(&mut dom, azul_css::css::Css::empty());
+    let dom_id = styled.dom_id;
+    let mut lw = LayoutWindow::new(FcFontCache::build()).unwrap();
+    let mut ws = FullWindowState::default();
+    ws.size.dimensions = LogicalSize::new(600.0, 400.0);
+    lw.current_window_state = ws.clone();
+    lw.layout_and_generate_display_list(
+        styled,
+        &ws,
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut Some(Vec::new()),
+    )
+    .unwrap();
+    // body(0) > box(1) > [row(2) > [button(3), tag(4)], spacer(5)]
+    let width = |node: usize| {
+        lw.get_node_layout_rect(DomNodeId {
+            dom: dom_id,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(node))),
+        })
+        .expect("laid out")
+        .size
+        .width
+    };
+    let block = filler_width(BOX_CSS, "500px");
+    assert!(
+        (width(2) - block).abs() < 0.5,
+        "the row has the width beside the bar ({block}), not the whole box: {}",
+        width(2)
+    );
+    assert!(
+        (width(3) + width(4) - width(2)).abs() < 0.5 && width(4) == 40.0,
+        "the button grows into what the tag leaves: {} + {} in {}",
+        width(3),
+        width(4),
+        width(2)
+    );
+}
