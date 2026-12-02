@@ -255,6 +255,8 @@ pub(crate) fn current_folder_label(s: &MailApp) -> Option<String> {
 /// File > Options start it themselves once they are up), else here.
 pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, |s, app| {
+        // what the system asks the app to open (a `mailto:` link): once, here
+        info.set_open_handler(app.clone(), crate::ui_open::on_open);
         match s.screen {
             crate::args::Screen::Compose => {
                 ui_compose::open_compose(s, &mut info, app, ComposeKind::New);

@@ -360,6 +360,10 @@ weight = 3
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 needs = ["an IMAP account"]
+# A mailto: link opens a message window with its recipients, subject and body (examples/azul-mail/src/ui_open.rs, mailto.rs). No [[app.documents]]
+# is declared: a .eml file has no window of its own to open in yet, and what an app declares it has to handle (the ledger of AzMail, G8).
+[app.links]
+schemes = ["mailto"]
 # AzMail compiled azul-core on every desktop platform (the full run of 2026-11-28 refused it on macOS arm64: "engine crates compiled: azul-core,
 # azul-css"; the earlier "built on macOS Intel with no engine crate" came from an experiment ref that allowed it, and ld64 tolerates the
 # duplicates that rust-lld and link.exe refuse): azul-mail-core used `azul_core::tls::MailTls` (the connection policy of every mail client of the tree,
