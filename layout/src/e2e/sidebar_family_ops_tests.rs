@@ -612,10 +612,11 @@ fn find<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::V
     }
 }
 
-/// Where the node of the `get_node_layout` step `step` is drawn in the window: `(x, y, width, height)`.
-fn screen_rect(result: &E2eTestResult, step: usize) -> (f64, f64, f64, f64) {
+/// The laid-out box of the node of the `get_node_layout` step `step`: `(x, y, width, height)`. The page is not scrolled, so the
+/// layout's coordinates are the window's (`screen_rect` exists only for a node that has a hit-test area of its own).
+fn laid_out_rect(result: &E2eTestResult, step: usize) -> (f64, f64, f64, f64) {
     let response = result.steps.get(step).and_then(|s| s.response.as_ref()).expect("the step has a response");
-    let rect = find(response, "screen_rect").unwrap_or_else(|| panic!("the response of step {step} has no screen_rect: {response}"));
+    let rect = find(response, "rect").unwrap_or_else(|| panic!("the response of step {step} has no rect: {response}"));
     let number = |key: &str| rect.get(key).and_then(serde_json::Value::as_f64).unwrap_or_else(|| panic!("no {key} in {rect}"));
     (number("x"), number("y"), number("width"), number("height"))
 }
@@ -633,8 +634,8 @@ fn a_rail_with_more_buttons_than_the_window_holds_scrolls_and_keeps_its_foot_in_
         page_of(t, FormFactor::Desktop, SidebarState::Rail, (700.0, 200.0), 12)
     });
     assert_passes(&result, &told);
-    let (_, list_y, _, list_h) = screen_rect(&result, 1);
-    let (_, toggle_y, _, toggle_h) = screen_rect(&result, 2);
+    let (_, list_y, _, list_h) = laid_out_rect(&result, 1);
+    let (_, toggle_y, _, toggle_h) = laid_out_rect(&result, 2);
     assert!(toggle_y + toggle_h <= 200.5, "the foot's toggle is in the window: y {toggle_y} + {toggle_h}");
     assert!(toggle_y >= 140.0, "the toggle sits at the window's foot, not pushed up: y {toggle_y}");
     assert!(list_y + list_h <= toggle_y + 0.5, "the navigation group ends where the foot begins: {list_y} + {list_h} against {toggle_y}");
