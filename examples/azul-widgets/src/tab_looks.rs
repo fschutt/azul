@@ -97,7 +97,7 @@ const WIDE_TABS: [&str; 12] = [
 /// The desktop's row of buttons with more tabs than its box has room for: it scrolls inside the box
 /// (the leather, the golden line and the fades at its ends stay), without a scrollbar.
 fn wide_pills(data: &RefAny, demo: &TabLooksDemo, theme: UiTheme) -> Dom {
-    Dom::create_div().with_id("wide-pills").with_css("max-width: 360px; overflow: hidden;").with_child(
+    Dom::create_div().with_id("wide-pills").with_css("box-sizing: border-box; width: 100%; max-width: 360px; overflow: hidden;").with_child(
         TabHeader::create(strs(&WIDE_TABS))
             .with_active_tab(demo.wide_active)
             .with_style(TabStyle::Pills)
@@ -172,7 +172,7 @@ pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiThe
             captioned(
                 "Touch pills - 32 px in a 48 px row: drag the row, the selected pill comes into view",
                 Dom::create_div()
-                    .with_css("max-width: 360px; overflow: hidden;")
+                    .with_css("box-sizing: border-box; width: 100%; max-width: 360px; overflow: hidden;")
                     .with_child(touch_header(data, demo, theme, None)),
             ),
             captioned(
