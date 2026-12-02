@@ -736,6 +736,62 @@ fn diag_overhang(flags: u32, x: f32) -> u32 {
     told.plain
 }
 
+/// The real rail in pages of growing completeness: 1 the sidebar alone in a row, 2 beside a plain main view, 3 in an `AppFrame`, 4
+/// in an `AppFrame` with the Preview.
+fn rail_page(told: &RefAny, variant: u32) -> StyledDom {
+    let sidebar = Sidebar::create()
+        .with_section(
+            SidebarSection::create(AzString::from("Drives"))
+                .with_row(SidebarRow::create(AzString::from("This computer")).with_icon(AzString::from("computer")).with_tag(1))
+                .with_row(SidebarRow::create(AzString::from("Azul Drive")).with_icon(AzString::from("cloud")).with_tag(2)),
+        )
+        .with_label(AzString::from("Places"))
+        .with_state(SidebarState::Rail)
+        .with_form(FormFactor::Desktop)
+        .with_on_event(told.clone(), sidebar_record as SidebarOnEventCallbackType);
+    let content = match variant {
+        1 => Dom::create_div()
+            .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
+            .with_child(sidebar.dom()),
+        2 => Dom::create_div()
+            .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
+            .with_child(sidebar.dom())
+            .with_child(Dom::create_div().with_css("flex-grow: 1; height: 100%;")),
+        3 => AppFrame::create(Dom::create_div().with_css("height: 40px;"), Dom::create_div())
+            .with_sidebar(sidebar)
+            .with_form(FormFactor::Desktop)
+            .dom(),
+        _ => AppFrame::create(Dom::create_div().with_css("height: 40px;"), Dom::create_div())
+            .with_sidebar(sidebar)
+            .with_preview(Preview::create(Dom::create_div(), Dom::create_div().with_css("height: 900px;")))
+            .with_form(FormFactor::Desktop)
+            .dom(),
+    };
+    let root = Dom::create_div()
+        .with_css("position: relative; width: 300px; height: 300px;")
+        .with_child(content);
+    let mut dom = Dom::create_body().with_child(root);
+    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 300px; height: 300px; }");
+    StyledDom::create(&mut dom, css)
+}
+
+#[test]
+fn diag_rail_pages() {
+    let mut out = String::new();
+    for variant in 1u32..=4 {
+        let counts: Vec<String> = [8.0f32, 18.0, 30.0]
+            .iter()
+            .map(|x| {
+                let steps = vec![frame(), mouse("mouse_move", *x, 19.0), frame(), mouse("mouse_down", *x, 19.0), frame(), mouse("mouse_up", *x, 19.0), frame()];
+                let (_, told) = run_page("diag_rail", (300, 300), &steps, |t| rail_page(t, variant));
+                format!("x={x}: {}", told.sidebar.iter().filter(|e| e.kind == SidebarEventKind::RowClicked).count())
+            })
+            .collect();
+        out.push_str(&format!("variant {variant}: {}\n", counts.join("  ")));
+    }
+    panic!("DIAG rail pages\n{out}");
+}
+
 #[test]
 fn diag_overhang_clicks() {
     let mut out = String::new();
