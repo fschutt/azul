@@ -732,6 +732,28 @@ fn a_second_frame_shows_its_own_page_and_nothing_of_the_first() {
     assert!(corner.iter().all(|c| *c > 240), "the corner of the second frame is white, not {corner:?}");
 }
 
+/// The programs of the first frame compiled ahead (`Renderer::warm_up_shaders`, what the iOS shell does before its first frame): a budget of nothing compiles one
+/// program of the list per call, the list ends, and the frame after it draws the page the CPU renderer draws: the warm-up leaves no GL state behind that the frame trips over.
+#[test]
+fn the_programs_compiled_ahead_leave_the_first_frame_drawing_the_page() {
+    let Some(gles) = gles_or_skip("the_programs_compiled_ahead_leave_the_first_frame_drawing_the_page") else {
+        return;
+    };
+    let mut session = GpuSession::new(&gles, 400.0, 200.0, 2.0).expect("a session");
+    session.lay_out(page()).expect("laid out");
+    let renderer = &mut session.parts.as_mut().expect("the renderer").renderer;
+    let mut calls = 1;
+    while !renderer.warm_up_shaders(Duration::ZERO) {
+        calls += 1;
+        assert!(calls <= 60, "the list of the warm-up does not end");
+    }
+    assert!(calls >= 10, "a budget of nothing compiles one program per call, and the first frame of a page needs more than {calls}");
+    assert!(renderer.warm_up_shaders(Duration::ZERO), "a warm-up that is done stays done");
+    let gpu = session.present().expect("a frame");
+    let cpu = session.cpu().expect("the CPU frame");
+    assert_same_text_page("page-warmed-up", &gpu, &cpu, 2 * 80);
+}
+
 /// Verifies `AZ_GPU_FAIL` stage injection reports the failing stage cleanly and leaves the EGL
 /// context usable for subsequent initialization attempts.
 #[test]
