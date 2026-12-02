@@ -1,35 +1,19 @@
-//! Generate the azul-loader.js bootstrap script.
+//! Generates the `azul-loader.js` WASM bootstrap script.
 //!
-//! M8.6 loader: instantiates `azul-mini.wasm` + every per-callback
-//! WASM into a shared `WebAssembly.Table` (funcref), wires native
-//! event listeners on `document.body`, marshals events into a fixed
-//! 256-byte buffer + calls `AzStartup_dispatchEvent`, then applies
-//! the patch byte-stream returned by the eventloop.
+//! Instantiates `azul-mini.wasm` and per-callback WASMs (`/az/cb/<sym>.<hash>.wasm`) into a
+//! shared `WebAssembly.Table` (`funcref`), registers DOM listeners on `document.body`, marshals
+//! events into a 256-byte buffer for `AzStartup_dispatchEvent`, and applies the returned patch
+//! byte-stream.
 //!
-//! Architecture (M8.5 confirmed end-to-end via Node):
-//!   - `azul-mini.wasm` exports `AzStartup_init`, `_dispatchEvent`, `_alloc`, `_free`,
-//!     `_registerStateDeserializer` + `memory`. Imports `env.__indirect_function_table` +
-//!     `env.__az_resolve_callback`.
-//!   - Per-callback WASMs (`/az/cb/<sym>.<hash>.wasm`) export `callback(i64, i64, i32) -> i32`. JS
-//!     instantiates each at a known table slot.
-//!   - JS maps `node_idx → table_idx` (M8.6 stub: identity, since dispatchEvent currently passes
-//!     `node_idx` to `__az_resolve_callback`; M8.5c will swap to real fn-addrs looked up from a
-//!     hydrated StyledDom inside WASM).
-//!
-//! Per the user direction (`default = client-side; no server
-//! fallback in loader.js`), the loader does NOT call POST
-//! `/az/exec/`. Failures log to console + silently no-op.
+//! Client-side only (no `POST /az/exec/` server fallback); failures log to console and no-op.
 
-/// Generate the loader JavaScript.
-///
-/// The M8.6 loader pulls the mini.wasm URL from the `<link rel="preload">`
-/// hint in the HTML head + the per-cb URLs from `[data-az-wasm]` attributes,
-/// so it needs no arguments.
+/// Generates the loader JavaScript using `<link rel="preload">` for `mini.wasm` and
+/// `[data-az-wasm]` attributes for per-callback WASMs.
 pub fn generate_loader_js() -> String {
     generate_m8_loader()
 }
 
-/// M8.6 loader.
+/// Builds the bootstrap loader script.
 fn generate_m8_loader() -> String {
     r#"(function(){
 'use strict';
@@ -1545,16 +1529,8 @@ mod tests {
     use super::*;
     use crate::web::eventloop::event_kind;
 
-    /// The `EVT_*` ints in the loader ARE a wire protocol: JS encodes one into
-    /// every dispatched event and `AzStartup_dispatchEvent` compares it against
-    /// the kind a node registered. The two lists live in different LANGUAGES
-    /// and only a comment ("must match `event_kind`") has ever held them
-    /// together.
-    ///
-    /// Drift is silent and total: renumbering one side does not fail to
-    /// compile, it routes every event of that kind to the wrong callback - or
-    /// to none. This is the same hazard the Android sensor codes have, and it
-    /// gets the same guard.
+    /// Verifies `EVT_*` wire codes in `azul-loader.js` match `event_kind` in Rust so event
+    /// routing cannot silently drift across the JS/Rust boundary.
     #[test]
     fn the_loader_event_kinds_match_the_rust_wire_codes() {
         let js = generate_loader_js();
@@ -1601,10 +1577,8 @@ mod tests {
         }
     }
 
-    /// `mouseover` must NOT decode as a move. Before G2-a-i it did, which - once
-    /// azul's `MouseOver` became the ENTRY event - left `MouseOver` and
-    /// `MouseMove` registering the SAME kind, so a `MouseOver` subscriber went
-    /// on firing continuously while the pointer travelled.
+    /// Verifies `mouseover` decodes to `EVT_MOUSEOVER` rather than `EVT_MOUSEMOVE` so entry
+    /// subscribers fire only on entry.
     #[test]
     fn a_browser_mouseover_no_longer_decodes_as_a_move() {
         let js = generate_loader_js();
@@ -1638,10 +1612,8 @@ mod tests {
             .unwrap_or_else(|| panic!("could not parse a value from {decl:?}"))
     }
 
-    /// 10e-i: the sample tail is a second wire protocol split across the two
-    /// languages. Its capacities and its fixed-point scale are the parts a
-    /// mismatch would corrupt silently - a loader that packs 30 samples into
-    /// a decoder that accepts 24 loses the whole tail, not the last six.
+    /// Verifies pointer-sample tail constants (`AZ_MAX_COALESCED`, `AZ_MAX_PREDICTED`,
+    /// `AZ_FP_SCALE`, `EVENT_BUFFER_SIZE`) match the Rust codec.
     #[test]
     fn the_loader_sample_tail_matches_the_rust_codec() {
         use crate::web::eventloop::{fixed_point, pointer_samples};
@@ -1661,9 +1633,8 @@ mod tests {
         );
     }
 
-    /// 10e-i: the mouse* trio is bound as POINTER events, because only a
-    /// PointerEvent carries the coalesced and predicted samples - and the
-    /// tail is populated from those two calls, not from the event alone.
+    /// Verifies `pointerdown`/`pointerup`/`pointermove` bind instead of `mouse*` so coalesced
+    /// and predicted pointer samples are forwarded.
     #[test]
     fn pointer_events_replace_the_mouse_trio_and_forward_their_samples() {
         let js = generate_loader_js();
@@ -1693,10 +1664,8 @@ mod tests {
         );
     }
 
-    /// 9d-i-a: the lock is asked of the browser and REPORTED by the browser.
-    /// Every path that can change it (`pointerlockchange`) feeds the wasm
-    /// flag; the raw deltas come from movementX/Y; and the request direction
-    /// has its patch decoder (kind 13, next to Focus and ScrollTo).
+    /// Verifies pointer lock requests, `pointerlockchange` reporting, raw `movementX/Y` deltas,
+    /// and the `PointerLock` patch decoder.
     #[test]
     fn pointer_lock_is_requested_reported_and_fed_as_raw_motion() {
         use crate::web::eventloop::PATCH_KIND_POINTER_LOCK;

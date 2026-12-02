@@ -1,8 +1,7 @@
-//! A descendant rule nested in a node's own style (`with_css(".a .b { .. }")`) matches a `.b`
-//! inside an `.a` of that node's subtree, and not a node that carries both classes.
+//! Verifies that a descendant rule nested in `with_css` (`.a .b { .. }`) matches `.b`
+//! descendants inside `.a`, not a single element carrying both classes.
 //!
-//! The tokenizer used to skip the whitespace between two selectors of a nested rule, so the
-//! rule became `* .a.b`: it styled the node with both classes and missed the real descendant.
+//! Regression test against collapsing whitespace between nested selectors into `.a.b`.
 
 use azul_core::{
     dom::{Dom, NodeId},

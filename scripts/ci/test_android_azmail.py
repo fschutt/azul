@@ -36,6 +36,14 @@ class LabelTests(unittest.TestCase):
     def test_nothing_found_is_none(self):
         self.assertIsNone(a.find_label(UI, ("Spam",)))
 
+    def test_the_compose_windows_status_line_is_not_the_inbox_command(self):
+        # BACK check: the compose window says "New message" at the bottom; a substring match took it for the command and the check
+        # passed with the compose window still on top (the first emulator run of it)
+        compose = '<node text="New message" bounds="[0,1800][400,1860]"/>'
+        self.assertIsNotNone(a.find_label(compose, a.NEW_MAIL), "the substring match does take the status line")
+        self.assertFalse(any(label in a.INBOX_COMMAND for label, _x, _y in a.q.parse_bounds(compose)))
+        self.assertTrue(any(label in a.INBOX_COMMAND for label, _x, _y in a.q.parse_bounds(UI)))
+
 
 class FolderTests(unittest.TestCase):
     def test_the_folder_is_the_one_the_app_logged(self):

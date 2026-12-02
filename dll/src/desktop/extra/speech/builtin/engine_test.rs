@@ -1,6 +1,5 @@
-//! What loading the engine says when there is no engine: a status that names the file and the
-//! system's reason, never a crash. The engine itself is exercised by the real-engine test
-//! (`dll/tests/speech_builtin_engine.rs`, which needs the files `scripts/fetch_whistle.sh` fetches).
+//! Tests builtin speech engine loading errors and status reporting (full engine tests live in
+//! `dll/tests/speech_builtin_engine.rs` and require weights from `scripts/fetch_whistle.sh`).
 
 use std::path::Path;
 
@@ -49,12 +48,8 @@ fn the_sentences_say_what_to_do() {
     assert!(missing.contains("cactus_transcribe") && missing.contains("not a Cactus engine"), "{missing}");
 }
 
-// ---- the C ABI, over functions of a fake engine ----
-//
-// What the recognizer does with the four functions (how it lays out the arguments, how it reads an
-// answer, what it says when the engine refuses) is the same whether they come out of a library opened
-// at run time or out of the static library, so it is tested once, over functions that answer from their
-// arguments alone (no state: the real engine's one global model is for the real-engine test).
+// C ABI dispatch tests using stateless stub engine functions (the real engine holds process-global
+// model state and is covered separately).
 
 #[cfg(any(
     target_os = "linux",
@@ -181,10 +176,8 @@ mod over_fake_functions {
     }
 }
 
-/// The static library of the feature `speech-engine-static` is in the program and answers through the
-/// same four functions: with no model loaded it refuses, in its own words, and a file that is no model
-/// is refused too. (The real model is for the real-engine test; the engine's model is one for the
-/// process, so nothing here loads one.)
+/// Verifies that the static `speech-engine-static` engine exposes the same C ABI functions
+/// and rejects calls with no model loaded or invalid model data.
 #[cfg(feature = "speech-engine-static")]
 #[test]
 fn the_linked_engine_is_in_the_program_and_refuses_what_is_no_model() {

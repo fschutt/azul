@@ -1334,6 +1334,15 @@ pub fn tessellate_svgpathelement_stroke(
     TessellatedSvgNode::default()
 }
 
+/// Merges `nodes` into a single vertex/index buffer separated by `GL_RESTART_INDEX` (`u32::MAX`) for single-draw-call rendering.
+///
+/// # Arguments
+///
+/// * `nodes` - Nodes parameter (`TessellatedSvgNodeVecRef`, passed as `TessellatedSvgNodeVecRef`).
+///
+/// # Returns
+///
+/// A new `TessellatedSvgNode` instance initialized via `from_nodes` (for example `TessellatedSvgNode::from_nodes(...)`).
 #[cfg(feature = "svg")]
 #[allow(clippy::cast_possible_truncation)] // bounded layout/render numeric cast
 #[must_use]
@@ -1516,9 +1525,7 @@ pub fn tessellate_node_stroke(node: &SvgNode, ss: SvgStrokeStyle) -> Tessellated
 
 // NOTE: This is a separate step both in order to reuse GPU textures
 // and also because texture allocation is heavy and can be offloaded to a different thread
-/// # Panics
-///
-/// Panics if the GL driver returned no texture id.
+/// Allocates an OpenGL texture of a given size with a single red channel (used for image masks)
 #[must_use]
 pub fn allocate_clipmask_texture(
     gl_context: GlContextPtr,
@@ -1543,11 +1550,7 @@ pub fn allocate_clipmask_texture(
     )
 }
 
-/// Applies an FXAA filter to the texture using the pre-compiled FXAA shader.
-///
-/// Renders a fullscreen quad with the FXAA fragment shader, reading from
-/// the input texture and writing to a temporary texture, then swaps the
-/// texture IDs so the caller gets the post-FXAA result.
+/// Applies an FXAA anti-aliasing filter to the texture.
 pub fn apply_fxaa(texture: &mut Texture) -> Option<()> {
     apply_fxaa_with_config(texture, &azul_core::gl_fxaa::FxaaConfig::enabled())
 }
@@ -2304,7 +2307,9 @@ pub fn svgxmlnode_parse(
 #[derive(Clone)]
 #[repr(C)]
 pub struct ParsedSvg {
+    /// Retained UTF-8 SVG document bytes used for deferred rendering and DOM inspection.
     pub svg_data: azul_css::U8Vec,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -2338,9 +2343,20 @@ impl fmt::Debug for ParsedSvg {
 }
 
 impl ParsedSvg {
+    /// Parses an SVG document from a UTF-8 string using `parse_options`.
+    ///
     /// # Errors
     ///
     /// Returns a `SvgParseError` if the input is not valid SVG.
+    ///
+    /// # Arguments
+    ///
+    /// * `svg_string` - Svg string string (for example `"Hello"`).
+    /// * `parse_options` - Parser configuration (`SvgParseOptions`) (for example `SvgParseOptions::default()`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultSvgSvgParseError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn from_string(
         svg_string: &str,
         parse_options: SvgParseOptions,
@@ -2348,9 +2364,20 @@ impl ParsedSvg {
         svg_parse(svg_string.as_bytes(), parse_options)
     }
 
+    /// Parses an SVG document from raw SVG bytes using `parse_options`.
+    ///
     /// # Errors
     ///
     /// Returns a `SvgParseError` if the input is not valid SVG.
+    ///
+    /// # Arguments
+    ///
+    /// * `svg_bytes` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+    /// * `parse_options` - Parser configuration (`SvgParseOptions`) (for example `SvgParseOptions::default()`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultSvgSvgParseError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn from_bytes(
         svg_bytes: &[u8],
         parse_options: SvgParseOptions,
@@ -2363,6 +2390,15 @@ impl ParsedSvg {
         svg_root(self)
     }
 
+    /// Renders the SVG to a raw image
+    ///
+    /// # Arguments
+    ///
+    /// * `options` - Options parameter (`SvgRenderOptions`, passed as `SvgRenderOptions`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionRawImage::Some(RawImage)` when available, or `OptionRawImage::None` if absent.
     #[must_use]
     pub fn render(&self, options: SvgRenderOptions) -> Option<RawImage> {
         svg_render(self, options)
@@ -2444,10 +2480,16 @@ pub fn svg_render(s: &ParsedSvg, options: SvgRenderOptions) -> Option<RawImage> 
     svg_render_bytes(s.svg_data.as_ref(), options)
 }
 
-/// [`svg_render`] of a document's bytes: the rasteriser parses them (once), with no
-/// [`ParsedSvg`] made first (whose [`svg_parse`] parses the document to check it). What
-/// `RawImage::from_svg` draws: an app that rasterises SVGs it made itself (map tiles, icons)
-/// many times a second. `None` if the document cannot be parsed or the size is 0.
+/// Rasterizes an SVG document `svg_bytes` using `options` into premultiplied RGBA8, returning `None` if invalid or zero-sized.
+///
+/// # Arguments
+///
+/// * `svg_bytes` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+/// * `options` - Options parameter (`SvgRenderOptions`, passed as `SvgRenderOptions`).
+///
+/// # Returns
+///
+/// `OptionRawImage::Some(RawImage)` when available, or `OptionRawImage::None` if absent.
 #[cfg(feature = "cpurender")]
 #[must_use]
 pub fn svg_render_bytes(svg_data: &[u8], options: SvgRenderOptions) -> Option<RawImage> {
@@ -2515,9 +2557,11 @@ pub trait SvgMultiPolygonTessellation {
 }
 
 impl SvgMultiPolygonTessellation for SvgMultiPolygon {
+    /// Tessellates the multi-polygon contours into filled triangles using `fill_style`.
     fn tessellate_fill(&self, fill_style: SvgFillStyle) -> TessellatedSvgNode {
         tessellate_multi_polygon_fill(self, fill_style)
     }
+    /// Tessellates the multi-polygon contours into a stroked outline mesh using `stroke_style`.
     fn tessellate_stroke(&self, stroke_style: SvgStrokeStyle) -> TessellatedSvgNode {
         tessellate_multi_polygon_stroke(self, stroke_style)
     }

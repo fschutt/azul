@@ -11,7 +11,7 @@ mod autotest_generated {
 
     use super::*;
 
-    // --- helpers ---------------------------------------------------------
+    // Helpers
 
     /// `SensorReading` derives no `Default`, so every test constructs one.
     fn reading(kind: SensorKind, x: f32, y: f32, z: f32) -> SensorReading {
@@ -59,10 +59,10 @@ mod autotest_generated {
         h.finish()
     }
 
-    // --- SensorReading::magnitude (getter) -------------------------------
+    // SensorReading::magnitude (getter)
 
     /// basic_access: exactly representable Pythagorean triples must come back
-    /// bit-exact — every intermediate (square, sum, sqrt) is exact in f32.
+    /// bit-exact - every intermediate (square, sum, sqrt) is exact in f32.
     #[test]
     fn magnitude_pythagorean_is_exact() {
         assert_eq!(accel(3.0, 4.0, 0.0).magnitude(), 5.0);
@@ -91,7 +91,7 @@ mod autotest_generated {
         assert!(m.is_sign_positive(), "expected +0.0, got {m:?}");
     }
 
-    /// invariant: magnitude depends only on |x|,|y|,|z| — all 8 sign
+    /// invariant: magnitude depends only on |x|,|y|,|z| - all 8 sign
     /// combinations of the same triple agree bit-for-bit.
     #[test]
     fn magnitude_is_sign_invariant() {
@@ -106,7 +106,7 @@ mod autotest_generated {
         }
     }
 
-    /// invariant: for any non-NaN input the result is non-negative — never a
+    /// invariant: for any non-NaN input the result is non-negative - never a
     /// negative number, never a `-0.0`.
     #[test]
     fn magnitude_is_never_negative() {
@@ -168,10 +168,8 @@ mod autotest_generated {
         );
     }
 
-    /// overflow: the naive `sqrt(x² + y² + z²)` overflows for large-but-finite
-    /// inputs — the squares exceed `f32::MAX` even though the true magnitude
-    /// is finite (`|f32::MAX|` would fit). Documents the limitation: the
-    /// result saturates to `+inf` rather than panicking or wrapping.
+    /// overflow: naive `sqrt(x^2 + y^2 + z^2)` overflows for large finite inputs
+    /// whose squares exceed `f32::MAX`, saturating to `+inf` without panicking.
     #[test]
     fn magnitude_overflows_to_infinity_on_huge_finite_input() {
         // True magnitude is exactly f32::MAX (finite), but MAX*MAX == inf.
@@ -182,8 +180,8 @@ mod autotest_generated {
             .is_infinite());
     }
 
-    /// boundary: the exact cliff where squaring stops fitting in f32.
-    /// `1.8e19² ≈ 3.24e38 < f32::MAX`, `1.9e19² ≈ 3.61e38 > f32::MAX`.
+    /// boundary: threshold where squaring overflows f32
+    /// (`1.8e19^2 ~= 3.24e38 < f32::MAX`, `1.9e19^2 ~= 3.61e38 > f32::MAX`).
     #[test]
     fn magnitude_overflow_cliff_per_term_and_in_the_sum() {
         // Below the cliff: finite, and accurate.
@@ -204,9 +202,7 @@ mod autotest_generated {
         );
     }
 
-    /// underflow: the mirror image — squaring flushes tiny inputs to zero, so
-    /// the magnitude of a non-zero vector reads back as exactly 0.0. No panic,
-    /// no NaN; the reading is simply below the formula's resolution.
+    /// underflow: squaring flushes tiny inputs to zero, so magnitude reads as 0.0.
     #[test]
     fn magnitude_underflows_to_zero_on_tiny_input() {
         assert_eq!(accel(1e-30, 0.0, 0.0).magnitude(), 0.0);
@@ -216,8 +212,8 @@ mod autotest_generated {
         assert_eq!(accel(f32::from_bits(1), 0.0, 0.0).magnitude(), 0.0);
     }
 
-    /// boundary: just above the underflow cliff (x² lands in the subnormal
-    /// range) the result is still finite and roughly right.
+    /// boundary: just above the underflow threshold (`x^2` in subnormal range),
+    /// the result remains finite and close.
     #[test]
     fn magnitude_near_underflow_cliff_is_finite_and_close() {
         let m = accel(1e-19, 0.0, 0.0).magnitude();
@@ -249,8 +245,7 @@ mod autotest_generated {
         }
     }
 
-    /// basic_access: the documented value — an accelerometer at rest reads
-    /// ~9.81 m/s² total, whichever axis gravity lands on.
+    /// basic_access: an accelerometer at rest reads ~9.81 m/s^2 total on any axis.
     #[test]
     fn magnitude_accelerometer_at_rest_is_about_9_81() {
         for r in [
@@ -264,8 +259,8 @@ mod autotest_generated {
         }
     }
 
-    /// invariant: `kind` and `timestamp_ms` are not part of the computation —
-    /// including at the extremes of `u64`.
+    /// invariant: `kind` and `timestamp_ms` are excluded from the computation,
+    /// including at `u64` extremes.
     #[test]
     fn magnitude_ignores_kind_and_timestamp() {
         let expect = accel(1.0, 2.0, 2.0).magnitude().to_bits();
@@ -287,8 +282,8 @@ mod autotest_generated {
         }
     }
 
-    /// invariant: `&self` getter — repeated calls are bit-identical and the
-    /// reading is left untouched.
+    /// invariant: `&self` getter - repeated calls are bit-identical and leave
+    /// the reading unchanged.
     #[test]
     fn magnitude_is_deterministic_and_leaves_the_reading_intact() {
         let r = accel(0.1, -0.2, 9.79);
@@ -299,10 +294,9 @@ mod autotest_generated {
         assert_eq!(r, before, "magnitude() must not mutate the reading");
     }
 
-    // --- SensorReading / SensorKind POD invariants ------------------------
+    // SensorReading / SensorKind POD invariants
 
-    /// A NaN axis makes the derived `PartialEq` non-reflexive — callers that
-    /// dedup readings by equality must not assume `r == r`.
+    /// A NaN axis makes the derived `PartialEq` non-reflexive; callers must not assume `r == r`.
     #[test]
     fn reading_with_nan_axis_is_not_equal_to_itself() {
         let nan = accel(f32::NAN, 0.0, 0.0);
@@ -350,7 +344,7 @@ mod autotest_generated {
         );
     }
 
-    // --- OptionSensorReading (FFI wrapper) -------------------------------
+    // OptionSensorReading (FFI wrapper)
 
     #[test]
     fn option_default_is_none() {
@@ -385,7 +379,7 @@ mod autotest_generated {
         }
     }
 
-    /// `replace` has `mem::replace` semantics: it returns the PREVIOUS value.
+    /// `replace` has `mem::replace` semantics: it returns the previous value.
     #[test]
     fn option_replace_returns_the_previous_value() {
         let first = accel(1.0, 0.0, 0.0);
@@ -449,8 +443,8 @@ mod autotest_generated {
         );
     }
 
-    /// The wrapper is `Copy` — passing it by value across FFI leaves the
-    /// source usable (and the copy independent).
+    /// The wrapper is `Copy` - passing it by value across FFI leaves the
+    /// source usable and the copy independent.
     #[test]
     fn option_is_copy_and_the_source_survives() {
         let o = OptionSensorReading::Some(accel(0.0, 3.0, 4.0));
@@ -462,19 +456,11 @@ mod autotest_generated {
     }
 }
 
-/// The JNI kind codes are the `SensorKind` DISCRIMINANTS, and that contract is
-/// spelled out in two places that cannot see each other: the `switch` in
-/// `scripts/android/AzulSensors.java` and `map_kind` in
-/// `dll/src/desktop/extra/sensors/android.rs`.
+/// Pins `SensorKind` discriminants to the JNI wire codes in `scripts/android/AzulSensors.java`
+/// and `dll/src/desktop/extra/sensors/android.rs`.
 ///
-/// Reordering or inserting a variant here silently renumbers both. Nothing
-/// would fail to compile: a barometer's hPa would simply start arriving as a
-/// step count, in the wrong unit, with no way for anything downstream to
-/// notice. This test is the only thing standing between that and a release.
-///
-/// If it fails, the fix is NOT to update the numbers here - it is to append
-/// the new variant at the END, which is also what `#[repr(C)]` ABI stability
-/// already requires.
+/// New variants must be appended at the end rather than inserted or reordered, as `#[repr(C)]`
+/// ABI stability also requires.
 #[test]
 fn the_sensor_kind_discriminants_are_the_jni_wire_codes() {
     use crate::sensors::SensorKind;
@@ -499,7 +485,7 @@ fn the_sensor_kind_discriminants_are_the_jni_wire_codes() {
     }
 }
 
-/// 8e-i-a-i / 8e-i-a-ii: the typed proximity answer.
+/// Typed proximity sensor tests.
 #[cfg(test)]
 mod proximity_tests {
     use super::*;

@@ -4,12 +4,9 @@ pub use super::*;
 mod autotest_generated {
     use super::*;
 
-    // ------------------------------------------------------------------
-    // BiometricKind::is_available  (predicate)
-    // ------------------------------------------------------------------
+    // BiometricKind::is_available
 
-    /// basic_true_false: one known-false (`NotAvailable`) and the three
-    /// known-true sensor variants return the documented bool.
+    /// `is_available` returns `false` for `NotAvailable` and `true` for sensor variants.
     #[test]
     fn is_available_known_true_false() {
         assert!(!BiometricKind::NotAvailable.is_available());
@@ -18,16 +15,14 @@ mod autotest_generated {
         assert!(BiometricKind::Iris.is_available());
     }
 
-    /// edge_inputs: `Default::default()` is `NotAvailable`, so the default
-    /// gate must report "no biometric offered" — never panics.
+    /// `Default::default()` is `NotAvailable` and reports unavailable without panicking.
     #[test]
     fn is_available_default_is_unavailable() {
         assert_eq!(BiometricKind::default(), BiometricKind::NotAvailable);
         assert!(!BiometricKind::default().is_available());
     }
 
-    /// invariant: `is_available()` is exactly "not the NotAvailable
-    /// variant" for every variant — catches a mis-mapped `matches!`.
+    /// `is_available()` matches `v != BiometricKind::NotAvailable` across all variants.
     #[test]
     fn is_available_iff_not_notavailable() {
         let all = [
@@ -44,8 +39,7 @@ mod autotest_generated {
         assert_eq!(unavailable, 1);
     }
 
-    /// The `const fn` really is usable in a const context (compile-time
-    /// evaluation) — a regression guard against dropping `const`.
+    /// `is_available` remains usable in `const` contexts.
     #[test]
     fn is_available_const_evaluable() {
         const NONE: BiometricKind = BiometricKind::NotAvailable;
@@ -55,13 +49,10 @@ mod autotest_generated {
         const _: () = assert!(!NONE_AVAIL && FACE_AVAIL);
     }
 
-    // ------------------------------------------------------------------
-    // BiometricResult::is_success  (predicate)
-    // ------------------------------------------------------------------
+    // BiometricResult::is_success
 
-    /// basic_true_false + full variant sweep: only `Authenticated` and
-    /// `FellBackToPasscode` count as success. In particular `Failed`
-    /// (biometric mismatch) and `Cancelled` must NOT unlock the vault.
+    /// Only `Authenticated` and `FellBackToPasscode` return `true`; `Failed` and `Cancelled`
+    /// return `false`.
     #[test]
     fn is_success_per_variant() {
         assert!(BiometricResult::Authenticated.is_success());
@@ -76,9 +67,7 @@ mod autotest_generated {
         assert!(!BiometricResult::NotEnrolled.is_success());
     }
 
-    /// invariant: exactly two of the eight variants are successes — a naive
-    /// impl that treated `FellBackToPasscode` as failure, or `Failed` as
-    /// success, would break this count.
+    /// Exactly two of the eight `BiometricResult` variants count as success.
     #[test]
     fn is_success_exactly_two_successes() {
         let all = [
@@ -103,7 +92,7 @@ mod autotest_generated {
         }
     }
 
-    /// The `const fn` is const-evaluable — regression guard.
+    /// `is_success` remains usable in `const` contexts.
     #[test]
     fn is_success_const_evaluable() {
         const OK: BiometricResult = BiometricResult::Authenticated;
@@ -113,13 +102,9 @@ mod autotest_generated {
         const _: () = assert!(OK_S && !BAD_S);
     }
 
-    // ------------------------------------------------------------------
-    // BiometricPrompt::new  (constructor)
-    // ------------------------------------------------------------------
+    // BiometricPrompt::new
 
-    /// invariants_hold: `new` copies `reason` verbatim and applies the
-    /// documented defaults (empty cancel label, no device-credential
-    /// fallback). Uses AzString content-equality.
+    /// `new` preserves `reason` verbatim and defaults `cancel_label` to empty and `allow_device_credential` to `false`.
     #[test]
     fn new_sets_reason_and_defaults() {
         let reason = AzString::from("Unlock your vault");
@@ -175,8 +160,7 @@ mod autotest_generated {
         assert_eq!(prompt.reason.as_bytes().len(), 1_000_000);
     }
 
-    /// A reason containing embedded NUL / control bytes must NOT be
-    /// truncated at the NUL (guards against C-string-style handling).
+    /// Embedded NUL and control bytes in `reason` are preserved without truncation.
     #[test]
     fn new_embedded_nul_and_control_preserved() {
         let s = String::from("before\0mid\tline\nafter\r\u{7}end");
@@ -199,8 +183,7 @@ mod autotest_generated {
         }
     }
 
-    /// `new` equals a hand-built struct with the same reason and the
-    /// documented default fields — pins the field wiring.
+    /// `new` matches a manually constructed struct with default fields.
     #[test]
     fn new_matches_manual_construction() {
         let reason = AzString::from("Confirm identity");
@@ -213,8 +196,7 @@ mod autotest_generated {
         assert_eq!(via_new, manual);
     }
 
-    /// `new` never enables the device-credential fallback, whatever the
-    /// reason — it is documented as biometric-only.
+    /// `new` never enables device-credential fallback regardless of `reason`.
     #[test]
     fn new_is_always_biometric_only() {
         let reasons = [
@@ -238,9 +220,7 @@ mod autotest_generated {
         assert_eq!(prompt.clone(), prompt);
     }
 
-    // ------------------------------------------------------------------
-    // OptionBiometricResult round-trip (encode == decode)
-    // ------------------------------------------------------------------
+    // OptionBiometricResult round-trip
 
     /// `Option<BiometricResult>` <-> `OptionBiometricResult` round-trips
     /// losslessly for every variant and for `None`.
@@ -265,16 +245,8 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------
-    // FFI discriminant stability (`#[repr(C)]` ABI contract)
-    //
-    // Both enums cross the FFI boundary as C enums; the platform backends
-    // (iOS/Android/Windows/Linux) map their native codes onto these
-    // discriminants. Re-ordering or inserting a variant silently
-    // re-numbers them, which would turn a `Cancelled` into a `Failed` —
-    // or worse, an `Error` into an `Authenticated` — for any already
-    // compiled shell. These pin the numbering.
-    // ------------------------------------------------------------------
+    // FFI discriminant stability (`#[repr(C)]` ABI contract): backends map native codes
+    // onto these discriminants, so declaration order must not change.
 
     /// `BiometricKind` discriminants are 0..=3 in declaration order, with
     /// `NotAvailable == 0` (so a zeroed C struct means "no sensor").
@@ -288,10 +260,8 @@ mod autotest_generated {
         assert_eq!(BiometricKind::default() as u32, 0);
     }
 
-    /// `BiometricResult` discriminants are 0..=7 in declaration order (0..=5 are the first
-    /// version's, `LockedOut` and `NotEnrolled` come after them).
-    /// Note `Authenticated == 0`: a zeroed result is a *success*, so the
-    /// backends must never hand out a default-initialised result.
+    /// `BiometricResult` discriminants are `0..=7` in declaration order (`Authenticated == 0`,
+    /// so backends must not emit zero-initialized defaults).
     #[test]
     fn result_discriminants_are_stable() {
         assert_eq!(BiometricResult::Authenticated as u32, 0);
@@ -304,10 +274,8 @@ mod autotest_generated {
         assert_eq!(BiometricResult::NotEnrolled as u32, 7);
     }
 
-    /// encode == decode: variant -> discriminant -> variant is the
-    /// identity for every variant, and out-of-range codes (the boundary /
-    /// overflow cases a native backend could hand us) decode to `None`
-    /// rather than being reinterpreted as a valid variant.
+    /// Discriminant round-trip preserves every variant, and out-of-range codes decode to
+    /// `None`.
     #[test]
     fn discriminant_roundtrip_and_out_of_range() {
         fn kind_from_u32(d: u32) -> Option<BiometricKind> {
@@ -372,9 +340,7 @@ mod autotest_generated {
         assert!(size_of::<BiometricKind>() > 0);
     }
 
-    // ------------------------------------------------------------------
-    // Ord / Hash / Copy derive invariants
-    // ------------------------------------------------------------------
+    // Ord, Hash, and Copy derive invariants
 
     /// The derived total order follows declaration order (it is the same
     /// order the discriminants encode), and sorting is stable against it.
@@ -421,9 +387,7 @@ mod autotest_generated {
         );
     }
 
-    /// Hash is variant-distinguishing (no two variants collide in a set)
-    /// and equal values hash equal — the manager keys cached results by
-    /// these types.
+    /// Derived `Hash` distinguishes all variants consistently with `Eq`.
     #[test]
     fn hash_is_consistent_and_distinct() {
         use std::{
@@ -487,9 +451,7 @@ mod autotest_generated {
         assert_eq!(k, moved_k);
     }
 
-    // ------------------------------------------------------------------
-    // Documented cross-type pairing
-    // ------------------------------------------------------------------
+    // Cross-type pairing invariants
 
     /// `BiometricResult::Unavailable` is documented to pair with
     /// `BiometricKind::NotAvailable`: neither may unlock anything.
@@ -505,13 +467,9 @@ mod autotest_generated {
         );
     }
 
-    // ------------------------------------------------------------------
-    // OptionBiometricResult — the FFI accessor's "no request yet" state
-    // ------------------------------------------------------------------
+    // OptionBiometricResult default and ordering
 
-    /// The wrapper defaults to `None` ("no request has completed yet") —
-    /// crucially NOT to `Some(Authenticated)`, which discriminant 0 of the
-    /// payload would be.
+    /// Defaults to `None` rather than `Some(Authenticated)` (payload discriminant `0`).
     #[test]
     fn option_result_default_is_none() {
         let d = OptionBiometricResult::default();
@@ -584,9 +542,7 @@ mod autotest_generated {
         }
     }
 
-    /// The wrapper's derived order puts `None` before every `Some(_)`, and
-    /// `Some(_)` follows the payload order — pins the `#[repr(C, u8)]`
-    /// tag ordering that codegen mirrors.
+    /// Derived ordering places `None` before `Some(_)` and follows payload discriminant order.
     #[test]
     fn option_result_ord_none_first() {
         assert!(
@@ -599,15 +555,9 @@ mod autotest_generated {
         );
     }
 
-    // ------------------------------------------------------------------
-    // BiometricPrompt — equality / field wiring / string invariants
-    // ------------------------------------------------------------------
+    // BiometricPrompt equality and string invariants
 
-    /// `PartialEq` is sensitive to *every* field: two prompts that differ
-    /// only in the cancel label, only in the reason, or only in the
-    /// device-credential flag must not compare equal. A derive that
-    /// dropped a field would let a biometric-only prompt compare equal to
-    /// a passcode-fallback one.
+    /// `PartialEq` compares all `BiometricPrompt` fields (`reason`, `cancel_label`, `allow_device_credential`).
     #[test]
     fn prompt_eq_is_field_sensitive() {
         let base = BiometricPrompt {
@@ -637,9 +587,7 @@ mod autotest_generated {
         assert_eq!(base, same);
     }
 
-    /// Post-construction length invariants: `len()`, `as_str().len()` and
-    /// `as_bytes().len()` agree for ASCII, multibyte, embedded-NUL and
-    /// empty reasons — no off-by-one or capacity/len confusion.
+    /// `len()`, `as_str().len()`, and `as_bytes().len()` agree for ASCII, multibyte, embedded-NUL, and empty strings.
     #[test]
     fn prompt_string_len_invariants() {
         let cases = [
@@ -661,10 +609,7 @@ mod autotest_generated {
         }
     }
 
-    /// No Unicode normalization happens: an NFC "é" and an NFD "e" + U+0301
-    /// stay distinct byte sequences (a normalizing string type would make
-    /// these two prompts compare equal and silently change what the OS
-    /// modal displays).
+    /// Preserves Unicode normalization verbatim (NFC U+00E9 and NFD `e` + U+0301 remain distinct).
     #[test]
     fn prompt_does_not_normalize_unicode() {
         let nfc = BiometricPrompt::new(AzString::from("caf\u{e9}"));
@@ -676,8 +621,7 @@ mod autotest_generated {
         assert_eq!(nfd.reason.as_str().chars().count(), 5);
     }
 
-    /// The constructor does not trim, collapse or otherwise rewrite the
-    /// reason — leading/trailing whitespace survives verbatim.
+    /// Preserves leading, trailing, and internal whitespace in `reason` verbatim.
     #[test]
     fn prompt_preserves_whitespace_verbatim() {
         let raw = "  \t Unlock the vault \n ";
@@ -698,9 +642,7 @@ mod autotest_generated {
         }
     }
 
-    /// A prompt whose *both* strings are ~1 MB clones deeply and compares
-    /// equal — exercises the deep-copy path for the non-defaulted field
-    /// too (the constructor never sets it, so it is built by hand).
+    /// Deep cloning preserves multi-megabyte `reason` and `cancel_label` fields.
     #[test]
     fn prompt_huge_both_strings_clone_deeply() {
         let big_reason = "r".repeat(1_000_000);
@@ -719,8 +661,7 @@ mod autotest_generated {
         assert_ne!(cloned.reason, cloned.cancel_label);
     }
 
-    /// `Default::default()` is idempotent and fully empty — two defaults
-    /// compare equal and neither enables the passcode fallback.
+    /// `Default::default()` is empty, stable, and leaves `allow_device_credential` false.
     #[test]
     fn prompt_default_is_empty_and_stable() {
         let a = BiometricPrompt::default();

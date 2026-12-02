@@ -1,12 +1,6 @@
-//! The rice loader (`azul_css::rice`): the end user's stylesheets, found per THEME DIRECTORY
-//! along the theme chain (`~/.azul/css/<theme>/*.css`, `:` as a path segment), each file wrapped
-//! in `@theme(<theme>)` and stamped with the priority its header asks for.
+//! Integration tests for `azul_css::rice` stylesheet discovery, header metadata, and hardening.
 //!
-//! Design: scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md, sections 4.1, 4.4, 7,
-//! 9 and 9.2, pitfalls 7, 8 and 12.
-//!
-//! Every test uses its own temporary directory as the rice root (`RiceEnv::with_root`), so no
-//! test ever reads the real home directory.
+//! Uses isolated temporary directories via `RiceEnv::with_root` instead of the user home directory.
 
 use std::{
     fs,
@@ -28,9 +22,7 @@ use azul_css::{
     AzString,
 };
 
-// ---------------------------------------------------------------------------------------------
-// helpers
-// ---------------------------------------------------------------------------------------------
+// Helpers
 
 /// A rice root in the system temp directory, removed on drop.
 struct TempRoot(PathBuf);
@@ -91,9 +83,7 @@ fn theme(name: &str) -> DynamicSelector {
     DynamicSelector::Theme(ThemeCondition::Custom(AzString::from(name.to_string())))
 }
 
-// ---------------------------------------------------------------------------------------------
-// discovery over the chain
-// ---------------------------------------------------------------------------------------------
+// Discovery over the theme chain
 
 #[test]
 fn a_colon_in_a_theme_name_is_a_path_segment_on_disk() {
@@ -188,9 +178,7 @@ fn the_rice_chain_is_the_theme_chain_fed_by_the_fallback_headers() {
     assert_eq!(names.last().map(String::as_str), Some("flat"), "the default is the floor: {names:?}");
 }
 
-// ---------------------------------------------------------------------------------------------
-// the header
-// ---------------------------------------------------------------------------------------------
+// Header directives
 
 #[test]
 fn the_header_reads_every_key_of_the_meta_comment() {
@@ -318,7 +306,7 @@ fn a_declared_palette_that_sets_other_properties_is_demoted_to_base_with_a_warni
 #[test]
 fn a_priority_above_base_without_a_theme_is_clamped_to_base() {
     let root = TempRoot::new("clamp");
-    // A GLOBAL file (directly under css/) with no `theme:` is live under every theme.
+    // A global file directly under css/ with no `theme:` applies under every theme.
     root.write("css/everywhere.css", "// priority: force\n.a { color: red; }");
     let loaded = load_rice(&root.env("myapp"), &chain(&["flat"]));
     let a = rule(loaded.css.rules.as_ref(), ".a");
@@ -342,9 +330,7 @@ fn a_global_file_with_a_theme_header_is_that_theme() {
     assert_eq!(a.conditions.as_ref(), &[theme("abc-base")][..]);
 }
 
-// ---------------------------------------------------------------------------------------------
-// versions: the `azul:` gate and `requires:`
-// ---------------------------------------------------------------------------------------------
+// Version gates (`azul:` and `requires:`)
 
 #[test]
 fn azul_version_patterns_are_an_or_list_with_wildcards() {
@@ -448,9 +434,7 @@ fn a_satisfied_requirement_reads_ok() {
     assert!(pink.requires_ok, "{}", pink.requires_check.as_str());
 }
 
-// ---------------------------------------------------------------------------------------------
-// `app:` and per-app versus global precedence (pitfall 7)
-// ---------------------------------------------------------------------------------------------
+// Per-app (`app:`) vs. global precedence
 
 #[test]
 fn a_file_whose_app_key_names_another_application_is_inert() {
@@ -535,9 +519,7 @@ fn the_legacy_per_app_stylesheet_still_loads_as_a_per_app_file() {
     assert_eq!(f.app.as_str(), "myapp");
 }
 
-// ---------------------------------------------------------------------------------------------
-// hardening (pitfall 8)
-// ---------------------------------------------------------------------------------------------
+// Hardening
 
 #[test]
 fn a_remote_url_is_dropped_with_a_warning_and_the_rest_of_the_rule_stays() {
@@ -597,7 +579,7 @@ fn a_theme_name_that_would_leave_the_rice_root_is_refused() {
     assert_eq!(theme_dir_segments("a::b"), None);
     assert_eq!(theme_dir_segments(""), None);
     assert_eq!(theme_dir_segments("/abs"), None);
-    // Reserved for the colour scheme (pitfall 5).
+    // Reserved for the color scheme.
     assert_eq!(theme_dir_segments("dark"), None);
     assert_eq!(theme_dir_segments("light"), None);
 
@@ -621,9 +603,7 @@ fn a_symlink_out_of_the_rice_root_is_refused() {
     assert_eq!(loaded.status.files.as_ref()[0].state, RiceFileState::Refused);
 }
 
-// ---------------------------------------------------------------------------------------------
-// status / attribution
-// ---------------------------------------------------------------------------------------------
+// Status and attribution
 
 #[test]
 fn the_status_lists_the_chain_every_file_and_live_versus_inert_rules() {
@@ -682,9 +662,7 @@ fn the_same_rules_are_inert_when_their_theme_is_not_live() {
     assert_eq!(a.inert_rules, 1);
 }
 
-// ---------------------------------------------------------------------------------------------
 // AZ_RICING
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn az_ricing_has_an_off_a_force_and_a_watch_mode() {
@@ -697,9 +675,7 @@ fn az_ricing_has_an_off_a_force_and_a_watch_mode() {
     assert_eq!(ricing_mode_from(Some("typo")), RicingMode::Default);
 }
 
-// ---------------------------------------------------------------------------------------------
-// where the rice is looked for: the environment is handed in, never read
-// ---------------------------------------------------------------------------------------------
+// Environment injection for rice lookup paths
 
 #[test]
 fn the_rice_root_and_the_legacy_stylesheet_are_looked_for_where_the_environment_says() {

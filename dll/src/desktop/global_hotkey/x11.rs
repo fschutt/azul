@@ -1,39 +1,11 @@
-//! X11 global hotkeys: `XGrabKey` on the root window.
+//! X11 global hotkeys via `XGrabKey` on the root window (`libX11` loaded dynamically).
 //!
-//! # A connection of its own
-//!
-//! The grabs live on a SECOND display connection, opened at the first grab
-//! and closed with the backend. A grab's `KeyPress` is reported to the
-//! grabbing client with `window = root`; on the windows' shared connection it
-//! would reach an event router that knows only its own windows. The cost is
-//! that this connection's fd is not in the loop's poll set: the backend
-//! exposes it ([`GlobalHotkeyBackend::wake_fd`]) for a loop that can add it,
-//! and until one does, the X11 / Wayland loops cap their park while a hotkey
-//! is grabbed (like they do for the tray's D-Bus) and [`X11Backend::poll`]
-//! drains it on every loop iteration.
-//!
-//! # The lock modifiers
-//!
-//! A grab matches the modifier state EXACTLY, and Caps Lock, Num Lock and
-//! (where it is a modifier) Scroll Lock are modifier bits too - a Ctrl+Alt+K
-//! grab does not fire while Num Lock is on. So every combination is grabbed
-//! once per subset of the lock masks present on this keyboard (Num Lock's
-//! and Scroll Lock's bits are read from the modifier mapping, not assumed),
-//! and a press is matched with those bits masked off.
-//!
-//! # BadAccess
-//!
-//! A combination another client already grabbed fails ASYNCHRONOUSLY with a
-//! `BadAccess` error, which Xlib hands to the process-wide error handler -
-//! whose default prints and EXITS. So the grabs run under a handler of our
-//! own, then `XSync` collects the verdict, then the previous handler is put
-//! back. `BadAccess` = `TakenByAnotherApp`; every grab of the combination is
-//! then released again, so a half-grabbed chord is never left behind. The
-//! handler has no user pointer, so the verdict goes through two statics that
-//! only live for the duration of one grab.
-//!
-//! libX11 is loaded here with `libloading` rather than through the shell's
-//! `Xlib` table, which does not carry the grab calls.
+//! - Dedicated `Display` connection opened on first grab so root-window `KeyPress` events do not
+//!   collide with window routing; exposes [`GlobalHotkeyBackend::wake_fd`] and drains via [`X11Backend::poll`].
+//! - Each shortcut is grabbed across every subset of active lock masks (Caps/Num/Scroll Lock
+//!   queried from the modifier map) and matched with lock bits masked off.
+//! - Grabs run under a temporary X error handler + `XSync` (using static verdict state) so
+//!   asynchronous `BadAccess` errors map to `TakenByAnotherApp` and roll back all lock variants.
 
 use std::{
     ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CString},
@@ -547,10 +519,8 @@ impl GlobalHotkeyBackend for X11Backend {
         (fd >= 0).then_some(fd)
     }
 
-    /// Events already in Xlib's queue for the grab connection? `XPending`
-    /// flushes and reads whatever the socket holds without blocking, so
-    /// after a `false` the socket is empty too and the fd announces the next
-    /// press.
+    /// Returns true if Xlib's queue or socket has pending events (`XPending` flushes and reads
+    /// without blocking, so after `false` the fd announces the next press).
     fn has_buffered_input(&self) -> bool {
         let Some(c) = self.connection.as_ref() else {
             return false;

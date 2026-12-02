@@ -1,27 +1,11 @@
-//! Android media session - `android.media.session.MediaSession`.
+//! Android media session backend (`android.media.session.MediaSession` via JNI).
 //!
-//! What the lock screen, the notification shade and a Bluetooth headset's
-//! buttons talk to. The Java half is `scripts/android/AzulMediaSession.java`,
-//! which owns the session object: `MediaSession`, `MediaMetadata` and
-//! `PlaybackState` are Java-side builders with no NDK equivalent, so the split
-//! follows `AzulSensors` and `AzulGamepad`.
+//! Calls into `scripts/android/AzulMediaSession.java`, which owns `MediaSession`, `MediaMetadata`,
+//! and `PlaybackState` builders (Java-only APIs with no NDK equivalent). A single `MediaSession`
+//! handles both transport button callbacks and metadata publishing.
 //!
-//! # This is both halves at once, unlike every other platform
-//!
-//! On Linux and macOS the media KEYS and the media SESSION are separate
-//! objects that happen to be gated by one flag. Here they are literally the
-//! same object: a `MediaSession` receives the transport buttons through its
-//! callback AND carries the metadata, so registering once does both.
-//!
-//! # The two directions have opposite drift hazards
-//!
-//! Buttons come back as ANDROID's `KEYCODE_MEDIA_*` constants, which cannot
-//! drift because both sides name the same platform values - the mapping lives
-//! in the shared `mod.rs` so it is compiled and TESTED on every host, not only
-//! on a target this machine never runs tests for. The playback state
-//! goes out as `MediaPlaybackState`'s own discriminants, which is an
-//! azul-side numbering crossing a boundary - the same hazard as the sensor
-//! kind codes, and it gets the same guard.
+//! Incoming transport keys use Android's `KEYCODE_MEDIA_*` constants (mapped in `mod.rs`);
+//! outgoing playback states pass `MediaPlaybackState` discriminants checked by unit tests.
 
 use azul_core::media_session::{MediaControlKind, MediaControlRequest, NowPlayingInfo};
 use azul_css::AzString;
@@ -58,9 +42,7 @@ pub unsafe extern "system" fn Java_com_azul_media_AzulMediaSession_nativeOnMedia
     }
 }
 
-/// The system UI dragged the seek bar (9h-i-a-i-a-i): `onSeekTo`, in
-/// MILLISECONDS. Parked on the seek queue for the same reason as the
-/// buttons - this runs on Android's media thread.
+/// System UI seek-bar scrub (`onSeekTo` in milliseconds); queued for the main event loop.
 #[cfg(feature = "jni")]
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_media_AzulMediaSession_nativeOnMediaSeek(
@@ -118,9 +100,7 @@ pub fn publish(info: &NowPlayingInfo) {
                 JValue::Object(&artist),
                 JValue::Object(&album),
                 JValue::Object(&art),
-                // MILLISECONDS both ways: Android is the one platform whose
-                // unit already matches what `NowPlayingInfo` stores, so there
-                // is no conversion here and nothing to get wrong.
+                // Android uses milliseconds natively, matching `NowPlayingInfo`.
                 JValue::Long(i64::try_from(info.duration_ms).unwrap_or(i64::MAX)),
                 JValue::Long(i64::try_from(info.position_ms).unwrap_or(i64::MAX)),
                 // The azul-side discriminant, pinned by
@@ -132,11 +112,8 @@ pub fn publish(info: &NowPlayingInfo) {
     });
 }
 
-/// Attach to the VM, resolve the helper class and run `f`.
-///
-/// The class must come through the ACTIVITY's loader: this runs on a Rust
-/// thread with no Java frame, so a bare `find_class` resolves against the
-/// system loader and never sees an APK class.
+/// Attaches to the JVM, resolves `AzulMediaSession` via the activity's class loader (system
+/// loader cannot see APK classes on native threads), and runs `f`.
 #[cfg(feature = "jni")]
 fn with_helper<F>(f: F)
 where
@@ -187,10 +164,8 @@ pub fn start() {}
 #[cfg(not(feature = "jni"))]
 pub fn publish(_info: &NowPlayingInfo) {}
 
-/// Request (or abandon) Android AUDIO FOCUS for media (9h-i-a-i-d-i) - the
-/// platform's own "take over the system audio". Immediate answers come
-/// back here; a DELAYED grant (`setAcceptsDelayedFocusGain`) and every later
-/// change arrive through `nativeOnAudioFocusChange`.
+/// Requests or abandons Android media audio focus; delayed grants and subsequent changes arrive
+/// via `nativeOnAudioFocusChange`.
 #[cfg(feature = "jni")]
 pub fn set_system_audio_takeover(active: bool) -> Option<bool> {
     let mut answer: Option<bool> = Some(false);
@@ -224,14 +199,11 @@ pub fn set_system_audio_takeover(_active: bool) -> Option<bool> {
     Some(false)
 }
 
-/// Whether a loss has been reported since the last grant: `AUDIOFOCUS_GAIN`
-/// after one is a RESUME, not a fresh grant.
+/// Tracks whether focus loss occurred since the last grant so `AUDIOFOCUS_GAIN` maps to resume.
 static FOCUS_LOST_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// `OnAudioFocusChangeListener.onAudioFocusChange` (the Java half is
-/// `AzulMediaSession.java`). The constants are Android's own:
-/// `AUDIOFOCUS_GAIN` 1, `LOSS` -1, `LOSS_TRANSIENT` -2,
-/// `LOSS_TRANSIENT_CAN_DUCK` -3.
+/// Handles `OnAudioFocusChangeListener.onAudioFocusChange` (`GAIN` = 1, `LOSS` = -1,
+/// `LOSS_TRANSIENT` = -2, `LOSS_TRANSIENT_CAN_DUCK` = -3).
 #[cfg(feature = "jni")]
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_media_AzulMediaSession_nativeOnAudioFocusChange(

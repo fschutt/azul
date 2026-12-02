@@ -54,12 +54,9 @@ pub enum FileErrorKind {
     IsFile,
     /// Other error
     Other,
-    /// The operation needs a user gesture and was requested outside one
-    /// (browser pickers and permission prompts only open from a transient
-    /// activation; a request issued from a timer gets this kind).
+    /// The operation requires a transient user gesture activation (for example, browser file pickers and permission prompts rejected when triggered from a timer).
     NeedsUserGesture,
-    /// No implementation exists on this engine / target. Distinct from
-    /// `PermissionDenied`, which is a decision, not an absence.
+    /// No implementation exists on this engine / target (distinct from `PermissionDenied`, which is a decision).
     Unsupported,
 }
 
@@ -677,12 +674,11 @@ pub fn temp_dir() -> AzString {
 // OOP-style Path wrapper
 // ============================================================================
 
-/// FFI-safe path type with OOP-style methods
-///
-/// This wraps a string path and provides method-based access to file operations.
+/// FFI-safe wrapper around a string path providing method-based filesystem operations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct FilePath {
+    /// Underlying UTF-8 path string.
     pub inner: AzString,
 }
 
@@ -726,10 +722,11 @@ impl_vec_mut!(FilePath, FilePathVec);
 // Each struct has exactly one static `downcast(result)` accessor, which is
 // the binding-portable way to get the typed value back out.
 
-/// Result of [`FilePath::read_bytes`].
+/// Result of `FilePath::read_bytes`.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct FileReadBytesResult {
+    /// Decoded file byte vector (`U8Vec`) on success, or a `FileError` on failure.
     pub result: ResultU8VecFileError,
 }
 
@@ -742,16 +739,25 @@ impl_option!(
 
 impl FileReadBytesResult {
     /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionFileReadBytesResult::Some(FileReadBytesResult)` when available, or `OptionFileReadBytesResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionFileReadBytesResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
 }
 
-/// Result of [`FilePath::read_string`].
+/// Result of `FilePath::read_string`.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct FileReadStringResult {
+    /// UTF-8 file contents as a string on success, or a `FileError` on failure.
     pub result: ResultStringFileError,
 }
 
@@ -764,16 +770,25 @@ impl_option!(
 
 impl FileReadStringResult {
     /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionFileReadStringResult::Some(FileReadStringResult)` when available, or `OptionFileReadStringResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionFileReadStringResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
 }
 
-/// Result of [`FilePath::read_dir`].
+/// Result of `FilePath::read_dir`.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct FileDirListResult {
+    /// Directory entry list (`DirEntryVec`) on success, or a `FileError` on failure.
     pub result: ResultDirEntryVecFileError,
 }
 
@@ -786,6 +801,14 @@ impl_option!(
 
 impl FileDirListResult {
     /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionFileDirListResult::Some(FileDirListResult)` when available, or `OptionFileDirListResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionFileDirListResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
@@ -802,18 +825,38 @@ impl Default for FilePath {
 
 impl FilePath {
     /// Creates a new path from a string
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FilePath` instance ready for configuration or use.
     #[must_use]
     pub const fn new(path: AzString) -> Self {
         Self { inner: path }
     }
 
     /// Creates an empty path
+    ///
+    /// # Returns
+    ///
+    /// A new `FilePath` instance initialized via `empty` (for example `FilePath::empty(...)`).
     #[must_use]
     pub fn empty() -> Self {
         Self::default()
     }
 
     /// Creates a path from a string slice
+    ///
+    /// # Arguments
+    ///
+    /// * `s` - S string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `FilePath` instance initialized via `from_str` (for example `FilePath::from_str(...)`).
     #[must_use]
     pub fn from_str(s: &str) -> Self {
         Self {
@@ -822,18 +865,26 @@ impl FilePath {
     }
 
     /// Returns the system temporary directory
+    ///
+    /// # Returns
+    ///
+    /// A new `FilePath` instance initialized via `get_temp_dir` (for example `FilePath::get_temp_dir(...)`).
     #[cfg(feature = "std")]
     #[must_use]
     pub fn get_temp_dir() -> Self {
         Self { inner: temp_dir() }
     }
 
-    /// Returns the current working directory
     #[cfg(feature = "std")]
+    /// Returns the current working directory
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Returns
+    ///
+    /// `ResultFilePathFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn get_current_dir() -> Result<Self, FileError> {
         match std::env::current_dir() {
             Ok(p) => Ok(Self {
@@ -843,8 +894,11 @@ impl FilePath {
         }
     }
 
-    /// Returns the user's home directory (e.g., /home/username on Linux, C:\Users\username on
-    /// Windows)
+    /// Returns the user's home directory (e.g., /home/username on Linux, C:\Users\username on Windows)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_home_dir() -> Option<Self> {
@@ -854,6 +908,10 @@ impl FilePath {
     }
 
     /// Returns the user's cache directory (e.g., ~/.cache on Linux, ~/Library/Caches on macOS)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_cache_dir() -> Option<Self> {
@@ -862,8 +920,11 @@ impl FilePath {
         })
     }
 
-    /// Returns the user's config directory (e.g., ~/.config on Linux, ~/Library/Application Support
-    /// on macOS)
+    /// Returns the user's config directory (e.g., ~/.config on Linux, ~/Library/Application Support on macOS)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_config_dir() -> Option<Self> {
@@ -874,6 +935,10 @@ impl FilePath {
 
     /// Returns the user's local config directory (e.g., ~/.config on Linux, ~/Library/Application
     /// Support on macOS)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_config_local_dir() -> Option<Self> {
@@ -882,8 +947,11 @@ impl FilePath {
         })
     }
 
-    /// Returns the user's data directory (e.g., ~/.local/share on Linux, ~/Library/Application
-    /// Support on macOS)
+    /// Returns the user's data directory (e.g., ~/.local/share on Linux, ~/Library/Application Support on macOS)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_data_dir() -> Option<Self> {
@@ -894,6 +962,10 @@ impl FilePath {
 
     /// Returns the user's local data directory (e.g., ~/.local/share on Linux,
     /// ~/Library/Application Support on macOS)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_data_local_dir() -> Option<Self> {
@@ -903,6 +975,10 @@ impl FilePath {
     }
 
     /// Returns the user's desktop directory (e.g., ~/Desktop)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_desktop_dir() -> Option<Self> {
@@ -912,6 +988,10 @@ impl FilePath {
     }
 
     /// Returns the user's documents directory (e.g., ~/Documents)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_document_dir() -> Option<Self> {
@@ -921,6 +1001,10 @@ impl FilePath {
     }
 
     /// Returns the user's downloads directory (e.g., ~/Downloads)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_download_dir() -> Option<Self> {
@@ -930,6 +1014,10 @@ impl FilePath {
     }
 
     /// Returns the user's executable directory (e.g., ~/.local/bin on Linux)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_executable_dir() -> Option<Self> {
@@ -938,8 +1026,11 @@ impl FilePath {
         })
     }
 
-    /// Returns the user's font directory (e.g., ~/.local/share/fonts on Linux, ~/Library/Fonts on
-    /// macOS)
+    /// Returns the user's font directory (e.g., ~/.local/share/fonts on Linux, ~/Library/Fonts on macOS)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_font_dir() -> Option<Self> {
@@ -949,6 +1040,10 @@ impl FilePath {
     }
 
     /// Returns the user's pictures directory (e.g., ~/Pictures)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_picture_dir() -> Option<Self> {
@@ -957,8 +1052,11 @@ impl FilePath {
         })
     }
 
-    /// Returns the user's preference directory (e.g., ~/.config on Linux, ~/Library/Preferences on
-    /// macOS)
+    /// Returns the user's preference directory (e.g., ~/.config on Linux, ~/Library/Preferences on macOS)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_preference_dir() -> Option<Self> {
@@ -968,6 +1066,10 @@ impl FilePath {
     }
 
     /// Returns the user's public directory (e.g., ~/Public)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_public_dir() -> Option<Self> {
@@ -977,6 +1079,10 @@ impl FilePath {
     }
 
     /// Returns the user's runtime directory (e.g., /run/user/1000 on Linux)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_runtime_dir() -> Option<Self> {
@@ -986,6 +1092,10 @@ impl FilePath {
     }
 
     /// Returns the user's state directory (e.g., ~/.local/state on Linux)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_state_dir() -> Option<Self> {
@@ -995,6 +1105,10 @@ impl FilePath {
     }
 
     /// Returns the user's audio directory (e.g., ~/Music)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_audio_dir() -> Option<Self> {
@@ -1004,6 +1118,10 @@ impl FilePath {
     }
 
     /// Returns the user's video directory (e.g., ~/Videos)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_video_dir() -> Option<Self> {
@@ -1013,6 +1131,10 @@ impl FilePath {
     }
 
     /// Returns the user's templates directory
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(all(feature = "std", feature = "extra"))]
     #[must_use]
     pub fn get_template_dir() -> Option<Self> {
@@ -1022,6 +1144,14 @@ impl FilePath {
     }
 
     /// Joins this path with another path component
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`FilePath`, for example `FilePath::from_str("notes.txt")`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `FilePath` value from `FilePath::join`.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn join(&self, other: &Self) -> Self {
@@ -1031,6 +1161,14 @@ impl FilePath {
     }
 
     /// Joins this path with a string component
+    ///
+    /// # Arguments
+    ///
+    /// * `component` - Component string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `FilePath` value from `FilePath::join_str`.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn join_str(&self, component: &AzString) -> Self {
@@ -1040,6 +1178,10 @@ impl FilePath {
     }
 
     /// Returns the parent directory of this path
+    ///
+    /// # Returns
+    ///
+    /// `OptionFilePath::Some(FilePath)` when available, or `OptionFilePath::None` if absent.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn parent(&self) -> Option<Self> {
@@ -1047,6 +1189,10 @@ impl FilePath {
     }
 
     /// Returns the file name component of this path
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn file_name(&self) -> Option<AzString> {
@@ -1054,6 +1200,10 @@ impl FilePath {
     }
 
     /// Returns the file extension of this path
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn extension(&self) -> Option<AzString> {
@@ -1061,6 +1211,10 @@ impl FilePath {
     }
 
     /// Checks if the path exists on the filesystem
+    ///
+    /// # Returns
+    ///
+    /// `true` if `exists` succeeded or matched, or `false` otherwise.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn exists(&self) -> bool {
@@ -1068,6 +1222,10 @@ impl FilePath {
     }
 
     /// Checks if the path is a file
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn is_file(&self) -> bool {
@@ -1075,6 +1233,10 @@ impl FilePath {
     }
 
     /// Checks if the path is a directory
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn is_dir(&self) -> bool {
@@ -1082,69 +1244,96 @@ impl FilePath {
     }
 
     /// Checks if the path is absolute
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn is_absolute(&self) -> bool {
         Path::new(self.inner.as_str()).is_absolute()
     }
 
-    /// Creates this directory and all parent directories
     #[cfg(feature = "std")]
+    /// Creates this directory and all parent directories
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Returns
+    ///
+    /// `ResultEmptyStructFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn create_dir_all(&self) -> Result<EmptyStruct, FileError> {
         dir_create_all(self.inner.as_str())
     }
 
-    /// Creates this directory (parent must exist)
     #[cfg(feature = "std")]
+    /// Creates this directory (parent must exist)
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Returns
+    ///
+    /// `ResultEmptyStructFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn create_dir(&self) -> Result<EmptyStruct, FileError> {
         dir_create(self.inner.as_str())
     }
 
-    /// Removes this file
     #[cfg(feature = "std")]
+    /// Removes this file
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Returns
+    ///
+    /// `ResultEmptyStructFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn remove_file(&self) -> Result<EmptyStruct, FileError> {
         file_delete(self.inner.as_str())
     }
 
-    /// Removes this directory (must be empty)
     #[cfg(feature = "std")]
+    /// Removes this directory (must be empty)
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Returns
+    ///
+    /// `ResultEmptyStructFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn remove_dir(&self) -> Result<EmptyStruct, FileError> {
         dir_delete(self.inner.as_str())
     }
 
-    /// Removes this directory and all contents
     #[cfg(feature = "std")]
+    /// Removes this directory and all contents
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Returns
+    ///
+    /// `ResultEmptyStructFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn remove_dir_all(&self) -> Result<EmptyStruct, FileError> {
         dir_delete_all(self.inner.as_str())
     }
 
-    /// Reads the entire file at this path as bytes, resuming `on_result`
-    /// with a [`FileReadBytesResult`].
+    /// Reads the entire file as bytes and invokes `on_result` with a `FileReadBytesResult`.
     ///
-    /// Never blocks the calling activation in an observable way: the read
-    /// happens here on desktop, and the callback runs as a fresh activation
-    /// after the current one returns (same frame on desktop, a later task on
-    /// web). `data` is handed back to the callback untouched.
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `FilePath::read_bytes` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `FilePath::read_bytes`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn read_bytes(
@@ -1156,8 +1345,17 @@ impl FilePath {
         crate::request::complete(data, on_result, FileReadBytesResult { result })
     }
 
-    /// Reads the entire file at this path as a string, resuming `on_result`
-    /// with a [`FileReadStringResult`]. See [`Self::read_bytes`].
+    /// Read the entire file at this path as a string and resume `on_result` with a
+    /// `FileReadStringResult`. Same contract as `read_bytes`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `FilePath::read_string` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `FilePath::read_string`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn read_string(
@@ -1207,42 +1405,74 @@ impl FilePath {
         file_read_string(self.inner.as_str())
     }
 
-    /// Writes bytes to the file at this path
     #[cfg(feature = "std")]
+    /// Writes bytes to the file at this path
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultEmptyStructFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn write_bytes(&self, data: &U8Vec) -> Result<EmptyStruct, FileError> {
         file_write(self.inner.as_str(), data.as_ref())
     }
 
-    /// Writes a string to the file at this path
     #[cfg(feature = "std")]
+    /// Writes a string to the file at this path
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Data string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultEmptyStructFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn write_string(&self, data: &AzString) -> Result<EmptyStruct, FileError> {
         file_write_string(self.inner.as_str(), data.as_str())
     }
 
-    /// Copies a file from this path to another path
     #[cfg(feature = "std")]
+    /// Copies a file from this path to another path
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Arguments
+    ///
+    /// * `dest` - Dest parameter (`FilePath`, for example `FilePath::from_str("notes.txt")`).
+    ///
+    /// # Returns
+    ///
+    /// `Resultu64FileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn copy_to(&self, dest: &Self) -> Result<u64, FileError> {
         file_copy(self.inner.as_str(), dest.inner.as_str())
     }
 
-    /// Renames/moves a file from this path to another path
     #[cfg(feature = "std")]
+    /// Renames/moves a file from this path to another path
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Arguments
+    ///
+    /// * `dest` - Dest parameter (`FilePath`, for example `FilePath::from_str("notes.txt")`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultEmptyStructFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn rename_to(&self, dest: &Self) -> Result<EmptyStruct, FileError> {
         file_rename(self.inner.as_str(), dest.inner.as_str())
     }
@@ -1254,13 +1484,26 @@ impl FilePath {
     }
 
     /// Returns the path as an `AzString`
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn as_string(&self) -> AzString {
         self.inner.clone()
     }
 
-    /// Lists directory contents, resuming `on_result` with a
-    /// [`FileDirListResult`]. See [`Self::read_bytes`] for the contract.
+    /// List the directory at this path and resume `on_result` with a
+    /// `FileDirListResult`. Same contract as `read_bytes`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `FilePath::read_dir` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `FilePath::read_dir`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn read_dir(
@@ -1283,22 +1526,30 @@ impl FilePath {
         dir_list(self.inner.as_str())
     }
 
-    /// Returns metadata about the file/directory
     #[cfg(feature = "std")]
+    /// Returns metadata about the file/directory
     /// # Errors
     ///
     /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
     /// denied, or an I/O error).
+    ///
+    /// # Returns
+    ///
+    /// `ResultFileMetadataFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn metadata(&self) -> Result<FileMetadata, FileError> {
         file_metadata(self.inner.as_str())
     }
 
-    /// Makes the path canonical (absolute, with no `.` or `..` components)
     #[cfg(feature = "std")]
+    /// Makes the path canonical (absolute, with no `.` or `..` components).
+    ///
     /// # Errors
     ///
-    /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
-    /// denied, or an I/O error).
+    /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission denied, or an I/O error).
+    ///
+    /// # Returns
+    ///
+    /// `ResultFilePathFileError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn canonicalize(&self) -> Result<Self, FileError> {
         path_canonicalize(self.inner.as_str()).map(|p| Self { inner: p })
     }
@@ -1330,15 +1581,24 @@ impl_option!(
 
 impl DiskSpace {
     /// The bytes in use: `total - free`.
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     #[must_use]
     pub const fn used(&self) -> u64 {
         self.total.saturating_sub(self.free)
     }
 
-    /// `bytes` as a file manager writes it: "500 B", "1.5 KB", "324 GB" -
-    /// 1024 per step, one decimal below ten, none above (Explorer's rule).
-    /// The one byte-size formatter: the Tile's capacity bar, the setup
-    /// wizard and the apps' size columns all write sizes with it.
+    /// Formats `bytes` as a human-readable IEC size string (for example, `"500 B"`, `"1.5 KB"`, `"324 GB"`).
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Bytes value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn format_bytes(bytes: u64) -> String {
@@ -1489,14 +1749,21 @@ pub fn disk_space_for_new(path: &str) -> Option<DiskSpace> {
 
 impl FilePath {
     /// The size and free space of the volume this path is on; `None` when the
-    /// path does not exist or the platform cannot tell. See [`disk_space`].
+    /// path does not exist or the platform cannot tell. See `disk_space`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDiskSpace::Some(DiskSpace)` when available, or `OptionDiskSpace::None` if absent.
     #[must_use]
     pub fn disk_space(&self) -> Option<DiskSpace> {
         disk_space(self.inner.as_str())
     }
 
-    /// The size and free space of the volume this path WOULD be created on
-    /// (its nearest existing ancestor's). See [`disk_space_for_new`].
+    /// Returns the total and free disk space on the volume of this path's nearest existing ancestor.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDiskSpace::Some(DiskSpace)` when available, or `OptionDiskSpace::None` if absent.
     #[must_use]
     pub fn disk_space_for_new(&self) -> Option<DiskSpace> {
         disk_space_for_new(self.inner.as_str())

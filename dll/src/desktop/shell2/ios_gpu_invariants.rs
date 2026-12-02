@@ -1,9 +1,4 @@
-//! The iOS GPU path's rules, pinned in the source of the shell a test binary on a Linux or macOS host cannot run.
-//!
-//! The lifecycle machine (`common/gpu_lifecycle.rs`) is tested against a fake platform; what this file holds is
-//! that the iOS shell asks it: that every UIKit event the machine needs reaches it, that the CPU path is left as it
-//! was, that nothing links or closes `OpenGLES.framework`, and that what is given up in the background is given up
-//! without a GL command. A rule that is only in a comment is not a rule: these read the code.
+//! Source-text invariant tests verifying iOS GPU lifecycle, dynamic `OpenGLES.framework` loading, CPU isolation, and background GL silence.
 
 const GL: &str = include_str!("ios/gl.rs");
 const GPU: &str = include_str!("ios/gpu.rs");
@@ -63,9 +58,7 @@ fn between<'a>(source: &'a str, from: &str, to: &str) -> &'a str {
     &rest[..end]
 }
 
-/// `OpenGLES.framework` is opened by its path when a window asks for the GPU: it is not linked (a link flag
-/// would make every app depend on a deprecated framework, and the build scripts would have to name it) and it is
-/// not closed (the GL table points into it, and a GL library is not safe to unload).
+/// Ensures `OpenGLES.framework` is opened via `dlopen` (`ManuallyDrop`) rather than linked or unloaded (`dlclose`).
 ///
 /// Mutation: a `#[link(name = "OpenGLES", kind = "framework")]`; a library that is dropped.
 #[test]
@@ -100,10 +93,9 @@ fn the_context_is_opengl_es_3_only() {
     );
 }
 
-/// Every UIKit event the lifecycle machine needs reaches it, from the handler UIKit calls.
+/// Ensures every required UIKit lifecycle callback forwards its event to the GPU lifecycle machine.
 ///
-/// Mutation: a handler that forgets its event (the app is paused and backgrounded without the machine knowing:
-/// a GL command in the background ends the process).
+/// Mutation: a handler omitting its lifecycle event.
 #[test]
 fn the_uikit_lifecycle_reaches_the_machine() {
     for (handler, event) in [
@@ -137,11 +129,9 @@ fn the_uikit_lifecycle_reaches_the_machine() {
     }
 }
 
-/// The CPU path is what it was for a CPU window: `displayLayer:` does nothing for a GPU window (its layer has no
-/// content to set and the frame is the display tick's), `present()` does not ask Core Animation for a display
-/// pass for it, and the CPU raster is for the CPU backend only.
+/// Ensures GPU windows skip CPU `displayLayer:` rasterization, Core Animation display requests, and CPU raster passes.
 ///
-/// Mutation: a GPU window whose `displayLayer:` still rasters on the CPU (two renderers drawing one window).
+/// Mutation: a GPU window whose `displayLayer:` still rasters on the CPU.
 #[test]
 fn a_gpu_window_is_not_drawn_by_the_cpu_path() {
     let display_layer = function_body(SHELL, "extern \"C\" fn display_layer");
@@ -182,10 +172,9 @@ fn a_gpu_window_is_not_drawn_by_the_cpu_path() {
     );
 }
 
-/// What is given up in the background (a lost context, a window that closes) is abandoned: leaked without a GL
-/// command, a context call or a release that flushes. Nothing that deletes or deinits may be in that arm.
+/// Ensures `Action::AbandonGl` leaks GL objects without issuing GL commands or deallocators.
 ///
-/// Mutation: an `AbandonGl` that deletes (a GL command in the background ends the process).
+/// Mutation: an `AbandonGl` arm that deletes GL objects.
 #[test]
 fn abandoning_gl_issues_no_gl_command() {
     let abandon = between(GPU, "Action::AbandonGl => {", "Action::FallBackToCpu");
@@ -228,10 +217,9 @@ fn a_gpu_frame_is_asked_of_the_machine() {
     assert_eq!(GPU.matches("self.gpu_draw_frame()").count(), 1);
 }
 
-/// Both renderers note their presents, so the QA compares the frame times of a scroll measured by the same
-/// clock in the same place: where the frame is handed to the system.
+/// Ensures both CPU and GPU render paths record frame presentation in `present_log`.
 ///
-/// Mutation: a renderer that presents without noting it (its frame times are missing from the comparison).
+/// Mutation: a renderer presenting without recording to `present_log`.
 #[test]
 fn both_renderers_note_their_presents() {
     assert!(function_body(SHELL, "fn present_pending_frame").contains("present_log.note(None)"));
@@ -249,12 +237,9 @@ fn the_render_line_comes_from_the_decision() {
     );
 }
 
-/// The two lines the QA harness reads to say that no GL command went out in the background
-/// (`scripts/ci/mobile_qa.py`: `GL_STOPPED`, `GL_ALLOWED`). The line that ends the commands is written after the
-/// last command of its own answer and the line that allows them before the first, so the order of the console is the
-/// order of the commands: a frame between the two lines is a command in the background.
+/// Ensures `GL_ALLOWED` / `GL_STOPPED` QA markers bracket `gpu_perform_all` in execution order.
 ///
-/// Mutation: both lines written before the actions (a command that follows `stopped`); a line with other words.
+/// Mutation: markers emitted out of order relative to GL commands.
 #[test]
 fn the_console_orders_the_gl_commands_around_the_background() {
     let body = function_body(GPU, "pub(super) fn gpu_event");
@@ -271,11 +256,7 @@ fn the_console_orders_the_gl_commands_around_the_background() {
     assert!(stopped > perform, "`stopped` comes after the last action that uses GL");
 }
 
-/// "It never costs you the window": WebRender asserts about its GL context in places, and a panic that leaves
-/// `display_tick` (an `extern "C"` function) ends the process. The two calls that can panic, making the renderer and
-/// drawing a frame, are caught and become the failure of their stage (`renderer`, `frame`): the machine then rebuilds
-/// once and falls back to the CPU renderer. This holds where panics unwind; the shipped profile is `panic = "abort"`,
-/// where `catch_unwind` is inert (the engine ledger G9 says so), and the guard is then the source's promise, not a protection.
+/// Ensures `create_webrender_instance` and `renderer.render` are wrapped in `catch_unwind` (when unwinding is enabled) so panics trigger CPU fallback rather than aborting `display_tick`.
 ///
 /// Mutation: either call made without `catch_unwind`.
 #[test]

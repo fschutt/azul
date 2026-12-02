@@ -1,24 +1,9 @@
-//! The desktop wallpaper, for the metals to reflect.
+//! Desktop wallpaper readers backing metallic environment reflections (`azul_layout::texture::environment`).
 //!
-//! A polished metal in a window mirrors what is behind the window: the
-//! desktop's wallpaper (`azul_layout::texture::environment`). This module is
-//! the platform half - where each desktop keeps its wallpaper:
-//!
-//! - macOS: `NSWorkspace.desktopImageURL(for:)` per screen, decoded and scaled down by ImageIO
-//!   (which reads HEIC, the dynamic wallpapers' format);
-//! - Windows: `SystemParametersInfoW(SPI_GETDESKWALLPAPER)`, the wallpaper's file;
-//! - GNOME: `org.gnome.desktop.background picture-uri` (`picture-uri-dark` in the dark mode);
-//!   KDE Plasma: the `Image=` of the desktop containment in `plasma-org.kde.plasma.desktop-appletsrc`.
-//!
-//! [`install`] gives a window this reader - the shells call it for every
-//! window they build; the window's metals run it the first time one is
-//! drawn. [`refresh`] reads again - the shells call it when a window is
-//! activated, the moment a user comes back from changing the wallpaper (one
-//! `stat` per screen when nothing changed). The wallpapers are the window's
-//! own (`LayoutWindow::material_renderer`): a window refreshed is the window
-//! redrawn.
-//! Where no reader works (a headless run, an unknown desktop) the metals
-//! reflect the system's highlight colour instead.
+//! Reads per-screen wallpapers on macOS (`NSWorkspace` + ImageIO for HEIC/dynamic wallpapers),
+//! Windows (`SystemParametersInfoW`), and Linux (GNOME `gsettings` / KDE Plasma config), falling
+//! back to the system highlight color where unavailable. [`install`] attaches the reader to a
+//! `LayoutWindow`; [`refresh`] re-checks on activation using cached file mtime (`stat`).
 
 #[cfg(feature = "materials")]
 use azul_layout::texture::environment::Wallpaper;
@@ -54,10 +39,8 @@ fn read_wallpapers() -> Vec<Wallpaper> {
     platform::read()
 }
 
-/// The wallpaper of the file at `path` for `screen`, made by `load` - or the
-/// one made before, while the file and the screen are unchanged (a refresh
-/// on every window activation then costs one `stat`, and the metals keep
-/// their frames).
+/// Returns a cached `Wallpaper` for `(path, screen)` if the file's mtime is unchanged, avoiding
+/// redundant decoding on window activation.
 #[cfg(feature = "materials")]
 fn cached(
     path: &std::path::Path,
@@ -65,10 +48,8 @@ fn cached(
     load: impl FnOnce() -> Option<Wallpaper>,
 ) -> Option<Wallpaper> {
     type Entry = (std::path::PathBuf, Option<std::time::SystemTime>, [u32; 4], Wallpaper);
-    // KEPT process-wide: a memo of what the OS's wallpaper FILES hold, keyed by
-    // path, modification time and screen. The desktop is one per machine, so
-    // the windows share one decode (each window's own wallpapers are its
-    // `DesktopWallpapers`, fed from here).
+    // Process-wide memo of decoded wallpaper files keyed by path, mtime, and screen rect so
+    // multiple windows share a single decode.
     static CACHE: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let screen_bits = screen.map(f32::to_bits);
@@ -279,7 +260,7 @@ mod platform {
     }
 
     pub(super) fn read() -> Vec<Wallpaper> {
-        // AppKit's screens are the main thread's: elsewhere nothing is read.
+        // AppKit `NSScreen` queries are main-thread-only; return empty off the main thread.
         let Some(mtm) = MainThreadMarker::new() else {
             return Vec::new();
         };
@@ -448,7 +429,7 @@ mod platform {
     not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
 ))]
 mod platform {
-    /// No reader here: the metals reflect the highlight colour.
+    /// Fallback on unsupported platforms: metals reflect the system highlight color.
     pub(super) fn read() -> Vec<azul_layout::texture::environment::Wallpaper> {
         Vec::new()
     }

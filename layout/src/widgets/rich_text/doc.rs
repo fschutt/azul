@@ -33,8 +33,11 @@ use azul_css::{
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RichFormat {
+    /// Bold inline character formatting.
     Bold,
+    /// Italic inline character formatting.
     Italic,
+    /// Underline inline character formatting.
     Underline,
     /// Strikethrough.
     Strike,
@@ -57,15 +60,24 @@ impl RichFormat {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct RichFormats {
+    /// Bold font weight toggle.
     pub bold: bool,
+    /// Italic font style toggle.
     pub italic: bool,
+    /// Underline decoration toggle.
     pub underline: bool,
+    /// Strikethrough line decoration toggle.
     pub strike: bool,
+    /// Monospace inline code styling toggle.
     pub code: bool,
 }
 
 impl RichFormats {
     /// No format at all.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichFormats` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -122,13 +134,9 @@ impl_option!(
 
 // ==== Fonts ====
 
-/// The font a run is set in: a family and a size, each left empty for the
-/// editor's own (the body text's).
+/// Font family and size override for a rich-text run (empty/unset values inherit the editor's body font).
 ///
-/// The size is in half points, the unit word processors store (22 is 11 pt,
-/// 21 is 10.5 pt): an exact integer a document can compare, merge and save.
-/// The editor draws it relative to its body size
-/// (`RichTextEditor::body_points`), so a zoomed page scales it with the rest.
+/// - Size is stored as an exact integer in half-points (e.g. `22` = 11 pt, `21` = 10.5 pt) for exact comparison, merging, and serialization, rendered relative to `RichTextEditor::body_points`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RichFont {
@@ -141,6 +149,10 @@ pub struct RichFont {
 
 impl RichFont {
     /// The editor's own font (no family, the body size).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichFont` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -181,9 +193,7 @@ impl RichFont {
         (self.half_points > 0).then(|| f32::from(self.half_points) / 2.0)
     }
 
-    /// The font's declarations as a `style` attribute writes them, sizes in
-    /// points (`font-family: 'EB Garamond', serif; font-size: 10.5pt`);
-    /// empty for the editor's own font. Markdown and HTML carry fonts so.
+    /// Formats this font's CSS declarations for an HTML `style` attribute in points (empty for the editor default).
     #[must_use]
     pub fn style_attr(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
@@ -198,6 +208,14 @@ impl RichFont {
 
     /// The font a `style` attribute names: its `font-family` and its
     /// `font-size` (in `pt`, or `px` at 96 dpi); everything else is ignored.
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichFont` instance initialized via `from_style_attr` (for example `RichFont::from_style_attr(...)`).
     #[must_use]
     pub fn from_style_attr(style: &str) -> Self {
         let mut font = Self::create();
@@ -302,9 +320,11 @@ pub fn family_css(family: &str) -> String {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RichRun {
+    /// UTF-8 string content of this inline text run.
     pub text: AzString,
     /// The run is (part of) a link to this URL.
     pub link: OptionString,
+    /// Active inline formatting attributes applied to `text`.
     pub formats: RichFormats,
     /// The run's family and size; the default is the editor's own.
     pub font: RichFont,
@@ -312,6 +332,14 @@ pub struct RichRun {
 
 impl RichRun {
     /// A plain run of `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichRun` instance ready for configuration or use.
     #[must_use]
     pub const fn create(text: AzString) -> Self {
         Self {
@@ -323,6 +351,14 @@ impl RichRun {
     }
 
     /// A plain run of `text` (Rust convenience).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichRun` instance initialized via `plain` (for example `RichRun::plain(...)`).
     #[must_use]
     pub fn plain(text: &str) -> Self {
         Self::create(AzString::from(text))
@@ -437,7 +473,9 @@ impl_vec_mut!(RichRun, RichRunVec);
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RichCheck {
+    /// Zero-based checklist nesting indentation level.
     pub indent: u8,
+    /// Whether this checklist item is checked off.
     pub checked: bool,
 }
 
@@ -446,7 +484,9 @@ pub struct RichCheck {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RichImage {
+    /// Image source URI, asset path, or identifier.
     pub src: AzString,
+    /// Alternative descriptive text for accessibility and broken images.
     pub alt: AzString,
 }
 
@@ -454,17 +494,34 @@ pub struct RichImage {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RichTableRow {
+    /// Ordered plain-text or cell values across columns of one table row.
     pub cells: StringVec,
 }
 
 impl RichTableRow {
     /// A row of `cells`.
+    ///
+    /// # Arguments
+    ///
+    /// * `cells` - Cells parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichTableRow` instance ready for configuration or use.
     #[must_use]
     pub const fn create(cells: StringVec) -> Self {
         Self { cells }
     }
 
     /// A row of `count` empty cells.
+    ///
+    /// # Arguments
+    ///
+    /// * `count` - Count value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichTableRow` instance initialized via `create_empty` (for example `RichTableRow::create_empty(...)`).
     #[must_use]
     pub fn create_empty(count: usize) -> Self {
         let cells: Vec<AzString> = (0..count).map(|_| AzString::from_const_str("")).collect();
@@ -504,6 +561,7 @@ impl_vec_mut!(RichTableRow, RichTableRowVec);
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RichTable {
+    /// Ordered table rows (first row renders as table header).
     pub rows: RichTableRowVec,
     /// The first row is the header row.
     pub has_header: bool,
@@ -511,12 +569,30 @@ pub struct RichTable {
 
 impl RichTable {
     /// A table of `rows`.
+    ///
+    /// # Arguments
+    ///
+    /// * `rows` - Rows parameter (`RichTableRowVec`, passed as `RichTableRowVec`).
+    /// * `has_header` - Whether to header (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichTable` instance ready for configuration or use.
     #[must_use]
     pub const fn create(rows: RichTableRowVec, has_header: bool) -> Self {
         Self { rows, has_header }
     }
 
     /// An empty `rows` x `columns` table.
+    ///
+    /// # Arguments
+    ///
+    /// * `rows` - Rows value as `usize` (for example `0` or `1`).
+    /// * `columns` - Columns value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichTable` instance initialized via `create_empty` (for example `RichTable::create_empty(...)`).
     #[must_use]
     pub fn create_empty(rows: usize, columns: usize) -> Self {
         let rows: Vec<RichTableRow> = (0..rows).map(|_| RichTableRow::create_empty(columns)).collect();
@@ -539,11 +615,12 @@ impl RichTable {
 }
 
 /// What a block is. A quoted block is any kind with a `quote_depth`
-/// ([`RichBlock::quote_depth`]), not a kind of its own.
+/// (`RichBlock::quote_depth`), not a kind of its own.
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[derive(Default)]
 pub enum RichBlockKind {
+    /// Standard paragraph text block.
     #[default]
     Paragraph,
     /// `#` .. `######` (1..=6).
@@ -551,7 +628,7 @@ pub enum RichBlockKind {
     /// A bulleted list item at an indent level (0 = top).
     Bullet(u8),
     /// A numbered list item at an indent level; its number is its place
-    /// among the numbered items of its level ([`RichTextDoc::number_of`]).
+    /// among the numbered items of its level (`RichTextDoc::number_of`).
     Numbered(u8),
     /// A checklist item.
     Check(RichCheck),
@@ -658,10 +735,14 @@ impl RichBlockKind {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RichAlign {
+    /// Align text flush left.
     #[default]
     Left,
+    /// Center text horizontally.
     Center,
+    /// Align text flush right.
     Right,
+    /// Justify text across both left and right edges.
     Justify,
 }
 
@@ -684,8 +765,11 @@ impl RichAlign {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RichBlock {
+    /// Semantic block element kind (paragraph, heading, list item, code block, quote, or rule).
     pub kind: RichBlockKind,
+    /// Inline formatted text and link spans composing this block.
     pub runs: RichRunVec,
+    /// Horizontal paragraph alignment within the block.
     pub align: RichAlign,
     /// 0 = the writer's own text; 1 = quoted once (`> `), 2 = a quote in a
     /// quote (a reply to a reply), ...
@@ -694,6 +778,15 @@ pub struct RichBlock {
 
 impl RichBlock {
     /// A block of `kind` holding `runs`.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`RichBlockKind`, passed as `RichBlockKind`).
+    /// * `runs` - Runs parameter (`RichRunVec`, passed as `RichRunVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichBlock` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: RichBlockKind, runs: RichRunVec) -> Self {
         Self {
@@ -717,14 +810,31 @@ impl RichBlock {
     }
 
     /// A paragraph of plain `text` (the API constructor of
-    /// [`Self::paragraph`]: a reply's header line, a forward's fields).
+    /// `paragraph`: a reply's header line, a forward's fields).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichBlock` instance initialized via `create_paragraph` (for example `RichBlock::create_paragraph(...)`).
     #[must_use]
     pub fn create_paragraph(text: AzString) -> Self {
         Self::paragraph(text.as_str())
     }
 
     /// A block of `kind` holding plain `text` (the API constructor of
-    /// [`Self::text`]).
+    /// `text`).
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`RichBlockKind`, passed as `RichBlockKind`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichBlock` instance initialized via `create_text` (for example `RichBlock::create_text(...)`).
     #[must_use]
     pub fn create_text(kind: RichBlockKind, text: AzString) -> Self {
         Self::text(kind, text.as_str())
@@ -762,7 +872,7 @@ impl RichBlock {
     }
 
     /// The block's text, every run in order (the API form of
-    /// [`Self::flat`]).
+    /// `flat`).
     #[must_use]
     pub fn get_text(&self) -> AzString {
         AzString::from(self.flat())
@@ -828,6 +938,7 @@ impl_vec_mut!(RichBlock, RichBlockVec);
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RichTextDoc {
+    /// Ordered document blocks forming the rich text document.
     pub blocks: RichBlockVec,
 }
 
@@ -1100,6 +1211,10 @@ pub struct PastedBlock {
 
 impl RichTextDoc {
     /// One empty paragraph: the caret's anchor in a new document.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichTextDoc` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self {
@@ -1107,7 +1222,15 @@ impl RichTextDoc {
         }
     }
 
-    /// `blocks`, normalized ([`Self::normalize`]).
+    /// `blocks`, normalized (`normalize`).
+    ///
+    /// # Arguments
+    ///
+    /// * `blocks` - Blocks parameter (`RichBlockVec`, passed as `RichBlockVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RichTextDoc` instance initialized via `create_from_blocks` (for example `RichTextDoc::create_from_blocks(...)`).
     #[must_use]
     pub fn create_from_blocks(blocks: RichBlockVec) -> Self {
         let mut doc = Self { blocks };
@@ -1155,11 +1278,7 @@ impl RichTextDoc {
         self.blocks = RichBlockVec::from_vec(blocks);
     }
 
-    /// The canonical form: at least one block; runs merged; a block without
-    /// text without runs; a code block one plain run; headings 1..=6. A list
-    /// item keeps its level whatever comes before it (a Word paragraph or a
-    /// slide's point sets its own level; the HTML and Markdown writers nest
-    /// what their formats can).
+    /// Normalizes document blocks, merges adjacent runs, enforces valid heading levels (`1..=6`), and clamps list nesting steps.
     pub fn normalize(&mut self) {
         let mut blocks = self.take_blocks();
         if blocks.is_empty() {
@@ -1189,9 +1308,7 @@ impl RichTextDoc {
         self.put_blocks(blocks);
     }
 
-    /// Every block's text, one line per block (search, word count, a
-    /// preview): an image as its text alternative, a table's cells split by
-    /// tabs and its rows by line breaks.
+    /// Extracts plain text from every block (one line per block), using alt text for images and tab-separated cells with line-broken rows for tables.
     #[must_use]
     pub fn plain_text(&self) -> AzString {
         let mut out = String::new();
@@ -1290,9 +1407,7 @@ impl RichTextDoc {
         StringVec::from_vec(srcs)
     }
 
-    /// The number a numbered item shows: 1 + the numbered items at the same
-    /// indent (and quote depth) right before it (deeper items between them
-    /// do not break the count; anything else does).
+    /// Computes the 1-based ordinal for a numbered list item by counting consecutive preceding numbered items at the same indent and quote depth (skipping deeper nested items).
     #[must_use]
     pub fn number_of(&self, index: usize) -> usize {
         let blocks = self.blocks();

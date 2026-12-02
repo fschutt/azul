@@ -1,39 +1,9 @@
-//! The THEME CHAIN: which app themes are live, most specific first.
+//! Theme fallback chain resolution and `AZ_THEME` / `AZ_MODE` environment overrides.
 //!
-//! "Theme" is the app theme (`flat`, `flora`, later `native` and user
-//! themes, and their spin-offs such as `xyz:pink`); "mode" is light / dark /
-//! system. The two are separate axes: a theme switch rebuilds the DOM, a mode
-//! switch only repaints.
-//!
-//! A chain is built like a locale fallback list (`fr-CA -> fr -> en`,
-//! `scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md` §7.1):
-//!
-//! 1. the head expands by its `:` prefixes: `xyz:pink` -> `[xyz:pink, xyz]`;
-//! 2. every entry's `fallback:` list (the rice file header, §4.1) is appended,
-//!    transitively, in chain order, keeping each name's FIRST (highest)
-//!    rank. Where the head's header and a lower theme's header disagree, the
-//!    head's list comes first, so the head wins (§9.1 pitfall 4). A fallback
-//!    that leads back to a theme it builds on is a cycle: cut, with one
-//!    warning;
-//! 3. the app's default theme is always the last entry, the floor every
-//!    chain ends in, so an unknown theme degrades to the default look.
-//!
-//! The mode's words (`light`, `dark`, `system`, `auto`) are never theme
-//! names: in a chain they are errors and are dropped (§9.1 pitfall 5).
-//!
-//! Two environment variables choose them for every app a user runs
-//! ([`theme_env`]):
-//!
-//! - `AZ_THEME=<theme>` names the chain's HEAD, and outranks the app's own
-//!   choice (`AppConfig::with_theme`, `CallbackInfo::set_theme`), which
-//!   outranks the default theme ([`resolve_theme_head`]).
-//! - `AZ_MODE=light|dark|system` pins the MODE (screenshots, reftests, CI),
-//!   over the app's mode, the window's and the desktop's. `system` pins
-//!   nothing.
-//!
-//! `AZ_THEME=light|dark` was the mode pin before `AZ_THEME` named the theme;
-//! for one release it still pins the mode, with a deprecation line pointing
-//! at `AZ_MODE`.
+//! Expands a head theme by `:` prefixes, appends transitive `fallback:` entries in chain
+//! order (preserving first-seen rank and cutting cycles with a warning), and appends the
+//! app default last. Mode keywords (`light`, `dark`, `system`, `auto`) are reserved and
+//! rejected as theme names; deprecated `AZ_THEME=light|dark` maps to `AZ_MODE`.
 
 use alloc::{
     string::{String, ToString},
@@ -45,16 +15,13 @@ use crate::{
     AzString,
 };
 
-/// What the environment asks of the theme and the mode: `AZ_THEME` and
-/// `AZ_MODE` ([`ThemeEnv::from_lookup`]), installed once per process ([`install_env`]).
+/// Environment overrides for theme and mode (`AZ_THEME`, `AZ_MODE`), installed once per process.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ThemeEnv {
     /// The theme chain's head `AZ_THEME` names (`xyz:pink`); `None` leaves
     /// the app's choice. Never a mode word: those are the deprecated alias.
     pub theme: Option<String>,
-    /// The mode `AZ_MODE` pins (or, deprecated, `AZ_THEME=light|dark`):
-    /// [`ModeCondition::Light`] or [`ModeCondition::Dark`]; `None` pins
-    /// nothing.
+    /// Mode pinned by `AZ_MODE` (or deprecated `AZ_THEME=light|dark`), or `None` if unpinned.
     pub mode: Option<crate::system::DarkLightMode>,
     /// One line per value that is not taken as written (the deprecated
     /// alias, an unknown `AZ_MODE`), for the app to log once.
@@ -62,9 +29,7 @@ pub struct ThemeEnv {
 }
 
 impl ThemeEnv {
-    /// The request made by the VALUES of `AZ_THEME` and `AZ_MODE` (`None`:
-    /// unset) - the testable core of [`theme_env`], which reads them from the
-    /// process environment. Values are trimmed; a blank one is unset.
+    /// Parses raw `AZ_THEME` and `AZ_MODE` values (trimmed; blank treated as unset).
     #[must_use]
     pub fn from_values(az_theme: Option<&str>, az_mode: Option<&str>) -> Self {
         let mut env = Self::default();
@@ -86,8 +51,7 @@ impl ThemeEnv {
             }
         }
 
-        // `AZ_THEME` names a theme - unless it is a mode word, the pin it
-        // used to be (the one-release alias).
+        // `AZ_THEME` names a theme unless given a deprecated mode keyword.
         if let Some(value) = az_theme {
             let word = ModeWord::of(value);
             let instead = value.to_ascii_lowercase();
@@ -134,7 +98,7 @@ impl ModeWord {
         }
     }
 
-    /// The pin this word asks for; `system` asks for none.
+    /// Returns the pinned mode for this keyword, or `None` for `system`/`auto`.
     const fn pin(self) -> Option<crate::system::DarkLightMode> {
         match self {
             Self::Light => Some(crate::system::DarkLightMode::Light),
@@ -144,22 +108,16 @@ impl ModeWord {
     }
 }
 
-/// What nobody asked for: the environment's request when none was installed.
+/// Default empty environment used when no overrides are installed.
 static NOTHING_ASKED: ThemeEnv = ThemeEnv {
     theme: None,
     mode: None,
     warnings: Vec::new(),
 };
 
-/// The request of the environment of this process, as the dll installed it at the start.
+/// Returns the process-wide environment overrides installed at startup, or an empty default.
 ///
-/// That is [`ThemeEnv::from_lookup`] through [`install_env`]; before that, and in a process that
-/// never installs one, [`ThemeEnv::default`] (nothing asked): the empty environment.
-///
-/// The theme chain is a startup decision, and a pin that changed mid-run would make a screenshot
-/// disagree with itself. Style resolution asks from places that carry no context (the dynamic
-/// selector, the window background), so the pins are kept here once, read-only after the
-/// install, and nothing in this crate reads the process environment.
+/// Stored once as read-only state so style resolution never reads `std::env` directly.
 #[must_use]
 pub fn theme_env() -> &'static ThemeEnv {
     #[cfg(feature = "std")]
@@ -176,10 +134,7 @@ pub fn theme_env() -> &'static ThemeEnv {
 #[cfg(feature = "std")]
 static INSTALLED: std::sync::OnceLock<ThemeEnv> = std::sync::OnceLock::new();
 
-/// Installs the pins [`theme_env`] answers.
-///
-/// The first install of a process wins and later ones are ignored, so a pin never changes under
-/// a running app. Without `std` nothing is kept.
+/// Installs the process-wide [`ThemeEnv`] returned by [`theme_env`] (first call wins; no-op without `std`).
 pub fn install_env(env: ThemeEnv) {
     #[cfg(feature = "std")]
     {
@@ -191,14 +146,7 @@ pub fn install_env(env: ThemeEnv) {
     }
 }
 
-/// THE app-theme decision: the head of the theme chain.
-///
-/// ```text
-/// AZ_THEME  >  the app's choice (AppConfig::with_theme, CallbackInfo::set_theme)  >  DEFAULT_APP_THEME
-/// ```
-///
-/// The environment outranks the app, as the old `AZ_THEME` mode pin did: it
-/// is the user's choice for every app they run, and a screenshot run's.
+/// Selects the head of the theme chain (`AZ_THEME` > app choice > `DEFAULT_APP_THEME`).
 #[must_use]
 pub const fn resolve_theme_head<'a>(env: Option<&'a str>, app: Option<&'a str>) -> &'a str {
     match (env, app) {
@@ -217,22 +165,13 @@ pub struct ThemeChain {
     pub warnings: Vec<String>,
 }
 
-/// Is `name` one of the mode's words - `light`, `dark`, `system`, `auto`, in
-/// any case?
-///
-/// No theme may take one: `@theme(dark)` is the mode, and a theme called `dark`
-/// would shadow it and the deprecated `AZ_THEME=dark` alias (§9.1 pitfall 5).
+/// Returns `true` if `name` is a reserved mode keyword (`light`, `dark`, `system`, `auto`, case-insensitive).
 #[must_use]
 pub fn is_reserved_theme_name(name: &str) -> bool {
     ModeWord::of(name) != ModeWord::NotAMode
 }
 
-/// Can `name` name an app theme: non-empty, and only ASCII letters, digits,
-/// `-`, `_` and `:` (the spin-off separator)?
-///
-/// The one character rule of the `@theme(<name>)` parser
-/// (`DynamicSelector::from_theme_block_name`) and the chain, so a chain never holds
-/// a name no block can carry.
+/// Returns `true` if `name` is non-empty and contains only ASCII alphanumerics, `-`, `_`, or `:`.
 #[must_use]
 pub fn is_theme_name(name: &str) -> bool {
     !name.is_empty()
@@ -241,19 +180,10 @@ pub fn is_theme_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
 }
 
-/// The theme chain `head` activates (see the module docs): `head` and its
-/// `:` prefixes, then every entry's `fallback_of` list appended transitively
-/// and de-duplicated, then `app_default`.
+/// Builds the ordered theme fallback chain starting from `head` and ending with `app_default`.
 ///
-/// `fallback_of(name)` is the `fallback:` key of the theme `name`'s rice file
-/// header, empty for a theme without one. THE chain builder: the cascade's
-/// context (`dynamic_selector::app_theme_chain`) and the rice loader both
-/// call it, so the two can never disagree about which themes are live.
-///
-/// Never fails: a reserved or malformed name is dropped and a `fallback:`
-/// cycle is cut, each with a line in [`ThemeChain::warnings`]. `app_default`
-/// is always the last entry and only there - a header that names it does not
-/// move the floor up - and its own `fallback:` is not followed.
+/// Expands `:` prefixes, appends `fallback_of` lists transitively while preserving first-seen
+/// rank, drops reserved/malformed names, and cuts cycles (recording [`ThemeChain::warnings`]).
 #[must_use]
 pub fn expand_chain(
     head: &str,
@@ -271,10 +201,7 @@ pub fn expand_chain(
     if !head.is_empty() {
         chain.add_with_prefixes(head, None);
     }
-    // Every entry's `fallback:` list, in chain order: the entries a list
-    // appends are visited in turn (transitive), and an earlier - more
-    // specific - entry's list lands above a later one's, which is how the
-    // head's header wins where a base's header disagrees.
+    // Walk `fallback:` lists in chain order so higher-ranked themes take precedence.
     let mut next = 0;
     while next < chain.names.len() {
         let name = chain.names[next].clone();
@@ -466,7 +393,7 @@ mod tests {
         assert_eq!(names(&chain), ["abc", "nord:frost", "nord", "flat"]);
     }
 
-    /// §9.1 pitfall 4: `xyz:pink` says `fallback: native`, `xyz` says `fallback: flora`.
+    /// Verifies that an earlier theme's `fallback:` order wins when headers disagree.
     #[test]
     fn the_heads_header_wins_where_the_chain_disagrees() {
         let fallback_of = headers(&[("xyz:pink", &["native"]), ("xyz", &["flora"])]);
@@ -509,7 +436,7 @@ mod tests {
             chain.warnings
         );
 
-        // Back up through the prefix rule: `xyz` builds on nothing `xyz:pink` does not.
+        // Prefix expansion already placed `xyz` after `xyz:pink`; `xyz` falling back to `xyz:pink` is a cycle.
         let fallback_of = headers(&[("xyz", &["xyz:pink"])]);
         let chain = expand_chain("xyz:pink", &fallback_of, "flat");
         assert_eq!(names(&chain), ["xyz:pink", "xyz", "flat"]);
@@ -527,7 +454,7 @@ mod tests {
         assert!(chain.warnings.is_empty(), "{:?}", chain.warnings);
     }
 
-    /// §9.1 pitfall 5: a theme called `dark` would shadow the mode.
+    /// Verifies that reserved mode keywords cannot be used as theme names.
     #[test]
     fn the_mode_words_are_reserved_and_dropped_with_an_error() {
         for word in ["light", "dark", "system", "auto", "Dark", "SYSTEM"] {
@@ -571,12 +498,8 @@ mod tests {
         assert_eq!(chain.warnings.len(), 1, "{:?}", chain.warnings);
     }
 
-    // ── AZ_THEME / AZ_MODE ────────────────────────────────────────────────
-    //
-    // Through `ThemeEnv::from_values`, never `std::env::set_var`: the
-    // environment is process-global, and a test that set it would race every
-    // other test thread of the binary (the rule `system.rs`'s `AZ_RICING`
-    // tests follow). `theme_env()` itself only reads the variables.
+    // AZ_THEME / AZ_MODE tests use `ThemeEnv::from_values` instead of `std::env::set_var`
+    // to avoid racing parallel test threads.
 
     #[test]
     fn az_mode_pins_the_mode() {

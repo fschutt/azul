@@ -1,17 +1,9 @@
-//! Linux screen capture: xdg-desktop-portal **ScreenCast** → **PipeWire**.
+//! Linux screen capture via xdg-desktop-portal (`ScreenCast`) and PipeWire (`libpipewire-0.3.so.0`).
 //!
-//! `open()` runs the portal handshake over the session D-Bus (zbus, blocking):
-//! `CreateSession` → `SelectSources` → `Start` (this is where the desktop
-//! shows its share-picker dialog, exactly like in a browser) →
-//! `OpenPipeWireRemote` (a connected PipeWire socket fd). It then dlopens
-//! `libpipewire-0.3.so.0`, connects an INPUT video stream to the granted node
-//! and copies each frame into a shared latest-frame slot that `read()` blocks
-//! on. All SPA pods (format negotiation) are hand-assembled/parsed — the SPA
-//! pod wire format is a stable public ABI and the ~hundred lines here beat a
-//! bindgen dependency for a single stream.
-//!
-//! Every failure path returns `0` from `open()`, which makes the widget fall
-//! back to its test pattern — the backend can never take the app down.
+//! `open()` runs the blocking D-Bus portal handshake (`CreateSession` -> `SelectSources` ->
+//! `Start` -> `OpenPipeWireRemote`), then dlopens PipeWire, negotiates SPA format pods directly
+//! against the granted node, and streams frames into a shared slot for `read()`. Any failure in
+//! `open()` returns `0` so the widget falls back to its test pattern cleanly.
 
 use std::{
     collections::HashMap,
@@ -27,10 +19,8 @@ use std::{
 use super::dmabuf::{self, EglBackend, Plane};
 use crate::desktop::extra::extra_settings::ExtraSettings;
 
-/// `AZ_SCREENCAP_DEBUG=1` traces the portal/PipeWire handshake to stderr,
-/// independent of the dll's `logging` feature (the demos build without it).
-/// The first argument is the switch the session read when it opened
-/// (`ExtraSettings::screencap_debug`); nothing here asks the environment.
+/// Traces the portal/PipeWire handshake to stderr when `debug` (`ExtraSettings::screencap_debug`) is set,
+/// independent of the `logging` feature.
 macro_rules! scd {
     ($debug:expr, $($arg:tt)*) => {{
         if $debug {
@@ -39,13 +29,11 @@ macro_rules! scd {
     }};
 }
 
-// ---------------------------------------------------------------------------
 // Shared frame state (written by the PipeWire process callback, read by read())
-// ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct FrameSlot {
-    /// Tightly packed pixels in the NEGOTIATED format (converted in read()).
+    /// Tightly packed pixels in the negotiated format (converted in `read()`).
     data: Vec<u8>,
     width: u32,
     height: u32,
@@ -68,7 +56,7 @@ struct Shared {
 
 struct Session {
     shared: Arc<Shared>,
-    /// PipeWire objects — torn down in close() (loop must stop first).
+    /// PipeWire objects -- torn down in `close()` (loop must stop first).
     pw: Arc<PwLib>,
     thread_loop: *mut c_void,
     context: *mut c_void,
@@ -94,9 +82,7 @@ fn sessions() -> &'static Mutex<HashMap<u64, Session>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-// ---------------------------------------------------------------------------
 // Portal handshake (zbus, blocking)
-// ---------------------------------------------------------------------------
 
 /// The portal's request/response pattern, hand-rolled: every ScreenCast call
 /// takes a `handle_token`, returns a Request object path, and the actual
@@ -138,12 +124,9 @@ impl Portal {
         format!("azul{}", self.counter)
     }
 
-    /// Invoke a request/response portal method. `args` is the FULL, concretely
-    /// typed argument tuple (so zbus emits the right D-Bus signature — passing
-    /// a wrapped `Value` would serialize options as `v` instead of `a{sv}` and
-    /// the portal rejects the call). The caller must have put `token` into the
-    /// options map. Subscribes to the predicted Request path BEFORE calling,
-    /// then blocks (≤ `timeout`) for the `Response(u, a{sv})` signal.
+    /// Invokes a request/response portal method with a concretely typed `args` tuple
+    /// (so zbus encodes `a{sv}` rather than `v`) containing `token`.
+    /// Subscribes to the predicted Request path before calling, then waits up to `timeout`.
     fn request<A>(
         &self,
         method: &str,
@@ -159,7 +142,7 @@ impl Portal {
             self.sender_token, token
         );
 
-        // Subscribe BEFORE the call (the response can be immediate).
+        // Subscribe before calling because the response signal may arrive immediately.
         let req_proxy = zbus::blocking::Proxy::new(
             &self.conn,
             "org.freedesktop.portal.Desktop",
@@ -171,18 +154,14 @@ impl Portal {
 
         let res: Result<zbus::zvariant::OwnedObjectPath, _> = self.proxy.call(method, args);
         if let Err(e) = &res {
-            // The D-Bus error text is the ONE line that says why the portal
-            // refused — it must not be visible only under AZ_SCREENCAP_DEBUG.
+            // Log D-Bus refusal unconditionally rather than gating behind AZ_SCREENCAP_DEBUG.
             crate::plog_warn!("[screencap] portal {} call errored: {}", method, e);
             scd!(self.debug, "portal {} call errored: {}", method, e);
         }
         let _request_handle = res.ok()?;
 
-        // Wait for the Response signal WITH a real timeout. `responses.next()`
-        // blocks indefinitely, so a non-interacting user would hang the worker
-        // forever; pull the next signal on a helper thread and bound the wait
-        // with recv_timeout (the helper leaks until a signal eventually lands
-        // or the process exits — fine for this one-shot handshake).
+        // `responses.next()` blocks indefinitely; run it on a helper thread so `recv_timeout`
+        // bounds the wait (the helper exits once a signal lands or the process terminates).
         scd!(self.debug,
             "portal {} waiting for Response (<= {:?})...",
             method,
@@ -219,10 +198,8 @@ impl Portal {
     }
 }
 
-/// Full ScreenCast handshake → (pipewire fd, node_id, dbus conn, session path).
-///
-/// `debug` traces it (`AZ_SCREENCAP_DEBUG`); `start_secs` is how long the share dialog may stay
-/// open (`AZ_SCREENCAP_START_TIMEOUT_SECS`). Both are the session's, read once by `open`.
+/// Runs the ScreenCast portal handshake and returns `(pipewire_fd, node_id, dbus_conn, session_path)`.
+/// `debug` enables stderr tracing and `start_secs` bounds how long the share picker stays open.
 fn portal_open_stream(
     debug: bool,
     start_secs: u64,
@@ -232,8 +209,7 @@ fn portal_open_stream(
     let conn = match zbus::blocking::Connection::session() {
         Ok(c) => c,
         Err(e) => {
-            // Most likely real-world total failure (headless session, root,
-            // missing DBUS_SESSION_BUS_ADDRESS) — was completely silent.
+            // Session bus missing (headless session, root, or unset DBUS_SESSION_BUS_ADDRESS).
             crate::plog_warn!(
                 "[screencap] no D-Bus session bus ({}) — the ScreenCast portal is unreachable, \
                  screen capture cannot start",
@@ -272,7 +248,7 @@ fn portal_open_stream(
     )?;
     scd!(debug, "SelectSources OK — showing share dialog...");
 
-    // 3. Start(o, s, a{sv}) — THIS pops the desktop's share-picker dialog.
+    // 3. Start(o, s, a{sv}): triggers the desktop share-picker dialog.
     let token = portal.next_token();
     let mut opts: HashMap<&'static str, Value> = HashMap::new();
     opts.insert("handle_token", Value::from(token.clone()));
@@ -283,7 +259,7 @@ fn portal_open_stream(
         Duration::from_secs(start_secs),
     )?;
 
-    // streams: a(ua{sv}) — take the first node id.
+    // streams: a(ua{sv}) -- take the first node id.
     let node_id: u32 = {
         let streams = results.get("streams")?;
         let arr: Vec<(u32, HashMap<String, zbus::zvariant::OwnedValue>)> =
@@ -291,7 +267,7 @@ fn portal_open_stream(
         arr.first()?.0
     };
 
-    // 4. OpenPipeWireRemote → fd (plain method, not request/response).
+    // 4. OpenPipeWireRemote -> fd (plain method, not request/response).
     let proxy = zbus::blocking::Proxy::new(
         &conn,
         "org.freedesktop.portal.Desktop",
@@ -304,8 +280,7 @@ fn portal_open_stream(
     {
         Ok(fd) => fd,
         Err(e) => {
-            // The portal GRANTED the stream and then refused the fd — without
-            // this line the grant log above is the last thing ever printed.
+            // Portal granted the stream but refused the fd; log visibly so startup failure is clear.
             crate::plog_warn!(
                 "[screencap] OpenPipeWireRemote failed after the portal granted the stream ({}) — \
                  screen capture cannot start",
@@ -319,9 +294,7 @@ fn portal_open_stream(
     Some((fd.into(), node_id, conn, session_handle))
 }
 
-// ---------------------------------------------------------------------------
-// PipeWire (dlopen) — minimal C ABI surface for one input video stream
-// ---------------------------------------------------------------------------
+// PipeWire (dlopen) -- minimal C ABI surface for one input video stream
 
 #[repr(C)]
 struct SpaData {
@@ -447,9 +420,7 @@ impl PwLib {
     }
 }
 
-// ---------------------------------------------------------------------------
 // SPA pods, hand-rolled (stable wire format)
-// ---------------------------------------------------------------------------
 
 // spa type ids
 const SPA_TYPE_ID: u32 = 3;
@@ -492,15 +463,14 @@ const SPA_TYPE_LONG: u32 = 5;
 const SPA_FORMAT_VIDEO_MODIFIER: u32 = 0x0002_0002;
 /// `enum spa_data_type` value for a DMA-BUF fd (SPA_DATA_DmaBuf).
 const SPA_DATA_DMABUF: u32 = 3;
-/// `1 << SPA_DATA_DmaBuf` — the dataType mask advertised once a modifier was
-/// negotiated.
+/// `1 << SPA_DATA_DMABUF` bitmask advertised once a modifier is negotiated.
 const DATA_TYPE_DMABUF: u32 = 1 << 3;
 // spa_pod prop flags
 const SPA_POD_PROP_FLAG_MANDATORY: u32 = 1 << 3;
 const SPA_POD_PROP_FLAG_DONT_FIXATE: u32 = 1 << 4;
 
-/// Little-endian pod writer. Every pod is `(u32 size, u32 type, body…)` padded
-/// to 8 bytes; object properties are `(u32 key, u32 flags, pod)`.
+/// Little-endian pod writer: `(u32 size, u32 type, body...)` padded to 8 bytes;
+/// object properties are `(u32 key, u32 flags, pod)`.
 struct PodWriter {
     buf: Vec<u8>,
 }
@@ -530,7 +500,7 @@ impl PodWriter {
     }
     /// `Choice` pod wrapping `n` child values of `child_type`.
     fn choice(&mut self, kind: u32, child_type: u32, child_words: u32, values: &[u32]) {
-        // choice body: (u32 kind, u32 flags, child pod header, raw values…)
+        // choice body: (u32 kind, u32 flags, child pod header, raw values...)
         let body_words = 2 + 2 + values.len() as u32;
         self.u32(body_words * 4);
         self.u32(SPA_TYPE_CHOICE);
@@ -610,8 +580,7 @@ fn build_enum_format_pod() -> Vec<u8> {
     w.into_object(SPA_TYPE_OBJECT_FORMAT, SPA_PARAM_ENUM_FORMAT)
 }
 
-/// Buffers param: force MemPtr/MemFd (mmap-able) — no DmaBuf, so MAP_BUFFERS
-/// always gives us a CPU pointer.
+/// Buffers param requesting mmap-able MemPtr/MemFd buffers (no DmaBuf) so `MAP_BUFFERS` yields CPU pointers.
 fn build_buffers_pod() -> Vec<u8> {
     let mut w = PodWriter::new();
     w.prop(SPA_PARAM_BUFFERS_BUFFERS);
@@ -632,9 +601,8 @@ fn build_buffers_pod_dmabuf() -> Vec<u8> {
     w.into_object(SPA_TYPE_OBJECT_PARAM_BUFFERS, SPA_PARAM_BUFFERS)
 }
 
-/// SPA video format → DRM fourcc, matching memory byte order (the mapping every
-/// screencast consumer uses: SPA names list bytes in memory, DRM names a
-/// little-endian word, so they cross over).
+/// Maps an SPA video format to DRM fourcc in memory byte order
+/// (SPA names memory bytes while DRM names little-endian words, so byte order reverses).
 fn spa_to_drm_fourcc(spa: u32) -> u32 {
     match spa {
         SPA_VIDEO_FORMAT_BGRA => dmabuf::DRM_FORMAT_ARGB8888,
@@ -645,10 +613,8 @@ fn spa_to_drm_fourcc(spa: u32) -> u32 {
     }
 }
 
-/// One EnumFormat object fixing a single video format, advertising the EGL-
-/// importable modifiers for it. `MANDATORY | DONT_FIXATE` tells the producer
-/// "the modifier must be present and you pick which of these" — the canonical
-/// consumer-side dmabuf handshake.
+/// Builds an `EnumFormat` pod for `spa_fmt` with EGL-importable modifiers (`MANDATORY | DONT_FIXATE`)
+/// so the producer selects from the advertised modifier list.
 fn build_dmabuf_format_pod(spa_fmt: u32, mods: &[u64]) -> Vec<u8> {
     let mut w = PodWriter::new();
     w.prop(SPA_FORMAT_MEDIA_TYPE);
@@ -682,10 +648,8 @@ fn build_dmabuf_format_pod(spa_fmt: u32, mods: &[u64]) -> Vec<u8> {
     w.into_object(SPA_TYPE_OBJECT_FORMAT, SPA_PARAM_ENUM_FORMAT)
 }
 
-/// The full EnumFormat list offered at connect: the dmabuf variants first (one
-/// per format, each carrying its EGL-queried modifiers) so a GPU producer
-/// prefers them, then the shared-memory fallback last. With no EGL backend we
-/// offer shmem only.
+/// Builds the `EnumFormat` list offered at connect: dmabuf variants (with EGL modifiers) first so
+/// GPU producers prefer them, followed by the shared-memory fallback (or shmem only if no EGL).
 fn build_format_pods(egl: Option<&EglBackend>) -> Vec<Vec<u8>> {
     let mut pods = Vec::new();
     if let Some(egl) = egl {
@@ -705,19 +669,14 @@ fn build_format_pods(egl: Option<&EglBackend>) -> Vec<Vec<u8>> {
     pods
 }
 
-/// Minimal pod reader: extract `VIDEO_format` + `VIDEO_size` (and the DRM
-/// `VIDEO_modifier`, if the producer fixated a dmabuf one) from the negotiated
-/// Format object the `param_changed` event hands us. A present modifier is the
-/// signal that buffers will arrive as dmabuf fds.
+/// Parses `VIDEO_format`, `VIDEO_size`, and optional dmabuf `VIDEO_modifier` from a negotiated
+/// `param_changed` Format pod. A present modifier indicates dmabuf fds.
 fn parse_format_pod(pod: *const u8) -> Option<(u32, u32, u32, Option<u64>)> {
     if pod.is_null() {
         return None;
     }
-    // The ONLY unsafe here is turning the C pointer into a slice; the SPA POD's
-    // first u32 is its body size, so `8 + size` bytes are valid. Everything below
-    // is safe, bounds-checked slice access via `from_ne_bytes` — no raw
-    // (mis-)aligned derefs (the old `*(p as *const u32)` was UB on the 1-aligned
-    // test buffer) and no chance of reading past the object on a malformed pod.
+    // Only converting the raw pod pointer into a slice is unsafe; the leading u32 size yields
+    // `8 + size` valid bytes, and `from_ne_bytes` avoids unaligned dereferences and OOB reads.
     let head = unsafe { core::slice::from_raw_parts(pod, 8) };
     let size = u32::from_ne_bytes(head[0..4].try_into().ok()?);
     let type_ = u32::from_ne_bytes(head[4..8].try_into().ok()?);
@@ -776,9 +735,7 @@ fn parse_format_pod(pod: *const u8) -> Option<(u32, u32, u32, Option<u64>)> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Stream event callbacks (run on the pw thread loop)
-// ---------------------------------------------------------------------------
+// Stream event callbacks (run on the PipeWire thread loop)
 
 extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const u8) {
     let ctx = unsafe { &*(data as *const StreamCtx) };
@@ -787,7 +744,7 @@ extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const u8) {
         return;
     }
     if let Some((fmt, w, h, modifier)) = parse_format_pod(param) {
-        // A fixated modifier means the producer chose a dmabuf format — request
+        // A fixated modifier means the producer chose a dmabuf format -- request
         // dmabuf buffers and import them on the GPU. Otherwise it's CPU memory.
         let dmabuf = modifier.is_some();
         crate::plog_info!(
@@ -814,7 +771,7 @@ extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const u8) {
             slot.width = w;
             slot.height = h;
         }
-        // Respond with the buffer params — this is what drives the stream from
+        // Respond with the buffer params -- this is what drives the stream from
         // "paused" (format fixed) into "streaming" (buffers allocated, process
         // fires). Without it the stream connects but never produces frames.
         let buffers = if dmabuf {
@@ -898,7 +855,7 @@ extern "C" fn on_process(data: *mut c_void) {
                         });
                     }
                     if w > 0 && h > 0 && fourcc != 0 && !planes.is_empty() {
-                        // Readback happens WITHOUT the slot lock held.
+                        // Perform EGL readback without holding the frame slot lock.
                         if let Some(rgba) = egl.import_to_rgba(&planes, w, h, fourcc, modifier) {
                             let mut slot = ctx.shared.slot.lock().unwrap();
                             slot.data = rgba;
@@ -943,14 +900,13 @@ extern "C" fn on_process(data: *mut c_void) {
     }
 }
 
-/// Context handed to EVERY stream callback (param/state/process): the pw vtable
-/// (for update_params + dequeue/queue), the stream pointer, and the shared
-/// frame slot. One allocation, one listener — kept alive in `Session._ctx`.
+/// Callback context shared across PipeWire stream callbacks (`param_changed`, `state_changed`, `process`),
+/// kept alive in `Session._ctx`.
 struct StreamCtx {
     pw: Arc<PwLib>,
     stream: *mut c_void,
     shared: Arc<Shared>,
-    /// Surfaceless EGL importer for dmabuf frames (None → shared-memory only).
+    /// Surfaceless EGL importer for dmabuf frames (`None` -> shared-memory only).
     egl: Option<EglBackend>,
     /// DRM modifier of the last negotiated dmabuf format (written in
     /// param_changed, read in process). Meaningless unless the current buffer
@@ -962,18 +918,12 @@ struct StreamCtx {
 unsafe impl Send for StreamCtx {}
 unsafe impl Sync for StreamCtx {}
 
-// ---------------------------------------------------------------------------
 // VTable: open / read / close
-// ---------------------------------------------------------------------------
 
-/// The portal's share dialog picks the source (the request's display index /
-/// window id cannot be honoured through xdg-desktop-portal, which asks the
-/// user) and PipeWire delivers the source's own size; fps is negotiated by
-/// the compositor. The request is therefore informational here.
+/// Opens a screen-capture session via `xdg-desktop-portal` (`CaptureRequest` fields are
+/// advisory since the portal picker and compositor choose the source, dimensions, and fps).
 pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> u64 {
-    // The capture backend is registered as plain function pointers, so a session reads the
-    // two switches it needs once, here, through the one process reader (`ExtraSettings`), and
-    // carries them (`StreamCtx::debug`) from then on.
+    // Registered as plain function pointers, so read process settings once here and store in `StreamCtx`.
     let settings = ExtraSettings::of_process();
     let debug = settings.screencap_debug;
     scd!(debug, "open() called — starting portal handshake");
@@ -981,8 +931,7 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
     let Some((fd, node_id, dbus, session_path)) =
         portal_open_stream(debug, settings.screencap_start_timeout_secs)
     else {
-        // This is THE line a user needs when the widget shows the test
-        // pattern — it must not be gated on AZ_SCREENCAP_DEBUG.
+        // Log portal failure unconditionally so fallback to test pattern is diagnosable.
         crate::plog_warn!(
             "[screencap] xdg-desktop-portal ScreenCast handshake FAILED — falling back to the \
              test pattern (details above; set AZ_SCREENCAP_DEBUG=1 for the full trace)"
@@ -1012,9 +961,7 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
     // desktop; if it can't initialize we offer shared-memory formats only.
     let egl = EglBackend::init(debug);
     if egl.is_none() {
-        // On GNOME/KDE the compositor usually delivers ONLY dmabuf frames;
-        // without EGL every one of them is dropped and the stream stays
-        // black — a fact that was previously visible only in scd!.
+        // GNOME/KDE compositors typically deliver only dmabuf frames, which are dropped without EGL.
         crate::plog_warn!(
             "[screencap] EGL dmabuf importer unavailable (libEGL/libGLESv2 or extensions missing) \
              — offering shared-memory formats only; if the compositor insists on dmabuf, no \
@@ -1136,11 +1083,8 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
             ctx_ptr as *mut c_void,
         );
 
-        // Connect: input stream to the portal's node, autoconnect + map.
-        // We offer every EnumFormat at once (dmabuf variants first, shmem last);
-        // the Buffers param is sent later in response to the negotiated Format
-        // (param_changed), which is the canonical pw_stream flow — offering
-        // Buffers at connect errors the stream before it pauses.
+        // Connect the input stream offering all `EnumFormat` pods (dmabuf first, shmem last);
+        // the Buffers param is supplied later in `param_changed` (offering it here fails the stream).
         let mut param_ptrs: Vec<*const u8> = format_pods.iter().map(|p| p.as_ptr()).collect();
         const PW_DIRECTION_INPUT: c_int = 0;
         const FLAGS_AUTOCONNECT_MAP: c_int = (1 << 0) | (1 << 2);
@@ -1209,9 +1153,7 @@ pub fn read(handle: u64, out: &mut Vec<u8>) -> azul_layout::widgets::capture_com
 
     let mut slot = shared.slot.lock().unwrap();
     let start_seq = slot.seq;
-    // Wait for the NEXT frame (≤1s). A static screen is `Idle`: the worker
-    // keeps polling and presents nothing, so an unchanged picture costs no
-    // repaint (re-delivering the last frame as a new buffer used to).
+    // Wait up to 1s for a new frame; an unchanged screen returns `Idle` to avoid redundant repaints.
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
     while slot.seq == start_seq && !slot.dead {
         let timeout = deadline.saturating_duration_since(std::time::Instant::now());
@@ -1228,9 +1170,7 @@ pub fn read(handle: u64, out: &mut Vec<u8>) -> azul_layout::widgets::capture_com
         return CaptureRead::Idle;
     }
     if slot.data.is_empty() || slot.width == 0 {
-        // No usable frame yet (still negotiating). If the stream NEVER
-        // produces a frame this branch repeats forever — say so once
-        // instead of staying silent for the rest of the session.
+        // Warn once if negotiation stalls without producing any frame.
         static NO_FRAME_YET: std::sync::Once = std::sync::Once::new();
         NO_FRAME_YET.call_once(|| {
             crate::plog_warn!(
@@ -1321,15 +1261,13 @@ pub fn close(handle: u64) {
 mod tests {
     use super::*;
 
-    /// The hand-rolled pods must round-trip through our own parser — catches
-    /// header/padding mistakes without needing a live PipeWire.
+    /// Verifies hand-built pods round-trip through the parser (catches header/padding bugs without PipeWire).
     #[test]
     fn enum_format_pod_parses_back() {
         let pod = build_enum_format_pod();
-        // The parser reads a FORMAT object; EnumFormat differs only in obj id.
+        // Parser expects a Format object; `EnumFormat` differs only in object id.
         let parsed = parse_format_pod(pod.as_ptr());
-        // A Choice value is not a plain Id/Rectangle, so format/size stay 0 —
-        // but the walk must terminate without crashing and find nothing.
+        // Choice values are not plain Id/Rectangle properties, so the walk terminates cleanly with `None`.
         assert!(parsed.is_none());
         // Sanity: object header.
         assert_eq!(&pod[4..8], &SPA_TYPE_OBJECT.to_le_bytes());
@@ -1337,8 +1275,7 @@ mod tests {
         assert_eq!(pod.len() % 8, 0, "pods must be 8-byte aligned");
     }
 
-    /// A synthetic NEGOTIATED format pod (plain values, the shape
-    /// param_changed receives) must parse into format+size.
+    /// Verifies a synthetic negotiated format pod (plain properties, as in `param_changed`) parses format and size.
     #[test]
     fn negotiated_format_pod_parses() {
         let mut w = PodWriter::new();
@@ -1386,8 +1323,7 @@ mod tests {
         assert_eq!(parsed_mod, Some(modifier));
     }
 
-    /// The SPA→DRM fourcc mapping must match memory byte order (the cross-over
-    /// every screencast consumer relies on).
+    /// Verifies `SPA -> DRM` fourcc mapping matches memory byte order.
     #[test]
     fn spa_drm_fourcc_mapping() {
         assert_eq!(

@@ -119,8 +119,7 @@ macro_rules! impl_vec {
             DefaultRust,
             NoDestructor,
             External($destructor_type_name),
-            /// Destructor was already run — prevents double-free.
-            /// Set by Drop impl after destruction.
+            /// Destructor was already run (prevents double-free); set by `Drop`.
             AlreadyDestroyed,
         }
 
@@ -153,12 +152,7 @@ macro_rules! impl_vec {
                 }
             }
 
-            /// True when the buffer is heap memory THIS type allocated, and may
-            /// therefore be realloc'd / deep-cloned / freed by us.
-            ///
-            /// Private, and deliberately not part of the C API surface. Lives here
-            /// rather than in `impl_vec_mut!` because only `impl_vec!` is given the
-            /// name of the destructor enum.
+            /// Returns `true` when the buffer is heap memory allocated by this vector.
             #[inline]
             const fn owns_buffer(&self) -> bool {
                 matches!(self.destructor, $destructor_name::DefaultRust)
@@ -322,14 +316,8 @@ macro_rules! impl_vec {
             fn drop(&mut self) {
                 match self.destructor {
                     $destructor_name::DefaultRust => {
-                        // Defensive: a library-owned Vec only owns an allocation
-                        // when `ptr` is non-null and `cap != 0`. A zeroed / moved-
-                        // from FFI husk (e.g. a struct field a C++ wrapper move-
-                        // cleared, leaving destructor == DefaultRust [tag 0] with a
-                        // null ptr but a stale len) would otherwise hit
-                        // `Vec::from_raw_parts(null, len, _)` and deref 0x0 on drop.
-                        // Skip when there is nothing to free. (Empty Vecs have
-                        // cap == 0; valid non-empty Vecs are unaffected.)
+                        // Only library-owned allocations with non-null `ptr` and `cap != 0`
+                        // own a Vec buffer; skip zeroed/moved-from husks on drop.
                         if !self.ptr.is_null() && self.cap != 0 {
                             let mut owned = unsafe {
                                 alloc::vec::Vec::from_raw_parts(
@@ -375,8 +363,7 @@ macro_rules! impl_vec {
 /// impl_from!(BarError<'a>, MyError::Bar);
 /// impl_from!(FooError<'a>, MyError::Foo);
 /// ```
-// Without the parser nothing converts between lifetime-free errors, so the
-// second arm goes unused there.
+// Without the `parser` feature, lifetime-free errors do not convert here.
 #[cfg_attr(not(feature = "parser"), allow(unused_macro_rules))]
 macro_rules! impl_from {
     // From a type with a lifetime to a type which also has a lifetime
@@ -500,7 +487,7 @@ macro_rules! impl_vec_as_hashmap {
     };
 }
 
-/// NOTE: `impl_vec_mut` can only exist for vectors that are known to be library-allocated!
+/// Implements mutable slice operations for library-allocated vectors.
 #[macro_export]
 macro_rules! impl_vec_mut {
     ($struct_type:ident, $struct_name:ident) => {
@@ -609,11 +596,8 @@ macro_rules! impl_vec_mut {
                         core::ptr::copy(ptr.offset(1), ptr, len - index - 1);
                     }
                     self.set_len(len - 1);
-                    // Named binding (not `let _ =` / `drop()`): this macro is
-                    // generic over the element type, so a bare drop trips
-                    // dropping_copy_types for Copy elements while `let _ =` trips
-                    // let_underscore_drop for ones with a destructor. A named
-                    // unused binding drops at scope end and satisfies both.
+                    // Bind to a named variable instead of `drop()` or `let _ =` so
+                    // clippy accepts both `Copy` and non-`Copy` element types.
                     let _ret = ret;
                 }
             }
@@ -648,7 +632,7 @@ macro_rules! impl_vec_mut {
                 used_cap: usize,
                 needed_extra_cap: usize,
             ) -> Result<usize, bool> {
-                // Nothing we can really do about these checks :(
+                // Guard against integer overflow when computing required capacity.
                 let required_cap = used_cap.checked_add(needed_extra_cap).ok_or(true)?;
                 // Cannot overflow, because `cap <= isize::MAX`, and type of `cap` is `usize`.
                 let double_cap = self.cap * 2;
@@ -689,10 +673,7 @@ macro_rules! impl_vec_mut {
                 used_cap: usize,
                 needed_extra_cap: usize,
             ) -> Result<(), bool> {
-                // NOTE: we don't early branch on ZSTs here because we want this
-                // to actually catch "asking for more than usize::MAX" in that case.
-                // If we make it past the first branch then we are guaranteed to
-                // panic.
+                // Do not short-circuit ZSTs so capacity > usize::MAX still triggers overflow.
 
                 // Don't actually need any more capacity.
                 // Wrapping in case they give a bad `used_cap`
@@ -706,15 +687,9 @@ macro_rules! impl_vec_mut {
 
                 $struct_name::alloc_guard(new_layout.size())?;
 
-                // ONLY a buffer we allocated ourselves (`DefaultRust`) may be handed to
-                // `realloc`. `current_layout()` reports `Some` for any `cap != 0`, which
-                // is NOT the same question: a vec built by `from_const_slice` points at
-                // `&'static` memory (`NoDestructor`), and one handed over by C owns its
-                // buffer elsewhere (`External`). Realloc'ing either would tell the Rust
-                // allocator to free memory it never handed out.
-                //
-                // Everything else therefore gets a fresh allocation with the existing
-                // elements copied across.
+                // Only `DefaultRust` buffers may be passed to `realloc`; `&'static`
+                // (`NoDestructor`) and C-owned (`External`) buffers must allocate fresh
+                // memory and copy elements across.
                 let owns_buffer = self.owns_buffer();
 
                 let res = unsafe {
@@ -726,10 +701,8 @@ macro_rules! impl_vec_mut {
                         ),
                         _ => {
                             let fresh = alloc::alloc::alloc(new_layout);
-                            // NOTE: for `External`, the original buffer is left for its
-                            // owner to free — we must not touch it. That orphans its
-                            // destructor, but leaking is strictly better than the
-                            // cross-allocator free this used to do.
+                            // Leave `External` buffers for their original owner to free
+                            // rather than attempting a cross-allocator deallocation.
                             if !fresh.is_null() && self.len > 0 {
                                 core::ptr::copy_nonoverlapping(
                                     self.ptr,
@@ -748,12 +721,8 @@ macro_rules! impl_vec_mut {
 
                 self.ptr = res as *mut $struct_type;
                 self.cap = new_cap;
-                // The buffer is now heap memory WE own, whatever it was before, so the
-                // tag has to follow. Leaving it as `NoDestructor` was a use-after-free:
-                // `clone_self` branches on this tag and would take the shallow
-                // pointer-copy path, so the clone and the original aliased one
-                // allocation — and the next growth realloc'd it out from under the other
-                // side. (`Drop` would also have leaked it.)
+                // Update destructor tag to `DefaultRust` now that we own the heap buffer
+                // so `clone_self` deep-copies and `Drop` frees it properly.
                 self.mark_rust_owned();
 
                 Ok(())
@@ -927,8 +896,7 @@ macro_rules! impl_vec_clone {
                 }
             }
 
-            /// NOTE: CLONES the memory if the memory is external or &'static
-            /// Moves the memory out if the memory is library-allocated
+            /// Deep-copies library-owned or external buffers; `NoDestructor` handles share the static slice.
             #[inline]
             #[must_use]
             pub fn clone_self(&self) -> Self {
@@ -941,9 +909,7 @@ macro_rules! impl_vec_clone {
                         flags: self.flags,
                     },
                     $destructor_name::External(_) | $destructor_name::DefaultRust => {
-                        // `from_vec` starts a fresh buffer with `flags: 0`; the
-                        // flags describe the VALUE (e.g. "this string is a
-                        // translation key"), so a copy keeps them.
+                        // Preserve `flags` across `from_vec` since they carry value metadata.
                         let mut copy = Self::from_vec(self.as_ref().to_vec());
                         copy.flags = self.flags;
                         copy
@@ -951,8 +917,7 @@ macro_rules! impl_vec_clone {
                 }
             }
 
-            /// NOTE: CLONES the memory if the memory is external or &'static
-            /// Moves the memory out if the memory is library-allocated
+            /// Converts into an owned `Vec`, cloning external or `&'static` slices and moving library-owned buffers.
             #[inline]
             #[must_use]
             pub fn into_library_owned_vec(self) -> alloc::vec::Vec<$struct_type> {
@@ -1045,8 +1010,7 @@ macro_rules! impl_option_inner {
                     $struct_name::Some(t) => Some(t),
                 }
             }
-            // Returns the PREVIOUS value (mem::replace semantics); callers may discard it,
-            // so #[must_use] would be wrong here.
+            // Returns the previous value (`mem::replace` semantics); callers may discard it.
             #[allow(clippy::return_self_not_must_use)]
             pub const fn replace(&mut self, value: $struct_type) -> $struct_name {
                 ::core::mem::replace(self, $struct_name::Some(value))
@@ -1118,11 +1082,8 @@ macro_rules! impl_option {
     ($struct_type:ident, $struct_name:ident, copy = false, [$($derive:meta),* ]) => (
         $(#[derive($derive)])*
         #[repr(C, u8)]
-        // This arm (copy = false) deliberately does NOT derive Copy so the
-        // wrapper can hold non-Copy payloads; missing_copy_implementations is a
-        // false positive for the Copy-payload instantiations routed through here.
-        // The size lints: this is the C API's `repr(C)` option, boxing the
-        // payload would change its ABI.
+        // Non-Copy arm for C ABI `repr(C)` option; `missing_copy_implementations` and
+        // `variant_size_differences` / `large_enum_variant` are intentional here.
         #[allow(missing_copy_implementations, variant_size_differences)]
         #[allow(clippy::large_enum_variant)]
         pub enum $struct_name {
@@ -1345,10 +1306,7 @@ mod option_move_tests {
 
     crate::impl_option!(Counted, OptionCounted, copy = false, [Debug, Clone]);
 
-    /// Unwrapping an option the caller owns moves its value out. A widget
-    /// that unwrapped its optional child DOM this way deep-copied the whole
-    /// subtree and dropped the original: most of the window, several times
-    /// per rebuild of AzDrive's window (40 % of its layout callback).
+    /// Verifies unwrapping an owned option moves the value out without deep-copying.
     #[test]
     fn an_owned_option_is_unwrapped_without_a_copy() {
         let before = CLONES.with(Cell::get);

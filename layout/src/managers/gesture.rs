@@ -140,8 +140,8 @@ pub struct GestureConfig {
 /// The name this struct had when it held the detection thresholds only.
 pub type GestureDetectionConfig = GestureConfig;
 
-/// How far from each edge of the window the system takes a swipe, in logical pixels: the numbers of one kind of
-/// system gesture region ([`SystemGestureInsets`]).
+/// How far from each edge of the window the system takes a swipe, in logical pixels: the numbers of one
+/// kind of system gesture region (`SystemGestureInsets`).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct EdgeInsetsPx {
@@ -170,14 +170,10 @@ impl EdgeInsetsPx {
     }
 }
 
-/// Where the system takes the swipes of its own gestures (the back swipe from the side edges, the home and
-/// app-switch swipes at the bottom, the shade at the top) - the three kinds of region Android reports in
-/// `WindowInsets` (`getSystemGestureInsets`, `getMandatorySystemGestureInsets`, `getTappableElementInsets`).
-/// A touch that starts inside one of them may be taken by the system before the app sees the end of it (the
-/// app gets a cancel: [`crate::window::LayoutWindow::cancel_touch_gestures`]); a slider or a drawer handle
-/// there should be moved in, or its rect excluded
-/// ([`crate::window::LayoutWindow::set_system_gesture_exclusion_rects`]). A shell fills it at window creation
-/// and whenever the insets change; a window nobody filled it for has no regions (the desktop).
+/// Edge regions reserved by the OS for system navigation gestures (side back swipes, bottom home/recents, top shade).
+///
+/// - Mirrors Android `WindowInsets` (`getSystemGestureInsets`, `getMandatorySystemGestureInsets`, `getTappableElementInsets`); zeroed on desktop platforms.
+/// - Touches starting inside these regions may be intercepted by the system (`cancel_touch_gestures`); inset interactive controls or exclude their rects via `set_system_gesture_exclusion_rects`.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct SystemGestureInsets {
@@ -319,54 +315,27 @@ impl GestureConfig {
     }
 }
 
-/// Single input sample with position and timestamp.
+/// Single pointer, touch, or pen input sample with position, pressure, tilt, and timestamp.
 ///
-/// `#[repr(C)]` because it crosses the C ABI through
-/// `CallbackInfo::get_last_input_sample`. Field order is by DECREASING
-/// ALIGNMENT, not by topic - `repr(C)` lays it out literally, and the
-/// topical order cost 8 bytes of padding per sample, which the api checker
-/// refuses to proceed on. It is deliberately NOT `Copy`, unlike
-/// `PenState` beside it: `timestamp` is an `Instant`, which on a `std` build
-/// owns a boxed platform clock reading with a destructor.
+/// - Uses `#[repr(C)]` for C ABI compatibility via `CallbackInfo::get_last_input_sample` (fields ordered by alignment to avoid padding).
+/// - Intentionally not `Copy` because `timestamp` (`Instant`) may own a boxed platform clock handle on `std` builds.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct InputSample {
-    /// Timestamp when this sample was recorded (from `ExternalSystemCallbacks`).
-    ///
-    /// Spelled as the real type and not through this module's `CoreInstant`
-    /// alias: the codegen reads the field's written type verbatim, so an alias
-    /// here produces an `AzCoreInstant` in the C header that does not exist.
+    /// Timestamp recorded from `ExternalSystemCallbacks` when this input sample arrived.
     pub timestamp: azul_core::task::Instant,
     /// Unique, monotonic event ID for ordering (atomic counter)
     pub event_id: u64,
     /// Position in logical coordinates (window-local, Y=0 at top of window)
     pub position: LogicalPosition,
-    /// Position in virtual screen coordinates (Y=0 at top of primary monitor).
+    /// Pointer position in virtual screen logical pixels (`Y = 0` at top of primary monitor).
     ///
-    /// Computed as `window_position + position` at the time the sample is recorded.
-    /// This is stable during window drags because `window_pos + cursor_local`
-    /// always equals the true screen position, even when the window moves.
-    ///
-    /// All coordinates are in logical pixels (HiDPI-independent).
-    /// On Wayland, this is an estimate (compositor does not expose global position).
+    /// - Computed as `window_position + position` at sample time so it remains consistent during window drags.
+    /// - Estimated on Wayland because the compositor does not expose global coordinates.
     pub screen_position: LogicalPosition,
-    /// Pen/stylus tilt angles in degrees.
-    /// Range: typically -90.0 to 90.0, both zero = perpendicular.
-    ///
-    /// A NAMED struct rather than a `(f32, f32)`, because a tuple has no C
-    /// representation and this whole sample was unreachable from a binding
-    /// while it carried two. `PenTilt` is not a new type invented for that -
-    /// it already existed and `PenState::tilt` beside it already used it, so
-    /// the tuple here was the odd one out; the conversion that used to happen
-    /// one level down (`PenTilt { x_tilt: tilt.0, .. }`) simply moved up.
+    /// Pen/stylus tilt angles in degrees (typically `-90.0..=90.0`, where `(0.0, 0.0)` is perpendicular to the surface).
     pub tilt: crate::callbacks::PenTilt,
-    /// Touch contact extent in logical pixels. Zero for mouse input.
-    ///
-    /// `LogicalSize` for the same C-representation reason as `tilt`, and it
-    /// reuses an existing type rather than adding one because a width/height
-    /// pair in logical pixels IS a logical size. Not `TouchPoint`, which
-    /// models the same physical thing but as a major/minor ellipse plus an id,
-    /// a position and a force this sample already carries separately.
+    /// Touch contact area extent in logical pixels (`0.0` for mouse or pen input).
     pub touch_radius: LogicalSize,
     /// Pen/stylus pressure (0.0 to 1.0, 0.5 = default for mouse)
     pub pressure: f32,
@@ -524,13 +493,13 @@ pub struct DetectedDrag {
     pub session_id: u64,
 }
 
-/// Result of long-press detection
+/// Result of long-press detection (position + hold duration).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct DetectedLongPress {
-    /// Position where long press is happening
+    /// Position where the long press is happening
     pub position: LogicalPosition,
-    /// How long the button has been held (milliseconds)
+    /// How long the pointer has been held in place (milliseconds)
     pub duration_ms: u64,
     /// Whether the callback has already been invoked for this long press
     pub callback_invoked: bool,
@@ -538,13 +507,17 @@ pub struct DetectedLongPress {
     pub session_id: u64,
 }
 
-/// Primary direction of a gesture
+/// Dominant direction of a swipe gesture, used by `CallbackInfo::get_swipe_direction()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub enum GestureDirection {
+    /// Detected swipe/pan direction up.
     Up,
+    /// Detected swipe/pan direction down.
     Down,
+    /// Detected swipe/pan direction left.
     Left,
+    /// Detected swipe/pan direction right.
     Right,
 }
 
@@ -569,18 +542,10 @@ impl_option!(
     [Debug, Clone, Copy, PartialEq, Eq]
 );
 
-/// Result of pinch gesture detection.
+/// Result of pinch/zoom gesture detection.
 ///
-/// `scale` is CUMULATIVE: the scale since the gesture began, on every source
-/// (two touches, a trackpad magnify, a platform recognizer). A consumer zooms
-/// by the ratio of successive updates of one gesture - `scale / previous`,
-/// with `previous = 1.0` on the update that has `began` set - and never by an
-/// update's scale on its own.
-///
-/// `ended` marks the gesture's last update: the fingers lifted. Its `scale`
-/// is the gesture's final one (no step of its own), so a consumer that zooms
-/// by the ratio does nothing more there and can settle: snap to a zoom
-/// level, render at full quality. Without it an app could only debounce.
+/// - `scale` is cumulative since the gesture started across all input sources (touch, trackpad magnify, native recognizers); apply incremental zoom via `scale / previous_scale` (starting from `previous_scale = 1.0` when `began` is `true`).
+/// - `ended` marks the final event when fingers lift or the gesture cancels, repeating the final `scale` so consumers can snap or settle rendering without extra zoom steps.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct DetectedPinch {
@@ -601,10 +566,7 @@ pub struct DetectedPinch {
     /// measured from 1.0 here, and a new gesture starts no matter what the
     /// last one ended at.
     pub began: bool,
-    /// This is the last update of its gesture (once per gesture, where the
-    /// source reports an end): the fingers lifted, or the OS cancelled the
-    /// gesture. `scale` repeats the last update's. A one-step gesture (a
-    /// Ctrl + wheel notch) has `began` and `ended` both.
+    /// Whether this is the final event of the gesture (fingers lifted or cancelled by the OS); `scale` repeats the last step, and single-step gestures (such as Ctrl+wheel) set both `began` and `ended`.
     pub ended: bool,
 }
 
@@ -652,7 +614,7 @@ pub enum TrackpadGesturePhase {
 /// `current_distance / initial_distance == scale`.
 const PINCH_NOMINAL_DISTANCE: f32 = 100.0;
 
-/// Result of rotation gesture detection
+/// Result of rotation gesture detection (angle + center + duration).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct DetectedRotation {
@@ -660,7 +622,7 @@ pub struct DetectedRotation {
     pub angle_radians: f32,
     /// Center point of rotation
     pub center: LogicalPosition,
-    /// Duration of rotation (milliseconds)
+    /// Duration of rotation so far, in milliseconds
     pub duration_ms: u64,
 }
 
@@ -682,40 +644,19 @@ pub struct PenState {
     pub barrel_button_pressed: bool,
     /// Unique identifier for this pen device
     pub device_id: u64,
-    /// Tangential / cylinder pressure (0.0 to 1.0). Wacom Air Brush wheel,
-    /// Surface Slim Pen 2 secondary axis. `0.0` means "not reported".
-    /// Maps to W3C `PointerEvent.tangentialPressure`.
+    /// Tangential/barrel wheel pressure in `0.0..=1.0` (`0.0` when unreported, e.g. Wacom Airbrush wheel or Surface Slim Pen 2; maps to W3C `PointerEvent.tangentialPressure`).
     pub tangential_pressure: f32,
-    /// Barrel roll angle in radians (–π to π). Wacom Art Pen rotation,
-    /// Surface Pen barrel-roll axis. `0.0` means "not reported" (devices
-    /// that do report it sweep through the full range as the user rolls
-    /// the pen — the resting state isn't necessarily zero, so callers
-    /// should compare deltas, not absolute values).
-    /// Maps to W3C `PointerEvent.twist` (in radians, not degrees).
+    /// Barrel roll angle in radians (`-pi` to `pi`, `0.0` when unreported; maps to W3C `PointerEvent.twist`); compare deltas across samples because resting angle is device-dependent.
     pub barrel_roll_rad: f32,
-    /// Per-tool identity for hand-held pens that report it (Wintab GUID,
-    /// Apple Pencil session id, S-Pen serial). `0` means "not reported".
-    /// Distinct from `device_id` so callers can both identify the
-    /// hardware (`device_id`) *and* which tip / lead / button cluster is
-    /// in use (`tool_id`).
+    /// Per-tool identifier for styluses that distinguish individual tips or tools (Wintab GUID, Apple Pencil session id, S-Pen serial; `0` when unreported), complementing `device_id`.
     pub tool_id: u32,
-    /// MEASURED report rate of this tool in Hz - an exponential moving
-    /// average of the interval between pen samples, because no platform
-    /// protocol carries the nominal rate (tablet-v2, XI2 and Wintab all
-    /// omit it). `0.0` until two samples arrive in the current proximity
-    /// session; re-converges within ~10 packets after proximity-in. Apps
-    /// use it to size smoothing windows and interpolation ("this pen
-    /// reports at 133Hz, the display at 60Hz").
-    pub report_rate_hz: f32,
-    /// Distance from the surface while hovering, normalized 0.0-1.0 against
-    /// the tool's OWN sensing range. `0.0` = touching, or not reported.
+    /// Measured input report rate for this tool in Hz, computed as an exponential moving average of sample intervals.
     ///
-    /// The scale is the device's, not millimetres: Wayland's `distance` is a
-    /// 16-bit fraction of maximum range and Win32 reports only in/out of
-    /// range at all. So it is a value to compare against itself over time — a
-    /// brush preview that grows as the pen approaches — not one to measure
-    /// with. Check `in_contact` first; a hovering pen has `pressure == 0.0`
-    /// and a touching one has `hover_distance == 0.0`.
+    /// - Starts at `0.0` until two samples arrive in the current proximity session and converges within ~10 packets; useful for sizing smoothing windows and frame interpolation.
+    pub report_rate_hz: f32,
+    /// Normalized hover height above the digitizer in `0.0..=1.0` (`0.0` when touching or unreported).
+    ///
+    /// - Scale is relative to the device's own sensing range rather than millimeters (Wayland 16-bit fraction, Win32 binary in/out of range); check `in_contact` to distinguish contact from hover.
     pub hover_distance: f32,
     /// Which tool of the tablet this is. `Unknown` where the platform does
     /// not classify, which is most of them outside Wayland.
@@ -747,17 +688,9 @@ impl Default for PenState {
     }
 }
 
-/// State of a tablet **pad** — the tablet body's own hardware controls,
-/// distinct from the pen ([`PenState`] already covers eraser / barrel button /
-/// barrel roll / tilt / pressure).
+/// Hardware control state of a drawing tablet pad body (buttons, touch rings, strips, dials), separate from stylus state in `PenState`.
 ///
-/// Named for the hardware class, not a vendor: the protocol behind it is
-/// `zwp_tablet_pad_v2` on Wayland and `XInput2` valuators on X11, and Huion,
-/// XP-Pen, Gaomon and Apple's own tablets all report through it.
-///
-/// Populated by the platform
-/// backend (`dll/src/desktop/extra/wacom_pad/`: Wintab on Windows,
-/// libwacom+libinput on Linux, the driver's `NSEvent` tablet events on macOS).
+/// - Populated from `zwp_tablet_pad_v2` on Wayland, `XInput2` valuators on X11, Wintab on Windows, `libwacom`/`libinput` on Linux, and tablet `NSEvent`s on macOS across Wacom, Huion, XP-Pen, Gaomon, and Apple devices.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct TabletPadState {
@@ -766,25 +699,15 @@ pub struct TabletPadState {
     // last for the same reason. ~8 bytes per instance.
     /// Tablet device id (to distinguish pads on multi-tablet setups).
     pub device_id: u64,
-    /// `ExpressKey` bitset — bit `n` set ⇔ hardware button `n` is held (up to
-    /// 32). Read via [`TabletPadState::express_key`].
+    /// `ExpressKey` bitset - bit `n` set hardware button `n` is held (up to
+    /// 32). Read via `TabletPadState::express_key`.
     pub express_keys: u32,
-    /// Touch-ring / touch-strip absolute position, `0.0`–`1.0`. Only
-    /// meaningful while [`TabletPadState::touch_ring_active`] is `true`.
+    /// Touch-ring / touch-strip absolute position, `0.0`-`1.0`. Only
+    /// meaningful while `TabletPadState::touch_ring_active` is `true`.
     pub touch_ring: f32,
-    /// Touch-STRIP absolute position, `0.0`-`1.0`. Only meaningful while
-    /// [`TabletPadState::strip_active`] is `true`.
-    ///
-    /// A strip is not a ring: Intuos Pro bodies have both, and a pad that has
-    /// one usually does not have the other. Folding them into a single field
-    /// would make a strip look like a ring stuck at one angle.
+    /// Absolute touch-strip position in `0.0..=1.0` (distinct from `touch_ring`), valid only while `strip_active` is `true`.
     pub strip: f32,
-    /// Dial rotation since the last frame, in radians. `0.0` = no motion.
-    ///
-    /// From `zwp_tablet_pad_dial_v2`, which both Linux backends already bind.
-    /// A DELTA rather than a position because a dial has no endstops — it is
-    /// the same primitive as a Surface Dial or a Wear crown, which is why
-    /// this is also the field a future `DialState` would read.
+    /// Dial rotation delta since the last frame in radians (`0.0` = no motion), matching `zwp_tablet_pad_dial_v2` and `DialState::delta_rad`.
     pub dial_delta: f32,
     /// Which mode the pad's button group is in. Wacom pads multiplex their
     /// `ExpressKeys` across modes, and the ring LEDs show which is active, so
@@ -841,7 +764,7 @@ pub const TABLET_CAP_WHEEL: u32 = 16;
 /// [`TabletDeviceInfo::capabilities`]: a pad touch-ring or touch-strip.
 pub const TABLET_CAP_TOUCHRING: u32 = 32;
 
-/// What kind of input device a [`TabletDeviceInfo`] describes.
+/// What kind of input device a `TabletDeviceInfo` describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub enum TabletToolKind {
@@ -856,36 +779,21 @@ pub enum TabletToolKind {
     Touch,
     /// Recognised as tablet-adjacent, kind unknown.
     Unknown,
-    /// A brush tool. APPENDED at the end for ABI stability.
-    ///
-    /// These five complete the `zwp_tablet_tool_v2` vocabulary, which is the
-    /// richest of the platform sets — macOS `NSPointingDeviceType` and Qt's
-    /// `PointerType` are both subsets of it. Widening this enum rather than
-    /// adding a parallel `PenToolType` keeps one name for one concept: an app
-    /// that switches on the tool it is holding should not have to ask which
-    /// API told it.
+    /// A brush stylus tool (completing the `zwp_tablet_tool_v2` tool vocabulary).
     Brush,
     /// A pencil tool.
     Pencil,
-    /// An airbrush — the tool whose `slider` axis becomes
+    /// An airbrush - the tool whose `slider` axis becomes
     /// `PenState.tangential_pressure`.
     Airbrush,
     /// A tablet mouse / puck: rides on the tablet surface, reports absolute
-    /// position, and is NOT the system pointer.
+    /// position, and is not the system pointer.
     Mouse,
-    /// A lens cursor — a puck with crosshairs, for tracing.
+    /// A lens cursor - a puck with crosshairs, for tracing.
     Lens,
 }
 
-/// Identity and capabilities of one tablet input device — the `xinput list`
-/// level of information: enough for an app to tell the user WHICH tablet is
-/// in use, offer a device picker, or configure a custom mapping.
-///
-/// Produced by the platform backends (X11: `XIQueryDevice` plus the
-/// `Device Product ID` / `Device Node` properties; Wayland: the
-/// `zwp_tablet_v2` descriptive events). A field the backend cannot know is
-/// zero / empty rather than guessed — Wayland, for example, does not report
-/// a physical size.
+/// Identity and capability details for a stylus or graphics tablet device (zero/empty for fields the backend cannot query).
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct TabletDeviceInfo {
@@ -893,11 +801,11 @@ pub struct TabletDeviceInfo {
     /// "Wacom One Pen Display 13 Pen stylus"; Wayland: the tablet's name).
     pub name: AzString,
     /// Human-readable vendor ("Wacom", "Huion", ...) resolved from
-    /// `vendor_id` via [`tablet_usb_vendor_name`]; empty when unknown.
+    /// `vendor_id` via `tablet_usb_vendor_name`; empty when unknown.
     pub vendor_name: AzString,
-    /// Kernel device node (`/dev/input/event..`) where known, else empty.
+    /// Kernel device node (/dev/input/event..) where known, else empty.
     pub path: AzString,
-    /// The id [`PenState::device_id`] / [`TabletPadState::device_id`] report
+    /// The id `PenState::device_id` / `TabletPadState::device_id` report
     /// on the same backend, so live state can be matched to an entry here.
     pub device_id: u64,
     /// USB vendor id (0 = unknown).
@@ -906,18 +814,16 @@ pub struct TabletDeviceInfo {
     pub product_id: u32,
     /// What this device is.
     pub kind: TabletToolKind,
-    /// `TABLET_CAP_*` bitset.
+    /// `TABLET_CAP_*` bitset: 1 pressure, 2 tilt, 4 rotation, 8 slider, 16 wheel, 32 touch-ring.
     pub capabilities: u32,
-    /// The driver's RAW pressure maximum (X11: the valuator range; Wayland:
-    /// 65535). [`PenState::pressure`] is already normalized to 0..=1 — this
-    /// is diagnostic, for apps that build their own curves.
+    /// Driver's raw maximum pressure count (X11 valuator range, Wayland 65535) for diagnostics or custom pressure curves; `PenState::pressure` is already normalized to `0.0..=1.0`.
     pub pressure_max: f32,
     /// Active-area width in millimeters, 0.0 = unknown. On X11 this comes
     /// from the `Abs X` valuator's range and resolution (units per meter).
     pub physical_width_mm: f32,
     /// Active-area height in millimeters, 0.0 = unknown.
     pub physical_height_mm: f32,
-    /// Number of buttons the device reports (a pad: its `ExpressKeys`).
+    /// Number of buttons the device reports (pad: ExpressKeys).
     pub num_buttons: u32,
 }
 
@@ -1105,16 +1011,9 @@ pub struct GestureAndDragManager {
     touch_pinch_pair: Option<(u64, u64)>,
 }
 
-/// Gesture detected by a platform-native recognizer.
+/// Gesture event reported by a platform-native recognizer (iOS `UIKit`, Android `GestureDetector`, macOS `NSGestureRecognizer`).
 ///
-/// Platform backends construct one of these in their gesture-recognizer
-/// callbacks (iOS `UIKit`, Android `GestureDetector`, macOS
-/// `NSGestureRecognizer`) and hand it to
-/// [`GestureAndDragManager::inject_native_gesture`]. The in-process
-/// `detect_*` methods then return the native result, sidestepping their
-/// fallback heuristics. On platforms with poor native gesture support
-/// (X11 / Wayland touch, headless), backends never inject and the
-/// in-process detector remains authoritative.
+/// - Injected via `GestureAndDragManager::inject_native_gesture` so `detect_*` methods return native results directly; platforms without native recognizers (X11/Wayland touch, headless) rely on the in-process detector.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C, u8)]
 pub enum NativeGestureEvent {
@@ -5270,17 +5169,9 @@ mod autotest_generated {
     }
 }
 
-/// One rotary control — a dial, wheel or crown.
+/// Unified state for a rotary controller (Microsoft Surface Dial `RadialController`, Wayland `zwp_tablet_pad_dial_v2`, Android Wear `SOURCE_ROTARY_ENCODER`, Apple Digital Crown).
 ///
-/// Four platforms converged on the same primitive independently: Microsoft's
-/// `RadialController` (the Surface Dial), Wayland's `zwp_tablet_pad_dial_v2`,
-/// Android's `SOURCE_ROTARY_ENCODER` (a Wear crown) and the Apple Digital
-/// Crown. One type covers all four because they agree on what a dial is.
-///
-/// Rotation is a DELTA, not a position, and that is the defining property: a
-/// dial has no endstops, so there is no absolute angle to report and no
-/// meaningful zero to return to. An app integrates the deltas into whatever
-/// value it is controlling.
+/// - Reports relative rotation deltas (`delta_rad`) rather than absolute angles because rotary dials have no physical endstops; callers integrate deltas into target values.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct DialState {
@@ -5288,19 +5179,12 @@ pub struct DialState {
     pub device_id: u64,
     /// Rotation since the last frame, in radians. Positive is clockwise.
     pub delta_rad: f32,
-    /// Detents crossed since the last frame, for a dial with physical
-    /// clicks. `0.0` on a smooth dial. Fractional on a high-resolution one,
-    /// for the same reason `axis_value120` is.
+    /// Detents crossed since the last frame (`0.0` on smooth dials; may be fractional on high-resolution detented wheels, matching `axis_value120`).
     pub detent_count: f32,
     /// Whether the dial is currently pressed. Surface Dial and most crowns
     /// click; a tablet pad dial usually does not.
     pub pressed: bool,
-    /// Where the dial sits on screen, when it is ON the screen.
-    ///
-    /// Only the Surface Dial on a Surface Studio reports this — the device is
-    /// physically placed on the display and the OS gives its contact point, so
-    /// an app can draw a radial menu around it. `None` everywhere else,
-    /// including for the same Dial used off-screen.
+    /// On-display contact position for dials placed directly on a screen (such as Surface Dial on Surface Studio), or `None` for off-screen dials and other platforms.
     pub contact_position: azul_core::geom::OptionLogicalPosition,
 }
 

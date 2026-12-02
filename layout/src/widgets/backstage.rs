@@ -76,6 +76,16 @@ use crate::callbacks::CallbackInfo;
 
 /// Callback signature invoked when a nav item is clicked (receives the item
 /// index).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the clicked backstage navigation item (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type BackstageOnNavSelectCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     BackstageOnNavSelect,
@@ -186,10 +196,9 @@ const BACK_D: isize = 38;
 
 // -- Theme --
 
-/// Color palette from which a full [`BackstageStyle`] is derived via
-/// [`BackstageStyle::from_theme`]. All fields are plain colors, so themes
-/// are trivially constructible over FFI. Preset:
-/// [`BackstageTheme::office_2013`] (the default).
+/// Color palette used by `BackstageStyle::from_theme` to derive backstage styles.
+///
+/// All fields are plain colors for FFI constructibility; defaults to `BackstageTheme::office_2013`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct BackstageTheme {
@@ -222,15 +231,15 @@ impl BackstageTheme {
         }
     }
 
-    /// Extracts a backstage palette from the OS theme.
+    /// Builds a `BackstageTheme` palette from `SystemStyle`, falling back to Office 2013 values for unreported platform colors.
     ///
-    /// The nav column is an ACCENT-FILLED band and the pane behind it is the
-    /// window surface, so those two system colours carry the whole screen. A
-    /// colour the platform does not report falls back to that field's own
-    /// Office-2013 value, never to another derived value; same discipline as
-    /// [`super::ribbon::RibbonTheme::from_system`], no colour arithmetic.
+    /// # Arguments
     ///
-    /// Takes the style by value (FFI constructor convention).
+    /// * `style` - Style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `BackstageTheme` instance initialized via `from_system` (for example `BackstageTheme::from_system(...)`).
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         let d = Self::office_2013();
@@ -254,10 +263,11 @@ impl BackstageTheme {
 }
 
 impl BackstageTheme {
-    /// The Office 2010 palette, the flat theme's File page and the default:
-    /// a silver-blue navigation column in dark text beside white paper, the
-    /// yellow hover, the orange selection. Page-neutral (`is_office_2010`):
-    /// it goes dark with the window.
+    /// Returns the default Office 2010 palette for the flat backstage theme.
+    ///
+    /// # Returns
+    ///
+    /// A new `BackstageTheme` instance initialized via `office_2010` (for example `BackstageTheme::office_2010(...)`).
     #[must_use]
     pub const fn office_2010() -> Self {
         Self {
@@ -586,77 +596,30 @@ fn theme_content(t: &BackstageTheme) -> CssPropertyWithConditionsVec {
 
 // -- Style --
 
-/// All part styles of the backstage. Every part defaults to the the Office-2013-era look
-/// look; replace any field for finer control (the same override API as
-/// [`super::ribbon::RibbonStyle`]).
+/// Visual style overrides for every DOM part of the backstage, defaulting to the Office-2013 look (same override API as `super::ribbon::RibbonStyle`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct BackstageStyle {
     /// The palette this style bundle was derived from. Kept for consumers
     /// deriving matching custom parts.
     pub theme: BackstageTheme,
-    /// Root container (horizontal: nav column beside the right side).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Root container style (horizontal: nav column beside the right side). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub root_style: OptionCssPropertyWithConditionsVec,
-    /// The nav column.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the nav column. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub nav_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into the back [`Button`] (the ring).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Container style injected into the back `Button` (the ring). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub back_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the back [`Button`] (the arrow).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Icon style injected into the back `Button` (the arrow). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub back_icon_style: OptionCssPropertyWithConditionsVec,
-    /// One nav item.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for one nav item. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub nav_item_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to the active nav item.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style properties appended to the active nav item. Defaults to `None` (derived from `theme` at render time); `Some(empty)` appends no properties.
     pub nav_item_active_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to a `gap_before` nav item.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style properties appended to a `gap_before` nav item. Defaults to `None` (derived from `theme` at render time); `Some(empty)` appends no properties.
     pub nav_item_gap_style: OptionCssPropertyWithConditionsVec,
-    /// The right side (title strip over content).
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the right side (title strip over content). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub right_style: OptionCssPropertyWithConditionsVec,
-    /// The content host for the active pane.
-    ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
-    /// not express.
+    /// Style for the content host of the active pane. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub content_style: OptionCssPropertyWithConditionsVec,
 }
 
@@ -667,22 +630,41 @@ impl BackstageStyle {
         Self::from_theme(BackstageTheme::office_2013())
     }
 
-    /// The Office 2010 look (see [`BackstageTheme::office_2010`]) - the
-    /// default, the flat theme's File page.
+    /// Returns the default Office 2010 flat-theme `BackstageStyle` (see `BackstageTheme::office_2010`).
+    ///
+    /// # Returns
+    ///
+    /// A new `BackstageStyle` instance initialized via `office_2010` (for example `BackstageStyle::office_2010(...)`).
     #[must_use]
     pub const fn office_2010() -> Self {
         Self::from_theme(BackstageTheme::office_2010())
     }
 
     /// Every part style, derived from the OS theme - see
-    /// [`BackstageTheme::from_system`]. Takes the style by value (FFI
+    /// `BackstageTheme::from_system`. Takes the style by value (FFI
     /// constructor convention).
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `BackstageStyle` instance initialized via `from_system` (for example `BackstageStyle::from_system(...)`).
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         Self::from_theme(BackstageTheme::from_system(style))
     }
 
-    /// Derives every part style from the given palette.
+    /// Derives every part style from the given palette. Pair with `BackstageTheme.from_system` to take the desktop's neutrals and then re-assert an app's own brand colors.
+    ///
+    /// # Arguments
+    ///
+    /// * `theme` - Theme parameter (`BackstageTheme`, passed as `BackstageTheme`).
+    ///
+    /// # Returns
+    ///
+    /// A new `BackstageStyle` instance initialized via `from_theme` (for example `BackstageStyle::from_theme(...)`).
     #[must_use]
     pub const fn from_theme(theme: BackstageTheme) -> Self {
         Self {
@@ -700,7 +682,7 @@ impl BackstageStyle {
     }
 
     /// The `root_style` this bundle renders with: the caller's override if there is
-    /// one, else derived from [`Self::theme`].
+    /// one, else derived from `theme`.
     #[must_use]
     pub fn resolved_root_style(&self) -> CssPropertyWithConditionsVec {
         self.root_style
@@ -798,14 +780,11 @@ impl Default for BackstageStyle {
 
 // -- Behavior --
 
-/// The interactions the backstage performs BY ITSELF. Each is the classic
-/// default and each can be turned off.
+/// Built-in backstage interactions enabled by default, each individually toggleable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct BackstageBehavior {
-    /// Pressing Escape invokes the back callback (office-2013: Esc leaves the
-    /// backstage). Attached as a window-level key handler on the root, so
-    /// it fires regardless of focus. Requires [`Backstage::on_back`].
+    /// When `true`, pressing Escape anywhere in the window invokes `Backstage::on_back` via a root-level key handler.
     pub close_on_escape: bool,
 }
 
@@ -835,7 +814,7 @@ impl Default for BackstageBehavior {
 
 // -- Data model --
 
-/// One backstage nav item ("Info", "Open", …).
+/// One backstage nav item ("Info", "Open", ...).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct BackstageNavItem {
@@ -847,6 +826,14 @@ pub struct BackstageNavItem {
 
 impl BackstageNavItem {
     /// Creates a nav item without a gap.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `BackstageNavItem` instance ready for configuration or use.
     #[must_use]
     pub const fn new(label: AzString) -> Self {
         Self {
@@ -897,7 +884,7 @@ pub struct Backstage {
     /// item index).
     pub on_nav_select: OptionBackstageOnNavSelect,
     /// Optional callback fired by the back button (and by Escape, if
-    /// [`BackstageBehavior::close_on_escape`] is set).
+    /// `BackstageBehavior::close_on_escape` is set).
     pub on_back: OptionButtonOnClick,
     /// Optional strip rendered above the content, right of the nav column
     /// (office-2013: the white title bar area with the window buttons).
@@ -909,11 +896,7 @@ pub struct Backstage {
     pub behavior: BackstageBehavior,
     /// All part styles (defaults to the the Office-2013-era look look).
     pub style: BackstageStyle,
-    /// The widget theme, or `None` to follow the app theme
-    /// (`AppConfig::with_theme`). Flat is the Office look [`Self::style`]
-    /// describes; flora lays the flyout drawer of flora.css - a leaf of
-    /// paper, inset keys, the selected item a sunken stone - on the same
-    /// column. A part the caller set in [`Self::style`] wins in either theme.
+    /// Widget theme override, or `None` to follow the application theme (`AppConfig::with_theme`); `Flat` uses `style`, `Flora` applies the flyout drawer look, and fields set in `style` override either theme.
     pub theme: OptionUiTheme,
 }
 
@@ -949,6 +932,14 @@ pub static OFFICE_2013_NAV_LABELS: &[&str] = &[
 impl Backstage {
     /// Creates a backstage with the given nav items, item 0 active, no
     /// callbacks and no content, in the the Office-2013-era look style.
+    ///
+    /// # Arguments
+    ///
+    /// * `nav_items` - Nav items parameter (`BackstageNavItemVec`, passed as `BackstageNavItemVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Backstage` instance ready for configuration or use.
     #[must_use]
     pub fn new(nav_items: BackstageNavItemVec) -> Self {
         Self {
@@ -966,6 +957,10 @@ impl Backstage {
 
     /// The the Office-2013-era look nav: Info / New / Open / Save / Save As / Print /
     /// Share / Export / Close, then a gap, then Account / Options.
+    ///
+    /// # Returns
+    ///
+    /// A new `Backstage` instance initialized via `office_2013` (for example `Backstage::office_2013(...)`).
     #[must_use]
     pub fn office_2013() -> Self {
         let mut items: Vec<BackstageNavItem> = OFFICE_2013_NAV_LABELS
@@ -1014,6 +1009,11 @@ impl Backstage {
     }
 
     /// Sets the nav-select callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_nav_select` - Callback of type `BackstageOnNavSelectCallback` invoked by `Backstage::set_on_nav_select` (`BackstageOnNavSelectCallback` callback wrapper).
     pub fn set_on_nav_select<C: Into<BackstageOnNavSelectCallback>>(
         &mut self,
         data: RefAny,
@@ -1027,6 +1027,15 @@ impl Backstage {
     }
 
     /// Builder method: sets the nav-select callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_nav_select` - Callback of type `BackstageOnNavSelectCallback` invoked by `Backstage::with_on_nav_select` (`BackstageOnNavSelectCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Backstage` with `on nav select` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_nav_select<C: Into<BackstageOnNavSelectCallback>>(
         mut self,
@@ -1038,6 +1047,11 @@ impl Backstage {
     }
 
     /// Sets the back callback (back button + Escape).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_back` - Callback of type `ButtonOnClickCallback` invoked by `Backstage::set_on_back` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_back<C: Into<super::button::ButtonOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -1051,6 +1065,15 @@ impl Backstage {
     }
 
     /// Builder method: sets the back callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_back` - Callback of type `ButtonOnClickCallback` invoked by `Backstage::with_on_back` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Backstage` with `on back` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_back<C: Into<super::button::ButtonOnClickCallback>>(
         mut self,
@@ -1075,25 +1098,23 @@ impl Backstage {
         self
     }
 
-    /// Pick the widget theme: the backstage and its back button keep this
-    /// look whatever the app theme is. Unset (`None`), the backstage follows
-    /// the app theme (`AppConfig::with_theme`, flat by default).
+    /// Pins the widget theme for the backstage view (follows the app theme when unset).
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
-    /// Renders the backstage in its theme: a pinned theme is that look; no
-    /// theme follows the app theme (every part carries both looks, each
-    /// inside its `@theme(<name>)` block, in the structure of the theme the
-    /// DOM is built for). The tree is built ONCE either way, so the caller's
-    /// title strip and pane content are never cloned.
+    /// Renders the backstage DOM once without cloning title-strip or pane content, using the pinned theme or both `@theme(<name>)` rule sets when `theme` is `None`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Backstage::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let Self {

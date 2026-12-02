@@ -187,13 +187,12 @@ fn code_of(mut bits: u64) -> AzString {
     out.into()
 }
 
-/// Static-method namespace for UUID string generation ([`Uuid::v4`],
-/// [`Uuid::short`], [`Uuid::from_seed`], [`Uuid::short_from_seed`]). The
-/// struct only exists so the FFI layer can hang static methods off it.
+/// Namespace for generating deterministic process-local or seed-based UUIDs and short identifiers (`Uuid::v4`, `Uuid::short`, `Uuid::from_seed`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 #[allow(clippy::pub_underscore_fields)] // FFI/api.json static-namespace placeholder field
 pub struct Uuid {
+    /// Placeholder byte reserved for C ABI struct compatibility (zero in normal use).
     pub _reserved: u8,
 }
 
@@ -204,77 +203,91 @@ impl Default for Uuid {
 }
 
 impl Uuid {
-    /// Returns a zero-initialised handle. The struct only exists so the FFI
-    /// layer can hang static methods off it.
+    /// Returns a zero-initialized handle. The struct only exists so the FFI layer can hang static methods off it.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Uuid` instance ready for configuration or use.
     #[must_use]
     pub const fn new() -> Self {
         Self { _reserved: 0 }
     }
 
-    /// A fresh version-4-shaped UUID in canonical hyphenated lowercase form,
-    /// e.g. `"550e8400-e29b-41d4-a716-446655440000"` (36 characters).
+    /// Generates a canonical 36-character lowercase UUID unique within the current process.
+    /// Deterministic across runs; use `from_seed` with external entropy for cross-process identifiers.
     ///
-    /// Deterministic, not random - the value depends only on how many ids this
-    /// process has already minted. See the module docs before using one as
-    /// anything but a marker; [`Uuid::from_seed`] is the id to share.
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn v4() -> AzString {
         hex(next_bits())
     }
 
-    /// A fresh version-4-shaped UUID as a 22-character flickrBase58 string,
-    /// e.g. `"mhvXdrZT4jP5T8vBxuvm75"` - the same encoding `short-uuid` used to
-    /// print. The compact spelling for markers, log lines and URLs.
+    /// Generates a process-unique 22-character base58 identifier suitable for markers, logs, and URLs.
+    /// Deterministic across runs; use `short_from_seed` for cross-process identifiers.
     ///
-    /// Deterministic, not random - see [`Uuid::v4`] and the module docs.
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn short() -> AzString {
         base58(next_bits())
     }
 
-    /// The version-4-shaped UUID that is a pure function of `seed`, in
-    /// canonical hyphenated lowercase form (36 characters): the id for a file
-    /// name, an S3 key or a record that other processes and devices share,
-    /// where the process-local sequence of [`Uuid::v4`] would collide.
+    /// Generates a canonical 36-character lowercase UUID deterministically from `seed`, without modifying `Uuid::v4` or `Uuid::short` state.
+    /// Suitable for cross-process identifiers; do not derive from secrets, as `seed` can be recovered from the UUID.
     ///
-    /// The randomness comes from the caller: draw `seed` from the OS, a
-    /// hardware RNG or a server. The same seed gives the same id on every
-    /// platform and in every release; distinct seeds give distinct ids,
-    /// exactly. It never touches the marker tick, so [`Uuid::v4`] and
-    /// [`Uuid::short`] return what they would have returned anyway.
+    /// # Arguments
     ///
-    /// 64 bits of seed are enough for app ids (two random seeds are likely to
-    /// meet only after about 2^32 ids), but the id is not a security token:
-    /// the seed can be read back from it, so never seed it with a secret.
+    /// * `seed` - Seed value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn from_seed(seed: u64) -> AzString {
         hex(seed_bits(seed))
     }
 
-    /// [`Uuid::from_seed`] as a 22-character flickrBase58 string: the same
-    /// 128 bits, spelled like [`Uuid::short`]. Same seed, same id; see
-    /// [`Uuid::from_seed`] for where the seed comes from.
+    /// `Uuid::from_seed` as a 22-character flickrBase58 string: the same
+    /// 128 bits, spelled like `Uuid::short`. Same seed, same id; see
+    /// `Uuid::from_seed` for where the seed comes from.
+    ///
+    /// # Arguments
+    ///
+    /// * `seed` - Seed value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn short_from_seed(seed: u64) -> AzString {
         base58(seed_bits(seed))
     }
 
-    /// A human-friendly CODE, like a meeting code: `xq4-8kdm-2np` - ten
-    /// symbols in 3-4-3 groups from the 31-symbol alphabet without the
-    /// look-alikes `0 o 1 l i` (about 49 bits), easy to read aloud and type.
-    /// Not a UUID: fewer bits, no version field, and codes can repeat long
-    /// before UUIDs would (two random codes are likely to meet after about
-    /// 30 million). Deterministic like [`Uuid::v4`]: a marker unique within one
-    /// process; for a code other devices share, use [`Uuid::code_from_seed`].
+    /// Generates a process-unique 10-character readable code (`xxx-xxxx-xxx`, excluding ambiguous characters); use `Uuid::code_from_seed` for shared codes.
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn code() -> AzString {
         // The mixed high half of the tick's bits: `v4_shape` leaves it whole.
         code_of((next_bits() >> 64) as u64)
     }
 
-    /// [`Uuid::code`] as a pure function of `seed` (randomness from outside,
-    /// as for [`Uuid::from_seed`]): the same seed gives the same code; it never
+    /// `Uuid::code` as a pure function of `seed` (randomness from outside,
+    /// as for `Uuid::from_seed`): the same seed gives the same code; it never
     /// touches the marker tick.
+    ///
+    /// # Arguments
+    ///
+    /// * `seed` - Seed value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn code_from_seed(seed: u64) -> AzString {
         code_of(mix64(seed.wrapping_add(GAMMA)))

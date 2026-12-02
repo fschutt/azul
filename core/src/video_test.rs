@@ -40,10 +40,9 @@ mod autotest_generated {
 
     use super::*;
 
-    // --- helpers ---------------------------------------------------------
+    // Helpers
 
-    /// Owned (`DefaultRust`-destructor) `U8Vec` — the shape a real decode
-    /// worker hands back, so clone/drop actually exercise the allocator.
+    /// Owned (`DefaultRust` destructor) `U8Vec` matching decode worker output so clone/drop exercise the allocator.
     fn u8v(bytes: Vec<u8>) -> U8Vec {
         U8Vec::from_vec(bytes)
     }
@@ -67,7 +66,7 @@ mod autotest_generated {
         u128::from(width) * u128::from(height) * 4
     }
 
-    // --- VideoConfig::new (constructor) ----------------------------------
+    // VideoConfig::new
 
     /// invariants_hold: every non-source field is the documented default
     /// (autoplay on, no loop, BGRA8, t=0) and `source` is stored verbatim.
@@ -84,8 +83,7 @@ mod autotest_generated {
         assert_eq!(c.output_format, RawImageFormat::BGRA8);
     }
 
-    /// invariants_hold: `new` sets ONLY `source` — every other field stays
-    /// bit-for-bit identical to `Default`, for each of the three variants.
+    /// `VideoConfig::new` overrides only `source`, leaving all other fields identical to `Default`.
     #[test]
     fn config_new_only_overrides_source() {
         let d = VideoConfig::default();
@@ -115,9 +113,7 @@ mod autotest_generated {
         assert_eq!(VideoSource::default(), VideoSource::Url(Url::default()));
     }
 
-    /// unicode: a non-ASCII file path (emoji, CJK, RTL, combining marks) must
-    /// survive the `AzString` round-trip byte-for-byte — no truncation at a
-    /// multi-byte boundary, no re-encoding.
+    /// Non-ASCII file paths (emoji, CJK, RTL, combining marks) round-trip byte-for-byte through `AzString`.
     #[test]
     fn config_new_unicode_file_path_roundtrip() {
         let path = String::from("/tmp/vídeos/𝔘𝔫𝔦/影片 🎬/مقطع/e\u{0301}.mp4");
@@ -167,8 +163,7 @@ mod autotest_generated {
         assert_eq!(b.as_ref(), &[] as &[u8]);
     }
 
-    /// huge: a 1 MiB in-memory MP4 must move into the config with no copy loss —
-    /// check both ends of the buffer, not just the length.
+    /// A 1 MiB in-memory MP4 `Bytes` source is preserved intact at both ends of the buffer.
     #[test]
     fn config_new_huge_bytes_source_preserved() {
         const N: usize = 1 << 20;
@@ -185,9 +180,7 @@ mod autotest_generated {
         assert_eq!(b.get(N), None, "one past the end must be None, not UB");
     }
 
-    /// invariants_hold: `Clone` of a `Bytes` config is a DEEP copy — the clone
-    /// owns its own allocation and stays readable after the original is dropped
-    /// (a shallow copy here would be a double-free at the second drop).
+    /// `VideoConfig::clone` deep-copies `Bytes` sources so clones outlive dropping the original.
     #[test]
     fn config_clone_of_bytes_is_deep_and_survives_original_drop() {
         let original = VideoConfig::new(VideoSource::Bytes(u8v(vec![1, 2, 3, 4, 5])));
@@ -205,9 +198,7 @@ mod autotest_generated {
         assert_eq!(source_bytes(&cloned.source).as_ref(), &[1, 2, 3, 4, 5]);
     }
 
-    /// invariants_hold: the variants are genuinely distinct — a `File` path and
-    /// a `Url` with the same text are NOT equal, so the decode worker's match
-    /// can't be spoofed.
+    /// `File` and `Url` variants with identical strings compare unequal.
     #[test]
     fn config_source_variants_are_distinct() {
         let text = "https://example.com/v.mp4";
@@ -224,8 +215,7 @@ mod autotest_generated {
         assert_eq!(as_url.source, as_url.source.clone());
     }
 
-    /// numeric/limits: extreme scrub positions are stored verbatim (the POD does
-    /// no clamping) — infinities, subnormals and f32::MAX must not panic.
+    /// Extreme `timestamp` values (infinities, subnormals, `f32::MAX`) are stored verbatim without clamping or panics.
     #[test]
     fn config_extreme_timestamps_stored_verbatim() {
         let base = VideoConfig::new(VideoSource::default());
@@ -253,10 +243,8 @@ mod autotest_generated {
         }
     }
 
-    /// numeric/NaN: derived `PartialEq` over an f32 field means a NaN timestamp
-    /// makes a config unequal to an identical config (reflexivity is broken).
-    /// Callers must not use `VideoConfig` equality to decide "did the seek
-    /// change?" if a NaN can reach `timestamp` — assert the hazard explicitly.
+    /// Derived `PartialEq` makes NaN timestamps compare unequal to themselves (callers should not
+    /// rely on equality for seek change detection when NaN is possible).
     #[test]
     fn config_nan_timestamp_breaks_reflexive_equality() {
         let nan_a = VideoConfig {
@@ -277,8 +265,7 @@ mod autotest_generated {
         assert_eq!(fresh, fresh.clone());
     }
 
-    /// numeric: -0.0 compares EQUAL to +0.0 (IEEE), even though the bits differ —
-    /// so a config scrubbed to -0.0 is `==` to a freshly constructed one.
+    /// IEEE `-0.0` timestamps compare equal to `+0.0` despite differing bit patterns.
     #[test]
     fn config_negative_zero_timestamp_equals_default() {
         let fresh = VideoConfig::new(VideoSource::default());
@@ -292,7 +279,7 @@ mod autotest_generated {
         assert_eq!(neg_zero, fresh, "IEEE: -0.0 == +0.0");
     }
 
-    // --- VideoFrame::new (constructor) -----------------------------------
+    // VideoFrame::new
 
     /// invariants_hold: fields match the exact args and the byte buffer round-trips.
     #[test]
@@ -346,10 +333,8 @@ mod autotest_generated {
         assert!(tall.bytes.is_empty());
     }
 
-    /// numeric/overflow: `new` accepts u32::MAX dimensions without panicking or
-    /// touching `bytes` — it never computes `w * h * 4`. It is therefore the
-    /// CALLER that must do the size math in u128: at these dimensions the
-    /// declared buffer size overflows even u64.
+    /// `VideoFrame::new` accepts `u32::MAX` dimensions without computing `w * h * 4`; callers
+    /// must guard byte-size arithmetic against overflow.
     #[test]
     fn frame_new_max_dimensions_no_panic_and_size_math_overflows() {
         let f = VideoFrame::new(u32::MAX, u32::MAX, U8Vec::from_vec(Vec::new()));
@@ -374,8 +359,7 @@ mod autotest_generated {
         );
     }
 
-    /// numeric/boundary: 32768x32768 is the smallest square frame whose RGBA byte
-    /// count (2^32) no longer fits in u32 — the constructor still accepts it.
+    /// `VideoFrame::new` accepts 32768x32768 frames whose RGBA byte count (`2^32`) overflows `u32`.
     #[test]
     fn frame_new_u32_pixel_size_overflow_boundary() {
         let f = VideoFrame::new(32_768, 32_768, U8Vec::from_vec(Vec::new()));
@@ -398,10 +382,8 @@ mod autotest_generated {
         );
     }
 
-    /// invariants_hold: `new` is a pure wrapper — it does NOT enforce
-    /// `bytes.len() == width * height * 4`. A short buffer is accepted as-is, so
-    /// consumers must validate before indexing (this is the documented contract,
-    /// pinned here so a future "validating" rewrite can't land silently).
+    /// `VideoFrame::new` does not validate `bytes.len() == width * height * 4`; consumers must
+    /// validate before indexing.
     #[test]
     fn frame_new_does_not_validate_buffer_length() {
         let short = frame(1, 1, vec![0xAA, 0xBB, 0xCC]); // 3 B, needs 4
@@ -411,7 +393,7 @@ mod autotest_generated {
         let long = frame(1, 1, vec![0; 64]); // 64 B, needs 4
         assert_eq!(long.bytes.len(), 64);
 
-        // A frame claiming 4K but carrying nothing is likewise constructible.
+        // A frame claiming 4K dimensions with an empty buffer is also constructible.
         let lying = frame(3840, 2160, Vec::new());
         assert!(lying.bytes.is_empty());
         assert_eq!(declared_len(3840, 2160), 33_177_600);
@@ -428,8 +410,7 @@ mod autotest_generated {
         assert_eq!(u128::from(F.bytes.len() as u64), declared_len(1, 1));
     }
 
-    /// invariants_hold: equality is field-wise — differing width, height or a
-    /// single differing pixel byte all compare unequal.
+    /// `VideoFrame` equality compares width, height, and pixel bytes field-wise.
     #[test]
     fn frame_equality_is_fieldwise() {
         let base = frame(2, 1, vec![1, 2, 3, 4, 5, 6, 7, 8]);
@@ -452,8 +433,7 @@ mod autotest_generated {
         );
     }
 
-    /// invariants_hold: `Clone` deep-copies the pixels — the clone outlives the
-    /// original's drop and owns a distinct allocation.
+    /// `VideoFrame::clone` deep-copies pixel bytes into a distinct allocation.
     #[test]
     fn frame_clone_is_deep_and_survives_original_drop() {
         let original = frame(2, 2, (0..16).collect());
@@ -473,7 +453,7 @@ mod autotest_generated {
         assert_eq!(cloned.height, 2);
     }
 
-    // --- OptionVideoFrame / VideoFrameVec (FFI wrappers) ------------------
+    // OptionVideoFrame / VideoFrameVec FFI wrappers
 
     /// round-trip: `Option<VideoFrame> -> OptionVideoFrame -> Option<VideoFrame>`
     /// is the identity for both `Some` and `None`.
@@ -495,7 +475,7 @@ mod autotest_generated {
         assert_eq!(OptionVideoFrame::default().into_option(), None);
     }
 
-    /// invariants_hold: `replace` returns the PREVIOUS value (mem::replace semantics).
+    /// `OptionVideoFrame::replace` returns the previous value (`mem::replace` semantics).
     #[test]
     fn option_video_frame_replace_returns_previous() {
         let first = frame(1, 1, vec![1, 1, 1, 1]);
@@ -551,9 +531,7 @@ mod autotest_generated {
         assert_eq!(VideoFrameVec::new(), v);
     }
 
-    /// invariants_hold: a `'static`-backed (`NoDestructor`) frame list — the
-    /// const-data path across the FFI — reads back identically and its drop must
-    /// not free the static memory.
+    /// `'static`-backed (`NoDestructor`) frame slices read back identically without freeing static memory on drop.
     #[test]
     fn frame_vec_from_const_slice_no_destructor() {
         static FRAMES: [VideoFrame; 2] = [

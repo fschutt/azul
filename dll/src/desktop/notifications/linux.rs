@@ -1,82 +1,15 @@
-//! Linux native notifications  -  `org.freedesktop.Notifications` over D-Bus,
-//! or the Flatpak portal `org.freedesktop.portal.Notification`.
+//! Linux native notifications via `org.freedesktop.Notifications` or the Flatpak portal
+//! (`org.freedesktop.portal.Notification`) over the shared D-Bus session connection.
 //!
-//! The tray's transport, reused as-is: the dlopen'd libdbus the whole Linux
-//! shell shares (`get_shared_dbus_lib`) and the process's shared session
-//! connection (`dbus_bus_get`), which the tray's pump dispatches too. Works the
-//! same under X11 and Wayland - the notification server is a D-Bus service,
-//! not a display-server protocol.
-//!
-//! # The protocol (Desktop Notifications spec 1.2)
-//!
-//! * `Notify(app_name s, replaces_id u, app_icon s, summary s, body s, actions as, hints a{sv},
-//!   expire_timeout i) -> u`: the SERVER picks the id. [`POSTS`] (`wire::FreedesktopPosts`) maps
-//!   it back to the app's string id, and `replaces_id` re-uses it when the app posts the same id
-//!   again.
-//! * `CloseNotification(u)`: withdraw.
-//! * `ActionInvoked(u, s)`: a button - or, for the action key `default`, a click on the body. That
-//!   key is only reported if it is in `actions`, so `wire::freedesktop_actions` always puts it
-//!   first.
-//! * `NotificationClosed(u, u)`: expired / dismissed / closed. A server sends it AFTER
-//!   `ActionInvoked` for the same click; the registry delivers only the first (every event ends
-//!   its notification).
-//! * `ActivationToken(u, s)` (spec 1.2, GNOME and KDE send it) arrives just BEFORE the
-//!   `ActionInvoked` of a click. On Wayland it is the only thing that lets the app raise its
-//!   window - a click on a notification carries no input serial - so it is kept for the run loop
-//!   ([`take_activation_token`]), which hands it to `xdg_activation_v1.activate`.
-//!
-//! # `Notify` does not block
-//!
-//! A post SENDS `Notify` with a pending call and returns; the reply (the server's id) completes
-//! the call when the connection is dispatched - by the run loop's drain, whose wait set has the
-//! D-Bus socket - and [`PlatformNotifier::pump`] collects it. Until then the app may post again
-//! under the same id or withdraw it; `wire::FreedesktopPosts` sorts that out (a stale reply is
-//! closed, a withdrawn one too). An error reply, or none within [`NOTIFY_REPLY_TIMEOUT_MS`], is a
-//! `Failed` event. (Only the backend's START - `GetServerInformation` at the first post - still
-//! waits for the server, once.)
-//!
-//! # The server restarts
-//!
-//! A match on `NameOwnerChanged` for `org.freedesktop.Notifications` tells when the server leaves
-//! the bus (it crashed, quit, or was replaced). Its notifications went with it: each one this app
-//! had on screen ends as `Dismissed`, and the next post starts on the new server with nothing to
-//! replace.
-//!
-//! # Identity
-//!
-//! Every `Notify` carries the `desktop-entry` hint and the `app_name` of the app's one identity
-//! (`desktop::app_identity`): the executable's name - the same string as the Wayland `app_id` and
-//! the X11 `WM_CLASS` default. GNOME matches a sender by its window's PID first; a windowless or
-//! tray-only process is matched by this hint, and without a match its notifications get a generic
-//! source with no per-app settings.
-//!
-//! # Inside Flatpak: the portal
-//!
-//! A Flatpak sandbox (`wire::in_flatpak_sandbox`) filters the session bus down to the portals, so
-//! the backend talks to `org.freedesktop.portal.Notification` on `org.freedesktop.portal.Desktop`
-//! instead, over the same connection: `AddNotification(id, a{sv})` keyed by the app's OWN id (no
-//! server id to map; the portal attributes it to the sandbox's app id), `RemoveNotification(id)`,
-//! and the signal `ActionInvoked(id, action, av)`. The portal has no closed signal, so a
-//! dismissal is never reported there. Unsandboxed, the portal is not used: GNOME's portal backend
-//! drops the notifications of an app id that has no `.desktop` file.
-//!
-//! # Receiving the signals
-//!
-//! GNOME Shell BROADCASTS the notification signals, dunst sends them to the
-//! caller only; a match rule (`dbus_bus_add_match`) makes the bus route them
-//! to this connection, and a filter (`dbus_connection_add_filter`) sees them
-//! as the connection is dispatched - by [`PlatformNotifier::pump`], and by the
-//! tray's pump. Signals for other applications' notifications carry ids that
-//! are not in [`POSTS`] and are ignored. The filter never claims a message,
-//! so the tray and the GNOME menu handlers on the same connection see
-//! everything they saw before.
-//!
-//! # No server
-//!
-//! A session without a notification daemon (a bare window manager with no
-//! dunst/mako) has no `org.freedesktop.Notifications`, and D-Bus activation
-//! cannot start one. `GetServerInformation` fails, the backend is unavailable
-//! with that reason, and posts become `Failed` events - never a silent no-op.
+//! - Protocol (Desktop Notifications 1.2): `Notify` returns a server-assigned ID mapped via [`POSTS`];
+//!   `ActionInvoked`, `NotificationClosed`, and `ActivationToken` (saved for `xdg_activation_v1`)
+//!   complete notifications (only the first event is delivered).
+//! - Async `Notify`: posts send asynchronously with a [`NOTIFY_REPLY_TIMEOUT_MS`] timeout; only
+//!   initial `GetServerInformation` blocks once. Missing daemons fail cleanly (`Unavailable`/`Failed`).
+//! - Server restarts & identity: `NameOwnerChanged` marks active notifications `Dismissed`; each
+//!   `Notify` sets `desktop-entry` and `app_name` from `desktop::app_identity`.
+//! - Flatpak & signals: sandboxed runs use `org.freedesktop.portal.Notification` keyed by app ID;
+//!   unsandboxed runs install match rules and a non-claiming filter on the shared D-Bus connection.
 
 use std::{
     ffi::{CStr, CString},
@@ -110,21 +43,15 @@ const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const PORTAL_IFACE: &str = "org.freedesktop.portal.Notification";
 /// The bus itself, which sends `NameOwnerChanged`.
 const BUS_IFACE: &str = "org.freedesktop.DBus";
-/// The backend's START waits for the server once (`GetServerInformation`):
-/// D-Bus activation of a daemon that is installed but not running can take a
-/// moment.
+/// Timeout for initial `GetServerInformation` (allows time for D-Bus daemon activation).
 const START_TIMEOUT_MS: c_int = 3000;
-/// The capability probe must not stall a layout callback that asks.
+/// Timeout for capability probes so layout callbacks do not stall.
 const PROBE_TIMEOUT_MS: c_int = 1000;
-/// How long a `Notify` (or `AddNotification`) may wait for its reply before
-/// it counts as failed - the D-Bus default. Checked when the loop comes
-/// around; nothing wakes it for this alone.
+/// Timeout for `Notify` / `AddNotification` replies (D-Bus default), checked on loop wakeup.
 const NOTIFY_REPLY_TIMEOUT_MS: u64 = 25_000;
 
-/// Server id <-> the app's id, and the posts whose reply is outstanding.
-/// Written by `post` / `withdraw` / `pump`, read by the filter (which runs
-/// inside a dispatch and has no other state) - all on the event-loop thread.
-/// Never held across a dispatch: the filter locks it.
+/// Maps server IDs to app IDs and tracks pending `Notify` replies on the event-loop thread.
+/// Must not be held across D-Bus dispatch because the signal filter acquires this lock.
 static POSTS: Mutex<FreedesktopPosts> = Mutex::new(FreedesktopPosts::new());
 
 /// The `ActivationToken` of the last click on one of this app's
@@ -218,7 +145,7 @@ unsafe fn add_match(dbus: &DBusLib, conn: *mut DBusConnection, rule: &str) -> Re
     Ok(())
 }
 
-// ---- marshalling -------------------------------------------------------------
+// D-Bus message marshalling helpers
 
 unsafe fn append_str(dbus: &DBusLib, it: *mut DBusMessageIter, s: &str) {
     let c = CString::new(s.replace('\0', "")).unwrap_or_default();
@@ -252,7 +179,7 @@ unsafe fn append_i32(dbus: &DBusLib, it: *mut DBusMessageIter, v: i32) {
     }
 }
 
-/// One `{sv}` entry of a dictionary, the value a STRING or BOOLEAN.
+/// Dictionary entry value for `{sv}` hints (string or boolean).
 enum Hint<'a> {
     Str(&'a str),
     Bool(bool),
@@ -346,8 +273,7 @@ unsafe fn call(
     Ok(reply)
 }
 
-/// Send `msg` (consumed) WITHOUT waiting: the reply completes the returned
-/// pending call when the connection is dispatched.
+/// Sends `msg` (consumed) asynchronously and returns a pending call completed on dispatch.
 unsafe fn send_async(
     dbus: &DBusLib,
     conn: *mut DBusConnection,
@@ -359,8 +285,7 @@ unsafe fn send_async(
     let sent = unsafe { (dbus.dbus_connection_send_with_reply)(conn, msg, &mut pending, timeout) };
     unsafe { (dbus.dbus_message_unref)(msg) };
     if sent == 0 || pending.is_null() {
-        // libdbus is out of memory, or the connection is closed (then it
-        // hands back a NULL pending call).
+        // libdbus returns a null pending call on OOM or closed connection.
         return Err(format!(
             "{what} could not be sent: the session bus connection is closed"
         ));
@@ -369,9 +294,7 @@ unsafe fn send_async(
     Ok(pending)
 }
 
-/// The outcome of a completed pending call: the reply's first `UINT32` (0
-/// when there is none - the portal's replies carry nothing), or the error
-/// an error reply carries. Consumes the pending call and its reply.
+/// Extracts the first `u32` reply (0 if absent, as in portal replies) or error, consuming `pending`.
 unsafe fn take_reply(dbus: &DBusLib, pending: *mut DBusPendingCall) -> Result<u32, String> {
     unsafe {
         let reply = (dbus.dbus_pending_call_steal_reply)(pending);
@@ -399,7 +322,7 @@ unsafe fn take_reply(dbus: &DBusLib, pending: *mut DBusPendingCall) -> Result<u3
     }
 }
 
-/// Every STRING argument at the top level of `msg`, in order.
+/// Collects all top-level string arguments from `msg` in order.
 unsafe fn read_strings(dbus: &DBusLib, msg: *mut DBusMessage) -> Vec<String> {
     let mut out = Vec::new();
     unsafe {
@@ -449,7 +372,7 @@ unsafe fn read_string_array(dbus: &DBusLib, msg: *mut DBusMessage) -> Vec<String
     out
 }
 
-/// A UINT32 then a second UINT32 or STRING - the server signals' arguments.
+/// Reads a leading `u32` followed by a `u32` or string from a server signal.
 unsafe fn read_u32_then(dbus: &DBusLib, msg: *mut DBusMessage) -> Option<(u32, SecondArg)> {
     unsafe {
         let mut it: DBusMessageIter = std::mem::zeroed();
@@ -689,9 +612,7 @@ enum Transport {
     Portal,
 }
 
-/// An `AddNotification` whose reply has not arrived. The portal keys
-/// notifications by the app's own id and replaces by it, so there is nothing
-/// to map; only a failure is news - and only the newest post's.
+/// Pending portal `AddNotification` call (keyed by app ID; only the newest post's error is reported).
 struct PortalPost {
     app_id: String,
     pending: *mut DBusPendingCall,
@@ -727,8 +648,7 @@ impl PlatformNotifier {
                     // installed daemon.) The one call that still waits.
                     let server = server_information(&dbus, conn, START_TIMEOUT_MS)?;
                     let caps = capabilities(&dbus, conn, START_TIMEOUT_MS);
-                    // Route the server's signals to this connection (GNOME
-                    // broadcasts them), and tell when the server leaves.
+                    // Subscribe to server signals (broadcast by GNOME Shell) and NameOwnerChanged.
                     add_match(&dbus, conn, &format!("type='signal',interface='{IFACE}'"))?;
                     if let Err(e) = add_match(
                         &dbus,
@@ -1015,11 +935,8 @@ impl PlatformNotifier {
         }
     }
 
-    /// Dispatch what arrived on the connection, which runs the filter and
-    /// completes the pending calls whose reply came; then collect those
-    /// replies. The shared drain reads once and dispatches until libdbus's
-    /// queue is empty (`read_write_dispatch` did one message per call, so a
-    /// burst larger than its old 8-call budget waited for the next wake-up).
+    /// Drains incoming D-Bus messages (running the filter and completing pending calls), then
+    /// collects reply outcomes.
     pub(super) fn pump(&mut self) {
         unsafe {
             crate::desktop::shell2::linux::dbus::drain_connection(&self.dbus, self.conn);
@@ -1067,9 +984,7 @@ impl PlatformNotifier {
         }
     }
 
-    /// The `AddNotification` replies: only an error of the NEWEST post under
-    /// an id is news (the portal replaces by id, so an older one's failure
-    /// concerns nothing on screen).
+    /// Collects pending `AddNotification` replies; only errors for the newest post per ID are reported.
     fn collect_portal_replies(&mut self) {
         if self.portal_in_flight.is_empty() {
             return;

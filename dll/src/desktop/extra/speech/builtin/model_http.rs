@@ -1,5 +1,4 @@
-//! The transport of the model store: azul's own HTTP client, in resumable windows
-//! (`azul_layout::ranged_download`, the one the updater downloads with), and its SHA-256.
+//! HTTP model download transport via `azul_layout::ranged_download` with SHA-256 checks.
 
 use std::path::Path;
 

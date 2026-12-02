@@ -1462,6 +1462,171 @@ class IosPermissionPromptsTests(unittest.TestCase):
         self.assertIn("ios_permission_prompts_of(dev.simctl(", source)
         self.assertNotIn("rc, tcc = dev.simctl", source)
 
+class FreshAppTests(unittest.TestCase):
+    """e2e_job.sh gives every scenario file after the first a fresh process: tab_touch_phone.json before tab_label_frames.json left Pixel 8 selected (46141792219, 46141066963: the label
+    scenario's click changed nothing, 0 transitions, equal display lists)"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+    JOB = (Path(__file__).resolve().parent / "e2e_job.sh").read_text(encoding="utf-8")
+
+    def test_the_switch_reads_the_environment(self):
+        import os
+        import mobile_e2e as e
+        old = os.environ.get("AZ_QA_FRESH_APP")
+        try:
+            os.environ.pop("AZ_QA_FRESH_APP", None)
+            self.assertFalse(e.fresh_app_per_scenario())
+            os.environ["AZ_QA_FRESH_APP"] = "0"
+            self.assertFalse(e.fresh_app_per_scenario())
+            os.environ["AZ_QA_FRESH_APP"] = "1"
+            self.assertTrue(e.fresh_app_per_scenario())
+        finally:
+            if old is None:
+                os.environ.pop("AZ_QA_FRESH_APP", None)
+            else:
+                os.environ["AZ_QA_FRESH_APP"] = old
+
+    def test_the_first_file_keeps_the_session_app_and_the_later_ones_restart_it(self):
+        body = self.TEXT[self.TEXT.index("def s_scenario(s, path=path, name=name, i=i):"):self.TEXT.index("tests = json.loads(Path(path).read_text")]
+        self.assertIn("if i > 0 and fresh_app_per_scenario():", body)
+        self.assertIn("launch_app()", body)
+        self.assertIn("srv.ready(args.server_timeout)", body)
+        self.assertIn("am force-stop", body)
+
+    def test_the_start_step_and_the_restart_share_one_launch_function(self):
+        self.assertIn("def launch_app():", self.TEXT)
+        start = self.TEXT[self.TEXT.index("def s_start(s):"):self.TEXT.index("def s_start(s):") + 200]
+        self.assertIn("launch_app()", start)
+
+    def test_the_job_turns_it_on_by_default(self):
+        self.assertIn('export AZ_QA_FRESH_APP="${AZ_QA_FRESH_APP:-1}"', self.JOB)
+
+
+class TextSizeHardTests(unittest.TestCase):
+    """The text size checks become REQUIRED when AZ_QA_TEXT_SIZE_HARD=1 (the job scripts of a SHA with WP-A11Y's text scale set it); until then they are informational and say so in a note"""
+    PLAIN = (Path(__file__).resolve().parent / "mobile_qa.py").read_text(encoding="utf-8")
+    E2E = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_switch_reads_the_environment(self):
+        import os
+        old = os.environ.get("AZ_QA_TEXT_SIZE_HARD")
+        try:
+            os.environ.pop("AZ_QA_TEXT_SIZE_HARD", None)
+            self.assertTrue(q.text_size_hard())               # the default since WP-A11Y is on master
+            os.environ["AZ_QA_TEXT_SIZE_HARD"] = "0"
+            self.assertFalse(q.text_size_hard())
+            os.environ["AZ_QA_TEXT_SIZE_HARD"] = "1"
+            self.assertTrue(q.text_size_hard())
+        finally:
+            if old is None:
+                os.environ.pop("AZ_QA_TEXT_SIZE_HARD", None)
+            else:
+                os.environ["AZ_QA_TEXT_SIZE_HARD"] = old
+
+    def test_both_plain_session_checks_follow_the_switch(self):
+        self.assertIn('"the page reacts to the font scale", sig_diff(big, base) > SAME_BELOW, f"differs {sig_diff(big, base):.3f}", required=text_size_hard())', self.PLAIN)
+        self.assertIn('"the page reacts to the text size", sig_diff(big, base) > SAME_BELOW, f"differs {sig_diff(big, base):.3f}", required=text_size_hard())', self.PLAIN)
+
+    def test_the_e2e_step_asks_the_engine_and_follows_the_switch(self):
+        body = self.E2E[self.E2E.index("def s_text_size(s):"):self.E2E.index('run.step("e31-system-text-size"')]
+        self.assertIn('srv.op("get_system_accessibility")', body)
+        self.assertIn("effective_text_scale", self.E2E)
+        self.assertEqual(body.count("required=hard"), 2)
+        self.assertIn("settings put system font_scale 2.0", body)
+        self.assertIn("settings put system font_scale 1.0", body)          # put back
+
+    def test_the_threshold_is_the_nonlinear_android_14_scale_not_2_0(self):
+        import mobile_e2e as e
+        self.assertEqual(e.TEXT_SCALE_AT_FONT_SCALE_2, 1.5)        # the WP-A11Y branch reports 1.75 at font scale 2.0
+        body = self.E2E[self.E2E.index("def s_text_size(s):"):self.E2E.index('run.step("e31-system-text-size"')]
+        self.assertNotIn(">= 1.9", body)
+        self.assertEqual(body.count("TEXT_SCALE_AT_FONT_SCALE_2"), 3)
+
+    def test_the_step_is_an_android_audit_step_like_the_dark_mode_one(self):
+        self.assertIn('if args.platform == "android" and args.audit_only:\n        run.step("e31-system-text-size"', self.E2E)
+
+
+class LiveLanguageTests(unittest.TestCase):
+    """e35 with WP-A11Y's live language (E11): the running switch must equal the cold start, English must come back without a restart; both required while the system settings are followed"""
+    E2E = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_running_switch_the_cold_start_and_the_way_back_are_checked_and_required(self):
+        body = self.E2E[self.E2E.index("def s_locale(s):"):self.E2E.index('if args.platform == "android" and args.audit_only:\n        run.step("e35-language-de-and-back"')]
+        self.assertIn("locale_running equals locale_cold", body)
+        self.assertIn("setting English again while the app runs gives the English words again, without a restart", body)
+        self.assertIn('"the words changed with the language (texts of the same nodes differ)"', body)
+        self.assertGreaterEqual(body.count("required=q.text_size_hard()"), 3)
+
+    def test_the_restart_in_english_is_only_the_fallback_of_a_language_that_did_not_come_back(self):
+        body = self.E2E[self.E2E.index("def s_locale(s):"):self.E2E.index('if args.platform == "android" and args.audit_only:\n        run.step("e35-language-de-and-back"')]
+        self.assertLess(body.index("if lb[\"changed\"] == 0:\n            return"), body.index("a cold start back in English"))
+
+
+class HoverProbeTests(unittest.TestCase):
+    """AZ_QA_PROBES=hover: touch has no hover (TABS 4cd461bdf9): a finger tap and a mouse click through adb on a plain button, three pictures, compared offline"""
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+
+    def test_the_probe_list_is_read_from_the_environment(self):
+        import os
+        import mobile_e2e as e
+        old = os.environ.get("AZ_QA_PROBES")
+        try:
+            os.environ["AZ_QA_PROBES"] = "hover, other ,"
+            self.assertEqual(e.qa_probes(), {"hover", "other"})
+            os.environ.pop("AZ_QA_PROBES")
+            self.assertEqual(e.qa_probes(), set())
+        finally:
+            if old is not None:
+                os.environ["AZ_QA_PROBES"] = old
+
+    def test_the_probe_taps_with_a_finger_and_with_a_mouse_and_keeps_three_pictures(self):
+        body = self.TEXT[self.TEXT.index("def s_probe_hover(s):"):self.TEXT.index("# ---- the server survives the lifecycle")]
+        self.assertIn('selector = "#form-reset"', body)                # an element with a screen box (a text node has none)
+        self.assertIn("dev.tap(cx, cy)", body)                         # the touchscreen source: a finger
+        self.assertIn('input mouse tap', body)                        # the mouse source: its tool type is a mouse
+        for name in ("hover-rest", "hover-after-finger-tap", "hover-after-mouse-tap"):
+            self.assertIn(f'device_shot(s, "{name}")', body)
+        self.assertIn("hover-probe.json", body)
+        self.assertIn('if "hover" in qa_probes() and args.platform == "android":', body)
+
+    def test_the_probe_runs_before_the_lifecycle_and_is_a_full_session_step(self):
+        self.assertLess(self.TEXT.index('full_step("e20-probe-touch-has-no-hover"'), self.TEXT.index("def s_lifecycle(s):"))
+
+
+class CodeScriptTests(unittest.TestCase):
+    """The audit script of AzCode (mobile_e2e.py s_script_code, from the AzCode fork, taken over by QA 2026-11-28): real taps, a real swipe, the input method, the key row, the drawer, the
+    Problems sheet; it reads the app's AZCODE_* stdout lines"""
+
+    TEXT = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
+    SHELL = (Path(__file__).resolve().parent / "android_qa.sh").read_text(encoding="utf-8")
+
+    def test_the_script_is_registered_and_selectable(self):
+        self.assertIn('"code": s_script_code', self.TEXT)
+        self.assertIn('choices=["", "paint", "writer", "maps", "meet", "code"]', self.TEXT)
+
+    def test_the_audit_names_the_script_after_the_apk(self):
+        self.assertIn("AzCode-*) ascript=code", self.SHELL)
+
+    def test_the_script_reads_the_markers_the_app_prints_and_presses_the_keys_by_their_ids(self):
+        body = self.TEXT[self.TEXT.index("def s_script_code(s):"):self.TEXT.index('scripts = {"paint"')]
+        for marker in ("AZCODE_OPENED", "AZCODE_CARET", "AZCODE_SCROLLED", "AZCODE_EDITED", "AZCODE_KEY", "AZCODE_DRAWER", "AZCODE_PANEL_TAB"):
+            self.assertIn(f'"{marker}"', body, marker)
+        for selector in ("#__azcode_editor", "#__azcode_key-row", "#__azcode_key-2", "#__azcode_drawer-button", "#__azcode_status-problems"):
+            self.assertIn(selector, body, selector)
+
+    def test_the_swipe_and_the_typing_use_the_device_not_the_server(self):
+        body = self.TEXT[self.TEXT.index("def s_script_code(s):"):self.TEXT.index('scripts = {"paint"')]
+        self.assertIn("dev.swipe(", body)
+        self.assertIn('dev.sh("input text hello")', body)
+
+    def test_every_script_of_the_choices_has_a_function(self):
+        import re
+        choices = re.search(r'choices=\[("", (?:"[a-z]+"(?:, )?)+)\]', self.TEXT).group(1)
+        names = [c.strip('"') for c in choices.split(", ") if c.strip('"')]
+        table = self.TEXT[self.TEXT.index('scripts = {"paint"'):].split("\n", 1)[0]
+        for name in names:
+            self.assertIn(f'"{name}": s_script_{name}', table, name)
+
+
 class LocaleStepTests(unittest.TestCase):
     """The language step of the audit ends with a cold start back in English: the engine does not read the language while it runs, so without it every step after the
     step (the AzMaps script of run 46136628553) ran in German"""
@@ -1516,11 +1681,32 @@ class ExtraEnvTests(unittest.TestCase):
         self.assertEqual(e.png_strings({"x": "iVBOR"}), [])
         self.assertEqual(e.png_strings(None), [])
 
+    def test_a_data_uri_is_a_picture_too_and_comes_back_without_its_prefix(self):
+        import mobile_e2e as e
+        a = "iVBORw0KGgo" + "AAAA"
+        self.assertEqual(e.png_strings({"screenshot": "data:image/png;base64," + a}), [a])
+        self.assertEqual(e.png_strings("data:image/png;base64,notapng"), [])
+
+    def test_one_picture_per_step_even_when_the_step_carries_it_twice(self):
+        import mobile_e2e as e
+        a, b, c = ("iVBORw0KGgo" + x * 4 for x in "ABC")
+        uri = lambda x: "data:image/png;base64," + x     # noqa: E731
+        steps = [{"op": "wait_frame", "status": "pass"},
+                 {"op": "take_screenshot", "status": "pass", "screenshot": uri(a), "response": {"data": {"data": uri(a)}}},
+                 {"op": "get_animations", "status": "pass", "response": {"data": {"active": 0}}},
+                 {"op": "take_screenshot", "status": "pass", "response": {"data": {"value": {"data": uri(b)}}}},
+                 {"op": "take_screenshot", "status": "pass", "screenshot": uri(c)}]
+        answer = {"status": "ok", "data": {"results": [{"name": "t", "status": "pass", "steps": steps}]}}
+        self.assertEqual(e.scenario_pictures(answer), [a, b, c])
+        self.assertEqual(e.scenario_pictures({"data": {"value": {"results": [{"steps": steps[3:4]}]}}}), [b])      # the answer wrapped in value
+        self.assertEqual(e.scenario_pictures({"odd": [uri(a), uri(b)]}), [a, b])                                     # not the usual shape: every PNG in order
+
     def test_the_session_uses_the_helpers_on_both_platforms(self):
         source = (Path(__file__).resolve().parent / "mobile_e2e.py").read_text(encoding="utf-8")
         self.assertIn("android_env_property(args.port, qa_extra_env())", source)
         self.assertIn('extra_env=dict({"AZ_DEBUG": str(args.port), "AZ_DUMP_PRESENT": "1"}, **qa_extra_env())', source)
         self.assertIn("scenario-{name}-shot-{k:03d}.png", source)
+        self.assertIn("enumerate(scenario_pictures(answer))", source)
 
 
 if __name__ == "__main__":

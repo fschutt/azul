@@ -146,34 +146,21 @@ pub struct Xlib {
     /// Optional: present in every real libX11, but loaded leniently so a
     /// stripped/stub library degrades to the monitor-scale DPI fallback.
     pub XResourceManagerString: Option<XResourceManagerString>,
-    /// Optional (lenient, same rationale): per-client XKB knob that stops the
-    /// server synthesizing a KeyRelease for every auto-repeat KeyPress, so a
-    /// held key is Press,Press,… instead of Press,(Release,Press)*,Release.
+    /// Optional: disables synthetic KeyRelease events for XKB auto-repeat.
     pub XkbSetDetectableAutoRepeat: Option<XkbSetDetectableAutoRepeat>,
-    /// Optional (lenient): the XKB extension's event base, needed to recognise
-    /// `XkbMapNotify` for a MASTER keyboard (9b-ii-a-i-a-i-a).
+    /// Optional: queries the XKB extension event base to recognize `XkbMapNotify` for master keyboards.
     pub XkbQueryExtension: Option<super::defines::XkbQueryExtension>,
-    /// Optional (lenient): select `XkbMapNotify` / `XkbNewKeyboardNotify` per
-    /// master keyboard, so a layout switch on one seat's keyboard drops that
-    /// seat's cached keymap instead of waiting for the next hotplug.
+    /// Optional: selects `XkbMapNotify` / `XkbNewKeyboardNotify` per master keyboard to invalidate cached seat keymaps.
     pub XkbSelectEvents: Option<super::defines::XkbSelectEvents>,
-    /// Optional (lenient): translate coordinates between windows — the only
-    /// reliable absolute window position under a reparenting WM (ConfigureNotify
-    /// x/y are parent-relative for non-synthetic events).
+    /// Optional: translates coordinates between windows for absolute position under reparenting WMs.
     pub XTranslateCoordinates: Option<XTranslateCoordinates>,
-    /// Purely local queue length — see [`XEventsQueued`]. Used to tell a
-    /// ConfigureNotify in the middle of a drag-resize burst from the last one.
+    /// Optional: checks local queue length to coalesce ConfigureNotify drag-resize bursts.
     pub XEventsQueued: Option<XEventsQueued>,
-    /// Optional (lenient): refresh the client-side keycode → keysym table after
-    /// a `MappingNotify`. Without it a keyboard-layout switch leaves every
-    /// translation on the layout that was active when the connection opened.
+    /// Optional: refreshes the keycode-to-keysym table after `MappingNotify`.
     pub XRefreshKeyboardMapping: Option<XRefreshKeyboardMapping>,
-    /// Optional (lenient): full keyboard state as a keycode bit vector, used to
-    /// resync `pressed_*` on focus change (the KeymapNotify fallback).
+    /// Optional: queries full keycode bit vector to resync pressed keys on focus changes.
     pub XQueryKeymap: Option<XQueryKeymap>,
-    /// Optional (lenient): keycode → keysym, needed to learn which `ModN` bit
-    /// carries Alt / Super / AltGr on the CURRENT keyboard instead of assuming
-    /// the Mod1/Mod4 defaults.
+    /// Optional: maps keycodes to keysyms to resolve active ModN modifier masks.
     pub XkbKeycodeToKeysym: Option<XkbKeycodeToKeysym>,
     pub XGetModifierMapping: Option<XGetModifierMapping>,
     pub XFreeModifiermap: Option<XFreeModifiermap>,
@@ -323,7 +310,7 @@ impl Xlib {
     }
 }
 
-/// Dynamically loaded XInput2 (libXi) functions — touch + pen/tablet feed.
+/// Dynamically loaded XInput2 (libXi) functions -- touch and pen/tablet input.
 pub struct Xi {
     _lib: Library,
     pub XIQueryVersion: XIQueryVersion,
@@ -413,15 +400,8 @@ pub struct Xkb {
     pub xkb_state_unref: unsafe extern "C" fn(state: *mut xkb_state),
     pub xkb_state_update_mask:
         unsafe extern "C" fn(*mut xkb_state, u32, u32, u32, u32, u32, u32) -> u32,
-    /// Is a named modifier active in a given state component?
-    ///
-    /// The only way to read LOCK state out of xkb: `mods_locked` is a mask of
-    /// keymap-specific modifier INDICES, so its bit positions mean nothing
-    /// without a name lookup. Returns 1 (active), 0 (not) or -1 (no such
-    /// modifier in this keymap).
-    ///
-    /// Optional: an xkbcommon too old to export it leaves locks unreported
-    /// rather than failing to load the library.
+    /// Checks whether a named modifier is active (needed because `mods_locked` uses keymap-specific indices).
+    /// Returns 1 (active), 0 (inactive), or -1 (unknown); optional on older `xkbcommon` versions.
     pub xkb_state_mod_name_is_active:
         Option<unsafe extern "C" fn(*mut xkb_state, *const core::ffi::c_char, u32) -> i32>,
     pub xkb_state_key_get_one_sym: unsafe extern "C" fn(*mut xkb_state, u32) -> u32,
@@ -435,10 +415,7 @@ pub struct Xkb {
     /// hand-rolled list of "keys that should not repeat".
     pub xkb_keymap_key_repeats: unsafe extern "C" fn(*mut xkb_keymap, xkb_keycode_t) -> i32,
 
-    // Compose (dead keys / the Compose key). OPTIONAL as a group: libxkbcommon
-    // only grew this API in 0.5, and a hard `load_symbol!` on a missing symbol
-    // aborts the whole `Xkb::new()` — which would trade "no dead keys" for "no
-    // keyboard at all". See `linux/common/compose.rs`.
+    // Compose support (optional; introduced in libxkbcommon 0.5, see `linux/common/compose.rs`).
     pub xkb_compose_table_new_from_locale: Option<
         unsafe extern "C" fn(*mut xkb_context, *const c_char, u32) -> *mut xkb_compose_table,
     >,
@@ -453,11 +430,8 @@ pub struct Xkb {
         Option<unsafe extern "C" fn(*mut xkb_compose_state, *mut c_char, usize) -> i32>,
 }
 
-/// libxkbcommon-x11 + libX11-xcb (9b-ii-a-i-a-i): a keymap and state built
-/// from a specific XInput device, so a second MPX seat's keys are translated
-/// through ITS master keyboard's layout instead of the display's core one.
-/// Optional: without either library the seat path falls back to the core
-/// keymap it always used.
+/// Optional `libxkbcommon-x11` and `libX11-xcb` functions for per-device MPX seat keymaps
+/// (falls back to the display's core keymap if unavailable).
 pub struct XkbX11 {
     _lib: Library,
     _xcb: Library,
@@ -521,10 +495,7 @@ impl Xkb {
         }))
     }
 
-    /// The compose entry points, or `None` when libxkbcommon predates them.
-    ///
-    /// All-or-nothing on purpose: a partial set cannot drive a sequence, and
-    /// the caller's fallback (no compose) is the same either way.
+    /// Returns all compose function pointers if supported by the loaded `libxkbcommon`.
     pub fn compose_fns(&self) -> Option<ComposeFns> {
         Some(ComposeFns {
             context_new: self.xkb_context_new,

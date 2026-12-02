@@ -1,4 +1,4 @@
-//! The Android permission table, by API level. No device.
+//! Unit tests for the Android permission mapping across API levels.
 
 use super::*;
 
@@ -24,9 +24,9 @@ static CAPABILITIES: [Capability; 19] = [
     Capability::InputMonitoring,
 ];
 
-/// Location is asked as the PAIR, in one request.
+/// Location requests fine and coarse permissions as a pair.
 ///
-/// Mutation: only the fine permission (the system ignores such a request on some Android 12 releases).
+/// Mutation: fine-only request (ignored on some Android 12 releases).
 #[test]
 fn location_is_requested_as_the_fine_and_coarse_pair() {
     for sdk in [24, 29, 31, 33, 34, 35] {
@@ -51,11 +51,10 @@ fn background_location_is_alone_and_only_from_api_29() {
     );
 }
 
-/// POST_NOTIFICATIONS, READ_MEDIA_IMAGES, BLUETOOTH_CONNECT and NEARBY_WIFI_DEVICES exist from the API
-/// level that introduced them; below it the old permission or none.
+/// Newer permissions (`POST_NOTIFICATIONS`, `READ_MEDIA_IMAGES`, `BLUETOOTH_CONNECT`, `NEARBY_WIFI_DEVICES`)
+/// apply only from their introducing API level; earlier levels fall back or omit them.
 ///
-/// Mutation: one table for every API level (a request for an unknown permission, answered Denied: every
-/// Android 7-12 phone said notifications were refused).
+/// Mutation: sharing one table across all API levels (Android 7-12 rejects unknown permissions as denied).
 #[test]
 fn a_permission_that_the_api_level_does_not_have_is_not_asked() {
     assert_eq!(needs(Capability::Notifications, 32), Needs::NothingToAsk);
@@ -78,8 +77,7 @@ fn camera_microphone_contacts_and_calendar_are_one_permission_at_every_level() {
     }
 }
 
-/// Every capability has an answer at every level, no runtime request asks for nothing, and the ones that
-/// are no Android permission are said so.
+/// Every capability resolves at every API level with non-empty permission lists where applicable.
 #[test]
 fn every_capability_has_an_answer_at_every_api_level() {
     for sdk in 24..=36 {
@@ -98,10 +96,9 @@ fn every_capability_has_an_answer_at_every_api_level() {
     assert_eq!(needs(Capability::Biometric, 34), Needs::NothingToAsk);
 }
 
-/// A check of the pair: both granted is full, the approximate one alone is REDUCED (a user can grant
-/// "approximate" only), none is denied or not yet asked by the rationale flag.
+/// Location pair check: both granted yields full, approximate-only yields reduced, and none yields denied or undecided.
 ///
-/// Mutation: approximate-only read as a denial.
+/// Mutation: treating approximate-only as denied.
 #[test]
 fn approximate_location_alone_is_a_reduced_grant() {
     assert_eq!(
@@ -141,11 +138,9 @@ fn the_answer_to_a_request_is_full_reduced_or_denied() {
     assert_eq!(state_of_result(Capability::Camera, true, true), PermissionState::Granted(PermissionQuality::Full));
 }
 
-/// A denial is remembered and not asked again behind the user's back: the diff-driven path (a probe node in the
-/// DOM) asks only while the state is `NotDetermined`. A person's explicit request asks again after ONE denial,
-/// while the system offers a rationale; a permission denied for good shows no dialog.
+/// Denials block automatic diff-driven prompts; explicit user requests re-prompt once while a rationale is available.
 ///
-/// Mutation: `Denied => true` (every rebuild that adds the probe node asked again: a dialog per render).
+/// Mutation: `Denied => true` (re-prompts on every render that mounts the probe node).
 #[test]
 fn a_denied_permission_is_not_asked_again_by_the_diff_and_only_once_more_by_a_person() {
     let denied = PermissionState::Denied;
@@ -165,10 +160,9 @@ fn a_denied_permission_is_not_asked_again_by_the_diff_and_only_once_more_by_a_pe
     }
 }
 
-/// A worker that needs a permission goes on when it is granted, stops (for good, no second dialog) when it was
-/// refused, and asks once when nothing was decided or a dialog is already up.
+/// Workers proceed when granted, stop permanently when denied, and prompt once while undecided or pending.
 ///
-/// Mutation: `Denied => Gate::Ask` (a refused camera tile asked again at every mount: a dialog per remount).
+/// Mutation: `Denied => Gate::Ask` (re-prompts on every remount after refusal).
 #[test]
 fn a_worker_asks_only_while_nothing_is_decided() {
     assert_eq!(gate(PermissionState::NotDetermined), Gate::Ask);

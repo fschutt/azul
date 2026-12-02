@@ -1,17 +1,8 @@
-//! Rust's layout of a `#[repr(C, u8)]` enum, the rule every binding's
-//! tagged-union layout mirrors (`doc/src/codegen/v2/c_layout.rs`,
-//! `union_payload_layout`).
+//! Verifies `#[repr(C, u8)]` tagged-union payload alignment against the layout rule
+//! mirrored in `doc/src/codegen/v2/c_layout.rs` (`union_payload_layout`).
 //!
-//! The Rust reference ("Primitive representation of enums with fields",
-//! combined with `repr(C)`) lays such an enum out as
-//! `struct { u8 tag; union { one repr(C) struct per variant } }`: EVERY
-//! variant's payload starts at the tag's size rounded up to the largest
-//! alignment of ANY variant, not at the payload's own alignment. azul.h
-//! used to declare `{ uint8_t tag; AzColorU payload; }` per variant, which
-//! put a 1-aligned payload at offset 1 while Rust keeps it at 8.
-//!
-//! These values are read byte by byte (through raw pointers, never through
-//! the padding) so the test pins what the DLL really hands a C caller.
+//! Every variant payload begins at the tag size rounded up to the maximum alignment across
+//! all variants; fields are read byte-by-byte via raw pointers to avoid reading padding.
 
 use azul_css::{
     css::CssPropertyValue,

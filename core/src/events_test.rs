@@ -212,7 +212,7 @@ mod tests {
             EventSource::User,
             target,
             Instant::Tick(SystemTick::new(0)),
-            EventData::None, // Bug: missing keyboard data
+            EventData::None, // Missing keyboard payload
         );
         let kb = make_keyboard_state(VirtualKeyCode::Back);
         let mouse = MouseState::default();
@@ -225,8 +225,7 @@ mod tests {
         let result =
             pre_callback_filter_internal_events(&[event], None, &kb, &mouse, &sel, &focus, true);
 
-        // This test documents the bug we just fixed: EventData::None causes
-        // the handle_key_down function to return None (early exit at line 2737)
+        // `EventData::None` causes `handle_key_down` to return `None`.
         assert!(
             result.system_changes.is_empty(),
             "EventData::None should not generate system changes (documents the old bug)"
@@ -235,11 +234,7 @@ mod tests {
 
     #[test]
     fn ctrl_c_generates_copy() {
-        // MWA-A2/MWA-D: shortcuts key off the PRIMARY modifier — Cmd on
-        // macOS, Ctrl elsewhere — so this test presses the platform's
-        // primary key. (The old version hardcoded LControl and correctly
-        // started failing on macOS hosts once primary_down() landed:
-        // Ctrl+C must NOT copy on macOS, Cmd+C does.)
+        // Shortcuts use the platform primary modifier (Cmd on macOS, Ctrl elsewhere).
         let primary_key = if cfg!(target_os = "macos") {
             VirtualKeyCode::LWin
         } else {
@@ -386,7 +381,7 @@ mod tests {
     #[test]
     fn keyboard_shortcut_keys_off_primary_modifier() {
         use crate::window::VirtualKeyCode::{A, C, V, X, Z};
-        // No primary modifier → never a shortcut (MWA-A2).
+        // Without the primary modifier, keys do not trigger shortcuts.
         assert_eq!(KeyboardShortcut::from_key(C, false, false), None);
         assert_eq!(KeyboardShortcut::from_key(Z, false, true), None);
         // Primary held → the standard editing set.
@@ -423,14 +418,14 @@ mod tests {
             pressed_virtual_keycodes: vec![VirtualKeyCode::LWin].into(),
             ..Default::default()
         };
-        // Cmd/super is primary ONLY on macOS.
+        // Cmd/super is primary only on macOS.
         assert_eq!(cmd_held.primary_down(), cfg!(target_os = "macos"));
 
         let ctrl_held = KeyboardState {
             pressed_virtual_keycodes: vec![VirtualKeyCode::LControl].into(),
             ..Default::default()
         };
-        // Ctrl is primary everywhere EXCEPT macOS.
+        // Ctrl is primary everywhere except macOS.
         assert_eq!(ctrl_held.primary_down(), !cfg!(target_os = "macos"));
     }
 
@@ -671,9 +666,7 @@ mod tests {
             hit_depth: depth,
         };
 
-        // Front-most node (depth 0) has the HIGHER NodeId; back node (depth 5)
-        // has the lower id. The old `.next()` logic returned the lowest id
-        // (node 2, the back one). We must now return the front-most (node 5).
+        // Front-most node (depth 0) is node 5; ensure it is chosen over back node 2.
         let mut regular = BTreeMap::new();
         regular.insert(NodeId::new(2), item(5));
         regular.insert(NodeId::new(5), item(0));
@@ -700,7 +693,7 @@ mod tests {
     #[test]
     fn size_changed_nan_guard_stops_resize_loop() {
         use crate::geom::LogicalSize;
-        // A NaN dimension present on BOTH frames must read as "unchanged" so no
+        // A NaN dimension present on both frames must read as "unchanged" so no
         // Resize is emitted every frame.
         let a = LogicalSize::new(f32::NAN, 100.0);
         let b = LogicalSize::new(f32::NAN, 100.0);
@@ -738,12 +731,8 @@ mod tests {
         assert!(path.len() <= 2);
     }
 
-    /// `Click` is ACTIVATION and has its own filter. It must NOT also reach
-    /// `MouseUp` listeners: a real pointer release emits BOTH `MouseUp` and
-    /// `Click` (W3C, and `event_determination` does exactly that), so a Click
-    /// that also fired MouseUp handlers ran every activation TWICE - the
-    /// ColorInput opened its picker and instantly closed it again
-    /// (2026-09-01).
+    /// `Click` maps to activation and must not fire `MouseUp` listeners (pointer release
+    /// already emits both `MouseUp` and `Click`, so firing `MouseUp` on `Click` double-triggers).
     #[test]
     fn click_maps_to_the_activation_filter_and_not_to_mouse_up() {
         let filters = event_type_to_filters(EventType::Click, &EventData::None);
@@ -772,7 +761,7 @@ mod autotest_generated {
         window::{CursorPosition, KeyboardState, MouseState, VirtualKeyCode, VirtualKeyCodeVec},
     };
 
-    // ---------------------------------------------------------------- helpers
+    // Helpers
 
     fn tick(n: u64) -> Instant {
         Instant::Tick(SystemTick::new(n))
@@ -879,7 +868,7 @@ mod autotest_generated {
         NodeHierarchy::new(nodes)
     }
 
-    /// Modifiers with the platform's PRIMARY modifier held (Cmd on macOS, Ctrl elsewhere).
+    /// Modifiers with the platform primary modifier held (Cmd on macOS, Ctrl elsewhere).
     fn primary_modifiers() -> KeyModifiers {
         if cfg!(target_os = "macos") {
             KeyModifiers::new().with_meta()
@@ -900,8 +889,7 @@ mod autotest_generated {
         }
     }
 
-    // ============================================================ numeric edge
-    // size_changed / quantization
+    // Numeric edge cases: size_changed / quantization
 
     #[test]
     fn size_changed_zero_and_identity() {
@@ -923,7 +911,7 @@ mod autotest_generated {
 
     #[test]
     fn size_changed_single_sided_nan_is_a_change() {
-        // NaN on ONE side only must register as changed (the both-sides NaN case
+        // NaN on one side only must register as changed (the both-sides NaN case
         // is the loop-guard covered by `size_changed_nan_guard_stops_resize_loop`).
         assert!(size_changed(
             LogicalSize::new(f32::NAN, 10.0),
@@ -952,8 +940,7 @@ mod autotest_generated {
             LogicalSize::new(-100.0, -50.0),
             LogicalSize::new(-100.0, -50.0)
         ));
-        // f32 * 1000.0 overflows to +/-inf, and `inf as i64` SATURATES (it does
-        // not wrap or UB). So the comparison stays total and panic-free.
+        // `f32 * 1000.0` overflows to +/-inf and `inf as i64` saturates, keeping comparison panic-free.
         assert!(!size_changed(
             LogicalSize::new(f32::INFINITY, f32::INFINITY),
             LogicalSize::new(f32::INFINITY, f32::INFINITY)
@@ -985,7 +972,7 @@ mod autotest_generated {
         ));
     }
 
-    // ------------------------------------------------- create_*_event numerics
+    // create_*_event numerics
 
     #[test]
     fn create_mount_event_without_layout_entry_falls_back_to_zero_rect() {
@@ -1063,8 +1050,7 @@ mod autotest_generated {
 
     #[test]
     fn create_resize_event_ignores_pure_origin_moves() {
-        // Only the SIZE is compared: moving a node without resizing it must not
-        // emit a Resize event.
+        // Only size is compared: moving a node without resizing it must not emit Resize.
         let dom = DomId { inner: 0 };
         let node = NodeId::new(0);
         let size = LogicalSize::new(10.0, 10.0);
@@ -1080,7 +1066,7 @@ mod autotest_generated {
 
     #[test]
     fn create_resize_event_nan_size_does_not_loop_forever() {
-        // Regression guard: a NaN dimension on BOTH frames must NOT emit a Resize
+        // Regression guard: a NaN dimension on both frames must not emit a Resize
         // every frame (a raw f32 `!=` would, since NaN != NaN).
         let dom = DomId { inner: 0 };
         let node = NodeId::new(0);
@@ -1116,7 +1102,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------- detect_lifecycle_events
+    // detect_lifecycle_events
 
     #[test]
     fn detect_lifecycle_events_all_none_is_empty() {
@@ -1254,7 +1240,7 @@ mod autotest_generated {
         assert!(ids.contains(&NodeId::new(2)));
     }
 
-    // ======================================================== getters/predicates
+    // Getters and predicates
 
     #[test]
     fn process_event_result_order_is_dense_and_monotonic() {
@@ -1396,7 +1382,7 @@ mod autotest_generated {
         assert!(DefaultActionResult::prevented().prevented);
         assert_eq!(DefaultActionResult::prevented().action, DefaultAction::None);
 
-        // `None` action => nothing to do, even though it was not prevented.
+        // `None` action requires no default-action handling even when not prevented.
         let none = DefaultActionResult::new(DefaultAction::None);
         assert!(!none.prevented);
         assert!(!none.has_action());
@@ -1449,12 +1435,12 @@ mod autotest_generated {
         assert!(!ev.is_immediate_propagation_stopped());
         assert!(!ev.is_default_prevented());
 
-        // stop_propagation does NOT imply stop_immediate_propagation...
+        // stop_propagation does not imply stop_immediate_propagation...
         ev.stop_propagation();
         assert!(ev.is_propagation_stopped());
         assert!(!ev.is_immediate_propagation_stopped());
 
-        // ...but the reverse implication MUST hold, or propagate_phase's
+        // ...but the reverse implication must hold, or propagate_phase's
         // `stopped_immediate` check could be bypassed by the `stopped` fast path.
         let mut ev2 = SyntheticEvent::new(
             EventType::Click,
@@ -1540,7 +1526,7 @@ mod autotest_generated {
         assert_eq!(component.as_hover_event_filter(), None);
     }
 
-    // ============================================================== round-trips
+    // Round-trips
 
     #[test]
     fn window_to_hover_filter_mapping_never_yields_an_internal_filter() {
@@ -1583,7 +1569,7 @@ mod autotest_generated {
             );
         }
 
-        // Window-only events have deliberately NO hover twin.
+        // Window-only events deliberately have no hover twin.
         for w in [
             WindowEventFilter::MouseEnter,
             WindowEventFilter::MouseLeave,
@@ -1593,6 +1579,7 @@ mod autotest_generated {
             WindowEventFilter::FocusLost,
             WindowEventFilter::CloseRequested,
             WindowEventFilter::ThemeChanged,
+            WindowEventFilter::SystemStyleChanged,
             WindowEventFilter::WindowFocusReceived,
             WindowEventFilter::WindowFocusLost,
             WindowEventFilter::DpiChanged,
@@ -1672,8 +1659,7 @@ mod autotest_generated {
     #[test]
     fn on_to_event_filter_conversion_is_stable() {
         use crate::dom::On;
-        // On::TextInput / FocusReceived / FocusLost are FOCUS filters, and the
-        // virtual-key events are WINDOW filters — everything else is Hover.
+        // `On::TextInput`, `FocusReceived`, and `FocusLost` map to Focus; virtual keys map to Window.
         assert_eq!(
             EventFilter::from(On::TextInput),
             EventFilter::Focus(FocusEventFilter::TextInput)
@@ -1686,10 +1672,7 @@ mod autotest_generated {
             EventFilter::from(On::MouseOver),
             EventFilter::Hover(HoverEventFilter::MouseOver)
         );
-        // The a11y actions all collapse onto the ACTIVATION filter. They used
-        // to map to `MouseUp`, which conflated "the user activated this" with
-        // a raw pointer release - and a raw release is not something a screen
-        // reader can produce.
+        // Accessibility actions map onto the Click activation filter rather than raw `MouseUp`.
         for on in [
             On::Default,
             On::Collapse,
@@ -1740,7 +1723,7 @@ mod autotest_generated {
         assert_eq!(VirtualKeyCode::from_u32(100_000), None);
     }
 
-    // ============================================ ArrowDirection / KeyboardShortcut
+    // ArrowDirection / KeyboardShortcut
 
     #[test]
     fn arrow_direction_from_key_is_total_over_every_decodable_key() {
@@ -1775,7 +1758,7 @@ mod autotest_generated {
 
     #[test]
     fn arrow_direction_ctrl_only_upgrades_horizontal_arrows_to_words() {
-        // ctrl must upgrade Left/Right to Word steps, and must NOT change the
+        // ctrl must upgrade Left/Right to Word steps, and must not change the
         // step for Up/Down/Home/End (those are already line/document scoped).
         for (dir, expect_no_ctrl, expect_ctrl) in [
             (
@@ -1812,7 +1795,7 @@ mod autotest_generated {
             assert_eq!(dir.to_selection(false), expect_no_ctrl, "{dir:?} plain");
             assert_eq!(dir.to_selection(true), expect_ctrl, "{dir:?} + ctrl");
         }
-        // Ctrl+Home/End are distinct DIRECTIONS (not a step upgrade).
+        // Ctrl+Home/End are distinct directions (not a step upgrade).
         assert_eq!(
             ArrowDirection::from_key(VirtualKeyCode::Home, true),
             Some(ArrowDirection::DocumentStart)
@@ -1825,7 +1808,7 @@ mod autotest_generated {
 
     #[test]
     fn keyboard_shortcut_from_key_requires_primary_for_every_key() {
-        // Without the primary modifier NO key may produce a shortcut — otherwise
+        // Without the primary modifier no key may produce a shortcut -- otherwise
         // typing plain "c" into a text field would copy.
         for raw in 0u32..1024 {
             let Some(vk) = VirtualKeyCode::from_u32(raw) else {
@@ -1839,7 +1822,7 @@ mod autotest_generated {
                 );
             }
         }
-        // With primary held, exactly the editing set is recognised.
+        // With primary held, exactly the editing set is recognized.
         assert_eq!(
             KeyboardShortcut::from_key(VirtualKeyCode::Z, true, true),
             Some(KeyboardShortcut::Redo),
@@ -1875,12 +1858,11 @@ mod autotest_generated {
         assert_eq!(op.repeat, 1, "a fresh op must apply exactly once");
     }
 
-    // ================================================== filter/phase matching
+    // Filter and phase matching
 
     #[test]
     fn capture_phase_never_matches_any_filter() {
-        // Regression guard: azul has no capture listeners. If this breaks, every
-        // ancestor callback fires TWICE (once capturing, once bubbling).
+        // Azul has no capture listeners; enabling capture would fire ancestor callbacks twice.
         let ev = mouse_event(
             EventType::MouseDown,
             MouseButton::Left,
@@ -1899,7 +1881,7 @@ mod autotest_generated {
                 "{filter:?} must not match in the capture phase"
             );
         }
-        // ...but the same filter DOES match at Target and Bubble.
+        // ...but the same filter matches at Target and Bubble.
         for phase in [EventPhase::Target, EventPhase::Bubble] {
             assert!(matches_filter_phase(
                 EventFilter::Hover(HoverEventFilter::MouseDown),
@@ -2045,7 +2027,7 @@ mod autotest_generated {
             EventPhase::Target
         ));
 
-        // A MouseDown event carrying a NON-mouse payload cannot satisfy a
+        // A MouseDown event carrying a non-mouse payload cannot satisfy a
         // button-specific filter (there is no button to compare against).
         let payloadless = SyntheticEvent::new(
             EventType::MouseDown,
@@ -2092,7 +2074,7 @@ mod autotest_generated {
                 matches_component_filter(filter, &ev, EventPhase::Target),
                 "{filter:?} must match {ty:?}"
             );
-            // ...and must NOT match any of the other lifecycle event types.
+            // ...and must not match any of the other lifecycle event types.
             for (_, other_ty) in pairs.iter().filter(|(_, t)| *t != ty) {
                 assert!(
                     !matches_component_filter(filter, &lifecycle(*other_ty), EventPhase::Target),
@@ -2116,15 +2098,9 @@ mod autotest_generated {
         }
     }
 
-    /// The next `EventType` in declaration order, or `None` at the end.
+    /// Returns the next `EventType` in declaration order, or `None` at the end.
     ///
-    /// THIS IS THE ENUMERATION, and it is sound in a way a hand-written array
-    /// is not: the match is exhaustive, so adding a variant fails to compile
-    /// until it is spliced into the chain - and splicing it in automatically
-    /// puts it in the walk. A parallel `ALL_EVENT_TYPES` array would let a new
-    /// variant be added to a match and forgotten in the list, which is how
-    /// this ratchet came to cover 65% of the enum while reading as green, and
-    /// how `TIER1_SLOTS` let `cursor` overwrite `align-self`.
+    /// Using an exhaustive match forces new `EventType` variants to be included at compile time.
     fn next_event_type(ty: EventType) -> Option<EventType> {
         Some(match ty {
             EventType::MouseOver => EventType::MouseEnter,
@@ -2201,7 +2177,8 @@ mod autotest_generated {
             EventType::WindowFrameChanged => EventType::WindowFocusIn,
             EventType::WindowFocusIn => EventType::WindowFocusOut,
             EventType::WindowFocusOut => EventType::ThemeChange,
-            EventType::ThemeChange => EventType::WindowDpiChanged,
+            EventType::ThemeChange => EventType::SystemStyleChange,
+            EventType::SystemStyleChange => EventType::WindowDpiChanged,
             EventType::WindowDpiChanged => EventType::WindowMonitorChanged,
             EventType::WindowMonitorChanged => EventType::MonitorConnected,
             EventType::MonitorConnected => EventType::MonitorDisconnected,
@@ -2259,24 +2236,8 @@ mod autotest_generated {
 
     #[test]
     fn event_type_to_filters_never_panics_and_stays_synced_with_the_hover_matcher() {
-        // ROUND-TRIP INVARIANT: a Hover filter emitted by `event_type_to_filters`
-        // is later re-checked by `matches_filter_phase` inside `propagate_event`
-        // (see shell2/common/event.rs). If the two tables disagree, the callback
-        // is collected and then silently dropped — a dead filter.
-        //
-        // KNOWN_DESYNC records the pairs that are ALREADY broken today (reported
-        // separately). The assertion is a *subset* check, so fixing one of them
-        // keeps this test green while any NEW desync fails it.
-        // Entries here are pairs that are ALREADY broken (reported
-        // separately). The assertion is a *subset* check, so fixing one keeps
-        // this test green while any NEW desync fails it.
-        //
-        // Six entries were stale when this list was audited on 2026-09-01 —
-        // `MouseOut`, `FocusIn`, `FocusOut` and the three `Composition*`
-        // types name arms that DO exist. A stale entry is worse than no
-        // entry: it silences the ratchet for a pair that currently works, so
-        // a later regression lands green. Delete an entry the moment its pair
-        // syncs, and never add one without a linked report.
+        // Every filter emitted by `event_type_to_filters` must be accepted by
+        // `matches_filter_phase` inside `propagate_event`; `KNOWN_DESYNC` must stay empty.
         const KNOWN_DESYNC: &[EventType] = &[];
 
         let mouse_data = EventData::Mouse(MouseEventData {
@@ -2334,6 +2295,7 @@ mod autotest_generated {
             (EventType::WindowMove, EventData::None),
             (EventType::WindowClose, EventData::None),
             (EventType::ThemeChange, EventData::None),
+            (EventType::SystemStyleChange, EventData::None),
             (EventType::FileHover, EventData::None),
             (EventType::FileDrop, EventData::None),
             (EventType::FileHoverCancel, EventData::None),
@@ -2357,14 +2319,7 @@ mod autotest_generated {
             (EventType::PenLeave, EventData::None),
             (EventType::DocumentEdit, EventData::None),
             (EventType::TextChanged, EventData::None),
-            // ── Added by 13f ──────────────────────────────────────────────
-            // THIRTY-SIX of the 104 `EventType`s were absent from this list,
-            // so the ratchet was green over 65% of the enum and silent about
-            // the rest - including `MouseMove`, and including every type this
-            // arc added. An allow-list that is empty proves nothing if the
-            // table it guards is not complete; that is the same shape as the
-            // `TIER1_SLOTS` table that let `cursor` overwrite `align-self`.
-            // The exhaustiveness match below now makes an omission impossible.
+            // Remaining variants required for exhaustive `EventType` coverage.
             (EventType::MouseMove, mouse_data.clone()),
             (EventType::ModifiersChanged, EventData::None),
             (EventType::RawMouseMotion, EventData::None),
@@ -2412,9 +2367,7 @@ mod autotest_generated {
             (EventType::SessionChange, EventData::None),
         ];
 
-        // COVERAGE PROOF. Not "the list looks complete" - `all_event_types`
-        // walks the enum itself, so a variant that exists and is missing here
-        // fails the test by name rather than being silently skipped.
+        // Verify `cases` covers every `EventType` variant returned by `all_event_types`.
         {
             let covered: BTreeSet<EventType> = cases.iter().map(|(ty, _)| *ty).collect();
             assert_eq!(
@@ -2445,12 +2398,7 @@ mod autotest_generated {
                 assert!(seen.insert(*f), "{ty:?} emitted {f:?} twice");
             }
 
-            // Every family, not just Hover. `propagate_event` re-checks each
-            // planned filter through `matches_filter_phase` regardless of
-            // which family it belongs to, so a Focus or Window desync drops
-            // the callback exactly as silently as a Hover one — and both
-            // existed: `matches_focus_filter` had no Pen arm at all, and
-            // planning named only the Hover half of Touch.
+            // Verify every planned filter across all families against `matches_filter_phase`.
             for f in &filters {
                 if matches_filter_phase(*f, &ev, EventPhase::Target) {
                     continue;
@@ -2479,10 +2427,7 @@ mod autotest_generated {
         assert_eq!(
             down,
             vec![
-                // Planning is scope-complete now (it is derived from the
-                // matcher), so the generic MouseDown appears in all three
-                // scopes. The POINT of this test is unchanged: no
-                // button-SPECIFIC filter for an exotic button.
+                // Exotic buttons plan only the generic MouseDown across scopes (no button-specific filter).
                 EventFilter::Hover(HoverEventFilter::MouseDown),
                 EventFilter::Focus(FocusEventFilter::MouseDown),
                 EventFilter::Window(WindowEventFilter::MouseDown),
@@ -2498,14 +2443,7 @@ mod autotest_generated {
             ]
         );
 
-        // The unmapped-pin loop is EMPTY now (11c). It used to hold the media
-        // six — Play / Pause / Ended / TimeUpdate / VolumeChange / MediaError
-        // — with the note that they had no playback state machine to fire
-        // from, so giving them filters would advertise events that cannot
-        // happen. `azul_layout::managers::media_player` is that state machine,
-        // so they moved to the POSITIVE loop below; Submit / Change / Reset /
-        // Invalid left the same way earlier. A type left here would have to be
-        // one that genuinely cannot be produced.
+        // Events listed here must be genuinely unproducible and emit no filters.
         let genuinely_unmapped: [EventType; 0] = [];
         for ty in genuinely_unmapped {
             assert!(
@@ -2513,16 +2451,8 @@ mod autotest_generated {
                 "{ty:?} is unmapped and must yield no filters"
             );
         }
-        // Gestures ARE mapped (they were not, which is why a Pinch callback
-        // never fired) — see every_gesture_event_matches_its_same_named_filter.
-        //
-        // The pen block and `DocumentEdit` are here for the same reason, found
-        // 2026-09-01: they had a producer and a matcher arm but NO planning
-        // arm, so they fell through `_ => vec![]` and planned an empty filter
-        // list. An empty list is the silent failure this loop exists to catch
-        // — nothing is looked up, nothing is rejected, nothing is logged.
-        // Touch and the scroll phases were the same shape, one family deep:
-        // planning named only the Hover half.
+        // Ensure gestures, pen, `DocumentEdit`, scroll phases, touch, and media events
+        // all plan non-empty filters.
         for ty in [
             EventType::PinchIn,
             EventType::RotateClockwise,
@@ -2543,13 +2473,7 @@ mod autotest_generated {
             EventType::TouchMove,
             EventType::TouchEnd,
             EventType::TouchCancel,
-            // The media six (11c). They were the last entries in the unmapped
-            // pin above: six `EventType`s with NO filter in any family, so
-            // planning fell through `_ => vec![]` and every one of them
-            // dispatched to nothing. What unblocked them is
-            // `azul_layout::managers::media_player::MediaPlayerManager` —
-            // `{ playing, position, duration, volume, muted }` plus a
-            // transport — which is the thing that can honestly raise them.
+            // Media events driven by `azul_layout::managers::media_player::MediaPlayerManager`.
             EventType::Play,
             EventType::Pause,
             EventType::Ended,
@@ -2564,18 +2488,7 @@ mod autotest_generated {
         }
     }
 
-    /// The media six reach BOTH their homes (11c).
-    ///
-    /// `External` is the family they belong to — a player's state change is
-    /// not hovered, not focused and not hit-tested, it is reported IN from
-    /// outside, the same shape as a monitor being unplugged. `Window` is the
-    /// mirror, so an app that already listens window-wide hears them without
-    /// learning a second family.
-    ///
-    /// This pins the whole chain, not just the enum: `event_type_to_filters`
-    /// is DERIVED by probing `ALL_EXTERNAL` / `ALL_WINDOW` against the
-    /// matcher, so a variant that exists but is missing from its probe list
-    /// (the failure this arc hit repeatedly) fails right here.
+    /// Media events must plan both `ExternalEventFilter` and `WindowEventFilter` variants.
     #[test]
     fn the_media_events_plan_their_external_and_window_filters() {
         use crate::events::{ExternalEventFilter as X, WindowEventFilter as W};
@@ -2600,10 +2513,7 @@ mod autotest_generated {
         }
     }
 
-    /// A media filter must not answer for a DIFFERENT media event.
-    ///
-    /// Six near-identical arms in two tables is exactly where a copy-paste
-    /// pairs `Pause` with `EventType::Play`; the cross-product catches it.
+    /// Each media filter must match only its corresponding media `EventType`.
     #[test]
     fn each_media_filter_answers_for_exactly_one_event_type() {
         use crate::events::ExternalEventFilter as X;
@@ -2629,7 +2539,7 @@ mod autotest_generated {
         }
     }
 
-    // ================================================== DOM path / propagation
+    // DOM path and propagation
 
     #[test]
     fn get_dom_path_none_target_yields_empty_path() {
@@ -2711,8 +2621,7 @@ mod autotest_generated {
 
     #[test]
     fn propagate_event_visits_each_node_exactly_once() {
-        // Regression guard for the double-fire bug: with capture + bubble both
-        // walking the ancestors, a node's callback used to be collected TWICE.
+        // Ancestor callbacks must be collected once per propagation pass (no capture/bubble duplication).
         let hier = hierarchy_chain(3); // 0 <- 1 <- 2
         let mut callbacks: BTreeMap<NodeId, Vec<EventFilter>> = BTreeMap::new();
         for i in 0..3 {
@@ -2745,11 +2654,7 @@ mod autotest_generated {
         assert!(!result.default_prevented);
     }
 
-    /// Bug class: a child's enter/leave reaching its parent. W3C `mouseleave`
-    /// does not bubble, and every node that lost hover already gets its own
-    /// event, so a parent that handles `MouseLeave` must hear ONLY about the
-    /// pointer leaving the parent — not a child inside it. (The slider, the
-    /// map and the split pane all ended their drags on a bubbled child leave.)
+    /// `MouseEnter` and `MouseLeave` must not bubble from child nodes to ancestors.
     #[test]
     fn enter_and_leave_events_stop_at_their_target() {
         let hier = hierarchy_chain(3); // 0 <- 1 <- 2
@@ -2787,11 +2692,8 @@ mod autotest_generated {
         assert!(EventType::DragLeave.bubbles(), "W3C dragleave bubbles");
     }
 
-    /// REPORTED (AzMap pinch, 2026-08-21): the gesture detectors produced
-    /// `PinchIn`/`PinchOut`, the widget registered `Hover(PinchOut)`, and the
-    /// callback never ran — the filter truth tables had no arm for any gesture.
-    /// Every gesture event type must match its same-named filter in all three
-    /// tables; a new gesture added to the enums without its arm fails here.
+    /// Every gesture `EventType` must plan and match its corresponding Hover, Focus,
+    /// and Window filters.
     #[test]
     fn every_gesture_event_matches_its_same_named_filter() {
         let gestures: [(
@@ -2879,8 +2781,7 @@ mod autotest_generated {
                 EventData::None,
             );
             assert!(!matches_hover_filter(hover, &other, EventPhase::Target));
-            // The dispatcher asks THIS table which filters to try for an event
-            // type; it sent every gesture to `vec![]`.
+            // Verify `event_type_to_filters` emits filters for every gesture.
             let filters = event_type_to_filters(ty, &EventData::None);
             assert!(
                 filters.contains(&EventFilter::Hover(hover)),
@@ -3045,10 +2946,7 @@ mod autotest_generated {
                 EventFilter::Hover(HoverEventFilter::LeftMouseDown)
             )]
         );
-        // The event is left in the state of the LAST walked phase: bubble, ending
-        // on the root ancestor. (`current_target` is only meaningful while a
-        // callback is running, so this pins the post-walk residue rather than
-        // asserting it is reset.)
+        // Post-walk, `ev` retains the last visited phase (Bubble) and target (root ancestor).
         assert_eq!(ev.phase, EventPhase::Bubble);
         assert_eq!(ev.current_target, dnid(0, 0));
         assert_eq!(
@@ -3135,7 +3033,7 @@ mod autotest_generated {
         assert_eq!(ev.current_target, ev.target);
     }
 
-    // ================================================================== dedup
+    // Event deduplication
 
     #[test]
     fn deduplicate_synthetic_events_handles_empty_and_single() {
@@ -3171,7 +3069,7 @@ mod autotest_generated {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].timestamp, tick(99), "the newest event must survive");
 
-        // Different node OR different type -> both survive.
+        // Different node or different type -> both survive.
         let events = vec![
             mk(1, EventType::Scroll, 1),
             mk(2, EventType::Scroll, 1),
@@ -3253,7 +3151,7 @@ mod autotest_generated {
         }
     }
 
-    // ====================================================== hit-test extraction
+    // Hit-test extraction
 
     #[test]
     fn get_first_hovered_node_on_empty_input() {
@@ -3269,8 +3167,7 @@ mod autotest_generated {
 
     #[test]
     fn get_first_hovered_node_picks_minimum_depth_and_breaks_ties_deterministically() {
-        // Front-most (depth 0) has the HIGHER node id — a naive `.next()` on the
-        // BTreeMap would wrongly return node 2.
+        // Front-most (depth 0) has node id 5; ensure depth ordering beats BTreeMap key order.
         let ht = hit_test_with(0, &[(2, 5), (5, 0), (9, 3)]);
         let got = get_first_hovered_node(Some(&ht)).unwrap();
         assert_eq!(got.node.into_crate_internal(), Some(NodeId::new(5)));
@@ -3355,7 +3252,7 @@ mod autotest_generated {
         }
     }
 
-    // ============================================= input-interpreter handlers
+    // Input-interpreter handlers
 
     #[test]
     fn handle_mouse_down_treats_zero_click_count_as_one() {
@@ -3368,7 +3265,7 @@ mod autotest_generated {
             LogicalPosition::new(4.0, 5.0),
         );
 
-        // click_count 0 is normalised to 1 -> a plain text-selection click.
+        // click_count 0 is normalized to 1 -> a plain text-selection click.
         let action = handle_mouse_down(&ev, Some(&ht), 0, &mouse, &kb)
             .expect("click_count 0 must be treated as a single click");
         match action {
@@ -3439,16 +3336,14 @@ mod autotest_generated {
             }
             _ => panic!("primary+click must add a cursor at the click position"),
         }
-        // primary + double click -> NOT a cursor add (falls back to selection).
+        // primary + double click -> not a cursor add (falls back to selection).
         match handle_mouse_down(&ev, Some(&ht), 2, &mouse, &kb) {
             Some(InternalEventAction::AddAndPass(SystemChange::TextSelectionClick { .. })) => {}
             _ => panic!("primary+double-click must not add a cursor"),
         }
     }
 
-    /// Releasing the button must stop the autoscroll timer. Nothing emitted
-    /// `StopAutoScrollTimer` at all, so a lost release left a 60Hz timer
-    /// running for the life of the window.
+    /// Releasing the mouse button must emit `StopAutoScrollTimer`.
     #[test]
     fn releasing_the_button_stops_the_autoscroll_timer() {
         match handle_mouse_up() {
@@ -3478,10 +3373,7 @@ mod autotest_generated {
         };
         assert!(handle_mouse_move(&ev, Some(&ht), &down, None, None).is_none());
 
-        // Button down + origin but nothing under the cursor -> STILL a drag:
-        // reaching past the text (into padding, past the last line) is how a
-        // selection gets extended, and the endpoint resolves against the
-        // anchor block, not against whatever is under the pointer.
+        // Dragging continues even when the cursor moves outside text (resolved against the anchor block).
         assert!(handle_mouse_move(&ev, None, &down, Some(start), None).is_some());
         assert!(handle_mouse_move(&ev, Some(&empty_hit_test()), &down, Some(start), None).is_some());
 
@@ -3535,9 +3427,7 @@ mod autotest_generated {
 
     #[test]
     fn handle_key_down_reads_modifiers_from_the_event_not_the_live_keyboard() {
-        // The live KeyboardState is deliberately EMPTY here: the handler must key
-        // off the event payload's modifiers (the live state may have advanced
-        // between queueing and dispatch).
+        // Leave live KeyboardState empty so the handler uses the event payload's modifiers.
         let kb = KeyboardState::default();
         let target = dnid(0, 1);
         let ev = key_event(VirtualKeyCode::C as u32, primary_modifiers());
@@ -3546,7 +3436,7 @@ mod autotest_generated {
             _ => panic!("primary+C in the payload must copy, regardless of the live state"),
         }
 
-        // ...and conversely, a live primary key must NOT rewrite an unmodified event.
+        // ...and conversely, a live primary key must not rewrite an unmodified event.
         let live = keyboard_with_primary_held();
         let plain = key_event(VirtualKeyCode::C as u32, KeyModifiers::default());
         assert!(
@@ -3609,11 +3499,8 @@ mod autotest_generated {
         assert_eq!(word_back.mode, SelectionMode::Delete);
     }
 
-    /// AzCalculator E2E (2026-10-02): with the `=` key (a focused button)
-    /// Backspace never reached the app's window key handler - the
-    /// interpreter claimed it for a text edit (`AddAndSkip` swallows the
-    /// key), as it once did the arrows. Only a text-editing focus owns
-    /// Backspace and Delete; anywhere else they are the app's keys.
+    /// Only text-editing focus claims Backspace and Delete; non-editable focused widgets
+    /// let those keys pass through to app handlers.
     #[test]
     fn backspace_and_delete_pass_through_a_non_editable_focus() {
         let kb = KeyboardState::default();
@@ -3650,13 +3537,8 @@ mod autotest_generated {
         }
     }
 
-    /// AzCalculator E2E (SMALL6, 2026-10-03): after a click on a keypad
-    /// button (a focused, non-editable button) Cmd/Ctrl+C never reached the
-    /// app's key handler - the interpreter claimed the Copy shortcut
-    /// (`AddAndSkip`), as it once did Backspace and Delete. An editing
-    /// shortcut (copy, cut, paste, select all) is the engine's on a
-    /// text-editing focus, or while text is selected (there is something to
-    /// copy); anywhere else it is the app's key.
+    /// Copy, cut, paste, and select-all shortcuts are claimed only when editing text or
+    /// when a text selection exists; otherwise they pass through to the app.
     #[test]
     fn editing_shortcuts_reach_the_app_on_a_non_editable_focus_without_a_selection() {
         let kb = KeyboardState::default();
@@ -3709,12 +3591,8 @@ mod autotest_generated {
             .any(|e| e.event_type == EventType::KeyDown));
     }
 
-    /// A focused node that LISTENS for paste (a terminal: no text of its
-    /// own, no selection the engine knows) still gets the paste chord as the
-    /// engine's paste - only the engine can read the clipboard, and a
-    /// `Paste` callback is how a node asks for it. Copy, cut and select all
-    /// stay the node's keys: a terminal's Ctrl+C is the program's interrupt,
-    /// its Ctrl+A the start of the line.
+    /// Nodes with a `Paste` listener receive engine paste on the paste chord, while
+    /// copy/cut/select-all chords pass through to the node.
     #[test]
     fn a_paste_chord_on_a_node_that_listens_for_paste_becomes_the_engines_paste() {
         let kb = KeyboardState::default();
@@ -3752,16 +3630,8 @@ mod autotest_generated {
         assert!(handle_key_down(&ev, &kb, target, true, false).is_some());
     }
 
-    /// Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y reach the callbacks of an
-    /// editing focus: an editor that owns its history (a rich-text editor,
-    /// a document app) handles them. The engine's text undo is the key's
-    /// DEFAULT ACTION (layout's `default_actions`), run after the callbacks
-    /// unless one called `prevent_default` - the browser's keydown model,
-    /// where a page's keydown handler cancels the built-in undo.
-    ///
-    /// Before: the interpreter claimed the keys (`AddAndSkip` of
-    /// `UndoTextEdit` / `RedoTextEdit`), so no callback ever saw them and an
-    /// app's own history could not be reached from the keyboard.
+    /// Undo/redo shortcuts reach callbacks on an editing focus before default-action text
+    /// undo/redo runs, allowing `prevent_default` to cancel built-in history.
     #[test]
     fn undo_and_redo_keys_reach_the_callbacks_of_an_editing_focus() {
         let kb = KeyboardState::default();
@@ -3821,7 +3691,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================ default_input_interpreter
+    // default_input_interpreter
 
     #[test]
     fn default_input_interpreter_with_no_events_produces_nothing() {
@@ -3854,10 +3724,9 @@ mod autotest_generated {
         let ht = hit_test_with(0, &[(0, 0)]);
         let target = dnid(0, 1);
 
-        // A primary+C shortcut is consumed (AddAndSkip) — the user callback must
-        // NOT also see the raw key event...
+        // A primary+C shortcut is consumed (AddAndSkip) so user callbacks do not see the raw key...
         let copy = key_event(VirtualKeyCode::C as u32, primary_modifiers());
-        // ...while a MouseDown is consumed AND forwarded (AddAndPass).
+        // ...while a MouseDown is consumed and forwarded (AddAndPass).
         let click = mouse_event(
             EventType::MouseDown,
             MouseButton::Left,
@@ -3925,7 +3794,7 @@ mod autotest_generated {
         assert!(r.user_events.is_empty());
     }
 
-    // ==================================================== post-callback filter
+    // Post-callback filter
 
     #[test]
     fn post_filter_with_prevent_default_only_lets_focus_changes_through() {
@@ -3939,15 +3808,14 @@ mod autotest_generated {
             SystemChange::PasteFromClipboard,
         ];
 
-        // prevent_default + no focus change -> absolutely nothing (not even the
-        // usual ApplyPendingTextInput).
+        // `prevent_default` with no focus change emits no changes (not even `ApplyPendingTextInput`).
         let out = default_post_filter(true, &pre, old, old);
         assert!(
             out.is_empty(),
             "preventDefault must suppress every side effect"
         );
 
-        // prevent_default + a focus change -> ONLY the focus change.
+        // prevent_default + a focus change -> only the focus change.
         let out = default_post_filter(true, &pre, old, new);
         assert_eq!(
             out,
@@ -4007,7 +3875,7 @@ mod autotest_generated {
         assert!(out.contains(&SystemChange::StartAutoScrollTimer));
         assert!(!out.contains(&SystemChange::ScrollSelectionIntoView));
 
-        // Changes with no follow-up add nothing beyond the text-input flush.
+        // Changes with no follow-up only trigger the pending text-input flush.
         let out = default_post_filter(false, &[SystemChange::CopyToClipboard], None, None);
         assert_eq!(out, vec![SystemChange::ApplyPendingTextInput]);
     }
@@ -4079,11 +3947,7 @@ mod autotest_generated {
         }
     }
 
-    /// The default schema must be an empty op LIST, not null and not a string.
-    ///
-    /// A plugin deciding whether a host is usable has to distinguish "this app
-    /// advertises no ops" from "this app returned nothing parseable". Those
-    /// are different answers and only one of them means "move on".
+    /// The default schema must serialize an empty `ops` array rather than `null` or a string.
     #[test]
     fn default_op_schema_is_an_empty_list_not_a_null() {
         let cb = CustomE2eOpCallback::default();
@@ -4092,7 +3956,7 @@ mod autotest_generated {
         let text = cb.op_schema.internal.string_value.as_str();
         assert!(text.contains("\"ops\""), "got {text}");
 
-        // Positive control: a NON-empty schema must serialize its contents,
+        // Positive control: a non-empty schema must serialize its contents,
         // so this test cannot pass by everything being empty.
         let schema = E2eOpSchema {
             ops: alloc::vec![E2eOpDef {
@@ -4144,7 +4008,7 @@ mod autotest_generated {
         }
     }
 
-    /// `success` is REQUIRED, and checked when the schema is installed.
+    /// `success` is required and validated when the schema is installed.
     #[test]
     fn schema_validation_requires_a_success_boolean_in_every_example() {
         let ok = E2eOpSchema {
@@ -4152,7 +4016,7 @@ mod autotest_generated {
         };
         assert_eq!(ok.validate(), Ok(()));
 
-        // NEGATIVE CONTROL: drop `success` and validation must reject.
+        // Negative control: omitting `success` must fail validation.
         let missing = E2eOpSchema {
             ops: alloc::vec![sample_op(r#"{"pages":40}"#)],
         };
@@ -4161,9 +4025,7 @@ mod autotest_generated {
             Err(E2eSchemaError::ExampleMissingSuccess { .. })
         ));
 
-        // Present but not a BOOLEAN is still a reject — `"success":"yes"` is
-        // what a hand-written schema actually produces and tells a consumer
-        // nothing.
+        // Non-boolean `success` values (such as `"yes"`) must fail schema validation.
         let stringy = E2eOpSchema {
             ops: alloc::vec![sample_op(r#"{"success":"yes"}"#)],
         };
@@ -4181,7 +4043,7 @@ mod autotest_generated {
         ));
     }
 
-    /// Identity fields lead, and examples are NESTED JSON not escaped strings.
+    /// Identity fields lead, and examples serialize as nested JSON objects.
     #[test]
     fn schema_json_keeps_declaration_order_and_nests_examples() {
         let schema = E2eOpSchema {
@@ -4193,7 +4055,7 @@ mod autotest_generated {
         let args_at = text.find("\"args\"").expect("args present");
         assert!(name_at < args_at, "identity fields must lead: {text}");
 
-        // Nested, so NO backslash-escaped quotes anywhere in the payload.
+        // Nested, so no backslash-escaped quotes appear in the payload.
         assert!(
             !text.contains("\\\""),
             "examples must nest, not escape: {text}"
@@ -4203,8 +4065,7 @@ mod autotest_generated {
 
     #[test]
     fn default_custom_op_handler_recognises_nothing() {
-        // handled=false is the load-bearing default: an app with no handler
-        // must make a scenario naming a custom op FAIL, not pass quietly.
+        // Default handler returns `handled = false` so unhandled custom ops fail rather than passing.
         let r = default_custom_e2e_op_extern(
             crate::refany::RefAny::new(0u8),
             AzString::from_const_str("anything"),
@@ -4251,12 +4112,8 @@ mod autotest_generated {
     }
 }
 
-/// KEYBOARD ACTIVATION: Enter / Space on a focused element dispatch a
-/// synthetic `EventType::Click`, but every widget in the toolkit registers
-/// `HoverEventFilter::MouseUp` (the pointer spelling of "activate"). Without a
-/// Click -> MouseUp arm the synthetic event matched NOTHING, so Enter and
-/// Space silently did nothing on every focusable widget - the device report
-/// of 2026-08-31 ("space did nothing when the item was focused").
+/// Synthetic `EventType::Click` (e.g. Enter/Space activation) must match `Click` listeners
+/// without firing `MouseUp` or `MouseDown`.
 #[test]
 fn a_synthetic_click_activates_a_click_listener_and_nothing_else() {
     use crate::{
@@ -4289,8 +4146,7 @@ fn a_synthetic_click_activates_a_click_listener_and_nothing_else() {
         ),
         "a keyboard-activation Click must reach a Click listener",
     );
-    // ...and must NOT reach a raw-release listener, or every activation runs
-    // twice for a real pointer click (which emits MouseUp AND Click).
+    // Must not reach raw-release listeners, or pointer clicks (MouseUp + Click) double-fire.
     for filter in [HoverEventFilter::MouseUp, HoverEventFilter::LeftMouseUp] {
         assert!(
             !super::matches_filter_phase(EventFilter::Hover(filter), &click, EventPhase::Bubble),
@@ -4298,7 +4154,7 @@ fn a_synthetic_click_activates_a_click_listener_and_nothing_else() {
         );
     }
 
-    // It must NOT masquerade as anything else - a Click is an activation, not
+    // Must not masquerade as anything else - a Click is an activation, not
     // a press, and a real pointer click still arrives as MouseDown + MouseUp.
     assert!(
         !super::matches_filter_phase(
@@ -4310,21 +4166,8 @@ fn a_synthetic_click_activates_a_click_listener_and_nothing_else() {
     );
 }
 
-/// ARCHITECTURAL INVARIANT: the engine keeps TWO tables that map an event
-/// onto listeners, and nothing but discipline kept them in agreement.
-///
-///  * `event_type_to_filters` drives dispatch PLANNING - which callbacks get collected for an
-///    event.
-///  * `matches_filter_phase` drives phase MATCHING - whether a collected callback actually fires.
-///
-/// A de-sync is SILENT: the event simply never reaches the callback. That is
-/// exactly how Enter/Space died on every focusable widget - planning listed
-/// only `LeftMouseUp` for `EventType::Click` while every widget registers the
-/// generic `MouseUp`, so activation collected nothing, and separately the
-/// matcher had no `Click` arm at all.
-///
-/// This test makes the invariant mechanical instead of a comment: for every
-/// pointer-ish event, the two tables must agree on every hover filter.
+/// Dispatch planning (`event_type_to_filters`) and phase matching (`matches_filter_phase`)
+/// must agree on every pointer event and hover filter so callbacks are never silently dropped.
 #[test]
 fn dispatch_planning_and_phase_matching_agree_on_every_hover_filter() {
     use crate::{
@@ -4394,28 +4237,8 @@ fn dispatch_planning_and_phase_matching_agree_on_every_hover_filter() {
     }
 }
 
-/// EXHAUSTIVE INVARIANT over the WHOLE event pipeline.
-///
-/// The engine keeps two tables that map an event onto listeners and nothing
-/// but discipline kept them in agreement:
-///
-///  * `event_type_to_filters` drives dispatch PLANNING - which callbacks get collected for an
-///    event.
-///  * `matches_filter_phase` drives phase MATCHING - whether a collected callback actually fires.
-///
-/// A de-sync is SILENT in both directions: a filter planned but not matched
-/// collects a callback and drops it; a filter matched but not planned can
-/// never fire at all. That is how Enter/Space died on every widget, and it is
-/// how a real pointer click briefly fired activation handlers TWICE (the
-/// ColorInput opened its picker and instantly closed it again).
-///
-/// The narrow version of this test covered pointer events only. This one
-/// covers EVERY unit event type against EVERY filter of all FOUR kinds, so
-/// the next such bug fails here instead of on a device. Four, not three: the
-/// derivation shipped probing Hover/Focus/Window only, and this test - which
-/// then knew the same three families - stayed green while every lifecycle
-/// callback in the engine was dead (`Mount` planned no filter at all). A
-/// family this test does not enumerate is a family the derivation can forget.
+/// Exhaustive check that `event_type_to_filters` and `matches_filter_phase` agree across
+/// every unit `EventType` and every `Hover`, `Focus`, `Window`, and `Component` filter.
 #[test]
 fn planning_and_matching_agree_for_every_event_and_filter() {
     use crate::{
@@ -4582,6 +4405,7 @@ fn planning_and_matching_agree_for_every_event_and_filter() {
         WindowEventFilter::FocusLost,
         WindowEventFilter::CloseRequested,
         WindowEventFilter::ThemeChanged,
+        WindowEventFilter::SystemStyleChanged,
         WindowEventFilter::WindowFocusReceived,
         WindowEventFilter::WindowFocusLost,
         WindowEventFilter::PenDown,
@@ -4707,6 +4531,7 @@ fn planning_and_matching_agree_for_every_event_and_filter() {
         EventType::WindowFocusIn,
         EventType::WindowFocusOut,
         EventType::ThemeChange,
+        EventType::SystemStyleChange,
         EventType::WindowDpiChanged,
         EventType::WindowMonitorChanged,
         EventType::MonitorConnected,
@@ -4766,16 +4591,8 @@ fn planning_and_matching_agree_for_every_event_and_filter() {
         }
     }
 
-    // ZERO de-syncs, permanently: planning is DERIVED from matching
-    // (`event_type_to_filters` probes `matches_filter_phase` over the whole
-    // filter universe), so the two cannot drift. Before that they were two
-    // hand-written tables and this cross-product found 61 disagreements - in
-    // both directions: filters the matcher accepted but planning never
-    // emitted (pen enter/leave, scroll start/end, every focus-scoped drag
-    // event - listeners that could never fire), and filters planned but not
-    // matched (IME composition, window double-click - collected, then
-    // dropped). If this ever fails again, the two tables have been split
-    // apart once more.
+    // `event_type_to_filters` is derived by probing `matches_filter_phase`, so planning and
+    // matching must remain in complete agreement across all filter families.
     assert!(
         desyncs.is_empty(),
         "dispatch planning and phase matching disagree on {} pair(s):\n{}",
@@ -4784,14 +4601,8 @@ fn planning_and_matching_agree_for_every_event_and_filter() {
     );
 }
 
-/// Every lifecycle event plans exactly its own `Component` listener.
-///
-/// The cross-product test above proves planning and matching agree; this one
-/// pins WHAT they agree on for the lifecycle family, in the terms a widget
-/// author uses: an `AfterMount` callback is reached by a `Mount` event and by
-/// nothing else. It is the unit-level shadow of `dll/tests/headless_lifecycle`,
-/// which drives the same contract through a real window and was the test that
-/// found the family missing (mount=0 on the very first frame).
+/// Each lifecycle event must plan only its corresponding `ComponentEventFilter`, and
+/// non-lifecycle events must not plan lifecycle listeners.
 #[test]
 fn every_lifecycle_event_plans_exactly_its_component_listener() {
     use crate::events::{
@@ -4843,13 +4654,8 @@ fn every_lifecycle_event_plans_exactly_its_component_listener() {
     }
 }
 
-/// A REAL POINTER CLICK must activate a control exactly ONCE.
-///
-/// `event_determination` emits BOTH `MouseUp` and `Click` for one release (as
-/// browsers do). While `Click` also mapped onto MouseUp listeners, every
-/// activation handler ran twice - the ColorInput's toggle opened its picker
-/// and immediately closed it, so clicking the swatch appeared to do nothing
-/// (device report, 2026-09-01).
+/// A single pointer release (emitting `MouseUp` and `Click`) must fire `Click` activation
+/// listeners and `MouseUp` listeners once each.
 #[test]
 fn a_pointer_release_activates_a_click_listener_exactly_once() {
     use crate::{
@@ -4877,8 +4683,7 @@ fn a_pointer_release_activates_a_click_listener_exactly_once() {
     let up_filters = event_type_to_filters(EventType::MouseUp, &left);
     let click_filters = event_type_to_filters(EventType::Click, &left);
 
-    // The pair of events a single release produces must together reach the
-    // activation listener EXACTLY once.
+    // Combined, `MouseUp` + `Click` from one release must hit the activation listener once.
     let hits = usize::from(up_filters.contains(&activation))
         + usize::from(click_filters.contains(&activation));
     assert_eq!(
@@ -4897,8 +4702,7 @@ fn a_pointer_release_activates_a_click_listener_exactly_once() {
     );
 }
 
-/// Keyboard and assistive-technology activation reach the SAME listener a
-/// pointer click does - one activation concept, not three near-misses.
+/// Keyboard, a11y default-action, and pointer click activation all map to `Click`.
 #[test]
 fn keyboard_and_a11y_activation_reach_the_same_listener_as_a_click() {
     use crate::{
@@ -4917,7 +4721,7 @@ fn keyboard_and_a11y_activation_reach_the_same_listener_as_a_click() {
     assert_eq!(EventFilter::from(On::Click), activation);
 }
 
-/// A press is NOT an activation: it must not reach a Click listener, or a
+/// A press is not an activation: it must not reach a Click listener, or a
 /// control would fire before the user could release somewhere else.
 #[test]
 fn a_press_alone_never_activates() {
@@ -4930,15 +4734,8 @@ fn a_press_alone_never_activates() {
     );
 }
 
-/// ARROW KEYS BELONG TO THE FOCUSED WIDGET unless a TEXT EDITOR has focus.
-///
-/// The input interpreter used to claim every arrow for a caret op and return
-/// `AddAndSkip`, which SWALLOWS the event - it never reached user callbacks.
-/// A focused Slider or colour-picker plane therefore could not implement
-/// arrow keys at all: the handler was never called (device report,
-/// 2026-09-01, "the arrow keys for sliders do not work at all, nor the four
-/// arrow keys for navigating the color gradient"). F1 and letter keys worked,
-/// which is what pointed at the interpreter rather than at dispatch.
+/// Arrow keys are consumed for caret navigation only when a text editor has focus;
+/// otherwise they pass through to the focused widget.
 #[test]
 fn arrows_are_claimed_for_the_caret_only_while_editing() {
     use crate::{
@@ -4977,33 +4774,21 @@ fn arrows_are_claimed_for_the_caret_only_while_editing() {
         ..KeyboardState::default()
     };
 
-    // EDITING: the caret owns the arrow.
+    // Editing focus: caret navigation claims arrow keys.
     assert!(
         super::handle_key_down(&arrow(), &kb, Some(target), true, false).is_some(),
         "a text-editing focus must still take the arrow for caret movement",
     );
 
-    // NOT EDITING: the interpreter must keep its hands off, so the event
-    // reaches the focused widget (and, failing that, the scroll default).
+    // Non-editing focus: pass arrow keys through to the focused widget.
     assert!(
         super::handle_key_down(&arrow(), &kb, Some(target), false, false).is_none(),
         "outside a text editor the arrow must pass through to the widget",
     );
 }
 
-/// EVERY filter category must be probed by planning.
-///
-/// Planning is DERIVED: `event_type_to_filters` tests each filter in a set of
-/// `ALL_*` lists against a probe event. A category that has no list, or a
-/// filter missing from one, can never be planned however correct its matcher
-/// is — and the failure is silent, because the callback is simply never
-/// collected.
-///
-/// Component and Application had NO list at all, so every lifecycle callback
-/// (`AfterMount`, `NodeResized`, `Updated`, `Dismissed`, `TornOff`, `Docked`)
-/// and every device/monitor callback in every app was dead. This asserts the
-/// round trip for each of them, so a new filter variant cannot be added
-/// without being plannable.
+/// Every `ComponentEventFilter` and `ApplicationEventFilter` variant must be probed and
+/// reachable from `event_type_to_filters`.
 #[test]
 fn every_component_and_application_filter_is_reachable_from_planning() {
     use crate::events::{
@@ -5048,13 +4833,8 @@ fn every_component_and_application_filter_is_reachable_from_planning() {
     }
 }
 
-/// The dial's four layers agree: the filters are PLANNABLE and they match.
-///
-/// `DialState` was readable through `CallbackInfo::get_dial_state()` from the
-/// day the type landed, with no `EventType` and no filter behind it — so a
-/// dial could only be POLLED from an unrelated callback that happened to run.
-/// This pins the round trip, so a filter that exists but is absent from
-/// `ALL_HOVER`/`ALL_WINDOW` (and is therefore unplannable) fails here.
+/// Dial event types and their `Hover` / `Window` filters must be reachable from planning
+/// and accepted by `matches_filter_phase`.
 #[test]
 fn the_dial_filters_are_reachable_from_planning() {
     use crate::events::{
@@ -5114,8 +4894,7 @@ mod seat_dedup_tests {
 
     #[test]
     fn two_seats_pressing_one_node_are_two_presses() {
-        // The touch path's documented limit, no longer shared by seats
-        // (9b-ii-b): coalescing by (target, type) alone folded them into one.
+        // Distinct seats pressing the same node must not coalesce into a single event.
         let out = deduplicate_synthetic_events(vec![press(0), press(7)]);
         assert_eq!(out.len(), 2, "{out:?}");
         // One seat pressing twice in a pass still coalesces.
@@ -5123,10 +4902,7 @@ mod seat_dedup_tests {
         assert_eq!(out.len(), 1);
     }
 
-    /// The primary shortcut modifier (Copy, Save, a list's toggle-click) is
-    /// Cmd under the Mac's conventions and Ctrl everywhere else - never
-    /// "Ctrl or Cmd": on a Mac Ctrl+click is the secondary click and Ctrl+S
-    /// is not Save; elsewhere the Win key is not Ctrl (DEDUP_WIDGETS_API F9).
+    /// Primary shortcut modifier is Cmd under macOS conventions and Ctrl elsewhere.
     #[test]
     fn the_primary_modifier_is_cmd_on_a_mac_and_ctrl_elsewhere() {
         use crate::window::{KeyboardState, VirtualKeyCode, VirtualKeyCodeVec};
@@ -5157,11 +4933,8 @@ mod seat_dedup_tests {
     }
 }
 
-/// An event aimed into a child dom - a `VirtualView` page: a progress bar, a
-/// video, a virtualized list - goes on through the node that hosts the page
-/// in its parent dom, as an event in a shadow tree goes on through its host
-/// (MEETDRIVE6: a double-click on a drive tile's capacity bar, a
-/// `ProgressBar`, which is a `VirtualView`, did not open the drive).
+/// Tests that events inside a hosted child DOM (`VirtualView`) bubble out through its
+/// host node in the parent DOM.
 #[cfg(test)]
 mod event_path_across_doms_tests {
     use crate::{
@@ -5311,9 +5084,7 @@ mod event_path_across_doms_tests {
         );
     }
 
-    /// A key with nothing focused is aimed at the root; the pointer is on the
-    /// tile. The tile's `Hover` key listener runs, before the root's: the walk
-    /// bubbles from the hovered node as a press there would.
+    /// Without focus, key events target the root while bubbling from the hovered node first.
     #[test]
     fn a_key_reaches_the_hovered_node_before_the_root_it_is_aimed_at() {
         let key = HoverEventFilter::VirtualKeyDown;
@@ -5358,7 +5129,7 @@ mod event_path_across_doms_tests {
             merged_event_path(&own, &pointer),
             vec![at(0, 0), at(0, 1), at(0, 2), at(0, 3), at(0, 4), at(0, 5)]
         );
-        // A pointer on the target's own path changes nothing.
+        // A pointer on the target's own path leaves the path unchanged.
         assert_eq!(merged_event_path(&own, &own[..2]), own.to_vec());
         assert_eq!(merged_event_path(&own, &[]), own.to_vec());
         // A target that is the pointer's ancestor: the pointer's path.
@@ -5392,10 +5163,8 @@ mod webview_event_tests {
         event_type_to_filters, ComponentEventFilter, EventData, EventFilter, EventType,
     };
 
-    /// A web view's four events each plan exactly their own `Component`
-    /// listener, at the web view's node: a sign-in page's
-    /// `WebViewNavigationRequested` callback is reached by a navigation of
-    /// that view and by nothing else, and no pointer event wakes it.
+    /// Each web view event plans only its corresponding `ComponentEventFilter` on the web
+    /// view node, and pointer events do not trigger them.
     #[test]
     fn every_web_view_event_plans_exactly_its_component_listener() {
         const PAIRS: &[(EventType, ComponentEventFilter)] = &[
@@ -5450,8 +5219,7 @@ mod webview_event_tests {
 
 #[cfg(test)]
 mod window_leave_tests {
-    //! The window's own enter and leave: a window-level handler hears the pointer entering or leaving the OS
-    //! window, not an element losing the hover.
+    //! Tests that window-level `MouseEnter`/`MouseLeave` match only root window boundaries.
 
     use super::*;
     use crate::{
@@ -5480,10 +5248,7 @@ mod window_leave_tests {
 
     #[test]
     fn a_window_mouse_leave_is_heard_only_when_the_pointer_left_the_window_not_when_it_left_an_element() {
-        // The pointer crossing a page loses the hover of one element after another: each has its MouseLeave. A
-        // window-level handler heard every one (a stroke's handler, a tooltip: one every few hundred
-        // milliseconds of movement) instead of the one when the pointer left the OS window, which is aimed at
-        // the root node.
+        // Window-level `MouseEnter`/`MouseLeave` match only root DOM boundary events, not element hover changes.
         let leave = |dom, node| event(EventType::MouseLeave, dom, node);
         let enter = |dom, node| event(EventType::MouseEnter, dom, node);
         assert!(
@@ -5505,7 +5270,7 @@ mod window_leave_tests {
 
     #[test]
     fn an_element_still_hears_its_own_mouse_leave() {
-        // The per-node filter is untouched: the element that lost the hover hears it.
+        // The per-node filter still fires on elements that lose hover.
         let leave = event(EventType::MouseLeave, 0, 7);
         assert!(matches_hover_filter(HoverEventFilter::MouseLeave, &leave, EventPhase::Target));
     }
@@ -5524,11 +5289,8 @@ mod window_leave_tests {
     }
 }
 
-/// The drag of a text selection starts after its press, not in it (E41). A pointer that JUMPS to a point and
-/// presses there in one pass (a script's `mouse_down` with no `mouse_move` before it, a touchpad tap, a remote
-/// desktop) has a move in the pass of its press, and the press has just latched the anchor of the selection at
-/// that same point: a "drag" from a point to itself, whose autoscroll moved the box under the pointer before
-/// the release (a click on text near the edge of a scrolling box was lost).
+/// Tests that text-selection drag does not start on the initial press pass even when a
+/// pointer jump (`mouse_move` + `mouse_down` at the same point) occurs in the same frame.
 #[cfg(test)]
 mod press_pass_drag_tests {
     use crate::{

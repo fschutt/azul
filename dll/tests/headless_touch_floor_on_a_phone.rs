@@ -1,12 +1,6 @@
-//! The touch floor of a button through the shell's own flow: a window made with the style `AppConfig`
-//! detected (Android's, iOS's), the app's layout callback, `regenerate_layout` - not the layout funnel
-//! alone, as `layout/tests/a_button_is_a_touch_target_on_a_phone.rs` has it.
-//!
-//! The layout tests say a default button is 48 dp (Android) and 44 pt (iOS) tall and wide; the QA's audit
-//! of an Android build measured AzPaint's toolbar keys at 22 x 34 dp, so the question this file asks is
-//! whether the window of a phone gets the floor on the way the shells build it: the first pass, the passes
-//! that keep the retained layout, and the pass that follows a change of the system style (the phone's
-//! language).
+//! Integration tests verifying that `regenerate_layout` enforces minimum touch target floors
+//! (48 dp on Android, 44 pt on iOS) on icon-only and text buttons across initial, retained, and
+//! style-updated passes, while leaving desktop button sizes unchanged.
 
 use std::{cell::RefCell, sync::Arc};
 

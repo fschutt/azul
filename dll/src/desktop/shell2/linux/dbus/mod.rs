@@ -21,21 +21,14 @@ pub use dlopen::{
 /// so the next iteration continues without parking.
 pub const MAX_DISPATCH_PER_DRAIN: usize = 256;
 
-/// Read what the socket holds, write what is queued, and dispatch every
-/// message that parsed - without blocking.
+/// Reads pending socket bytes, flushes queued writes, and dispatches parsed messages without blocking.
 ///
-/// `dbus_connection_read_write_dispatch` is the wrong tool for a loop that
-/// parks in `poll(2)`: per call it either dispatches ONE queued message or
-/// reads, never both. A message it read therefore sat in libdbus's incoming
-/// queue until the next wake-up, and no poll on the socket can announce it
-/// (the bytes are no longer in the socket). This reads once, then dispatches
-/// until the queue reports [`DBUS_DISPATCH_COMPLETE`].
-///
-/// Returns `false` when the connection is closed.
+/// Unlike `dbus_connection_read_write_dispatch` (which either reads or dispatches one message per call,
+/// leaving newly read messages invisible to `poll(2)`), this reads once and drains until
+/// [`DBUS_DISPATCH_COMPLETE`]. Returns `false` if the connection is closed.
 ///
 /// # Safety
-/// `conn` must be a live connection obtained from `lib`, used on the thread
-/// that runs the event loop (the thread every caller in this crate uses).
+/// `conn` must be a live connection obtained from `lib`, used on the event-loop thread.
 pub unsafe fn drain_connection(lib: &DBusLib, conn: *mut DBusConnection) -> bool {
     if conn.is_null() {
         return false;
@@ -53,10 +46,8 @@ pub unsafe fn drain_connection(lib: &DBusLib, conn: *mut DBusConnection) -> bool
     connected
 }
 
-/// Are messages parsed and waiting in `conn`'s incoming queue? They arrived
-/// during a blocking call (`send_with_reply_and_block` queues whatever else
-/// comes in while it waits for its reply), so the socket no longer announces
-/// them and the loop must not park on top of them.
+/// Returns `true` if parsed messages remain in `conn`'s incoming queue (e.g., queued during
+/// `send_with_reply_and_block`, so `poll(2)` on the socket will not wake for them).
 ///
 /// # Safety
 /// As [`drain_connection`].
@@ -79,16 +70,11 @@ pub unsafe fn connection_fd(lib: &DBusLib, conn: *mut DBusConnection) -> Option<
     (ok && fd >= 0).then_some(fd)
 }
 
-/// Returns `true` if a global-menu registrar — `com.canonical.AppMenu.Registrar`
-/// (KDE Global Menu applet, Unity, appmenu-gtk-module) — currently owns a name on
-/// the DBus session bus, i.e. the desktop will render an *exported* application
-/// menu bar.
+/// Returns `true` if `com.canonical.AppMenu.Registrar` (KDE Global Menu, Unity, appmenu-gtk-module)
+/// currently owns a name on the D-Bus session bus.
 ///
-/// Decides menu-bar strategy on Linux/X11: registrar present → export the menu
-/// natively over DBus; registrar absent → inject a software menu bar into the
-/// window (the common case — XFCE, bare WMs, and default KDE/GNOME, which keep the
-/// menu in-window). Returns `false` if libdbus is unavailable or the session bus
-/// can't be reached (→ inject), so it can never wrongly suppress the menu.
+/// Used on Linux/X11 to choose between exporting menus over D-Bus vs. rendering an in-window menu bar
+/// (returns `false` -> in-window fallback on XFCE, bare WMs, or if D-Bus is unreachable).
 pub fn native_global_menu_available() -> bool {
     use core::ffi::c_char;
 
@@ -106,7 +92,7 @@ pub fn native_global_menu_available() -> bool {
         }
         let name = b"com.canonical.AppMenu.Registrar\0";
         let has = (lib.dbus_bus_name_has_owner)(conn, name.as_ptr() as *const c_char, &mut err);
-        // `dbus_bus_get` hands back a shared, ref-counted connection — balance our ref.
+        // `dbus_bus_get` hands back a shared, ref-counted connection -- balance our ref.
         (lib.dbus_connection_unref)(conn);
         let errored = (lib.dbus_error_is_set)(&err) != 0;
         (lib.dbus_error_free)(&mut err);

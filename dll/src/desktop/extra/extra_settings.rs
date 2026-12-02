@@ -1,18 +1,9 @@
-//! The switches of the platform services (`desktop::extra`), typed.
+//! Typed environment configuration for `desktop::extra` platform services.
 //!
-//! Most of the extras are entry points a host calls with no window and no `App` in reach (a
-//! public C-ABI function such as `Pdf::from_dom` or the capture backend's `open`), so the app's
-//! settings record cannot be handed to them. They read their few switches here, once per use:
-//! [`ExtraSettings::of_process`] reads the process through the one reader at the entry of the
-//! service (a PDF export, a capture session), and everything below the entry takes the value as
-//! a plain field. This file is the one place of the extras that knows which variable means what.
-//!
-//! The headless stand-ins of the sensors and of speech (the files a test switches the battery,
-//! the network and the spoken text with) are the installed `azul_core::run_mode::TestHooks`'; the
-//! names of their variables are kept here for the public constants of the sensors and speech
-//! modules.
-//!
-//! `Default` is the empty environment (`from_lookup(&NoEnv)`).
+//! Entry points called without an `App` (such as `Pdf::from_dom` or capture) read
+//! [`ExtraSettings::of_process`] once at entry and pass fields down. Headless test
+//! switch paths are populated from `azul_core::run_mode::TestHooks`, with env var
+//! names centralized here. `Default` yields an empty environment (`NoEnv`).
 
 use azul_css::env::{EnvSource, NoEnv};
 
@@ -38,8 +29,7 @@ pub const SPEECH_SCRIPT_VAR: &str = "AZ_SPEECH_SCRIPT";
 /// over it.
 pub const SPEECH_MODEL_DOWNLOAD_VAR: &str = "AZ_SPEECH_MODEL_DOWNLOAD";
 
-/// The variable that makes a program offline for the model's download: set to anything but empty,
-/// `0` and `false`, nothing is fetched from the network.
+/// Disables network downloads for the speech model when set to anything other than empty, `0`, or `false`.
 pub const SPEECH_OFFLINE_VAR: &str = "AZ_SPEECH_OFFLINE";
 
 /// How long the portal's share dialog may stay open before a screen capture gives up: five
@@ -73,7 +63,7 @@ pub struct ExtraSettings {
     /// missing (`None`: the variable is unset or says none of the three words: the session's default,
     /// which asks).
     pub speech_model_download: Option<ModelDownloadSetting>,
-    /// `AZ_SPEECH_OFFLINE`: nothing is fetched from the network.
+    /// `AZ_SPEECH_OFFLINE`: disables network downloads when truthy.
     pub speech_offline: bool,
 }
 
@@ -103,8 +93,7 @@ impl ExtraSettings {
         }
     }
 
-    /// The switches of THIS process, read now: for the entry points of a service that has no app
-    /// to carry them (see the module documentation).
+    /// Reads settings from the current process environment for standalone service entry points.
     #[must_use]
     pub fn of_process() -> Self {
         Self::from_lookup(&crate::env::ProcessEnv::new())

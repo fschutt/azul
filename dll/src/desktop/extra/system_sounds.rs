@@ -1,12 +1,6 @@
-//! The desktop players of the system-sound routes that need no state of their own: the macOS alert
-//! sound and beep, and Windows' `MessageBeep`.
-//!
-//! `azul_core::sound::route` names the route and `common::event::play_sound_native` hands an
-//! admitted one to [`play`]. Both players call a function the OS already has, through `libloading`,
-//! the way the Opus decoder reaches AudioToolbox: no import library and no framework to link, and
-//! a library or a symbol that is not there is a `Failed` outcome, not a crash. Linux has no player
-//! here: its route (libcanberra, the freedesktop sound theme) needs a connection to the sound
-//! server, which belongs to the window.
+//! Stateless desktop system-sound players (macOS alert/beep and Windows `MessageBeep`), loaded at
+//! runtime via `libloading` so missing libraries or symbols return `SoundOutcome::Failed`.
+//! Linux uses per-window libcanberra instead.
 
 use azul_core::sound::{SoundOutcome, SoundRoute};
 

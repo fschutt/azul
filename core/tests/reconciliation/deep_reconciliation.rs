@@ -1,22 +1,6 @@
-// Deep reconciliation tests — exercise the hierarchical / structural branches
-// of `reconcile_dom` that the flat-DOM tests in `dom_reconciliation.rs` cannot
-// reach.
-//
-// The flat tests pass empty `NodeHierarchyItem` slices, which short-circuits
-// Priority 3 of `calculate_reconciliation_key` (no parent, no nth-of-type). To
-// prove that keyless structural matching actually works end-to-end we need a
-// real parent/sibling tree, which is what `convert_dom_into_compact_dom`
-// produces. Each test here builds a `Dom` via the public builder API
-// (`create_div`/`create_text`/`with_child`/...), converts it, and feeds the
-// resulting hierarchy into `reconcile_dom` so every branch has coverage:
-//
-//   - Nested parent/child mount/unmount (the obvious baseline)
-//   - nth-of-type disambiguation (two sibling divs under one parent — the inner loop of Priority 3)
-//   - parent-key recursion (identical leaves under different parents must not match — tests the
-//     recursive `calculate_reconciliation_key` call)
-//   - Layout change detection (Resize event firing requires a callback AND a hierarchy-aware match
-//     so the same node on both sides is found)
-//   - Keyed-component Update firing (the `matched_by_rec_key` path)
+// Hierarchical DOM reconciliation tests exercising `reconcile_dom` with real
+// `NodeHierarchyItem` trees from `convert_dom_into_compact_dom`: nested mount/unmount,
+// nth-of-type disambiguation, parent-key recursion, resize detection, and keyed updates.
 
 use azul_core::{
     callbacks::CoreCallback,
@@ -31,11 +15,8 @@ use azul_core::{
     OrderedMap,
 };
 
-// The function pointer identity doesn't matter for `reconcile_dom` — only the
-// presence of a callback with `EventFilter::Component(...)` on the node is
-// observed (via `has_mount_callback`, `has_unmount_callback`, etc.). We stash
-// `0` as the sentinel because CoreCallback.cb is a `usize` (raw fn pointer
-// smuggled across the azul-core / azul-layout boundary) — see callbacks.rs:762.
+// `reconcile_dom` checks `EventFilter::Component(...)` presence via `has_mount_callback`,
+// not function pointer identity, so `0` is a valid sentinel for `CoreCallback.cb`.
 fn noop_core_callback() -> CoreCallback {
     CoreCallback {
         cb: 0usize,
@@ -74,9 +55,7 @@ fn zero_layout(n: usize) -> OrderedMap<NodeId, LogicalRect> {
     m
 }
 
-// =========================================================================
-// Nested mount / unmount — the obvious baseline with hierarchy
-// =========================================================================
+// Nested mount and unmount
 
 #[test]
 fn deep_nested_mount_produces_mount_events_for_each_new_node() {
@@ -133,10 +112,8 @@ fn deep_nested_mount_produces_mount_events_for_each_new_node() {
 
 #[test]
 fn deep_nested_unmount_fires_for_removed_subtree_root_only() {
-    // Old tree has a removable child with a BeforeUnmount callback; the inner
-    // grandchild has none. Reconcile should only emit one Unmount event — on
-    // the child that actually has the callback — which proves the unmount
-    // walker respects `has_unmount_callback`.
+    // Only the removable child has a BeforeUnmount callback (the grandchild has none),
+    // verifying the unmount walker checks `has_unmount_callback`.
     let unmount_cb = lifecycle_cb(ComponentEventFilter::BeforeUnmount);
     let old_dom = Dom::create_from_data(NodeData::create_div()).with_child(
         Dom::create_from_data(unmount_cb(NodeData::create_div())).with_child(
@@ -178,9 +155,7 @@ fn deep_nested_unmount_fires_for_removed_subtree_root_only() {
     assert_eq!(data.reason, LifecycleReason::Unmount);
 }
 
-// =========================================================================
-// nth-of-type disambiguation — Priority 3's inner sibling loop
-// =========================================================================
+// nth-of-type disambiguation
 
 #[test]
 fn nth_of_type_distinguishes_siblings_of_same_type() {
@@ -223,9 +198,8 @@ fn nth_of_type_distinguishes_siblings_of_same_type() {
         "one of the two identical siblings must unmount"
     );
 
-    // The survivor should be the FIRST old child (index 1 in old tree: root=0,
-    // first child=1, second child=2). It matched the new tree's only child
-    // (index 1 in new tree).
+    // The survivor should be the first old child (index 1 in old tree: root=0,
+    // first child=1, second child=2), matching index 1 in the new tree.
     assert!(
         result
             .node_moves
@@ -236,31 +210,14 @@ fn nth_of_type_distinguishes_siblings_of_same_type() {
     );
 }
 
-// =========================================================================
-// Parent-key recursion — identical leaves under different parents
-// =========================================================================
+// Parent-key recursion
 
 #[test]
 fn identical_leaves_under_different_parents_do_not_match() {
-    // Two frames each have a <div class="X"> and <div class="Y">, each
-    // containing an anonymous text leaf with identical NodeType but NO CSS
-    // class of its own. A purely-structural match of the leaf would collide
-    // (same discriminant, no classes, same nth-of-type=0) — but the
-    // parent-key recursion in `calculate_reconciliation_key` folds the
-    // parent's class ("X" vs "Y") into the child's key, so the leaves stay
-    // distinct.
-    //
-    // We verify this indirectly: swapping the two subtrees in the new frame
-    // must produce zero Update events (because keyless structural matching
-    // doesn't fire Update), and exactly two Mount events if the leaves were
-    // NOT matched, or zero Mount events if they WERE matched across parents.
-    // With correct parent-key recursion, the leaves are NOT matched across
-    // parents (different parent key → different rec key → missing on both
-    // sides), so Tier 2 (content hash) takes over — and since the leaves are
-    // content-identical, they all match cleanly with no mount/unmount
-    // churn. The anti-collision thus shows up as an absence of Update: with
-    // keyless Tier 2 matches, `matched_by_rec_key` is false and Update
-    // cannot fire even if content differed.
+    // Identical text leaves under `<div class="X">` and `<div class="Y">` stay distinct
+    // because parent-key recursion in `calculate_reconciliation_key` includes the parent's
+    // class. Swapping or matching keeps a 1:1 pairing without mount/unmount churn or spurious
+    // `Update` events (`matched_by_rec_key` remains false for Tier 2 matches).
     let mount_cb = lifecycle_cb(ComponentEventFilter::AfterMount);
 
     let build = || -> Dom {
@@ -319,9 +276,7 @@ fn identical_leaves_under_different_parents_do_not_match() {
     }
 }
 
-// =========================================================================
-// Layout-change detection — Resize fires when bounds differ
-// =========================================================================
+// Layout-change detection: Resize fires when bounds differ
 
 #[test]
 fn deep_resize_event_fires_when_bounds_change_on_matched_node() {
@@ -393,18 +348,12 @@ fn deep_resize_event_fires_when_bounds_change_on_matched_node() {
     );
 }
 
-// =========================================================================
-// Keyed Update — Tier 1 match with content drift fires Update
-// =========================================================================
+// Keyed update: Tier 1 match with changed content fires Update
 
 #[test]
 fn keyed_update_fires_on_content_change() {
-    // Same explicit key on both sides, but text differs. Tier 1 of
-    // `reconcile_dom` matches by reconciliation key, so `matched_by_rec_key`
-    // is true — this is the one code path that can emit Update. If content
-    // were merely equal (same hash), the node would match via Tier 2 and
-    // Update would NOT fire, so this test defends against a regression that
-    // would collapse Tier 1 → Tier 2.
+    // Same key with changed text: Tier 1 sets `matched_by_rec_key = true`, which is
+    // required to emit `Update` (preventing regression to keyless Tier 2 matching).
     let make = |text: &str| -> Dom {
         Dom::create_from_data(NodeData::create_div()).with_child(Dom::create_from_data(
             lifecycle_cb(ComponentEventFilter::Updated)(
@@ -453,15 +402,10 @@ fn keyed_update_fires_on_content_change() {
     );
 }
 
-// =========================================================================
-// Chrome injection — a wrapper above the user's root is not a new document
-// =========================================================================
+// Chrome injection: wrapping the user root preserves existing node identity
 
-/// The user's document, exactly the shape `inject_software_menubar` leaves
-/// behind on Linux: an `<html>` root holding the menu bar and the app body.
-///
-///   0 html · 1 div.menubar · 2 "File" · 3 body · 4 div.page
-///   5 div.button · 6 "Press me" · 7 div.status · 8 `counter`
+/// User document mirroring the shape `inject_software_menubar` leaves on Linux:
+/// `0 html, 1 div.menubar, 2 "File", 3 body, 4 div.page, 5 div.button, 6 "Press me", 7 div.status, 8 counter`.
 fn user_document(counter: &str) -> Dom {
     Dom::create_html()
         .with_child(
@@ -489,10 +433,8 @@ fn user_document(counter: &str) -> Dom {
         )
 }
 
-/// The client-side titlebar `csd::wrap_user_dom_with_decorations` prepends:
-/// 13 nodes, which together with the wrapping `<html>` are the 14 the live
-/// AzWidgets demo grows by (680 -> 694 nodes) the frame the decoration flip
-/// arrives.
+/// Client-side titlebar prepended by `csd::wrap_user_dom_with_decorations`:
+/// 13 nodes plus the wrapping `<html>` (14 chrome nodes total).
 fn csd_titlebar() -> Dom {
     let mut titlebar = Dom::create_div().with_class("titlebar".into());
     for label in ["icon", "title", "spacer", "min", "max", "close"] {
@@ -509,16 +451,9 @@ fn csd_titlebar() -> Dom {
 
 #[test]
 fn csd_chrome_wrapper_keeps_every_user_node_matched() {
-    // THE LAW: injecting window chrome re-parents the user's document, it does
-    // not replace it. Frame N is `html > [menubar, body]`; frame N+1 is
-    // `html > [titlebar, html > [menubar, body]]`. Every one of the nine user
-    // nodes is the SAME node it was — only the status counter's text differs —
-    // so each must pair with its new self, shifted by the 14 chrome nodes, and
-    // only the chrome may mount.
-    //
-    // A node that fails to pair is not cosmetic: `FocusManager::remap_node_ids`
-    // drops focus on an unmatched node, scroll offsets die with it, and the
-    // FLIP pass animates the "new" node in from nowhere.
+    // Injecting window chrome re-parents the 9 user nodes (shifted by 14 chrome nodes)
+    // rather than replacing them, so only chrome nodes mount and focus/scroll/FLIP state
+    // survive across the re-parenting.
     const CHROME_NODES: usize = 14;
 
     let (old_nd, old_hier) = flatten(user_document("callbacks fired: 3"));
@@ -553,9 +488,8 @@ fn csd_chrome_wrapper_keeps_every_user_node_matched() {
         .map(|m| (m.old_node_id.index(), m.new_node_id.index()))
         .collect();
 
-    // 1. The chrome is NEW. Nothing old may be claimed by it — in particular
-    //    the injected `<html>` wrapper must not claim the user's old `<html>`
-    //    root just because both are a classless root-level Html node.
+    // 1. Chrome nodes are new and must not claim old user nodes (in particular,
+    //    the injected `<html>` wrapper must not claim the user's old `<html>` root).
     for chrome in 0..CHROME_NODES {
         assert!(
             !map.values().any(|&new| new == chrome),

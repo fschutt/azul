@@ -1,9 +1,8 @@
-//! The check of the font manifest: a hit only when the manifest, its key file and every font file are what they were,
-//! and, for each way they can differ, a verdict that names it (a cut manifest, a damaged one, one of another process,
-//! another build of azul, another OS build, other scanned directories, a font that changed, a font that is gone, a key
-//! file that is missing, cut or damaged). The writers: the pair of files is written atomically, two writers never
-//! share a temporary file, a reader never sees a mix. Every test works in a directory of its own below the temp
-//! directory, and nothing it makes is deleted by it.
+//! Unit tests for font cache manifest validation and atomic persistence.
+//!
+//! Verifies hit/rebuild verdicts across corrupted, truncated, mismatched, or missing manifests,
+//! key files, and font files, as well as atomic writer isolation. Tests operate in unique
+//! temporary directories and leave their artifacts on disk.
 
 use std::{
     path::{Path, PathBuf},
@@ -68,7 +67,7 @@ fn a_manifest_with_its_key_file_under_the_same_key_is_a_hit() {
     let verdict = check(&manifest, &key());
     assert_eq!(verdict, Verdict::Hit, "{}", verdict.describe());
     assert!(verdict.is_hit());
-    // Asking again changes nothing: a check writes nothing.
+    // Repeated check is read-only and idempotent.
     assert_eq!(check(&manifest, &key()), Verdict::Hit);
 }
 
@@ -77,7 +76,7 @@ fn no_manifest_is_a_miss_even_when_a_key_file_is_left_behind() {
     let dir = fresh_dir("miss");
     let manifest = dir.join("rfc").join("fonts").join("manifest.bin");
     assert_eq!(check(&manifest, &key()), Verdict::Miss);
-    // The key file of a manifest that was moved away says nothing about the one that is not there.
+    // A leftover key file does not validate a missing manifest.
     std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
     std::fs::write(key_file_path(&manifest), "left behind").unwrap();
     assert_eq!(check(&manifest, &key()), Verdict::Miss);
@@ -100,7 +99,7 @@ fn a_cut_manifest_is_rebuilt() {
     let manifest = write_pair(&dir, &bytes, &key(), &fonts);
     std::fs::write(&manifest, &bytes[..bytes.len() / 2]).unwrap();
     assert_eq!(check(&manifest, &key()), Verdict::Rebuilt(Reason::ManifestChanged));
-    // Down to nothing at all.
+    // Truncated to empty.
     std::fs::write(&manifest, b"").unwrap();
     assert_eq!(check(&manifest, &key()), Verdict::Rebuilt(Reason::ManifestChanged));
 }
@@ -623,7 +622,7 @@ fn a_hit_that_finds_nothing_new_writes_nothing() {
     age(&key_file);
     let (manifest_before, key_file_before) = (state_of(&manifest), state_of(&key_file));
 
-    // The start: a hit (the check reads, it writes nothing).
+    // Initial hit: check is read-only.
     assert_eq!(check(&manifest, &key()), Verdict::Hit);
     assert_eq!(state_of(&manifest), manifest_before, "the check touched the manifest");
     assert_eq!(state_of(&key_file), key_file_before, "the check touched the key file");
@@ -640,7 +639,7 @@ fn a_hit_that_finds_nothing_new_writes_nothing() {
     assert_eq!(persisted, Persisted::Unchanged);
     assert_eq!(state_of(&manifest), manifest_before, "the manifest was rewritten or touched");
     assert_eq!(state_of(&key_file), key_file_before, "the key file was rewritten or touched");
-    // And nothing else appeared next to them (no temporary file).
+    // No leftover temporary files alongside the manifest and key file.
     let names: Vec<String> = std::fs::read_dir(manifest.parent().unwrap())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

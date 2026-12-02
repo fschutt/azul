@@ -1,15 +1,5 @@
-// css/src/props/mod.rs
-
-//! Contains all CSS property definitions, organized by category.
-//!
-//! Submodules:
-//! - [`basic`]: Primitive CSS value types (colors, lengths, percentages, etc.)
-//! - [`layout`]: Layout-related properties (dimensions, overflow, grid, flexbox, etc.)
-//! - [`style`]: Visual style properties (backgrounds, borders, fonts, etc.)
-//! - [`property`]: The core [`property::CssProperty`] enum and its parser
-//! - [`formatter`]: CSS serialization (formatting properties back to CSS strings)
-//!
-//! The [`PixelValueTaker`] trait is re-exported here for external crate use.
+//! CSS property value types, layout/style properties, parser, and formatter.
+//! Re-exports [`PixelValueTaker`] for constructing dimension types.
 
 // Helper macros used across property modules.
 #[macro_use]

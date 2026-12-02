@@ -1,26 +1,9 @@
-//! Statement-oriented printers.
+//! Statement-oriented codegen lowering for languages that cannot nest aggregates
+//! or calls inside expressions (COBOL, Pascal, Fortran, Ada, FreeBASIC).
 //!
-//! Languages whose bindings cannot nest the construction of a struct, union or
-//! Vec inside an expression (Pascal records are only literal in typed
-//! constants, COBOL cannot nest calls at all, Fortran / Ada / BASIC need a
-//! declared array for a Vec, ...).
-//!
-//! [`lower_to_statements`] flattens an IR value into typed temporaries in
-//! evaluation order (children first): every constructor call, variant,
-//! struct, string and Vec gets one; C-like enum constants and numbers stay
-//! inline. A [`LinearSyntax`] spells declarations and statements.
-//!
-//! A language that CAN nest some constructions (Ada, Fortran and BASIC nest
-//! calls and aggregates, only a Vec needs a declared array) returns them
-//! from the `*_expr` methods; those nodes then stay inline and only the
-//! rest gets a temporary.
-//!
-//! DOM construction: a builder method (`Dom.with_child`) is always a
-//! statement, and a chain updates ONE temporary (`t1 = AzDom_withChild(t1,
-//! child)`), so a tree reads top to bottom; a child that is a chain gets a
-//! temporary of its own first. A printer opts in by returning `None` from
-//! [`LinearSyntax::dom_limitation`] and spelling [`LinearSyntax::param`] and
-//! [`LinearSyntax::concat`] (or their `*_expr` forms).
+//! [`lower_to_statements`] flattens nested IR nodes into typed temporaries via
+//! [`LinearSyntax`], while languages supporting inline expressions opt in via `*_expr`
+//! overrides; DOM builder chains update a single temporary top-to-bottom.
 
 use alloc::{
     format,
@@ -148,10 +131,8 @@ pub trait LinearSyntax {
         Some(LINEAR_DOM)
     }
 
-    /// Statements that make `target` the value of the by-value `self` method
-    /// `class.method` on `recv` (`target` may be `recv` itself: a chain
-    /// updates one temporary). Default: the C-ABI call, receiver first
-    /// (`AzDom_withChild(recv, child)`), through [`Self::call`].
+    /// Emits statements assigning `target` from a by-value `self` method on `recv`
+    /// (defaulting to a receiver-first C ABI call via [`Self::call`]).
     fn method(&self, target: &str, class: &str, method: &str, recv: &str, args: &[String]) -> Vec<String> {
         let mut all = Vec::with_capacity(args.len() + 1);
         all.push(recv.to_string());
@@ -183,10 +164,8 @@ pub trait LinearSyntax {
 
     // Component boundaries (`Expr::ItemCall`).
 
-    /// Why this language does not print a call of another item of the
-    /// module (a component's render function), or `None` once its printer
-    /// spells [`Self::item_call`] (or [`Self::item_call_expr`]) and
-    /// [`Self::native_string_arg`]. Default: not implemented.
+    /// Returns a limitation reason if this language cannot emit calls to other module
+    /// items, or `None` when [`Self::item_call`] and [`Self::native_string_arg`] are implemented.
     fn item_call_limitation(&self) -> Option<&'static str> {
         Some(super::ITEM_CALL_LIMITATION)
     }

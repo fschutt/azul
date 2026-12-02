@@ -80,6 +80,16 @@ pub const ROW_SHORTCUT_CLASS: &str = "__azul-native-command-palette-row-shortcut
 pub const EMPTY_CLASS: &str = "__azul-native-command-palette-empty";
 
 /// Callback invoked when a command is run: its index in the table.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based item index (`usize`, for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellCommandPaletteOnRunCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     ShellCommandPaletteOnRun,
@@ -103,7 +113,17 @@ azul_core::impl_managed_callback! {
 }
 
 /// Callback invoked when the query changed: the app stores it and rebuilds
-/// with [`ShellCommandPalette::with_query`].
+/// with `ShellCommandPalette::with_query`.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated search or query text (for example `"export"`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellCommandPaletteOnQueryCallbackType =
     extern "C" fn(RefAny, CallbackInfo, AzString) -> Update;
 impl_widget_callback!(
@@ -177,7 +197,7 @@ impl ShellPaletteCommand {
         self.shortcut = shortcut;
     }
 
-    /// [`Self::set_shortcut`] for the builder chain.
+    /// Builder method for `set_shortcut`.
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: AzString) -> Self {
         self.set_shortcut(shortcut);
@@ -189,7 +209,7 @@ impl ShellPaletteCommand {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -201,7 +221,7 @@ impl ShellPaletteCommand {
         self.category = category;
     }
 
-    /// [`Self::set_category`] for the builder chain.
+    /// Builder method for `set_category`.
     #[must_use]
     pub fn with_category(mut self, category: AzString) -> Self {
         self.set_category(category);
@@ -250,8 +270,8 @@ pub struct ShellCommandPalette {
     pub on_run: OptionShellCommandPaletteOnRun,
     /// Escape or the backdrop: the app closes the palette.
     pub on_close: OptionButtonOnClick,
-    /// The widget theme this palette is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme this palette is pinned to (`with_theme`), or `None` to follow the
+    /// application theme.
     pub theme: OptionUiTheme,
     /// Whether the palette is shown.
     pub is_open: bool,
@@ -280,7 +300,7 @@ impl ShellCommandPalette {
         self.commands = ShellPaletteCommandVec::from_vec(v);
     }
 
-    /// [`Self::add_command`] for the builder chain.
+    /// Builder method for `add_command`.
     #[must_use]
     pub fn with_command(mut self, command: ShellPaletteCommand) -> Self {
         self.add_command(command);
@@ -292,7 +312,7 @@ impl ShellCommandPalette {
         self.commands = commands;
     }
 
-    /// [`Self::set_commands`] for the builder chain.
+    /// Builder method for `set_commands`.
     #[must_use]
     pub fn with_commands(mut self, commands: ShellPaletteCommandVec) -> Self {
         self.set_commands(commands);
@@ -304,7 +324,7 @@ impl ShellCommandPalette {
         self.query = query;
     }
 
-    /// [`Self::set_query`] for the builder chain.
+    /// Builder method for `set_query`.
     #[must_use]
     pub fn with_query(mut self, query: AzString) -> Self {
         self.set_query(query);
@@ -316,7 +336,7 @@ impl ShellCommandPalette {
         self.placeholder = placeholder;
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
@@ -328,7 +348,7 @@ impl ShellCommandPalette {
         self.is_open = open;
     }
 
-    /// [`Self::set_open`] for the builder chain.
+    /// Builder method for `set_open`.
     #[must_use]
     pub const fn with_open(mut self, open: bool) -> Self {
         self.set_open(open);
@@ -344,7 +364,7 @@ impl ShellCommandPalette {
         .into();
     }
 
-    /// [`Self::set_on_query`] for the builder chain.
+    /// Builder method for `set_on_query`.
     #[must_use]
     pub fn with_on_query<C: Into<ShellCommandPaletteOnQueryCallback>>(
         mut self,
@@ -364,7 +384,7 @@ impl ShellCommandPalette {
         .into();
     }
 
-    /// [`Self::set_on_run`] for the builder chain.
+    /// Builder method for `set_on_run`.
     #[must_use]
     pub fn with_on_run<C: Into<ShellCommandPaletteOnRunCallback>>(
         mut self,
@@ -384,7 +404,7 @@ impl ShellCommandPalette {
         .into();
     }
 
-    /// [`Self::set_on_close`] for the builder chain.
+    /// Builder method for `set_on_close`.
     #[must_use]
     pub fn with_on_close<C: Into<ButtonOnClickCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_close(data, callback);
@@ -396,7 +416,7 @@ impl ShellCommandPalette {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

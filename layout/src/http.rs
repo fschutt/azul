@@ -55,9 +55,7 @@ pub enum HttpError {
     ResponseTooLarge(HttpResponseTooLargeError),
     /// Other error
     Other(AzString),
-    /// The host name did not resolve: the lookup failed or gave up (DNS down, an unknown
-    /// name). The host may still answer at an address known another way
-    /// ([`HttpClient::add_fallback_address`]).
+    /// DNS hostname resolution failed or timed out; static address overrides can still be registered via `HttpClient::add_fallback_address`.
     DnsFailed(AzString),
 }
 
@@ -193,39 +191,29 @@ pub struct HttpRequestConfig {
     pub user_agent: AzString,
     /// Additional headers
     pub headers: HttpHeaderVec,
-    /// Connection pool to send the request through (default: none).
+    /// Optional connection pool (`HttpClient`) to execute this request through (default: `None`).
     ///
-    /// `None` opens a fresh connection for this request and closes it after.
-    /// `Some` reuses the client's idle connections, and TLS verification then
-    /// follows the client's `HttpClientConfig`, not the fields here.
+    /// - `None`: opens a one-off connection and closes it on completion.
+    /// - `Some`: reuses pooled idle connections and inherits TLS verification settings from `HttpClientConfig`.
     pub client: OptionHttpClient,
-    /// The certificate authorities this request trusts when it opens its own
-    /// connection (no `client`): the app's set (default, `AppConfig::trust_roots`),
-    /// the public roots, or the ones it pins for a far end it knows - minus any it
-    /// distrusts.
+    /// Certificate authorities trusted when opening an unpooled connection (`client` is `None`); defaults to `AppConfig::trust_roots` and supports public roots, pinned roots, and distrusted CAs.
     pub trust_roots: TrustRoots,
     /// Request timeout in seconds (default: 30)
     pub timeout_secs: u64,
-    /// Maximum response size in bytes (default: 100MB, 0 = unlimited). A body that arrives gzip or
-    /// brotli compressed counts by its DECODED size: one that expands past the limit is refused
-    /// (`ResponseTooLarge`) after at most limit + 1 bytes were decoded. With 0 a server decides how
-    /// far a small compressed body expands: leave a limit unless you stream.
+    /// Maximum decoded response body size in bytes (default: 100 MB, `0` = unlimited).
+    ///
+    /// - Measured after gzip/brotli decompression and rejects with `HttpError::ResponseTooLarge` once more than `limit + 1` bytes decode; keep a non-zero limit for untrusted servers unless streaming.
     pub max_response_size: u64,
-    /// Seconds the request body may take to send (0, the default: only the
-    /// overall timeout applies). An upload sets it from its size, so a big
-    /// body on a slow link gets the time it needs and a stalled one still ends.
+    /// Maximum seconds allowed to send the request body (`0` default relies solely on `timeout_secs`; uploads derive a size-based limit so large bodies on slow links do not time out prematurely).
     pub send_timeout_secs: u64,
     /// Seconds the response body may take to arrive (0, the default: only the
     /// overall timeout applies). A ranged download sets it from its range.
     pub recv_timeout_secs: u64,
-    /// Disable TLS certificate verification (default: false).
-    /// WARNING: This makes HTTPS connections vulnerable to MITM attacks.
-    /// Use only for testing or when connecting to servers with self-signed
-    /// or cross-signed certificates not in the Mozilla root store.
+    /// Disables TLS certificate verification (default: `false`).
+    ///
+    /// - Warning: exposes HTTPS connections to MITM attacks; use only for testing or self-signed certificates absent from the Mozilla root store.
     pub disable_tls_cert_verification: bool,
-    /// Follow redirects (default: true, up to 10). `false` answers the
-    /// redirect itself - its 3xx status and `Location` header - so a feed
-    /// reader can tell a 301 (update the subscription) from a 302.
+    /// Whether to automatically follow HTTP redirects (default: `true`, up to 10 hops); `false` returns the raw `3xx` response and `Location` header directly.
     pub follow_redirects: bool,
 }
 
@@ -246,26 +234,19 @@ impl Default for HttpRequestConfig {
     }
 }
 
-/// Settings for an [`HttpClient`]'s connection pool (C-compatible).
+/// Settings for an `HttpClient`'s connection pool (C-compatible).
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct HttpClientConfig {
-    /// The certificate authorities every request of this client trusts: the
-    /// app's set when the client is made (default, `AppConfig::trust_roots`), the
-    /// public roots, or the ones it pins for a far end it knows (its token server) -
-    /// minus any it distrusts. A set that does not parse fails every request.
+    /// Certificate authorities trusted by all pooled requests on this client (defaults to `AppConfig::trust_roots`, or public/pinned roots minus distrusted CAs; unparseable PEM entries fail all requests).
     pub trust_roots: TrustRoots,
     /// Idle connections kept open across all hosts (default: 32).
     pub max_idle_connections: u32,
     /// Idle connections kept open to any one host (default: 8).
     pub max_idle_connections_per_host: u32,
-    /// Seconds a host's DNS answer is reused (default: 0 = look it up for
-    /// every request, like a request without a client does).
+    /// Duration in seconds to cache DNS lookups per host (default: `0` resolves on every request).
     ///
-    /// Reusing a pooled connection does not skip the lookup: the address is
-    /// resolved before the pool is asked for a connection. With a cache the
-    /// lookup happens once per host per period. A host that moves to another
-    /// address is only reached again once its entry expires.
+    /// - Address resolution runs before checking the connection pool, so caching avoids repeated lookups while preventing failover to rotated IPs until the TTL expires.
     pub dns_cache_secs: u32,
     /// Disable TLS certificate verification for every request of this client
     /// (default: false). Same warning as on `HttpRequestConfig`.
@@ -286,12 +267,24 @@ impl Default for HttpClientConfig {
 
 impl HttpClientConfig {
     /// Create a new config with default values
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `HttpClientConfig` instance ready for configuration or use.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Set how many idle connections the pool keeps across all hosts
+    ///
+    /// # Arguments
+    ///
+    /// * `n` - N value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpClientConfig` with `max idle connections` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_max_idle_connections(mut self, n: u32) -> Self {
         self.max_idle_connections = n;
@@ -299,6 +292,14 @@ impl HttpClientConfig {
     }
 
     /// Set how many idle connections the pool keeps to any one host
+    ///
+    /// # Arguments
+    ///
+    /// * `n` - N value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpClientConfig` with `max idle connections per host` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_max_idle_connections_per_host(mut self, n: u32) -> Self {
         self.max_idle_connections_per_host = n;
@@ -306,6 +307,14 @@ impl HttpClientConfig {
     }
 
     /// Reuse each host's DNS answer for `secs` seconds (0 = no cache)
+    ///
+    /// # Arguments
+    ///
+    /// * `secs` - Secs value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpClientConfig` with `dns cache secs` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_dns_cache_secs(mut self, secs: u32) -> Self {
         self.dns_cache_secs = secs;
@@ -313,6 +322,14 @@ impl HttpClientConfig {
     }
 
     /// Trust these certificate authorities for every request of the client
+    ///
+    /// # Arguments
+    ///
+    /// * `trust_roots` - Trust roots parameter (`TrustRoots`, passed as `TrustRoots`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpClientConfig` with `trust roots` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_trust_roots(mut self, trust_roots: TrustRoots) -> Self {
         self.trust_roots = trust_roots;
@@ -320,15 +337,12 @@ impl HttpClientConfig {
     }
 }
 
-/// A connection pool that requests can share (C-compatible handle).
-///
-/// Created by the application, never by the framework: a request without a
-/// client opens its own connection. Hand clones to
-/// [`HttpRequestConfig::with_client`] or to a widget; all clones share one pool,
-/// which closes its connections when the last clone is dropped.
+/// Reference-counted HTTP connection pool shared across requests configured with `HttpRequestConfig::with_client`.
 #[repr(C)]
 pub struct HttpClient {
+    /// Opaque pointer to the underlying `HttpClient` state.
     pub ptr: Box<alloc::sync::Arc<HttpClientInner>>,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -351,6 +365,14 @@ pub struct HttpClientInner {
 
 impl HttpClient {
     /// Create a connection pool with the given settings
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`HttpClientConfig`, passed as `HttpClientConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `HttpClient` instance ready for configuration or use.
     #[must_use]
     pub fn create(config: HttpClientConfig) -> Self {
         #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
@@ -378,16 +400,25 @@ impl HttpClient {
     }
 
     /// The settings this client was created with
+    ///
+    /// # Returns
+    ///
+    /// The requested config as `HttpClientConfig` (passed as `HttpClientConfig`).
     #[must_use]
     pub fn get_config(&self) -> HttpClientConfig {
         self.ptr.config.clone()
     }
 
-    /// Connects to `host` at `address` (an IP address, `ip:port` or `[ipv6]:port`) whenever
-    /// the host's name does not resolve: the request still goes to `host` - its Host header
-    /// and the TLS server name, so the certificate is verified for that name, not for the
-    /// address. A host collects up to 16 addresses. Returns false when `address` is no address
-    /// (or this build has no HTTP client).
+    /// Registers a fallback IP address (`ip:port` or `[ipv6]:port`) for `host` when DNS resolution fails (up to 16 per host), keeping TLS SNI and `Host` headers.
+    ///
+    /// # Arguments
+    ///
+    /// * `host` - Hostname or domain string without scheme (for example `"api.example.com"`).
+    /// * `address` - Network socket address string (for example `"127.0.0.1:8080"` or `"[::1]:8080"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `add_fallback_address` succeeded or matched, or `false` otherwise.
     // const only in the stub without the `http` feature; the real one locks a mutex.
     #[allow(clippy::missing_const_for_fn)]
     #[must_use]
@@ -418,6 +449,10 @@ impl HttpClient {
     }
 
     /// Forgets the fallback addresses of `host`: its name is looked up only.
+    ///
+    /// # Arguments
+    ///
+    /// * `host` - Hostname or domain string without scheme (for example `"api.example.com"`).
     // const only in the stub without the `http` feature; the real one locks a mutex.
     #[allow(clippy::missing_const_for_fn)]
     pub fn clear_fallback_addresses(&self, host: &str) {
@@ -638,12 +673,24 @@ fn resume_without_blocking<T: Send + 'static>(
 
 impl HttpRequestConfig {
     /// Create a new config with default values
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `HttpRequestConfig` instance ready for configuration or use.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Set timeout in seconds
+    ///
+    /// # Arguments
+    ///
+    /// * `secs` - Secs value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `timeout` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_timeout(mut self, secs: u64) -> Self {
         self.timeout_secs = secs;
@@ -652,6 +699,14 @@ impl HttpRequestConfig {
 
     /// Set maximum response size (0 = unlimited). A bigger answer is refused
     /// with `HttpError::ResponseTooLarge`, never cut short.
+    ///
+    /// # Arguments
+    ///
+    /// * `max_bytes` - Max bytes value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `max size` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_max_size(mut self, max_bytes: u64) -> Self {
         self.max_response_size = max_bytes;
@@ -661,6 +716,14 @@ impl HttpRequestConfig {
     /// Trust these certificate authorities when the request opens its own
     /// connection (a request through a client trusts what the client's config
     /// says)
+    ///
+    /// # Arguments
+    ///
+    /// * `trust_roots` - Trust roots parameter (`TrustRoots`, passed as `TrustRoots`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `trust roots` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_trust_roots(mut self, trust_roots: TrustRoots) -> Self {
         self.trust_roots = trust_roots;
@@ -669,6 +732,14 @@ impl HttpRequestConfig {
 
     /// Set the seconds the request body may take to send (0 = only the overall
     /// timeout applies)
+    ///
+    /// # Arguments
+    ///
+    /// * `secs` - Secs value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `send timeout` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_send_timeout(mut self, secs: u64) -> Self {
         self.send_timeout_secs = secs;
@@ -677,6 +748,14 @@ impl HttpRequestConfig {
 
     /// Set the seconds the response body may take to arrive (0 = only the
     /// overall timeout applies)
+    ///
+    /// # Arguments
+    ///
+    /// * `secs` - Secs value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `recv timeout` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_recv_timeout(mut self, secs: u64) -> Self {
         self.recv_timeout_secs = secs;
@@ -685,6 +764,14 @@ impl HttpRequestConfig {
 
     /// Send requests through a shared connection pool instead of opening a
     /// connection per request
+    ///
+    /// # Arguments
+    ///
+    /// * `client` - Client parameter (`HttpClient`, passed as `HttpClient`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `client` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_client(mut self, client: HttpClient) -> Self {
         self.client = OptionHttpClient::Some(client);
@@ -692,6 +779,14 @@ impl HttpRequestConfig {
     }
 
     /// Set User-Agent header
+    ///
+    /// # Arguments
+    ///
+    /// * `ua` - Ua string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `user agent` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_user_agent(mut self, ua: impl Into<String>) -> Self {
         self.user_agent = AzString::from(ua.into());
@@ -699,25 +794,33 @@ impl HttpRequestConfig {
     }
 
     /// Add a header
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `header` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push(HttpHeader::new(name, value));
         self
     }
 
-    /// HTTP GET request using this configuration, resuming `on_result` with
-    /// an [`HttpGetResult`].
+    /// Sends an HTTP GET request using this configuration and invokes `on_result` with an `HttpGetResult`.
+    /// On web builds, requests are subject to browser CORS rules.
     ///
-    /// Never blocks the calling activation: on desktop the transfer runs on a
-    /// worker thread and the callback runs on the first frame after the answer
-    /// arrives (under an armed e2e mock store the canned answer resumes right
-    /// after the current activation); on web `fetch()` runs and the callback
-    /// runs on a later task. `data` is handed back untouched.
+    /// # Arguments
     ///
-    /// On web CORS applies and cannot be escaped: a target that does not
-    /// send `Access-Control-Allow-Origin` fails with `HttpError::Other`
-    /// naming CORS. Chromium 142+ additionally prompts for Local Network
-    /// Access on loopback / LAN targets.
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `HttpRequestConfig::http_get` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `HttpRequestConfig::http_get`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn http_get(
@@ -762,11 +865,21 @@ impl HttpRequestConfig {
         ResultHttpResponseHttpError::Err(HttpError::other("http feature not enabled".into()))
     }
 
-    /// HTTP request with an arbitrary verb and an optional body, using this
-    /// configuration, resuming `on_result` with an [`HttpGetResult`]. An
-    /// EMPTY `body` sends no body (GET/HEAD semantics); `content_type` is
-    /// only applied when a body is present. Same contract as
-    /// [`Self::http_get`].
+    /// Sends an HTTP request using this configuration and invokes `on_result` with an `HttpGetResult`.
+    /// An empty `body` sends no request body, and `content_type` is only applied when a body is present.
+    ///
+    /// # Arguments
+    ///
+    /// * `method` - Method parameter (`HttpMethod`, passed as `HttpMethod`).
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    /// * `body` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    /// * `content_type` - Content type string (for example `"Hello"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `HttpRequestConfig::http_request` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `HttpRequestConfig::http_request`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn http_request(
@@ -790,15 +903,18 @@ impl HttpRequestConfig {
         )
     }
 
-    /// HTTP request with an arbitrary verb and an optional body, answered on
-    /// the calling thread: it blocks until the answer arrived (or the
-    /// timeouts ended it). For worker threads, whose answer then never depends
-    /// on the UI thread's pump. An EMPTY `body` sends no body; `content_type`
-    /// is only applied when a body is present.
+    /// Sends a synchronous HTTP request on the calling thread and returns `HttpResponse` or `HttpError` (for worker threads only; fails on the UI event-loop thread).
     ///
-    /// The thread that runs the app's event loop never waits here: a debug
-    /// build panics, a release build answers `HttpError::Other` at once
-    /// (a UI callback uses `http_request`, whose answer comes on a later frame).
+    /// # Arguments
+    ///
+    /// * `method` - Method parameter (`HttpMethod`, passed as `HttpMethod`).
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    /// * `body` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    /// * `content_type` - Content type string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultHttpResponseHttpError::Ok(...)` on success, or `Err(...)` describing what failed.
     #[must_use]
     pub fn http_request_blocking(
         &self,
@@ -853,8 +969,19 @@ impl HttpRequestConfig {
         ResultHttpResponseHttpError::Err(HttpError::other("http feature not enabled".into()))
     }
 
-    /// HTTP POST with a body, using this configuration, resuming `on_result`
-    /// with an [`HttpGetResult`]. Same contract as [`Self::http_get`].
+    /// Sends an HTTP POST request with `body` using this configuration and invokes `on_result` with an `HttpGetResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    /// * `body` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    /// * `content_type` - Content type string (for example `"Hello"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `HttpRequestConfig::http_post` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `HttpRequestConfig::http_post`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn http_post(
@@ -910,9 +1037,19 @@ impl HttpRequestConfig {
         ResultHttpResponseHttpError::Err(HttpError::other("http feature not enabled".into()))
     }
 
-    /// Download a URL to bytes using this configuration, resuming
-    /// `on_result` with an [`HttpBytesResult`] (a non-2xx status is an
-    /// `HttpError::HttpStatus`). Same contract as [`Self::http_get`].
+    /// Download a URL to bytes using this configuration, resuming `on_result` with an
+    /// `HttpBytesResult` (a non-2xx status is an `HttpError::HttpStatus`). Same
+    /// contract as `http_get`.
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `HttpRequestConfig::download_bytes` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `HttpRequestConfig::download_bytes`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn download_bytes(
@@ -958,14 +1095,17 @@ impl HttpRequestConfig {
         ResultU8VecHttpError::Err(HttpError::other("http feature not enabled".into()))
     }
 
-    /// Check whether a URL is reachable (a HEAD request answered with a 2xx
-    /// status), using this configuration's timeout and TLS settings, and
-    /// resume `on_result` with an [`HttpReachableResult`]. Same contract as
-    /// [`Self::http_get`].
+    /// Checks whether `url` responds with a 2xx status to an HTTP HEAD request and invokes `on_result` with an `HttpReachableResult`.
     ///
-    /// On web, opaque `no-cors` answers make "reachable" approximate: a
-    /// server that answers at all counts as reachable even when its status
-    /// cannot be read.
+    /// # Arguments
+    ///
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `HttpRequestConfig::is_url_reachable` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `HttpRequestConfig::is_url_reachable`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn is_url_reachable(
@@ -1043,43 +1183,58 @@ pub struct HttpResponse {
     pub content_length: u64,
     /// Response headers
     pub headers: HttpHeaderVec,
-    /// The URL this response came from: the requested URL, or where its
-    /// redirects ended (a feed or a page that moved). Resolve relative links
-    /// in the body against this, not against the requested URL.
+    /// Final URL that served this response after any redirects; resolve relative links in the response body against this URL rather than the original request URL.
     pub final_url: AzString,
-    /// Every URL the request passed through, in order: the requested URL
-    /// first and `final_url` last - one entry when the server answered at
-    /// once. Which hop was a 301 the server says in the hop's own answer;
-    /// ask with `follow_redirects: false` to see one.
+    /// Ordered list of URLs traversed during the request, starting with the requested URL and ending with `final_url` (single entry if no redirects; set `follow_redirects: false` to inspect individual `3xx` hops).
     pub redirect_history: StringVec,
 }
 
 impl HttpResponse {
     /// Check if the response was successful (2xx status)
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_success(&self) -> bool {
         self.status_code >= 200 && self.status_code < 300
     }
 
     /// Check if the response is a redirect (3xx status)
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_redirect(&self) -> bool {
         self.status_code >= 300 && self.status_code < 400
     }
 
     /// Check if the response is a client error (4xx status)
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_client_error(&self) -> bool {
         self.status_code >= 400 && self.status_code < 500
     }
 
     /// Check if the response is a server error (5xx status)
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_server_error(&self) -> bool {
         self.status_code >= 500 && self.status_code < 600
     }
 
     /// Try to convert the body to a UTF-8 string
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn body_as_string(&self) -> Option<AzString> {
         core::str::from_utf8(self.body.as_slice())
@@ -1116,11 +1271,12 @@ impl_result!(
 // `crate::request`): they return a `RequestId` and resume the caller's
 // `ResumeCallback` with one of these structs, type-erased into a `RefAny`.
 
-/// Result of [`HttpRequestConfig::http_get`], [`HttpRequestConfig::http_post`]
-/// and [`HttpRequestConfig::http_request`].
+/// Result of `HttpRequestConfig::http_get`, `HttpRequestConfig::http_post`
+/// and `HttpRequestConfig::http_request`.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct HttpGetResult {
+    /// Completed HTTP response on success, or an `HttpError` if the request failed.
     pub result: ResultHttpResponseHttpError,
 }
 
@@ -1133,16 +1289,25 @@ impl_option!(
 
 impl HttpGetResult {
     /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionHttpGetResult::Some(HttpGetResult)` when available, or `OptionHttpGetResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionHttpGetResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
 }
 
-/// Result of [`HttpRequestConfig::download_bytes`].
+/// Result of `HttpRequestConfig::download_bytes`.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct HttpBytesResult {
+    /// Raw response body bytes on success, or an `HttpError` if the request failed.
     pub result: ResultU8VecHttpError,
 }
 
@@ -1155,20 +1320,27 @@ impl_option!(
 
 impl HttpBytesResult {
     /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionHttpBytesResult::Some(HttpBytesResult)` when available, or `OptionHttpBytesResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionHttpBytesResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
 }
 
-/// Result of [`HttpRequestConfig::is_url_reachable`]. `reachable` is `true`
-/// for a 2xx answer to a HEAD request; `error` carries the transport error
-/// when the request could not be made at all (`None` for a plain non-2xx
-/// status).
+/// Result of `HttpRequestConfig::is_url_reachable` (`reachable` is `true` for 2xx HEAD responses; `error` records transport failures).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct HttpReachableResult {
+    /// Whether the target endpoint responded within the probe timeout.
     pub reachable: bool,
+    /// Diagnostic error message if `reachable` is `false`, or `None` when reachable.
     pub error: azul_css::corety::OptionString,
 }
 
@@ -1181,6 +1353,14 @@ impl_option!(
 
 impl HttpReachableResult {
     /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionHttpReachableResult::Some(HttpReachableResult)` when available, or `OptionHttpReachableResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionHttpReachableResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
@@ -1637,19 +1817,21 @@ impl<R: ureq::unversioned::resolver::Resolver> ureq::unversioned::resolver::Reso
     }
 }
 
-/// HTTP verb for [`http_request_with_config`].
-///
-/// Rust-side only — this type deliberately has no C-ABI mirror in `api.json`;
-/// the C bindings keep the pre-existing `HttpRequestConfig::http_get` /
-/// `download_bytes` entry points.
+/// HTTP request verb for `http_request_with_config` (Rust-only enum; C bindings use `HttpRequestConfig::http_get` and `download_bytes`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub enum HttpMethod {
+    /// HTTP `GET` request method.
     Get,
+    /// HTTP `HEAD` request method.
     Head,
+    /// HTTP `POST` request method.
     Post,
+    /// HTTP `PUT` request method.
     Put,
+    /// HTTP `PATCH` request method.
     Patch,
+    /// HTTP `DELETE` request method.
     Delete,
     /// What a server supports for a resource (`Allow`, `WebDAV`'s `DAV`).
     Options,

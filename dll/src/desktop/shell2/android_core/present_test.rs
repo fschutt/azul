@@ -1,10 +1,8 @@
-//! Presenting by rows against a model of the surface `ANativeWindow_lock` talks to. No device, no NDK.
+//! Row-based presentation tests against a software model of `ANativeWindow_lock`.
 //!
-//! The model keeps what the NDK header documents: a pool of buffers handed out in turn, each holding an
-//! OLD frame; a lock with a dirty region carries everything outside that region over from the buffer
-//! posted last when the sizes match, and answers with the region to redraw (which it may enlarge); a
-//! lock without one answers with the whole buffer and carries nothing over. Every test ends in the
-//! one thing a user sees: the posted buffer equals the frame the engine rendered, row by row.
+//! Models a buffer pool where locking with a dirty region carries untouched rows from the
+//! previous buffer of matching size and may enlarge the dirty region, while locking without
+//! one requires redrawing the entire buffer.
 
 use super::*;
 
@@ -45,7 +43,7 @@ impl FakeSurface {
         }
     }
 
-    /// A new surface of the same window: the pool is new and holds nothing of ours.
+    /// Simulates a surface replacement with an uninitialized buffer pool.
     fn replace(&mut self) {
         self.buffers = vec![vec![0xDEAD; self.size.1 as usize]; self.pool_len];
         self.front = None;
@@ -74,7 +72,7 @@ impl FakeSurface {
                 }
                 Some((top, bottom))
             }
-            // No region asked for, or nothing to carry over: the whole buffer is to be redrawn.
+            // Full-buffer redraw when no dirty region is requested or prior contents are unavailable.
             _ => None,
         }
     }
@@ -178,13 +176,9 @@ fn every_surface() -> Vec<(usize, bool)> {
     all
 }
 
-/// The newest frame's own rows are on screen. The shell wrote the rows changed in the frames BETWEEN
-/// a buffer's last use and this one, never the rows of the frame being presented: with one buffer
-/// nothing was copied at all, with a pool the picture lagged by the newest frame. The overlay
-/// scrollbar that fades out in the last frame of a burst stayed on screen.
+/// Ensures the presented buffer contains the current frame's changed rows, not just inter-frame deltas.
 ///
-/// Mutation: a plan that leaves the pending damage out of the dirty region; a dirty region that
-/// is the damage of the frame before.
+/// Mutation: omitting pending damage from the dirty region or using the prior frame's damage.
 #[test]
 fn the_rows_of_the_newest_frame_are_on_screen() {
     for (pool, extend) in every_surface() {
@@ -201,10 +195,9 @@ fn the_rows_of_the_newest_frame_are_on_screen() {
     }
 }
 
-/// A whole frame in the middle is a change for the buffers it was not written into: the frame
-/// after it on another buffer must not take the buffer for current.
+/// Ensures a full-frame render marks all other buffers in the pool as stale.
 ///
-/// Mutation: a whole frame recorded as no damage (the shell recorded `Vec::new()` for it).
+/// Mutation: recording a full render with empty row damage.
 #[test]
 fn a_whole_frame_in_the_middle_does_not_hide_the_change_from_the_other_buffers() {
     for (pool, extend) in every_surface() {
@@ -224,10 +217,9 @@ fn a_whole_frame_in_the_middle_does_not_hide_the_change_from_the_other_buffers()
     }
 }
 
-/// `regenerate_layout` renders several times (its bounded lifecycle loop) before the shell presents:
-/// every render's rows are in the present, not only the last one's.
+/// Ensures damage from all renders between two presents is combined.
 ///
-/// Mutation: a state that keeps the damage of the last render only.
+/// Mutation: keeping only the last render's damage.
 #[test]
 fn every_render_between_two_presents_reaches_the_screen() {
     for (pool, extend) in every_surface() {
@@ -244,10 +236,9 @@ fn every_render_between_two_presents_reaches_the_screen() {
     }
 }
 
-/// A new surface (home and back, a rotation, split screen) has buffers that hold nothing of ours,
-/// and may map them where the old ones were: the first frame on it is whole.
+/// Ensures the first frame on a replaced surface is presented in full.
 ///
-/// Mutation: a state that is not reset when the surface is replaced (the shell's was not).
+/// Mutation: failing to reset damage tracking on surface replacement.
 #[test]
 fn a_new_surface_is_written_in_full() {
     for (pool, extend) in every_surface() {
@@ -269,10 +260,9 @@ fn a_new_surface_is_written_in_full() {
     }
 }
 
-/// `RedrawNeeded` asks for the content again: it is posted whole, from the frame the shell holds, with
-/// nothing rendered in between.
+/// Ensures `RedrawNeeded` reposts the retained full frame without intermediate rendering.
 ///
-/// Mutation: a redraw that posts nothing because no row changed.
+/// Mutation: skipping present when no new row damage occurred.
 #[test]
 fn a_redraw_the_system_asks_for_posts_the_whole_frame() {
     let mut shell = Shell::new(2, SIZE, false);
@@ -288,10 +278,9 @@ fn a_redraw_the_system_asks_for_posts_the_whole_frame() {
     shell.assert_on_screen("the redraw");
 }
 
-/// A frame of another size has nothing in common with the one before, and the buffers are told the
-/// new size once.
+/// Ensures a resized frame updates buffer geometry once and presents in full.
 ///
-/// Mutation: a resize treated as a change of the rows that moved.
+/// Mutation: treating a resize as partial row damage.
 #[test]
 fn a_frame_of_another_size_is_written_in_full() {
     for (pool, extend) in every_surface() {
@@ -314,10 +303,9 @@ fn a_frame_of_another_size_is_written_in_full() {
     }
 }
 
-/// Nothing changed since the frame on the surface: nothing is posted (a post makes SurfaceFlinger
-/// compose the window again), and nothing is locked with an empty region.
+/// Ensures an unchanged frame skips locking and posting to SurfaceFlinger.
 ///
-/// Mutation: a frame with no damage that is presented anyway.
+/// Mutation: presenting a frame with no damage.
 #[test]
 fn a_frame_that_changed_nothing_posts_nothing() {
     let mut shell = Shell::new(3, SIZE, false);
@@ -414,7 +402,7 @@ fn the_rows_written_are_the_ones_the_system_asked_for() {
     assert_eq!(rows_to_write(&with_region, Some((0, 2400)), 2400), (0, 2400));
     // a system that answers past the buffer is clamped, not trusted
     assert_eq!(rows_to_write(&with_region, Some((2390, 9999)), 2400), (2390, 2400));
-    // a system that carried nothing over answers with no region: everything
+    // No carry-over region from the system: redraw all rows.
     assert_eq!(rows_to_write(&with_region, None, 2400), (0, 2400));
     let whole = PresentPlan { frame_px: SIZE, set_geometry: false, dirty: None };
     assert_eq!(rows_to_write(&whole, None, 2400), (0, 2400));
@@ -451,7 +439,7 @@ fn a_long_random_run_never_leaves_a_stale_row_on_screen() {
         shell.present();
         for step in 0..2000 {
             match next() % 20 {
-                // most renders are partial, some whole, some change nothing
+                // Mix partial updates, full renders, and no-op renders.
                 0..=11 => {
                     let top = (next() % u64::from(shell.size.1 - 100)) as u32;
                     let height = 1 + (next() % 100) as u32;
@@ -482,10 +470,9 @@ fn a_long_random_run_never_leaves_a_stale_row_on_screen() {
     }
 }
 
-/// The frame that was on the screen is shown on the new surface of a resume at once, when the surface is the size of
-/// that frame; never when the size changed (a rotation), and never when there is no frame.
+/// Ensures the retained frame is reposted immediately on resume only when the surface size matches.
 ///
-/// Mutation: `retained_frame_fits` answering true for any size (a portrait frame stretched over the landscape surface).
+/// Mutation: `retained_frame_fits` returning true across size changes.
 #[test]
 fn the_retained_frame_is_shown_early_only_on_a_surface_of_its_size() {
     assert!(retained_frame_fits(Some((1080, 2400)), (1080, 2400)), "home and back: the same surface size");

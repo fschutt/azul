@@ -1,22 +1,13 @@
-//! What the system says about the two permissions listening needs (speech recognition and the
-//! microphone) before anything is asked, and what to do about it. Pure: the platform code reads
-//! the statuses and the Info.plist, this decides.
+//! Pure decision logic for macOS speech-recognition and microphone permissions.
 //!
-//! macOS attributes a request to the app that is RESPONSIBLE for the process. For an app bundle
-//! that is the app itself: its Info.plist must carry `NSSpeechRecognitionUsageDescription` and
-//! `NSMicrophoneUsageDescription`, else the system stops the process at the first request. For a
-//! bare binary started from a terminal it is the terminal, which either already holds the grant or
-//! shows its own prompt. Measured on macOS 15.5 (2026-11-25): Terminal held both, a binary without
-//! any Info.plist read `Authorized` for both, and recognition and microphone capture worked. So the
-//! statuses are read FIRST and the Info.plist only decides whether asking is safe:
-//!
-//! | speech | microphone | usage texts | decision |
-//! |--------|------------|-------------|----------|
-//! | authorized | authorized | any | listen |
-//! | denied or restricted | any | any | refuse (`Denied`), say where to change it |
-//! | any | denied or restricted | any | refuse (`Denied`), say where to change it |
-//! | undecided | undecided or authorized | the undecided ones have their text | ask, then listen |
-//! | undecided | undecided or authorized | one is missing | refuse (`Unavailable`) WITHOUT asking: the system would stop the process |
+//! Reads current OS authorization statuses first (binaries launched from a terminal inherit the
+//! terminal's grants without bundle `Info.plist` keys, as measured on macOS 15.5), then checks
+//! `Info.plist` usage strings before prompting for any undecided permission:
+//! - Both authorized -> `Listen`.
+//! - Either denied or restricted -> `Refuse(Denied)` with settings instructions.
+//! - Undecided with required `Info.plist` usage descriptions present -> `Ask`, then listen.
+//! - Undecided with a required `Info.plist` usage description missing -> `Refuse(Unavailable)`
+//!   without prompting (prompting without the key terminates the process).
 
 // The items are `pub` for the tests and for the parts of the module that are re-exported.
 #![allow(unreachable_pub)]
@@ -34,8 +25,7 @@ pub enum Access {
 }
 
 impl Access {
-    /// `SFSpeechRecognizerAuthorizationStatus`: 0 not determined, 1 DENIED, 2 RESTRICTED,
-    /// 3 authorized.
+    /// Maps `SFSpeechRecognizerAuthorizationStatus` (0 not determined, 1 denied, 2 restricted, 3 authorized).
     #[must_use]
     pub const fn from_speech(raw: isize) -> Self {
         match raw {
@@ -46,8 +36,7 @@ impl Access {
         }
     }
 
-    /// `AVAuthorizationStatus`: 0 not determined, 1 RESTRICTED, 2 DENIED, 3 authorized. The two
-    /// enums order 1 and 2 the other way round.
+    /// Maps `AVAuthorizationStatus` (0 not determined, 1 restricted, 2 denied, 3 authorized; 1/2 swapped vs. speech).
     #[must_use]
     pub const fn from_capture(raw: isize) -> Self {
         match raw {
@@ -78,7 +67,7 @@ pub struct Gates {
 pub enum Refusal {
     /// The user (or an administrator) said no.
     Denied,
-    /// Nothing was said yet, and asking is not safe or not possible.
+    /// Permission is undecided and cannot be requested safely.
     Unavailable,
 }
 
@@ -116,7 +105,7 @@ fn who(gates: &Gates) -> String {
 #[must_use]
 pub fn decide(gates: &Gates) -> Decision {
     let who = who(gates);
-    // A "no" ends it: asking again changes nothing, the user has to change the setting.
+    // A denied or restricted permission cannot be re-prompted; user intervention is required.
     let mut said_no = Vec::new();
     match gates.speech {
         Access::Denied => said_no.push(format!(

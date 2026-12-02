@@ -38,11 +38,8 @@ pub const CUTOUT_MARGIN: f32 = 8.0;
 /// place, in logical px (less where the lane has no more room).
 pub const LANE_INSET: f32 = 12.0;
 
-/// The status bar's band and the lanes a strip in it can use (window coordinates, logical px).
-///
-/// Made once per layout pass from what the shell reports ([`Self::from_display`]) and handed to
-/// the tab bar (`TabHeader::with_status_bar`): a rotation or a resize runs `layout()` again,
-/// and the strip is built again around the cutouts of the new window.
+/// Status bar band geometry and usable lanes in window-relative logical pixels, computed
+/// once per layout pass via `from_display` and passed to `TabHeader::with_status_bar`.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct StatusBarBand {
@@ -50,9 +47,8 @@ pub struct StatusBarBand {
     /// width of the window less its side insets where no cutout is in the band; two or more
     /// where cutouts are.
     pub lanes: LogicalRectVec,
-    /// The strip's height, from the top edge of the window: the status bar's, and never less than
-    /// [`TOUCH_ROW`]. `0` where the window has no status bar and no inset at its top (a desktop
-    /// window, an iPhone on its side): the strip is an ordinary one then.
+    /// Band height from the top window edge in logical pixels (at least `TOUCH_ROW` when
+    /// present, or `0.0` when the window has no status bar or top inset).
     pub height: f32,
     /// The window's width the lanes were made for.
     pub width: f32,
@@ -66,12 +62,22 @@ azul_css::impl_option!(
 );
 
 impl StatusBarBand {
-    /// The band of a window of `window` size with `features` and `safe_area` as the shell reports
-    /// them (`LayoutCallbackInfo::get_display_features` / `get_safe_area_insets`).
+    /// Computes a status bar band from `window` dimensions, `features`, and `safe_area`
+    /// (`LayoutCallbackInfo::get_display_features` / `get_safe_area_insets`).
     ///
-    /// The band is the status bar's height; a window with a cutout and no status bar rect takes
-    /// the top inset; a window with neither has none (`height == 0`). Lanes are the band between
-    /// the left and the right inset, less every cutout in it with [`CUTOUT_MARGIN`] on each side.
+    /// Uses the status bar height (or top safe-area inset if a cutout exists without a status
+    /// bar rect, or `0.0` otherwise), carving horizontal lanes between left/right insets minus
+    /// `CUTOUT_MARGIN` around each cutout.
+    ///
+    /// # Arguments
+    ///
+    /// * `features` - Features parameter (`*const DisplayFeatures`, passed as `*const DisplayFeatures`).
+    /// * `safe_area` - Safe area parameter (`*const SafeAreaInsets`, passed as `*const SafeAreaInsets`).
+    /// * `window` - Window parameter (`LogicalSize`, for example `LogicalSize::new(320.0, 240.0)`).
+    ///
+    /// # Returns
+    ///
+    /// A new `StatusBarBand` instance initialized via `from_display` (for example `StatusBarBand::from_display(...)`).
     #[must_use]
     pub fn from_display(
         features: &DisplayFeatures,

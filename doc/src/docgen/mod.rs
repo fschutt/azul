@@ -188,7 +188,7 @@ fn is_frontpage_language(lang: &str) -> bool {
 /// Only [`is_frontpage_language`] languages are ever rendered, even if
 /// `tabOrder` lists more — non-whitelisted entries are skipped (NOT appended),
 /// so a half-working binding can't leak onto the frontpage.
-fn generate_language_tabs_html(installation: &crate::api::Installation) -> String {
+pub(crate) fn generate_language_tabs_html(installation: &crate::api::Installation) -> String {
     // Use tabOrder if specified, otherwise use default order. Either way,
     // restrict to the frontpage whitelist so broken bindings stay hidden.
     let tab_order: Vec<String> = if installation.tab_order.is_empty() {
@@ -244,6 +244,106 @@ fn generate_language_tabs_html(installation: &crate::api::Installation) -> Strin
         .filter_map(|lang| render_lang_button(lang))
         .collect::<Vec<_>>()
         .join("\n        ")
+}
+
+/// Shared language picker widget (`.tab-bar` + `.lang-grid`, styled in `flora.css`)
+/// reused across both `ui.html` and the API reference pages.
+pub(crate) fn render_language_picker_widget(
+    installation: &crate::api::Installation,
+    extra_class: &str,
+    trailing_html: &str,
+) -> String {
+    let tabs = generate_language_tabs_html(installation);
+    format!(
+        "<div class=\"tab-bar{extra_class}\">\n  <div class=\"lang-grid\">\n    \
+         {tabs}\n  </div>{trailing_html}\n</div>"
+    )
+}
+
+/// Shared client-side controller for the `.tab-bar > .lang-grid` language picker widget.
+/// Persists selection in `localStorage` (`azul-lang`, `azul-cpp-version`), syncs active
+/// pill/dropdown states across tabs, and notifies registered page hooks via `onChange`.
+pub(crate) fn get_language_picker_script() -> &'static str {
+    r#"<script>
+(function () {
+  var currentLang = 'rust';
+  var currentCppVersion = 'cpp23';
+  var listeners = [];
+
+  function resolveCpp(lang) {
+    return lang === 'cpp' ? (currentCppVersion || 'cpp23') : lang;
+  }
+
+  function readFromStorage() {
+    try {
+      var savedCpp = localStorage.getItem('azul-cpp-version');
+      if (savedCpp && savedCpp.indexOf('cpp') === 0) currentCppVersion = savedCpp;
+      var savedLang = localStorage.getItem('azul-lang');
+      if (savedLang) currentLang = resolveCpp(savedLang);
+    } catch (e) {}
+  }
+
+  function updateWidgetUI() {
+    var base = currentLang.indexOf('cpp') === 0 ? 'cpp' : currentLang;
+    document.querySelectorAll('.lang-grid button').forEach(function (btn) {
+      var lang = btn.getAttribute('data-lang');
+      btn.classList.toggle('active', lang === currentLang || lang === base);
+    });
+    document.querySelectorAll('.lang-tab-dropdown').forEach(function (dropdown) {
+      var lang = dropdown.getAttribute('data-lang');
+      var isGroup = lang === currentLang || lang === base;
+      dropdown.classList.toggle('active', isGroup);
+      var sel = dropdown.querySelector('.dialect-select');
+      if (sel && isGroup) sel.value = currentLang;
+    });
+  }
+
+  function notify() {
+    updateWidgetUI();
+    for (var i = 0; i < listeners.length; i++) {
+      listeners[i](currentLang, currentCppVersion);
+    }
+  }
+
+  readFromStorage();
+
+  window.selectLanguage = function (lang) {
+    currentLang = resolveCpp(lang || 'rust');
+    if (currentLang.indexOf('cpp') === 0) {
+      currentCppVersion = currentLang;
+    }
+    try {
+      localStorage.setItem('azul-lang', currentLang);
+      if (currentLang.indexOf('cpp') === 0) {
+        localStorage.setItem('azul-cpp-version', currentLang);
+      }
+    } catch (e) {}
+    notify();
+  };
+
+  window.AzulLangPicker = {
+    getLang: function () { return currentLang; },
+    getCppVersion: function () { return currentCppVersion; },
+    onChange: function (fn) {
+      if (typeof fn === 'function') listeners.push(fn);
+    },
+    sync: function () {
+      readFromStorage();
+      notify();
+    }
+  };
+
+  window.addEventListener('storage', function (ev) {
+    if (ev.key === 'azul-lang' || ev.key === 'azul-cpp-version') {
+      readFromStorage();
+      notify();
+    }
+  });
+
+  if (document.readyState !== 'loading') notify();
+  else document.addEventListener('DOMContentLoaded', notify);
+})();
+</script>"#
 }
 
 /// Rendered example with all code variants for JavaScript.
@@ -427,6 +527,7 @@ fn generate_index_html(
     .replace("<!-- HEAD -->", &get_landing_head_tags(inline_css))
     .replace("<!-- NAV -->", &azlin_nav("overview"))
     .replace("<!-- FOOTER -->", &azlin_footer())
+    .replace("<!-- LANG_PICKER_SCRIPT -->", get_language_picker_script())
     .replace(
         "<!-- PRISM_SCRIPT -->",
         &format!(
@@ -826,9 +927,9 @@ document.addEventListener('DOMContentLoaded', function () {
         ev.preventDefault();
         history.replaceState(null, '', '#' + anchor.id);
         copyDeepLink(anchor.id);
-        // Smooth-scroll the heading into view; the empty anchor has
+        // Jump the heading into view; the empty anchor has
         // no height so scrollIntoView wouldn't land on it.
-        h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        h.scrollIntoView({ behavior: 'auto', block: 'start' });
       });
     });
 });
@@ -1434,6 +1535,8 @@ mod stylesheet_contract {
         "FLORA DESIGN - MOTION",
         "@keyframes fl-sheen",
         "prefers-reduced-motion",
+        // The language picker (moved here from ui-landing.css by the shared-picker commit a4e1553545).
+        ".lang-grid button.active,",
     ];
 
     const DOCS_REQUIRED: &[&str] = &[
@@ -1466,7 +1569,6 @@ mod stylesheet_contract {
         ".ui-builder {",
         ".ui-builder-grid {",
         ".feature-section {",
-        ".lang-grid button,",
         ".code-panel {",
         ".example-code {",
         "#latestrelease {",

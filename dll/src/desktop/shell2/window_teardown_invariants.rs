@@ -1,13 +1,8 @@
-//! Source-text invariants for how a window goes away on the backends a test
-//! binary on one host cannot run (macOS, Win32, X11, Wayland): the shapes the
-//! teardown depends on, pinned as `loop_wakeup_invariants` pins the run
-//! loops' wake-up.
+//! Source-text invariant tests for window teardown across native backends (macOS, Win32, X11, Wayland).
 //!
-//! One lifecycle on every backend: a pass only REQUESTS a close
-//! (`flags.close_requested`); the loop carries it out at its safe point,
-//! outside every callback of the window; the GPU side goes first, in the
-//! window's own GL context, and the thread gets back the context it had
-//! before; nothing native calls into a window once its struct is freed.
+//! Verifies that passes only set `flags.close_requested`, the loop performs teardown outside callbacks,
+//! GPU resources are freed in the window's own GL context (restoring the prior context afterward),
+//! and native callbacks cannot dereference a freed window.
 
 const MACOS_RS: &str = include_str!("macos/mod.rs");
 const WINDOWS_RS: &str = include_str!("windows/mod.rs");
@@ -57,13 +52,8 @@ fn in_order(haystack: &str, first: &str, then: &str, what: &str) {
     );
 }
 
-/// AppKit keeps a closed window and its views alive past the `MacOSWindow`
-/// that owns them (the autorelease pool of the turn that closed it, a
-/// display-link tick that retained it, a layer display it had queued). A
-/// `drawRect:` that still finds the view's back-pointer then reads the GL
-/// functions out of the freed window: a segfault on a popover's close. Every
-/// way out lets go of every pointer AppKit could call through, before the box
-/// can be freed.
+/// Verifies that macOS teardown clears all AppKit view/delegate back-pointers (stored in `Cell`s
+/// so re-entrant callbacks do not panic) and stops timers/display links before freeing the window.
 #[test]
 fn a_closed_macos_window_takes_back_every_pointer_appkit_could_call_it_through() {
     let release = body(MACOS_RS, "fn release_native(&mut self)");
@@ -117,12 +107,8 @@ fn a_closed_macos_window_takes_back_every_pointer_appkit_could_call_it_through()
     assert!(!MACOS_RS.contains("window_ptr: RefCell<"));
 }
 
-/// Each window has a GL context of its own, and the current one is whichever
-/// window drew last: WebRender's deinit, the document's GL textures and the
-/// GL context pointer's shader programs, deleted in that one, free another
-/// window's objects with the same numbers. On macOS a GL call with NO
-/// current context crashes outright, so the teardown also gives the thread
-/// back the context it found.
+/// Verifies that macOS GPU teardown runs in the window's own GL context and restores the prior
+/// context (avoiding macOS crashes on calls with no current context or freeing another window's objects).
 #[test]
 fn a_macos_window_releases_its_gpu_side_in_its_own_context_and_gives_the_previous_one_back() {
     let release = body(MACOS_RS, "fn release_gpu_resources(&mut self)");
@@ -147,11 +133,8 @@ fn a_macos_window_releases_its_gpu_side_in_its_own_context_and_gives_the_previou
     );
 }
 
-/// A pass only raises `close_requested`: a window torn down inside the pass
-/// that raised it (a `drawRect:`, its own resign-key notification) would run
-/// the rest of that pass without its renderer, and a close its protocol
-/// confirmed is not asked again. The loop carries a close out, once, and a
-/// close raised while the loop is parked wakes it.
+/// Verifies that macOS closes execute in `drain_loop_work` rather than inside `sync_window_state`,
+/// wake the run loop on request, and skip closed windows in `poll_event` / nested loops.
 #[test]
 fn a_macos_close_is_carried_out_by_the_loop_never_inside_the_pass_that_raised_it() {
     let sync = body(
@@ -191,12 +174,8 @@ fn a_macos_close_is_carried_out_by_the_loop_never_inside_the_pass_that_raised_it
     );
 }
 
-/// A popup its parent closes, or that dismisses itself, raises a confirmed
-/// `close_requested` that no WM_CLOSE carries: the Win32 loop finishes it.
-/// The teardown releases everything GL in the window's own context (the GL
-/// context pointer's programs too, which the free would otherwise delete in
-/// whatever context is current then), deletes the HGLRC, and gives the
-/// thread back the context it had.
+/// Verifies that Win32 deferred closes (`finish_confirmed_close`) free GL resources in the window's
+/// own context, delete the `HGLRC`, and restore the previous context before `DestroyWindow`.
 #[test]
 fn win32_finishes_a_confirmed_close_and_releases_its_gpu_side_in_its_own_context() {
     let release = body(WINDOWS_RS, "pub(crate) fn release_gpu_resources(&mut self)");

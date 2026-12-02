@@ -67,7 +67,7 @@ fn a_config_that_did_not_ask_for_discovery_touches_the_local_network_not_at_all(
 fn a_config_asks_for_discovery_unless_it_is_switched_off_or_has_no_udp_socket() {
     assert_eq!(wanted(&config()), Wanted::LookAndAnnounce);
     assert_eq!(wanted(&config().with_local_discovery(false)), Wanted::Off);
-    // relay_only binds no UDP socket: nothing on the local network to find or to announce.
+    // relay_only binds no UDP socket, so there is no local-network interface to announce or discover.
     let relay_only = config()
         .with_relay_url(AzString::from_const_str("http://127.0.0.1:9"))
         .with_relay_only(true);
@@ -185,7 +185,7 @@ fn an_announcement_is_cut_down_before_a_dial_sees_it() {
         10_000 - MAX_ADDRESSES_PER_PEER as u64
     );
 
-    // nothing usable: an item without addresses, not a panic
+    // Unusable addresses yield an empty address list without panicking.
     let ignored = AtomicU64::new(0);
     let item = sanitised(item_with(vec![TransportAddr::Ip(ip("127.0.0.1:1"))]), &ignored);
     assert_eq!(item.ip_addrs().count(), 0);
