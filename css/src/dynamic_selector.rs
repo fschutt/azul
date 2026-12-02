@@ -1775,7 +1775,7 @@ impl DynamicSelectorContext {
         ctx.titlebar_area_y = other.titlebar_area_y;
         ctx.titlebar_area_width = other.titlebar_area_width;
         ctx.titlebar_area_height = other.titlebar_area_height;
-        ctx.system_metrics = other.system_metrics.clone();
+        ctx.system_metrics.clone_from(&other.system_metrics);
         ctx
     }
 
