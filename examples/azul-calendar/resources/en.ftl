@@ -323,3 +323,5 @@ azcalendar-file-sheet-detail = Calendars, import and export, print, options
 azcalendar-undo = Undo
 azcalendar-restored-event = Restored "{ $title }".
 azcalendar-print-kept = There is no save dialog here: the printout is kept in { $path }.
+azcalendar-week-grid = Hours of the week
+azcalendar-day-column = { $day }: drag over the hours to make an appointment

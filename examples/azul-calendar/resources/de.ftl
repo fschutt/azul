@@ -323,3 +323,5 @@ azcalendar-file-sheet-detail = Kalender, Import und Export, Drucken, Optionen
 azcalendar-undo = Rückgängig
 azcalendar-restored-event = „{ $title }“ wiederhergestellt.
 azcalendar-print-kept = Hier gibt es keinen Speichern-Dialog: Der Ausdruck liegt in { $path }.
+azcalendar-week-grid = Stunden der Woche
+azcalendar-day-column = { $day }: über die Stunden ziehen, um einen Termin anzulegen

@@ -12,6 +12,8 @@
 # libazul with the debug server, the E2E scripting and the test hooks (`build-dll,test-hooks`), the apps over it, the apps'
 # unit tests, then every scenario file through the engine's own executor (AZ_E2E=<file>: the app runs the file and exits):
 #   - examples/<app>/e2e/*_desktop.json: the desktop's 1280 x 800 window (the sidebar, the ribbon with words, the docked Preview);
+#   - examples/<app>/e2e/*_sizes.json: the phone's layout at the sizes of other phones (360 x 640, an iPhone 16 Pro's display),
+#     run as the phone's file is; a host file (its `only_on` are the desktop platforms: a phone's run of the matrix skips it);
 #   - examples/<app>/e2e/*_phone.json: the phone's file. On a phone it runs as it is; here the file gets the display of a
 #     Pixel 8 (`resize` 411 x 915, `set_display_preset pixel8`) and the app is told it is a phone (AZCAL_FORM / AZMEET_FORM=phone:
 #     a desktop is no touch platform, which the form factor "auto" asks for) - a host copy of the same steps, not another file.
@@ -141,7 +143,7 @@ for app in AzCalendar AzMeet; do
   for path in "$dir"/*_desktop.json; do
     [ -f "$path" ] && run_file "$app" "$path" desktop
   done
-  for path in "$dir"/*_phone.json; do
+  for path in "$dir"/*_phone.json "$dir"/*_sizes.json; do
     [ -f "$path" ] && run_file "$app" "$path" phone
   done
 done

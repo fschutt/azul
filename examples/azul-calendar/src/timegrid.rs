@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use azul::{
     css::WindowBackgroundMaterial,
-    dom::{DomNodeId, NodeHierarchyItemId, NodeId, VirtualKeyCode},
+    dom::{AccessibilityInfo, AccessibilityRole, DomNodeId, NodeHierarchyItemId, NodeId, VirtualKeyCode},
     misc::{TransientAnchor, TransientDismiss},
     prelude::*,
     time::SystemTimeDiff,
@@ -154,6 +154,7 @@ pub(crate) fn time_grid(s: &CalState, app: &RefAny) -> Dom {
     }
     let mut grid = Dom::create_div()
         .with_id(ids::WEEK_GRID)
+        .with_accessibility_info(AccessibilityInfo::named(label("azcalendar-week-grid"), AccessibilityRole::Grouping))
         .with_css(format!(
             "display: flex; flex-direction: row; flex-shrink: 0; height: {:.3}px;",
             week::day_height(hour)
@@ -267,6 +268,13 @@ fn day_column(s: &CalState, index: usize, date: NaiveDate, now: Option<u32>, app
     });
     let mut column = Dom::create_div()
         .with_id(ids::day_column(index))
+        .with_accessibility_info(AccessibilityInfo::named(
+            t_args(
+                "azcalendar-day-column",
+                &[("day", Arg::from(crate::day_text(azul_appkit::l10n::DateStyle::DayLong, date)))],
+            ),
+            AccessibilityRole::Grouping,
+        ))
         .with_css(format!(
             "position: relative; flex-grow: 1; flex-basis: 0px; min-width: 0; height: \
              {:.3}px; border-left: 1px solid {LINE}; {paint}",

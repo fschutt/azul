@@ -872,11 +872,10 @@
    },
    {
     "op": "print",
-    "text": "picture: the editor window over the calendar: subject, when, repeat, reminder, calendar, notes"
+    "text": "picture: Edit pressed: the editor is a window of its own (the host takes the picture of the main window only): the calendar with the event still selected"
    },
    {
-    "op": "take_screenshot",
-    "window_id": "azcalendar-editor"
+    "op": "take_screenshot"
    }
   ]
  }

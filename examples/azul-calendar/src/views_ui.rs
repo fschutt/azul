@@ -6,7 +6,7 @@
 //! or Enter opens it in the editor window, a long press on a phone opens its action sheet.
 
 use azul::{
-    dom::{TabIndex, VirtualKeyCode},
+    dom::{AccessibilityInfo, AccessibilityRole, TabIndex, VirtualKeyCode},
     prelude::*,
     shells::ShellEmptyState,
     str::String as AzString,
@@ -52,7 +52,7 @@ pub(crate) fn interactive(dom: Dom, app: &RefAny, id: &str, date: NaiveDate, nam
         date,
     });
     dom.with_tab_index(TabIndex::Auto)
-        .with_accessibility_name(name)
+        .with_accessibility_info(AccessibilityInfo::named(name, AccessibilityRole::PushButton))
         .with_callback(
             EventFilter::Hover(HoverEventFilter::Click),
             target.clone(),
