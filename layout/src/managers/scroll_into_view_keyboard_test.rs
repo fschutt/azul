@@ -29,9 +29,13 @@ fn rect(y: f32, height: f32) -> LogicalRect {
 }
 
 fn container(dom: usize, scrollport_top: f32, scrollport_height: f32, offset_y: f32) -> ScrollableAncestor {
+    container_node(dom, 1, scrollport_top, scrollport_height, offset_y)
+}
+
+fn container_node(dom: usize, node: usize, scrollport_top: f32, scrollport_height: f32, offset_y: f32) -> ScrollableAncestor {
     ScrollableAncestor {
         dom_id: DomId { inner: dom },
-        node_id: NodeId::new(1),
+        node_id: NodeId::new(node),
         target_lift: LogicalPosition::zero(),
         visible_rect: rect(scrollport_top + offset_y, scrollport_height),
         scrollport_top,
@@ -82,7 +86,7 @@ fn no_view(_: DomId) -> Option<(DomId, NodeId, LogicalPosition)> {
 /// In the window's own dom a viewport starts where its scrollport is, less the scroll of the boxes outside it: the inner box moves up as the page does.
 #[test]
 fn a_box_in_the_window_starts_where_its_scrollport_is_less_the_scroll_of_the_page_under_it() {
-    let ancestors: Vec<ScrollableAncestor> = vec![container(0, 100.0, 80.0, 25.0), container(0, 0.0, 600.0, 50.0)];
+    let ancestors = [container(0, 100.0, 80.0, 25.0), container(0, 0.0, 600.0, 50.0)];
     assert_eq!(viewport_top_on_window(&ancestors, 0, &no_view), Some(50.0), "100 less the page's 50; its own offset does not move its own box");
     assert_eq!(viewport_top_on_window(&ancestors, 1, &no_view), Some(0.0));
 }
@@ -91,16 +95,30 @@ fn a_box_in_the_window_starts_where_its_scrollport_is_less_the_scroll_of_the_pag
 /// the window's own boxes outside the host.
 #[test]
 fn a_box_in_a_view_is_lifted_through_the_host_and_the_scroll_outside_it() {
-    let ancestors: Vec<ScrollableAncestor> = vec![container(1, 20.0, 80.0, 30.0), container(0, 0.0, 600.0, 70.0)];
-    let hop = |dom: DomId| (dom == DomId { inner: 1 }).then(|| (DomId::ROOT_ID, NodeId::new(4), LogicalPosition::new(0.0, 200.0)));
+    let ancestors = [container(1, 20.0, 80.0, 30.0), container(0, 0.0, 600.0, 70.0)];
+    let hop = |dom: DomId| (dom == DomId { inner: 1 }).then_some((DomId::ROOT_ID, NodeId::new(4), LogicalPosition::new(0.0, 200.0)));
     assert_eq!(viewport_top_on_window(&ancestors, 0, &hop), Some(150.0), "20 + 200 less the page's 70");
+}
+
+/// The host of a view scrolls its content (a document in a view): that scroll is in the hop's offset already (the content's place less the
+/// host's scroll), so the host, which is a scroll container of the window too, is not subtracted a second time; the page outside it is.
+///
+/// Mutation: every container of the window's dom outside the view subtracted, the host included: 70 instead of 110.
+#[test]
+fn the_scroll_of_the_host_is_counted_once() {
+    let host = 4;
+    let ancestors =
+        [container_node(1, 1, 20.0, 80.0, 0.0), container_node(0, host, 200.0, 300.0, 40.0), container_node(0, 7, 0.0, 600.0, 70.0)];
+    // the host stands at 200 and shows its content 40 up: the hop's offset is 200 - 40
+    let hop = move |dom: DomId| (dom == DomId { inner: 1 }).then_some((DomId::ROOT_ID, NodeId::new(host), LogicalPosition::new(0.0, 160.0)));
+    assert_eq!(viewport_top_on_window(&ancestors, 0, &hop), Some(110.0), "20 + 160 less the page's 70, not the host's 40 again");
 }
 
 /// A view inside a view is not lifted, nor is a dom no host mounts: the container is not cut.
 #[test]
 fn a_view_inside_a_view_and_an_unmounted_dom_are_not_lifted() {
-    let ancestors: Vec<ScrollableAncestor> = vec![container(2, 20.0, 80.0, 0.0)];
-    let inner = |dom: DomId| (dom == DomId { inner: 2 }).then(|| (DomId { inner: 1 }, NodeId::new(4), LogicalPosition::zero()));
+    let ancestors = [container(2, 20.0, 80.0, 0.0)];
+    let inner = |dom: DomId| (dom == DomId { inner: 2 }).then_some((DomId { inner: 1 }, NodeId::new(4), LogicalPosition::zero()));
     assert_eq!(viewport_top_on_window(&ancestors, 0, &inner), None);
     assert_eq!(viewport_top_on_window(&ancestors, 0, &no_view), None);
 }

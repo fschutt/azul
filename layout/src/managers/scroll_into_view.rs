@@ -493,7 +493,8 @@ fn check_if_scrollable(
 ///
 /// Its scrollport's place in its own dom, less the scroll of the boxes outside it in that dom, lifted to the window through the
 /// `VirtualView` its dom is mounted in (the host's place and content offset, less the scroll of the window's own boxes outside the
-/// host). A view inside a view is not lifted: `None`, and the container is not cut.
+/// host: the host's own scroll is in its content offset already). A view inside a view is not lifted: `None`, and the container is
+/// not cut.
 fn viewport_top_on_window(ancestors: &[ScrollableAncestor], i: usize, hop: NestedDomHop<'_>) -> Option<f32> {
     let this = &ancestors[i];
     let outside = &ancestors[i + 1..];
@@ -502,11 +503,15 @@ fn viewport_top_on_window(ancestors: &[ScrollableAncestor], i: usize, hop: Neste
     if this.dom_id == DomId::ROOT_ID {
         return Some(top);
     }
-    let (parent, _host, offset) = hop(this.dom_id)?;
+    let (parent, host, offset) = hop(this.dom_id)?;
     if parent != DomId::ROOT_ID {
         return None;
     }
-    let scrolled_in_window: f32 = outside.iter().filter(|o| o.dom_id == DomId::ROOT_ID).map(|o| o.offset.y).sum();
+    let scrolled_in_window: f32 = outside
+        .iter()
+        .filter(|o| o.dom_id == DomId::ROOT_ID && o.node_id != host)
+        .map(|o| o.offset.y)
+        .sum();
     Some(top + offset.y - scrolled_in_window)
 }
 
