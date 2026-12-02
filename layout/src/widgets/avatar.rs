@@ -68,6 +68,12 @@ static AVATAR_BG_ITEMS: &[StyleBackgroundContent] =
 const AVATAR_BG: StyleBackgroundContentVec =
     StyleBackgroundContentVec::from_const_slice(AVATAR_BG_ITEMS);
 
+/// What the system's text size does to the initials of an avatar: nothing (`--azul-text-scale-max: 1`, a custom property that inherits and caps the
+/// scale of every font size under the node; 1 limits its growth to nothing). The circle is a box of a fixed diameter (24, 40, 64 px) that clips
+/// what overflows it: initials of twice the size (the largest system text size) were cut at its edge. The initials stay at the size the circle was
+/// made for; the name beside them in a row, which is the text that says who it is, follows the system's size.
+pub(crate) const INITIALS_TEXT_SCALE_CAP_CSS: &str = "--azul-text-scale-max: 1;";
+
 /// Diameter (and font) size variant of an `Avatar`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
@@ -346,6 +352,10 @@ impl From<Avatar> for Dom {
         a.dom()
     }
 }
+
+#[cfg(test)]
+#[path = "avatar_test.rs"]
+mod avatar_test;
 
 #[cfg(test)]
 mod autotest_generated {
