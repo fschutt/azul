@@ -256,6 +256,8 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         return Update::DoNothing;
     };
     kit::on_window_created(&kit_ref, &mut info);
+    // what the system hands to the app ("Open with AzERP", a CSV shared to it): the import page shows the preview
+    info.set_open_handler(app.clone(), ui::share::on_open);
     ui::spawn_load(&mut info, &app, &root);
     Update::DoNothing
 }

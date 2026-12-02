@@ -51,7 +51,8 @@ cargo run -p AzERP --release -- assets.csv                # opens the import wit
 
 CSV exports (the register, one asset's schedule, a depreciation run) are written into the data folder
 (`erp/exports/<name>.csv`) and the status line says where; on a phone they are handed to the share sheet when the
-platform can share a file.
+platform can share a file. A CSV the system hands to the app ("Open with AzERP" in a files app or a mail) opens the
+import page with its preview, as the file the import dialog read does; a file over 64 MiB is refused with a sentence.
 
 ## Tests
 
