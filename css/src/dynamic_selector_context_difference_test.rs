@@ -67,3 +67,19 @@ fn a_context_takes_the_environment_of_another_and_nothing_else() {
     assert!(moved != before);
     assert!(moved.with_environment_of(&before) == before);
 }
+
+/// The user's accessibility preferences are no environment: a context that differs in them is another context for every
+/// cascade (the conditions of `DynamicSelector::Accessibility` and the text scale read them), and the timeline names them.
+#[test]
+fn the_accessibility_preferences_are_a_field_of_their_own_and_no_environment() {
+    let before = DynamicSelectorContext::default();
+    let mut after = before.clone();
+    after.preferences.reduced_motion = crate::accessibility::SettingState::On;
+
+    assert_eq!(before.differs_in(&after), vec!["preferences"]);
+    assert!(before != after);
+    assert!(
+        after.with_environment_of(&before) != before,
+        "the environment of `before` does not undo a preference"
+    );
+}

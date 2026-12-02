@@ -1510,7 +1510,7 @@ impl DynamicSelectorContext {
     #[must_use]
     pub fn differs_in(&self, other: &Self) -> Vec<&'static str> {
         let bits = |a: f32, b: f32| a.to_bits() != b.to_bits();
-        let checks: [(bool, &'static str); 26] = [
+        let checks: [(bool, &'static str); 27] = [
             (self.os != other.os, "os"),
             (self.os_version != other.os_version, "os_version"),
             (self.desktop_env != other.desktop_env, "desktop_env"),
@@ -1543,6 +1543,7 @@ impl DynamicSelectorContext {
                 "titlebar_area",
             ),
             (self.system_metrics != other.system_metrics, "system_metrics"),
+            (self.preferences != other.preferences, "preferences"),
         ];
         checks
             .iter()
