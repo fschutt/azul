@@ -502,38 +502,12 @@ fn popup_bounds(
         .unwrap_or_else(|| LogicalRect::new(LogicalPosition::zero(), parent_size))
 }
 
-/// How far a popup stays off the edges of the screen's work area.
-const POPUP_SCREEN_MARGIN: f32 = 8.0;
-
-/// Maximum popup dimensions for `anchor` within `screens` (anchor screen work area minus margin),
-/// falling back to `(parent_size.width, f32::INFINITY)` on Wayland or off-thread layout.
-#[must_use]
-pub fn popup_room(
-    parent_size: LogicalSize,
-    screens: &[ScreenRects],
-    anchor: LogicalRect,
-) -> LogicalSize {
-    match screen_for_anchor(anchor, screens) {
-        Some(wa) => LogicalSize::new(
-            (wa.size.width - 2.0 * POPUP_SCREEN_MARGIN).max(1.0),
-            (wa.size.height - 2.0 * POPUP_SCREEN_MARGIN).max(1.0),
-        ),
-        None => LogicalSize::new(parent_size.width, f32::INFINITY),
-    }
-}
-
-/// Title bar allowance: 28 pt on macOS, ~31 px on Windows, up to 46 px on GNOME header bars.
-const TITLE_BAR_ROOM: f32 = 48.0;
-
-/// The room a popup's content has in `room`: less a title bar, when its
-/// window has one.
-pub fn content_room(room: LogicalSize, titled: bool) -> LogicalSize {
-    if titled {
-        LogicalSize::new(room.width, (room.height - TITLE_BAR_ROOM).max(1.0))
-    } else {
-        room
-    }
-}
+// The room a popup is measured in - the screen its anchor is on, less a margin - and the title bar
+// a window of its own takes from it are the ENGINE's (`azul_layout::transient_reconcile`): the one
+// reconcile pass runs for every shell, and for a phone's overlays too.
+pub use azul_layout::transient_reconcile::{
+    content_room, popup_room, transient_has_titlebar, transient_window_title, POPUP_SCREEN_MARGIN,
+};
 
 /// Screens in `window`'s logical px; empty when unmapped (Wayland, headless, or off-main-thread
 /// macOS layout).
@@ -590,28 +564,6 @@ pub fn as_dialog_window(window_state: &mut FullWindowState, title: &str) {
         .platform_specific_options
         .linux_options
         .x11_override_redirect = false;
-}
-
-/// Whether the window of the `<transient-window>` at `node` has a title bar:
-/// its `titlebar` attribute, else a dialog window (`anchor="dialog"`) has
-/// one and a popover none.
-pub(crate) fn transient_has_titlebar(
-    styled: &azul_core::styled_dom::StyledDom,
-    node: NodeId,
-    anchor: TransientAnchor,
-) -> bool {
-    use azul_core::dom::AttributeType;
-    styled
-        .node_data
-        .as_container()
-        .get(node)
-        .and_then(|nd| {
-            nd.attributes().as_ref().iter().find_map(|a| match a {
-                AttributeType::Titlebar(on) => Some(*on),
-                _ => None,
-            })
-        })
-        .unwrap_or(anchor == TransientAnchor::Dialog)
 }
 
 /// Converts a newly opened transient window into a `Dialog` when titled (or when `anchor == Dialog`).
@@ -783,10 +735,11 @@ pub fn sync_parent(
     // The screens are asked of the operating system when a popup first needs them, not on every pass.
     let mut screens: Option<Vec<ScreenRects>> = None;
     for w in open {
-        if w.is_inline() {
-            // Inline content of its parent / zone: laid out by the parent's
-            // own pass, no surface of its own. (Its torn-off form is a
-            // toplevel like any other, created below once `torn` is set.)
+        if w.has_no_surface() {
+            // Inline content of its parent / zone, or an overlay over its page (a
+            // one-surface window): laid out by the parent's own pass, no surface of
+            // its own. (A torn-off inline panel is a toplevel like any other,
+            // created below once `torn` is set.)
             continue;
         }
         let Some(styled) = root.as_ref() else { break };
@@ -933,30 +886,6 @@ pub fn sync_parent(
 /// (ignoring callback payload identity, which changes on every parent rebuild).
 fn looks_different(old: &Dom, new: &Dom) -> bool {
     azul_core::dom::fingerprint_built_dom(old).0 != azul_core::dom::fingerprint_built_dom(new).0
-}
-
-/// Resolves a transient window title from `<transient-window>` `title`, then `aria-label`,
-/// falling back to `parent_title`.
-fn transient_window_title(
-    styled: &azul_core::styled_dom::StyledDom,
-    node: NodeId,
-    parent_title: &str,
-) -> String {
-    use azul_core::dom::AttributeType;
-    let nodes = styled.node_data.as_container();
-    nodes
-        .get(node)
-        .and_then(|nd| {
-            nd.attributes().as_ref().iter().find_map(|a| match a {
-                AttributeType::Title(t) | AttributeType::AriaLabel(t)
-                    if !t.as_str().trim().is_empty() =>
-                {
-                    Some(t.as_str().to_owned())
-                }
-                _ => None,
-            })
-        })
-        .unwrap_or_else(|| parent_title.to_owned())
 }
 
 /// What the popup side found in its mailbox this pass.
@@ -1350,7 +1279,7 @@ pub fn dismiss_on_escape(
         .transient_windows
         .open_windows()
         .iter()
-        .filter(|w| !w.is_inline() && w.torn.is_none())
+        .filter(|w| !w.has_no_surface() && w.torn.is_none())
         // `none` never closes, and `outside-only` leaves Escape to the
         // content (the forwarded key reaches its handler instead).
         .filter(|w| {
@@ -1418,8 +1347,9 @@ pub fn dismiss_outside_on_press(
         .transient_windows
         .open_windows()
         .iter()
-        // Light-dismiss applies only to docked popups (not inline panels or torn palettes).
-        .filter(|w| !w.is_inline() && w.torn.is_none())
+        // Light-dismiss applies only to popups with a surface of their own (not inline panels, overlays shown
+        // inside the window, or torn palettes).
+        .filter(|w| !w.has_no_surface() && w.torn.is_none())
         .filter(|w| {
             matches!(
                 w.placement.dismiss,
@@ -1438,6 +1368,34 @@ pub fn dismiss_outside_on_press(
         }
     }
     any
+}
+
+/// The parent side of a window with ONE surface: a fresh press while overlays (popups shown
+/// inside this window) are open closes those it is outside of
+/// ([`LayoutWindow::dismiss_overlays_on_press`]). The press is not spent.
+pub fn dismiss_overlays_on_press(
+    previous: &FullWindowState,
+    current: &FullWindowState,
+    lw: &mut LayoutWindow,
+) -> bool {
+    if !fresh_press(previous, current) {
+        return false;
+    }
+    let press_at = match current.mouse_state.cursor_position {
+        azul_core::window::CursorPosition::InWindow(p) => Some(p),
+        _ => None,
+    };
+    lw.dismiss_overlays_on_press(press_at)
+}
+
+/// The parent side of a window with ONE surface: a fresh Escape closes the top overlay whose policy
+/// leaves it to the engine ([`LayoutWindow::dismiss_top_overlay_on_escape`]).
+pub fn dismiss_overlay_on_escape(
+    previous: &FullWindowState,
+    current: &FullWindowState,
+    lw: &mut LayoutWindow,
+) -> bool {
+    fresh_escape(previous, current) && lw.dismiss_top_overlay_on_escape()
 }
 
 /// Parent side: dismisses light-dismiss list popups (which leave focus on their invoker and have
@@ -1462,7 +1420,7 @@ pub fn dismiss_list_popups_on_deactivation(
         lw.transient_windows
             .open_windows()
             .iter()
-            .filter(|w| !w.is_inline() && w.torn.is_none())
+            .filter(|w| !w.has_no_surface() && w.torn.is_none())
             .filter(|w| {
                 matches!(
                     w.placement.dismiss,
@@ -1553,6 +1511,7 @@ mod tests {
             torn: None,
             anchor_override: None,
             attr_torn: false,
+            overlay: None,
         }
     }
 

@@ -107,7 +107,7 @@ tested: azlin-tlog           # dll_tests (signed checkpoints, witnesses, the rel
 #    wired into a job.
 no-tests: azul-examples         # examples/rust: hello-world binaries
 no-tests: webrender_api         # types only
-no-tests: webrender_build       # build-time shader plumbing
+tested: webrender_build         # test_lib  (the shader text of a program without external images; added 2026-12-02 with the Android GPU fix)
 no-tests: wr_azul_glyph_rasterizer  # thin adapter over azul-layout's rasteriser
 
 # the Azlin crates that are still the 8-line skeleton of the W1-SCAF commit ("the lane replaces this file")

@@ -99,6 +99,9 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       }
     ]
   },
@@ -136,6 +139,9 @@
       {
         "op": "set_system_accessibility",
         "reduced_motion": true
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -206,6 +212,9 @@
       {
         "op": "set_system_accessibility",
         "reset": true
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"

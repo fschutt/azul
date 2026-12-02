@@ -3943,3 +3943,181 @@ mod audit_diff_first_tests {
         assert!(halves == whole, "every field, the tables as they lie");
     }
 }
+
+/// The window's environment (the safe area, the keyboard's inset, the title bar area) is no change of the selector context for a
+/// cascade that reads none of it (E78): the bars of a phone arrive after the first frame and the keyboard opens and closes, and a
+/// rebuild that comes with them kept no row of the cascade before because the two contexts were unequal.
+#[cfg(test)]
+mod an_environment_nothing_reads_is_no_change_of_context {
+    use azul_css::{
+        css::Css,
+        dynamic_selector::DynamicSelectorContext,
+        system::DarkLightMode,
+    };
+
+    use super::*;
+
+    fn light() -> DynamicSelectorContext {
+        DynamicSelectorContext {
+            mode: DarkLightMode::Light,
+            ..Default::default()
+        }
+    }
+
+    /// The same window with the bars of a phone: 48 px above, 42 below.
+    fn with_bars(context: &DynamicSelectorContext) -> DynamicSelectorContext {
+        let mut bars = context.clone();
+        bars.safe_area_top = 48.0;
+        bars.safe_area_bottom = 42.0;
+        bars
+    }
+
+    /// `body > div.bar`, styled under the light window; the sheet's rule reads the safe area when `reads_it`, else a plain length.
+    fn page(reads_it: bool) -> StyledDom {
+        let mut dom = Dom::create_body().with_child(Dom::create_div().with_class("bar".into()));
+        let sheet = if reads_it {
+            ".bar { padding-top: env(safe-area-inset-top, 4px); }"
+        } else {
+            ".bar { padding-top: 4px; }"
+        };
+        StyledDom::create_with_context(&mut dom, Css::from_string(sheet.into()), Some(light()))
+    }
+
+    /// Bars that no node reads do not move the cascade; bars that a node reads do.
+    ///
+    /// Mutation: `reads_the_environment` answering `false` for a cascade with a reader: the second assertion fails; answering
+    /// `true` for one without: the first.
+    #[test]
+    fn the_bars_move_the_cascade_only_where_a_node_reads_them() {
+        let unread = page(false);
+        assert!(!unread.get_css_property_cache().reads_the_environment(), "premise: the plain sheet reads no environment");
+        assert!(
+            !unread.context_moves_the_cascade(&with_bars(&light())),
+            "no node reads the safe area: the cascade stands"
+        );
+
+        let read = page(true);
+        assert!(read.get_css_property_cache().reads_the_environment(), "premise: the env() sheet reads the environment");
+        assert!(
+            read.context_moves_the_cascade(&with_bars(&light())),
+            "a node reads the safe area: its padding is another value"
+        );
+    }
+
+    /// What is not the environment still moves it, bars or no bars: the mode, the focus of the window.
+    #[test]
+    fn what_is_not_the_environment_still_moves_the_cascade() {
+        let unread = page(false);
+        let mut dark = with_bars(&light());
+        dark.mode = DarkLightMode::Dark;
+        assert!(unread.context_moves_the_cascade(&dark), "the mode moved");
+        let mut blurred = with_bars(&light());
+        blurred.window_focused = false;
+        assert!(unread.context_moves_the_cascade(&blurred), "the window lost the focus: `:backdrop` is raised from it");
+    }
+
+    /// A resize that crosses no breakpoint together with the bars: still no change for a cascade that reads nothing of them.
+    #[test]
+    fn a_resize_that_crosses_no_breakpoint_with_the_bars_is_no_change() {
+        let unread = page(false);
+        let resized = with_bars(&light()).with_viewport(320.0, 240.0);
+        assert!(!unread.context_moves_the_cascade(&resized));
+        assert!(page(true).context_moves_the_cascade(&resized), "the reader moves it");
+    }
+
+    /// A resize moves the cascade across a breakpoint of the page and only there: the rule the predicate already held before the
+    /// environment joined it.
+    #[test]
+    fn a_resize_moves_the_cascade_only_across_a_breakpoint_of_the_page() {
+        let mut dom = Dom::create_body().with_child(Dom::create_div().with_class("bar".into()));
+        let sheet = ".bar { padding-top: 4px; } @media (min-width: 600px) { .bar { padding-top: 8px; } }";
+        let sd = StyledDom::create_with_context(
+            &mut dom,
+            Css::from_string(sheet.into()),
+            Some(light().with_viewport(500.0, 400.0)),
+        );
+        assert!(!sd.context_moves_the_cascade(&light().with_viewport(550.0, 400.0)), "500 -> 550 crosses no breakpoint");
+        assert!(sd.context_moves_the_cascade(&light().with_viewport(700.0, 400.0)), "500 -> 700 crosses the 600 of the page");
+        // The bars on top of a resize that crosses none: no change; of one that crosses the breakpoint: a change.
+        assert!(!sd.context_moves_the_cascade(&with_bars(&light()).with_viewport(550.0, 400.0)));
+        assert!(sd.context_moves_the_cascade(&with_bars(&light()).with_viewport(700.0, 400.0)));
+    }
+
+    /// Two cascades under such contexts are alike (what the reconciliation and the CSS diff ask); one under a context and one
+    /// under none are not.
+    #[test]
+    fn two_cascades_under_contexts_the_old_one_cannot_tell_apart_are_alike() {
+        let old = page(false);
+        let mut barred = page(false);
+        barred.set_dynamic_selector_context(with_bars(&light()));
+        assert!(
+            old.get_css_property_cache().dynamic_context != barred.get_css_property_cache().dynamic_context,
+            "premise: the contexts are unequal"
+        );
+        assert!(old.get_css_property_cache().context_is_alike_to(barred.get_css_property_cache()));
+
+        let read = page(true);
+        let mut read_barred = page(true);
+        read_barred.set_dynamic_selector_context(with_bars(&light()));
+        assert!(!read.get_css_property_cache().context_is_alike_to(read_barred.get_css_property_cache()));
+    }
+
+    /// Offering such a context changes no row of the cascade and starts no new cascade (the generation moves for the display
+    /// list's key, as for a resize).
+    #[test]
+    fn offering_bars_no_node_reads_cascades_nothing() {
+        let mut sd = page(false);
+        let before = sd.get_css_property_cache().cascaded_props.clone();
+        let rebuilds = compact_cache_rebuilds_on_this_thread();
+        sd.set_dynamic_selector_context(with_bars(&light()));
+        assert_eq!(sd.get_css_property_cache().cascaded_props, before);
+        assert_eq!(compact_cache_rebuilds_on_this_thread(), rebuilds, "the compact cache was not built again");
+        assert_eq!(
+            sd.get_css_property_cache().dynamic_context.as_deref(),
+            Some(&with_bars(&light())),
+            "the window's context is the one the tree holds now"
+        );
+    }
+}
+
+/// An event inside a popup stays inside it: the path of a press or a key ENDS at the popup's
+/// `<transient-window>`. As an OS window of its own the boundary did that; on a window with one surface
+/// the same node is shown inside the page, and the controls that opened it (and the rows around them)
+/// must not hear what happens in it.
+#[cfg(test)]
+mod event_boundary_tests {
+    use crate::{
+        dom::{Dom, NodeData, NodeType},
+        id::NodeId,
+        styled_dom::StyledDom,
+        transient::{TransientDock, TransientWindowConfig},
+    };
+
+    /// `body(0) > row(1) > transient(2) > panel(3) > button(4)`.
+    fn page(config: TransientWindowConfig) -> StyledDom {
+        let popup = Dom::create_from_data(NodeData::create_node(NodeType::TransientWindow(config)))
+            .with_child(Dom::create_div().with_child(Dom::create_div()));
+        StyledDom::create_from_dom(
+            Dom::create_body().with_child(Dom::create_div().with_child(popup)),
+        )
+    }
+
+    #[test]
+    fn the_event_path_ends_at_a_popup_window() {
+        let styled = page(TransientWindowConfig::opened());
+        assert_eq!(styled.event_parent_of(NodeId::new(4)), Some(NodeId::new(3)), "inside it");
+        assert_eq!(styled.event_parent_of(NodeId::new(3)), Some(NodeId::new(2)), "up to its node");
+        assert_eq!(
+            styled.event_parent_of(NodeId::new(2)),
+            None,
+            "and no further: the row and the body do not hear it"
+        );
+        assert_eq!(styled.event_parent_of(NodeId::new(1)), Some(NodeId::new(0)), "the page is as it was");
+    }
+
+    #[test]
+    fn an_inline_panel_is_content_of_the_page_and_bubbles_into_it() {
+        let styled = page(TransientWindowConfig::opened().with_dock(TransientDock::Inline));
+        assert_eq!(styled.event_parent_of(NodeId::new(2)), Some(NodeId::new(1)));
+    }
+}

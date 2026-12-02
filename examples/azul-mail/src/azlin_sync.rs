@@ -2033,7 +2033,7 @@ mod tests {
     fn a_big_message_comes_as_its_header_block_and_whole_when_opened() {
         let f = fixture();
         let mut big = mail(5, "Holiday photos");
-        big.extend(std::iter::repeat(b'x').take(5000));
+        big.extend(std::iter::repeat_n(b'x', 5000));
         let key = deliver(&f, "Inbox", &big, SEP_30);
         let small = AzlinOptions {
             full_fetch_limit: 1000,
