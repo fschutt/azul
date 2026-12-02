@@ -34,9 +34,11 @@
 use azul::{
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
-    widgets::AppFrame,
 };
-use azul_appkit::{form::Strip, insets::Insets, ui as kit};
+use azul_appkit::{
+    shell::{clear_of_bars, Shell},
+    ui as kit,
+};
 
 use crate::{
     ids,
@@ -47,7 +49,8 @@ use crate::{
 /// The window's DOM below the body element: the frame, or the settings page where it is open.
 pub(crate) fn window(s: &ContactsApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let content = if kit::settings_open(&s.kit) {
-        ui::settings_page(s, app)
+        // a page that is no frame keeps clear of the system's bars itself (a phone draws under them)
+        clear_of_bars(ui::settings_page(s, app), info)
     } else {
         frame(s, app, info)
     };
@@ -57,41 +60,21 @@ pub(crate) fn window(s: &ContactsApp, app: &RefAny, info: &LayoutCallbackInfo) -
     ShellThemeScope::create(column).with_accent(ShellThemeAccent::Blue).dom()
 }
 
-/// The frame of the window.
+/// The frame of the window: the kit's shell (`azul_appkit::shell`) lays the sidebar, the tab strip and the body out and keeps the
+/// frame clear of the system's bars and of the keyboard; the pieces are AzContacts'.
 fn frame(s: &ContactsApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
-    let width = info.get_window_width();
-    let insets = kit::title_insets(info);
     let facts = Facts::of(s);
-    // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the
-    // window's controls.
+    // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the window's controls.
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app, &facts), info);
-    let strip = Strip {
-        left: azul_appkit::frame::tab_row_left_pad(&sidebar),
-        right: insets.right,
-        width: (width - sidebar.column().in_frame(width)).max(1.0),
-        phone: s.phone,
-        content_inset: sidebar.phone_content_inset(),
-    };
-    let header = ui_ribbon::ribbon(s, app, &strip, &facts);
+    let shell = Shell::new(info, sidebar, s.phone);
+    let header = ui_ribbon::ribbon(s, app, &shell.strip, &facts);
     let body = ui::reading_body(s, app, &facts);
-    let mut frame = AppFrame::create(header, body)
-        .with_sidebar(sidebar)
-        .with_footer(ui_status::footer(s, app, &facts))
-        .with_dom_id(ids::FRAME)
-        .with_form(s.form);
-    if let Some(preview) = ui_preview::preview(s, app) {
-        frame = frame.with_preview(preview);
-    }
-    if let Some(sheet) = ui_sheet::sheet(s, app) {
-        frame = frame.with_sheet(sheet);
-    }
-    // The soft keyboard overlays the window from its bottom edge and is no part of the root's inset:
-    // the frame ends where the keyboard begins, so the form, the list and the status stay in sight.
-    let lift = Insets::of(info).inside_root().lift();
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; box-sizing: border-box; \
-             padding-bottom: {lift}px;"
-        ))
-        .with_child(frame.dom())
+    shell.frame(
+        header,
+        body,
+        ui_status::footer(s, app, &facts),
+        ui_preview::preview(s, app),
+        ui_sheet::sheet(s, app),
+        ids::FRAME,
+    )
 }

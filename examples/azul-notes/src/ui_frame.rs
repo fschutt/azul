@@ -27,8 +27,8 @@
 //! The window is made for the right hand and AzNotes decides no side of its own: the sidebar's edge
 //! is the widget family's (`sidebar_edge`, read from one `Handedness`).
 
-use azul::{prelude::*, widgets::AppFrame};
-use azul_appkit::{form::Strip, insets::Insets};
+use azul::prelude::*;
+use azul_appkit::shell::Shell;
 
 use crate::{ids, look::Look, ui_page, ui_ribbon, ui_sheet, ui_sidebar, ui_status, AppState};
 
@@ -39,38 +39,13 @@ pub(crate) fn phone_now(s: &AppState) -> bool {
     s.phone
 }
 
-/// The frame of the notes window.
+/// The frame of the notes window: the kit's shell (`azul_appkit::shell`) lays the sidebar, the tab strip and the
+/// page out and keeps the frame clear of the system's bars and of the keyboard; the pieces are AzNotes'.
 pub(crate) fn frame(s: &AppState, app: &RefAny, info: &LayoutCallbackInfo, look: &Look) -> Dom {
-    let width = info.get_window_width();
-    let insets = azul_appkit::ui::title_insets(info);
-    let phone = s.phone;
-    // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the
-    // window's controls.
+    // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the window's controls.
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);
-    let strip = Strip {
-        left: azul_appkit::frame::tab_row_left_pad(&sidebar),
-        right: insets.right,
-        width: (width - sidebar.column().in_frame(width)).max(1.0),
-        phone,
-        content_inset: sidebar.phone_content_inset(),
-    };
-    let header = ui_ribbon::ribbon(s, app, &strip);
+    let shell = Shell::new(info, sidebar, s.phone);
+    let header = ui_ribbon::ribbon(s, app, &shell.strip);
     let body = ui_page::body(s, app, look);
-    let mut frame = AppFrame::create(header, body)
-        .with_sidebar(sidebar)
-        .with_footer(ui_status::footer(s))
-        .with_dom_id(ids::FRAME)
-        .with_form(s.form);
-    if let Some(sheet) = ui_sheet::sheet(s, app, phone) {
-        frame = frame.with_sheet(sheet);
-    }
-    // The soft keyboard overlays the window from its bottom edge and is no part of the root's inset:
-    // the frame ends where the keyboard begins, so the page and its status stay in sight.
-    let lift = Insets::of(info).inside_root().lift();
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; box-sizing: border-box; \
-             padding-bottom: {lift}px;"
-        ))
-        .with_child(frame.dom())
+    shell.frame(header, body, ui_status::footer(s), None, ui_sheet::sheet(s, app, s.phone), ids::FRAME)
 }

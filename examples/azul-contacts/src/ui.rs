@@ -547,7 +547,8 @@ pub fn start() {
     } else {
         ((1280.0, 800.0), (800.0, 520.0))
     };
-    let window = kit::window_options(&kit_ref, layout, size, minimum, on_window_created);
+    // a phone's window draws under the system bars: the tab strip takes the status bar's place (`azul_appkit::shell`)
+    let window = azul_appkit::shell::for_the_phone(kit::window_options(&kit_ref, layout, size, minimum, on_window_created));
     App::create(RefAny::new(app), config).run(window);
 }
 

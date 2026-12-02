@@ -31,8 +31,8 @@
 //! The window is made for the right hand and AzTasks decides no side of its own: the sidebar's and the
 //! Preview's edges are the widget family's (`sidebar_edge`, `preview_edge`, read from one `Handedness`).
 
-use azul::{prelude::*, widgets::AppFrame};
-use azul_appkit::{form::Strip, insets::Insets};
+use azul::prelude::*;
+use azul_appkit::shell::Shell;
 use chrono::NaiveDateTime;
 
 use crate::{chrome, ids, list, state::Tasks, ui_preview, ui_ribbon, ui_sheet, ui_sidebar, ui_status};
@@ -64,40 +64,19 @@ fn body(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
         )
 }
 
-/// The frame of the tasks window; `theme` and `dark` are the window's.
+/// The frame of the tasks window; `theme` and `dark` are the window's: the kit's shell (`azul_appkit::shell`) lays the sidebar, the tab
+/// strip and the body out and keeps the frame clear of the system's bars and of the keyboard; the pieces are AzTasks'.
 pub fn frame(s: &Tasks, app: &RefAny, info: &LayoutCallbackInfo, now: NaiveDateTime, theme: &str, dark: bool) -> Dom {
-    let width = info.get_window_width();
-    let insets = azul_appkit::ui::title_insets(info);
-    let phone = s.phone;
-    // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the
-    // window's controls.
+    // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the window's controls.
     let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app, now, dark), info);
-    let strip = Strip {
-        left: azul_appkit::frame::tab_row_left_pad(&sidebar),
-        right: insets.right,
-        width: (width - sidebar.column().in_frame(width)).max(1.0),
-        phone,
-        content_inset: sidebar.phone_content_inset(),
-    };
-    let header = ui_ribbon::ribbon(s, app, &strip, now, theme, dark);
-    let mut frame = AppFrame::create(header, body(s, app, now))
-        .with_sidebar(sidebar)
-        .with_footer(ui_status::footer(s, now))
-        .with_dom_id(ids::FRAME)
-        .with_form(s.form);
-    if let Some(preview) = ui_preview::preview(s, app, now) {
-        frame = frame.with_preview(preview);
-    }
-    if let Some(sheet) = ui_sheet::sheet(s, app, now) {
-        frame = frame.with_sheet(sheet);
-    }
-    // The soft keyboard overlays the window from its bottom edge and is no part of the root's inset:
-    // the frame ends where the keyboard begins, so the quick-add line and the status stay in sight.
-    let lift = Insets::of(info).inside_root().lift();
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; box-sizing: border-box; \
-             padding-bottom: {lift}px;"
-        ))
-        .with_child(frame.dom())
+    let shell = Shell::new(info, sidebar, s.phone);
+    let header = ui_ribbon::ribbon(s, app, &shell.strip, now, theme, dark);
+    shell.frame(
+        header,
+        body(s, app, now),
+        ui_status::footer(s, now),
+        ui_preview::preview(s, app, now),
+        ui_sheet::sheet(s, app, now),
+        ids::FRAME,
+    )
 }

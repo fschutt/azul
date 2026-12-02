@@ -16,13 +16,11 @@
 use azul::{
     callbacks::{ButtonOnClickCallbackType, RibbonOnTabClickCallbackType},
     prelude::*,
-    widgets::{
-        Ribbon, RibbonButton, RibbonButtonFace, RibbonGroup, RibbonItem, RibbonTab, SidebarState, TabLabels, TabStyle,
-    },
+    widgets::{Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, SidebarState, TabStyle},
 };
 use azul_appkit::{
-    form::{strip_offsets, Strip},
     l10n::{label, t},
+    shell::{dress_ribbon, Strip},
 };
 
 use crate::{
@@ -122,27 +120,16 @@ pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts
                 .with_item(toggle("chrome_reader_mode", "azcontacts-cmd-preview", Action::TogglePreview, s.preview_open))
                 .with_item(toggle("view_sidebar", "azcontacts-cmd-sidebar", Action::ToggleSidebar, s.sidebar == SidebarState::Expanded)),
         );
-    let phone = strip.phone;
     let tabs = vec![file, home, share, view];
     debug_assert_eq!(tabs.len(), TAB_COUNT);
-    Ribbon::create(tabs)
+    let ribbon = Ribbon::create(tabs)
         .with_active_tab(s.ribbon_tab)
         .with_on_tab_click(app.clone(), on_ribbon_tab as RibbonOnTabClickCallbackType)
-        // No title row over the ribbon: its tabs are the title bar.
-        .with_tabs_in_titlebar(strip_offsets(strip))
         // The tabs are buttons on the leather: a finger's size and ONE ICON each on a phone, text on a desktop.
-        .with_tab_style(if phone { TabStyle::TouchPills } else { TabStyle::Pills })
-        .with_labels(TabLabels::Auto)
-        // Apple's rule, as the wireframe has it: a button shows its words OR its icon, never both (the label is
-        // the name and the tooltip of an icon): words on a desktop, icons on a phone.
-        .with_button_face(if phone { RibbonButtonFace::Icon } else { RibbonButtonFace::Text })
-        // the phone's 18 px rail stands beside the band, under the tab row: the band keeps clear
-        .with_content_inset(strip.content_inset)
-        // the window's ONE chevron at the left end of a phone's tab row folds the band away
-        .with_content_toggle(phone)
-        .with_available_width(strip.width)
-        .dom_desktop()
-        .with_id(ids::RIBBON)
+        .with_tab_style(if strip.phone { TabStyle::TouchPills } else { TabStyle::Pills });
+    // The kit's options of every app frame: the tab row is the title bar, a button shows its words OR its icon (never both),
+    // the phone's rail keeps clear of the band, the chevron folds the band away, the strip takes the status bar's band.
+    dress_ribbon(ribbon, strip).dom_desktop().with_id(ids::RIBBON)
 }
 
 /// A ribbon tab was clicked: it is shown.

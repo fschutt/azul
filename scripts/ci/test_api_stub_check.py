@@ -150,6 +150,52 @@ class GeneratorTests(unittest.TestCase):
         self.assertNotIn('four', words)
 
 
+class AliasTests(unittest.TestCase):
+    """The aliases of api.json (`PhysicalPositionI32 = PhysicalPosition<i32>`) become types of their own."""
+
+    def api(self):
+        return {
+            'geom': {'classes': {
+                'PhysicalPosition': {
+                    'struct_fields': [{'x': {'type': 'T'}, 'y': {'type': 'T'}}],
+                    'derive': ['Copy', 'Clone', 'PartialEq'], 'generic_params': ['T'],
+                },
+                'PhysicalPositionI32': {'type_alias': {'target': 'PhysicalPosition', 'generic_args': ['i32']}},
+                'PhysicalPositionVec': {'type_alias': {'target': 'PhysicalPosition', 'generic_args': ['Heavy']}, 'derive': ['Copy']},
+                'Heavy': {'struct_fields': [{'name': {'type': 'String'}}], 'derive': ['Clone']},
+                'ScanCode': {'type_alias': {'target': 'u32'}},
+                'Handle': {'type_alias': {'target': 'c_void', 'ref_kind': 'constptr'}},
+                'Window': {'struct_fields': [{'at': {'type': 'PhysicalPositionI32'}, 'code': {'type': 'ScanCode'}, 'raw': {'type': 'Handle'}}]},
+            }},
+            'str': {'classes': {'String': {'struct_fields': [{'vec': {'type': 'U8Vec'}}]}}},
+        }
+
+    def stub(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'src.rs').write_text('struct X(Window, PhysicalPositionVec);', encoding='utf-8')
+            return tool.generate(self.api(), [Path(d) / 'src.rs'])[0]
+
+    def test_a_generic_alias_has_the_fields_of_what_it_names_with_the_arguments_in_place(self):
+        text = self.stub()
+        self.assertIn('pub struct AzPhysicalPositionI32 {\n    pub x: i32,\n    pub y: i32,\n}', text)
+        self.assertIn('impl Copy for AzPhysicalPositionI32 {}', text)
+
+    def test_an_alias_of_a_primitive_or_a_pointer_is_a_type(self):
+        text = self.stub()
+        self.assertIn('pub type AzScanCode = u32;', text)
+        self.assertIn('pub type AzHandle = *const core::ffi::c_void;', text)
+
+    def test_an_alias_is_copy_only_when_its_arguments_are_even_if_it_lists_copy(self):
+        text = self.stub()
+        self.assertIn('pub struct AzPhysicalPositionVec {\n    pub x: AzHeavy,', text)
+        self.assertNotIn('impl Copy for AzPhysicalPositionVec', text)
+
+    def test_the_classes_a_full_class_has_in_its_fields_are_full(self):
+        text = self.stub()
+        # Heavy is only named by an alias argument and a field: it has its fields (the code reads `heavy.name`)
+        self.assertIn('pub struct AzHeavy {\n    pub name: AzString,', text)
+
+
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

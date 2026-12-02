@@ -413,7 +413,8 @@ pub fn start(args: Args) {
     let mut config = kit::app_config(&kit_ref).with_app_id("org.azul.AzNotes");
     crate::l10n::register(&mut config);
     e2e_ops::register_ops(&mut config);
-    let window = kit::window_options(&kit_ref, ui::layout, (1200.0, 760.0), (720.0, 480.0), jobs::on_startup);
+    // a phone's window draws under the system bars: the tab strip takes the status bar's place (`azul_appkit::shell`)
+    let window = azul_appkit::shell::for_the_phone(kit::window_options(&kit_ref, ui::layout, (1200.0, 760.0), (720.0, 480.0), jobs::on_startup));
 
     let form = azul_appkit::form::form_from_env(FORM_VAR);
     let state = AppState {

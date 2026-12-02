@@ -66,12 +66,13 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let s = &*guard;
+    // a page that is no frame (the settings, a page's versions) keeps clear of the system's bars itself: a phone's window draws under them
     let content = if kit::settings_open(&s.kit) {
-        settings_screen(s, &app, look)
+        azul_appkit::shell::clear_of_bars(settings_screen(s, &app, look), &info)
     } else {
         match s.screen {
             Screen::Notes => ui_frame::frame(s, &app, &info, look),
-            Screen::History => history_screen(s, &app, look),
+            Screen::History => azul_appkit::shell::clear_of_bars(history_screen(s, &app, look), &info),
         }
     };
     let area = Dom::create_div()

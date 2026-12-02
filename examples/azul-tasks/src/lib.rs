@@ -612,7 +612,8 @@ pub fn start() {
     window.window_state.title = AzString::from("AzTasks");
     window.window_state.flags.decorations = WindowDecorations::NoTitle;
     window.create_callback = Some(Callback::create(startup)).into();
-    app.run(window);
+    // a phone's window draws under the system bars: the tab strip takes the status bar's place (`azul_appkit::shell`)
+    app.run(azul_appkit::shell::for_the_phone(window));
 }
 
 /// The entry point of the Android build: the activity loads the library and this constructor starts the app.

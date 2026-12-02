@@ -96,10 +96,12 @@ def expand_aliases():
             ac = classes.get(arg, {})
             return arg in PRIMS or 'Copy' in (ac.get('derive') or []) + (ac.get('custom_impls') or [])
 
+        # an alias is Copy only when every argument is (`LayoutHeightValue` lists Copy and `LayoutHeight` is not: the type could not be Copy)
+        copyable = all(copy_of(a) for a in args)
         for key in ('derive', 'custom_impls'):
-            kept = list(c.get(key) or [])
+            kept = [trait for trait in (c.get(key) or []) if trait != 'Copy' or copyable]
             for trait in t.get(key) or []:
-                if trait not in kept and (trait != 'Copy' or all(copy_of(a) for a in args)):
+                if trait not in kept and (trait != 'Copy' or copyable):
                     kept.append(trait)
             if kept:
                 new[key] = kept
@@ -809,11 +811,11 @@ def commands(packages, targets=()):
 def call_and_tee(argv, cwd):
     """Runs a command, shows its output as it comes and keeps the lines: (exit code, lines)."""
     lines = []
-    process = subprocess.Popen(argv, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
-    for line in process.stdout:
-        sys.stdout.write(line)
-        lines.append(line.rstrip('\n'))
-    return process.wait(), lines
+    with subprocess.Popen(argv, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace') as process:
+        for line in process.stdout:
+            sys.stdout.write(line)
+            lines.append(line.rstrip('\n'))
+        return process.wait(), lines
 
 
 def error_digest(lines, limit=40):
