@@ -30639,6 +30639,13 @@ impl LayoutWindow {
     /// through `get_text_before_textinput` — which prefers the overlay — see
     /// clean+preedit, so committing a composition inserted the composed text a
     /// second time and cancelling one left the fragment behind.
+    ///
+    /// Returns whether it made the display list of the document: it does when
+    /// it re-shaped (the list is built from the layout tree it just wrote), and
+    /// does not when it found nothing to re-shape and changed nothing. A caller
+    /// that owes the list after it builds it on `false` only
+    /// (`reshape_text_node_and_list`): the list of the whole page built twice
+    /// from the same tree is the wholesale emission twice.
     #[allow(clippy::needless_pass_by_value)]
     #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // large but cohesive:
                                                                    // single-purpose
@@ -30649,7 +30656,7 @@ impl LayoutWindow {
         dom_id: DomId,
         node_id: NodeId,
         new_inline_content: Vec<InlineContent>,
-    ) {
+    ) -> bool {
         use crate::solver3::layout_tree::CachedInlineLayout;
 
         // B4: record the topmost changed document Y for the embedder's paged
@@ -30663,7 +30670,7 @@ impl LayoutWindow {
         // contenteditable) — caret-owning block first, then document order.
         let (mut constraints, ifc_layout_index) = {
             let Some(ifc_idx) = self.ifc_layout_index_for_edit(dom_id, node_id) else {
-                return;
+                return false;
             };
             let Some(cached_layout) = self
                 .layout_results
@@ -30671,13 +30678,13 @@ impl LayoutWindow {
                 .and_then(|lr| lr.layout_tree.warm(LayoutNodeId::new(ifc_idx)))
                 .and_then(|w| w.inline_layout_result.as_deref())
             else {
-                return;
+                return false;
             };
 
             match &cached_layout.constraints {
                 Some(c) => (c.clone(), ifc_idx),
                 None => {
-                    return;
+                    return false;
                 }
             }
         };
@@ -30774,7 +30781,7 @@ impl LayoutWindow {
         // its atomic inline children, by where the edited content holds them.
         let Some(edited_ifc) = self.edited_ifc(dom_id, ifc_layout_index, &mut new_inline_content)
         else {
-            return;
+            return false;
         };
 
         // An SVG `<text>` is laid out at its `<svg>`'s scale: the edit model,
@@ -30806,7 +30813,7 @@ impl LayoutWindow {
         let Some((new_layout, finished)) =
             self.relayout_text_node_internal(&edited_ifc, &new_inline_content, &constraints)
         else {
-            return;
+            return false;
         };
 
         // 4. Update the layout cache with the new layout
@@ -31192,6 +31199,21 @@ impl LayoutWindow {
         // Without this, the old display list (with old text glyphs) is sent to WebRender,
         // so the screen still shows the old text even though the layout tree is updated.
         self.regenerate_display_list_for_dom(dom_id);
+        true
+    }
+
+    /// [`Self::reshape_text_node`] and the display list of the document after it, built ONCE: by the re-shape when it
+    /// re-shaped, and here when it found nothing to re-shape (the list still paints the caret, the selection and the
+    /// composition the caller has just changed).
+    fn reshape_text_node_and_list(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        new_inline_content: Vec<InlineContent>,
+    ) {
+        if !self.reshape_text_node(dom_id, node_id, new_inline_content) {
+            self.regenerate_display_list_for_dom(dom_id);
+        }
     }
 
     /// The node's committed text with EVERY live composition spliced in
@@ -31285,8 +31307,7 @@ impl LayoutWindow {
         }
         self.preedit_shaped_node = Some((dom_id, node_id));
         let content = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node(dom_id, node_id, content);
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, content);
     }
 
     /// A seat's composition shaped at ITS caret (9b-ii-a-i-d-ii-c) - together
@@ -31320,8 +31341,7 @@ impl LayoutWindow {
         }
         self.seat_preedit_shaped.insert(seat_id, (dom_id, node_id));
         let content = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node(dom_id, node_id, content);
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, content);
     }
 
     pub fn end_seat_preedit_shaping(&mut self, seat_id: u64) {
@@ -31330,8 +31350,7 @@ impl LayoutWindow {
         };
         // The OTHER compositions on the node stay shaped (9b-ii-a-i-d-ii-c-iii).
         let base = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node(dom_id, node_id, base);
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, base);
     }
 
     pub fn end_preedit_shaping(&mut self) {
@@ -31340,8 +31359,7 @@ impl LayoutWindow {
         };
         // The seats' compositions on the node stay shaped (9b-ii-a-i-d-ii-c-iii).
         let base = self.spliced_text_with_preedits(dom_id, node_id);
-        self.reshape_text_node(dom_id, node_id, base);
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, base);
     }
 
     /// Re-apply a dirty text node's content to the layout cache after a full DOM rebuild.
@@ -31382,9 +31400,7 @@ impl LayoutWindow {
         if let Some(entry) = self.content_overlay.text_for_node_mut(dom_id, node_id) {
             entry.needs_ancestor_relayout = false;
         }
-        self.reshape_text_node(dom_id, node_id, content);
-        // Regenerate display list with updated text
-        self.regenerate_display_list_for_dom(dom_id);
+        self.reshape_text_node_and_list(dom_id, node_id, content);
 
         // The re-shape above ran on the CLEAN base, which is all the store
         // holds; a composition in flight lives only in the shaping, so put it
