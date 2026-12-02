@@ -85,7 +85,7 @@ enum WarmUp {
 }
 
 /// How long a display tick compiles: programs are compiled until this has passed (a program that was started is finished).
-const WARM_UP_SLICE: Duration = Duration::from_millis(40);
+static WARM_UP_SLICE: Duration = Duration::from_millis(40);
 
 /// What an iOS window keeps while it runs on the GPU. `None` in [`IOSWindow`] for a window that draws on the CPU.
 pub(super) struct IosGpu {
