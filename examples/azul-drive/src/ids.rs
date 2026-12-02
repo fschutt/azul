@@ -75,6 +75,37 @@ pub const RIBBON: AzString = AzString::from_const_str("__azdrive_ribbon");
 /// The sync popover: the sync's state and numbers, the drive's usage, the health line, actions.
 pub const SYNC_POPOVER: AzString = AzString::from_const_str("__azdrive_sync_popover");
 
+// ==== The rows of the source list (ui_sidebar.rs) ====
+//
+// A row's node carries its id - the rail's button of the row too - so that a scenario or a script
+// addresses the row by it, in the rail as in the open list; a section's title and a folder under a
+// drive carry none.
+
+/// "Quick access".
+pub const SIDE_QUICK_ACCESS: AzString = AzString::from_const_str("__azdrive_side_quick_access");
+/// "This PC".
+pub const SIDE_THIS_PC: AzString = AzString::from_const_str("__azdrive_side_this_pc");
+/// Cloud's "Add drive".
+pub const SIDE_ADD_DRIVE: AzString = AzString::from_const_str("__azdrive_side_add_drive");
+
+/// A favourite's row by its folder's name: `__azdrive_side_fav_documents`.
+#[must_use]
+pub fn side_favorite(name: &str) -> AzString {
+    AzString::from(format!("__azdrive_side_fav_{}", id_part(name)))
+}
+
+/// A pinned folder's row by its place in the pins: `__azdrive_side_pin_0`.
+#[must_use]
+pub fn side_pin(index: usize) -> AzString {
+    AzString::from(format!("__azdrive_side_pin_{index}"))
+}
+
+/// A drive's row by its id: `__azdrive_side_drive_home`.
+#[must_use]
+pub fn side_drive(drive_id: &str) -> AzString {
+    AzString::from(format!("__azdrive_side_drive_{}", id_part(drive_id)))
+}
+
 /// A part of an id: the characters a script's `#id` selector takes as they are (letters,
 /// digits, `-`, `_`), every other one as `_`.
 fn id_part(text: &str) -> String {

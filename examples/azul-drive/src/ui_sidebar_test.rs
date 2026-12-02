@@ -259,3 +259,43 @@ fn a_window_with_no_controls_at_the_left_tells_the_sidebar_nothing() {
         "the traffic lights overhang the 18 px rail: the tab row keeps clear of them"
     );
 }
+
+/// The rows a script clicks carry their ids: Quick access, the standard folders by their names, This PC, the drives
+/// by their ids, Add drive; the folders under a drive and the sections' titles carry none.
+#[test]
+fn the_rows_a_script_clicks_carry_their_ids() {
+    let rows = rows_with(&[], true);
+    let id = |label: &str| rows.iter().find(|row| row.label == label).map(|row| row.dom_id.clone());
+    assert_eq!(id("azdrive-quick-access").as_deref(), Some("__azdrive_side_quick_access"));
+    assert_eq!(id("azdrive-standard-documents").as_deref(), Some("__azdrive_side_fav_documents"));
+    assert_eq!(id("azdrive-standard-pictures").as_deref(), Some("__azdrive_side_fav_pictures"));
+    assert_eq!(id("azdrive-this-pc").as_deref(), Some("__azdrive_side_this_pc"));
+    assert_eq!(id("Home").as_deref(), Some("__azdrive_side_drive_home"));
+    assert_eq!(id("Bucket").as_deref(), Some("__azdrive_side_drive_bucket-1"));
+    assert_eq!(id("azdrive-side-add-drive").as_deref(), Some("__azdrive_side_add_drive"));
+    assert_eq!(id("Code/").or_else(|| id("Code")), Some(String::new()), "a folder under a drive has none");
+    for row in rows.iter().filter(|row| matches!(row.kind, RowKind::Section(_))) {
+        assert!(row.dom_id.is_empty(), "{}", row.label);
+    }
+}
+
+/// A pinned folder is addressed by its place in the pins; the id reaches the widget's row.
+#[test]
+fn a_pinned_folder_has_the_id_of_its_place_and_the_widget_gets_every_id() {
+    let pins = [Pinned {
+        drive: "home".into(),
+        prefix: "Projects/".into(),
+        name: "Projects".into(),
+    }];
+    let rows = rows_with(&pins, false);
+    let pinned = rows.iter().find(|row| row.pin == Some(0)).expect("the pinned folder has a row");
+    assert_eq!(pinned.dom_id, "__azdrive_side_pin_0");
+    let facts = Facts {
+        place: &Place::ThisPc,
+        cloud: Vec::new(),
+    };
+    let sections = sections_of(&rows, &facts);
+    let specs: Vec<&RowSpec> = sections.iter().flat_map(|section| section.rows.iter()).collect();
+    assert!(specs.iter().any(|spec| spec.dom_id == "__azdrive_side_pin_0"));
+    assert!(specs.iter().any(|spec| spec.dom_id == "__azdrive_side_this_pc"));
+}

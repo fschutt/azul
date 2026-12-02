@@ -46,7 +46,7 @@ use azul_storage::key;
 use crate::{
     actions::{self, Action},
     browse::Place,
-    go,
+    go, ids,
     model::{Pinned, SidebarMode},
     save_settings, start_tree_listing, with_state, DriveState, Popup, TreeKey, TreeState,
     HOME_ID,
@@ -170,6 +170,8 @@ pub(crate) struct Row {
     pub drive: Option<usize>,
     /// A pinned folder's place among the pins (its menu unpins it).
     pub pin: Option<usize>,
+    /// The DOM id of the row's node (`ids.rs`), for the scenarios; empty for none.
+    pub dom_id: String,
 }
 
 impl Row {
@@ -182,7 +184,14 @@ impl Row {
             open: None,
             drive: None,
             pin: None,
+            dom_id: String::new(),
         }
+    }
+
+    /// The row with the DOM id `id`.
+    fn with_dom_id(mut self, id: &azul::str::String) -> Row {
+        self.dom_id = id.as_str().to_string();
+        self
     }
 
     /// The drive and folder a drive's or a folder's row opens (its tree node).
@@ -289,7 +298,8 @@ fn drive_rows(src: &Sources, index: usize, drive: &DriveRow, out: &mut Vec<Row>)
         RowKind::Go(Place::folder(drive.id, "")),
         drive.name,
         drive.icon,
-    );
+    )
+    .with_dom_id(&ids::side_drive(drive.id));
     row.open = open;
     row.drive = Some(index);
     out.push(row);
@@ -312,17 +322,23 @@ pub(crate) fn rows(src: &Sources) -> Vec<Row> {
     let mut out = Vec::new();
     out.push(section_row(Section::Favorites, src.open[0]));
     if src.open[0] {
-        out.push(Row::new(
-            RowKind::Go(Place::QuickAccess),
-            "azdrive-quick-access",
-            "star",
-        ));
+        out.push(
+            Row::new(
+                RowKind::Go(Place::QuickAccess),
+                "azdrive-quick-access",
+                "star",
+            )
+            .with_dom_id(&ids::SIDE_QUICK_ACCESS),
+        );
         for f in src.standard {
-            out.push(Row::new(
-                RowKind::Go(Place::folder(HOME_ID, &f.prefix)),
-                standard_label(&f.name),
-                f.icon,
-            ));
+            out.push(
+                Row::new(
+                    RowKind::Go(Place::folder(HOME_ID, &f.prefix)),
+                    standard_label(&f.name),
+                    f.icon,
+                )
+                .with_dom_id(&ids::side_favorite(&f.name)),
+            );
         }
         for (i, pin) in src.pins.iter().enumerate() {
             // A pinned standard folder has its row already.
@@ -334,18 +350,18 @@ pub(crate) fn rows(src: &Sources) -> Vec<Row> {
                 RowKind::Go(Place::folder(&pin.drive, &pin.prefix)),
                 &pin.name,
                 "folder",
-            );
+            )
+            .with_dom_id(&ids::side_pin(i));
             row.pin = Some(i);
             out.push(row);
         }
     }
     out.push(section_row(Section::Locations, src.open[1]));
     if src.open[1] {
-        out.push(Row::new(
-            RowKind::Go(Place::ThisPc),
-            "azdrive-this-pc",
-            "computer",
-        ));
+        out.push(
+            Row::new(RowKind::Go(Place::ThisPc), "azdrive-this-pc", "computer")
+                .with_dom_id(&ids::SIDE_THIS_PC),
+        );
         for (i, drive) in src.drives.iter().enumerate().filter(|(_, d)| d.local) {
             drive_rows(src, i, drive, &mut out);
         }
@@ -355,11 +371,10 @@ pub(crate) fn rows(src: &Sources) -> Vec<Row> {
         for (i, drive) in src.drives.iter().enumerate().filter(|(_, d)| !d.local) {
             drive_rows(src, i, drive, &mut out);
         }
-        out.push(Row::new(
-            RowKind::AddDrive,
-            "azdrive-side-add-drive",
-            "add_link",
-        ));
+        out.push(
+            Row::new(RowKind::AddDrive, "azdrive-side-add-drive", "add_link")
+                .with_dom_id(&ids::SIDE_ADD_DRIVE),
+        );
     }
     out
 }
@@ -757,6 +772,8 @@ pub(crate) struct RowSpec {
     /// The row is a button of the icon rail (the top level's rows: the folders under a drive
     /// stay out of it).
     pub in_rail: bool,
+    /// The DOM id of the row's node, or of its rail button; empty for none.
+    pub dom_id: String,
 }
 
 /// A section of the widget, as data.
@@ -814,6 +831,7 @@ pub(crate) fn sections_of(rows: &[Row], facts: &Facts) -> Vec<SectionSpec> {
             status: state.map(|(glyph, says, _)| (*glyph, says.clone())),
             accepts_drops: takes_drops(row),
             in_rail: row.depth == 0,
+            dom_id: row.dom_id.clone(),
         });
     }
     sections
@@ -845,6 +863,7 @@ fn widget_row(spec: &RowSpec) -> SidebarRow {
         .with_depth(spec.depth)
         .with_selected(spec.selected)
         .with_in_rail(spec.in_rail)
+        .with_dom_id(AzString::from(spec.dom_id.as_str()))
         .with_accepts_drops(spec.accepts_drops);
     if let Some(open) = spec.disclosure {
         row = row.with_disclosure(open);
