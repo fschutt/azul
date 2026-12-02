@@ -18,7 +18,7 @@ use crate::text3::ui_fonts::eb_garamond_ranges;
 fn drawn_by_bundled_faces(c: char, ranges: &[rust_fontconfig::UnicodeRange]) -> bool {
     let code = u32::from(c);
     let icon_font = (0xE000..=0xF8FF).contains(&code);
-    icon_font || !crate::text3::cache::needs_own_glyph(c) || ranges.iter().any(|r| r.start <= code && code <= r.end)
+    icon_font || !crate::text3::cache::needs_own_glyph(c) || ranges.iter().any(|r| (r.start..=r.end).contains(&code))
 }
 
 /// The characters of the text nodes of `dom` (and its descendants) that no bundled face draws.
@@ -32,6 +32,16 @@ fn undrawn_characters(dom: &Dom, ranges: &[rust_fontconfig::UnicodeRange], out: 
     }
     for child in dom.children.as_ref() {
         undrawn_characters(child, ranges, out);
+    }
+}
+
+/// The names of the icons of `dom` (and its descendants).
+fn icons(dom: &Dom, out: &mut Vec<String>) {
+    if let NodeType::Icon(name) = dom.root.get_node_type() {
+        out.push(name.as_ref().as_str().to_string());
+    }
+    for child in dom.children.as_ref() {
+        icons(child, out);
     }
 }
 
@@ -86,14 +96,6 @@ fn the_side_panel_of_a_wizard_marks_its_steps_with_icons() {
     assert!(undrawn.is_empty(), "the done, current and coming steps are marked with characters no bundled face draws: {undrawn:?}");
 
     // One icon for each step, none of them text.
-    fn icons(dom: &Dom, out: &mut Vec<String>) {
-        if let NodeType::Icon(name) = dom.root.get_node_type() {
-            out.push(name.as_ref().as_str().to_string());
-        }
-        for child in dom.children.as_ref() {
-            icons(child, out);
-        }
-    }
     let mut marks = Vec::new();
     icons(&dom, &mut marks);
     for wanted in ["check", "circle", "radio_button_unchecked"] {
