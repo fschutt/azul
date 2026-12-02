@@ -7459,12 +7459,9 @@ fn stack_verdict(
     }
     let undrawn = wanted.iter().find(|c| {
         let cp = u32::from(**c);
-        !leading.iter().any(|face| {
-            face.font_match
-                .unicode_ranges
-                .iter()
-                .any(|range| cp >= range.start && cp <= range.end)
-        })
+        // A binary search: the ranges of a face in memory are sorted and disjoint (`register_named_font` makes them so), and a
+        // face with a big cmap has thousands of them.
+        !leading.iter().any(|face| rust_fontconfig::fallback::covers(&face.font_match.unicode_ranges, cp))
     });
     undrawn.map_or(StackVerdict::Draws, |c| StackVerdict::NotDrawn(*c))
 }
