@@ -26,6 +26,8 @@ import mobile_qa as q  # noqa: E402
 # the sample messages' subjects (examples/azul-mail/scripts/sample_mail/INBOX), most telling first
 SUBJECTS = ("Garden Weekly", "Re: Garden plan", "Seed invoice", "Grüße aus München")
 NEW_MAIL = ("New E-mail", "New Email", "New Message")
+# The inbox's own command, by its exact label: the compose window has a status line "New message" that a substring match takes for it.
+INBOX_COMMAND = ("New E-mail", "New Email")
 
 
 def find_label(xml_text, wanted):
@@ -196,6 +198,43 @@ def main(argv):
             time.sleep(8.0)
             shot(f"azmail-dark{tag}")
             dev.sh("cmd uimode night no")
+            if hit:
+                # BACK closes the compose window - a view pushed over the inbox - and the inbox is on the screen again (the engine takes the
+                # system's Back first: a popup, then the pushed view; the app's own CloseRequested callbacks may ask "save the draft?" for a
+                # draft that is not empty). A window that stays, or an app that left, is what the next picture and the dump say.
+                time.sleep(2.0)
+                dev.sh("input keyevent KEYCODE_BACK")
+                time.sleep(5.0)
+                shot(f"azmail-after-back{tag}")
+                xml = dump_ui(dev, out, f"after-back{tag}")
+                inbox_again = any(label in INBOX_COMMAND for label, _x, _y in q.parse_bounds(xml))
+                step(
+                    "back-from-compose",
+                    inbox_again,
+                    "the inbox is on the screen again (the New E-mail command is in the dump)"
+                    if inbox_again
+                    else "the New E-mail command is not in the dump: the compose window is still on top, or the app left",
+                )
+                if not inbox_again:
+                    # An engine without pushed views leaves the app on BACK (the activity finishes, the process ends): the launcher is on the
+                    # screen. Start the app again (its mailbox is on disk), so the pictures that follow are the app's.
+                    dev.launch(cold=False)
+                    time.sleep(8.0)
+                    step("relaunch", dev.sh(f"pidof {pkg}").strip() != "", "the app was started again: BACK did not leave it on the inbox")
+            if hit:
+                # File > Help > About AzMail: the About box is a Modal over the window - a sheet on a phone. Each step finds the next label in the dump
+                # and says what it did; the first label that is not there ends the walk (the pictures say where).
+                for label, wanted in (("file", ("File",)), ("help", ("Help",)), ("about", ("About AzMail", "About"))):
+                    xml = dump_ui(dev, out, f"before-{label}{tag}")
+                    found = find_label(xml, wanted)
+                    if not found:
+                        step(f"about-{label}", False, f"no {wanted[0]!r} in the dump")
+                        break
+                    dev.tap(found[1], found[2])
+                    time.sleep(4.0)
+                    shot(f"azmail-{label}{tag}")
+                    step(f"about-{label}", True, f"tapped {found[0]!r} at {found[1]},{found[2]}")
+                dump_ui(dev, out, f"about{tag}")
     log = app_log()
     (out / "azmail-first-start.log").write_text(first_log, encoding="utf-8")
     (out / "azmail.log").write_text(log, encoding="utf-8")
