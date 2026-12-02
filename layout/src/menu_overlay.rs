@@ -21,7 +21,7 @@ use azul_core::{
     geom::{LogicalRect, LogicalSize},
     id::NodeId,
     menu::Menu,
-    refany::RefAny,
+    refany::{RefAny, RefAnyHolder},
     styled_dom::StyledDom,
 };
 
@@ -79,11 +79,28 @@ pub struct MenuOverlay {
     pub(crate) expanded: RefAny,
 }
 
+/// The callbacks of a menu's items hold clones of the data they were made with: a rebuild that merges
+/// a dataset repoints them, or an item picked after the rebuild would write into a dropped copy.
+impl RefAnyHolder for MenuOverlay {
+    fn for_each_refany(&mut self, visit: &mut dyn FnMut(&mut RefAny)) {
+        self.menu.for_each_refany(visit);
+        visit(&mut self.expanded);
+    }
+}
+
 /// The menus a window shows, oldest first (the last is the top).
 #[derive(Debug, Clone, Default)]
 pub struct MenuOverlays {
     open: Vec<MenuOverlay>,
     last_id: u64,
+}
+
+impl RefAnyHolder for MenuOverlays {
+    fn for_each_refany(&mut self, visit: &mut dyn FnMut(&mut RefAny)) {
+        for menu in &mut self.open {
+            menu.for_each_refany(visit);
+        }
+    }
 }
 
 impl MenuOverlays {
