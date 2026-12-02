@@ -11872,6 +11872,33 @@ mod autotest_generated {
         assert_eq!(chain.css_fallbacks[0].fonts[1].id, FontId(2));
     }
 
+    /// A face with the cmap of a big font (four thousand ranges) is asked the way the prune asks it: with a binary search over its
+    /// sorted ranges, at the first and last code point of a range, one before the first and one after the last.
+    #[test]
+    fn prune_chain_to_used_chars_asks_the_ranges_of_a_face_with_a_big_cmap_exactly() {
+        // 10 * i ..= 10 * i + 4 for i in 0..4000: a code point is drawn when its last digit is 0 to 4 and it is below 40_000.
+        let big: Vec<(u32, u32)> = (0..4000).map(|i| (10 * i, 10 * i + 4)).collect();
+        let drawn = |cp: u32| cp < 40_000 && cp % 10 <= 4;
+        let group = || {
+            chain_with(
+                vec![CssFallbackGroup {
+                    css_name: "A".to_string(),
+                    fonts: vec![font_match(1, &big), font_match(2, &[(0, 0x10_FFFF)])],
+                    script_fonts: Vec::new(),
+                }],
+                Vec::new(),
+            )
+        };
+        for cp in [0, 4, 5, 9, 10, 13, 39_990, 39_994, 39_995, 40_000, 0x10_FFFF] {
+            let mut chain = group();
+            let used: std::collections::BTreeSet<u32> = [cp].into_iter().collect();
+            prune_chain_to_used_chars(&mut chain, &used);
+            // The first face keeps the group at one face when it draws the code point; otherwise the walk goes on to the second.
+            let kept = chain.css_fallbacks[0].fonts.len();
+            assert_eq!(kept, if drawn(cp) { 1 } else { 2 }, "U+{cp:04X}: the faces kept");
+        }
+    }
+
     #[test]
     fn prune_chain_to_used_chars_keeps_the_whole_group_when_nothing_ever_covers_the_codepoint() {
         let mut chain = chain_with(
