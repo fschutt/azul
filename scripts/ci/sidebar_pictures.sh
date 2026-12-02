@@ -6,7 +6,8 @@
 #
 #   BOX_BY=sidebar python3 box.py run <ref> 'bash scripts/ci/sidebar_pictures.sh' --codegen --artifacts 'demo-out/sidebar-shots/**
 #   demo-out/e2e-sidebar/**
-#   demo-out/results/*.json'
+#   demo-out/results/*.json
+#   demo-out/sidebar-textsize-shots/**'
 #
 # Steps do not stop each other; the last lines are one `STEP <name> <exit>` each, the exit code is 0 only when all passed.
 set -uo pipefail
@@ -34,6 +35,9 @@ mkdir -p demo-out/sidebar-shots demo-out/e2e-sidebar
 matrix="python3 scripts/ci/e2e_matrix.py desktop --repo . --bin AzWidgets=demo-out/apps/AzWidgets-e2e-linux"
 step scenarios $matrix --only sidebar.json --out demo-out/e2e-sidebar/plain
 step pictures env AZ_E2E_SHOT_DIR="$PWD/demo-out/sidebar-shots" $matrix --only sidebar_pictures --out demo-out/e2e-sidebar/pictures
+# the system's text size: asserts and pictures (needs the accessibility ops of the engine: set_system_accessibility)
+mkdir -p demo-out/sidebar-textsize-shots
+step text_size env AZ_E2E_SHOT_DIR="$PWD/demo-out/sidebar-textsize-shots" $matrix --only sidebar_text_size --out demo-out/e2e-sidebar/text_size
 
 echo
 bad=0
