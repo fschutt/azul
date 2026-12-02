@@ -205,7 +205,7 @@ fn the_state_starts_at_the_built_detent_with_the_numbers_of_the_build() {
     assert!(!st.armed && !st.dragging);
     let plain = sheet().dom();
     let mut cb = plain.root.callbacks.as_ref()[0].refany.clone();
-    assert!(near(cb.downcast_ref::<DragState>().expect("state").grab, GRIP_HEIGHT), "the grip alone by default");
+    assert!(near(cb.downcast_ref::<DragState>().expect("state").grab, TOUCH_FLOOR), "a finger's target by default");
 }
 
 // ---- a rebuild during a drag ----
@@ -409,6 +409,24 @@ fn a_press_in_the_band_under_the_grip_is_armed_but_a_release_without_a_drag_belo
     assert!(st.armed && !st.on_grip);
     assert_eq!(st.lift(false, 0), None, "a press and release that did not move reach the buttons in the band");
     assert!(!st.armed);
+}
+
+#[test]
+fn the_band_that_drags_is_never_thinner_than_a_finger_s_target() {
+    // the grip is 32 px, a finger's target 48: a press 40 px under the sheet's top edge is armed (a drag), not on the grip (no tap step)
+    let mut st = peeking();
+    assert!(st.press(710.0, 670.0, 130.0, 800.0, 0), "40 px down is inside the 48 px floor");
+    assert!(st.armed && !st.on_grip);
+    assert_eq!(st.lift(false, 0), None, "a press and release that did not move belong to what lies there: no detent step");
+    // the floor is the least, whatever the app names (0, a number that is none, a band thinner than the floor)
+    for named in [0.0_f32, 10.0, f32::NAN] {
+        let dom = sheet().with_grab_height(named).dom();
+        let mut cb = dom.root.callbacks.as_ref()[0].refany.clone();
+        assert!(near(cb.downcast_ref::<DragState>().expect("state").grab, TOUCH_FLOOR), "{named}");
+    }
+    // 49 px down is out, as before
+    let mut out = peeking();
+    assert!(!out.press(719.5, 670.0, 130.0, 800.0, 0));
 }
 
 #[test]

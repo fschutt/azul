@@ -211,6 +211,19 @@ fn a_tap_on_the_grip_steps_a_detent_up_and_tells_the_app_once() {
 }
 
 #[test]
+fn a_finger_in_the_16_px_under_the_grip_pulls_the_sheet_too() {
+    // The grip is the first 32 px (the pill); a finger's target is 48 (`TOUCH_FLOOR`): 40 px under the sheet's top edge (y 710 at the
+    // peek) drags as well. 10 px up decides the drag (140), 12 px at a time on to 540 (130 + 170 = 300), lifted after a stop: half.
+    let mut steps = vec![frame(), down(710.0), frame(), to(700.0), frame(), frame(), height_is(140.0)];
+    steps.extend(finger(700.0, 540.0, 12.0));
+    steps.extend([height_is(300.0), tick(150), up(), frame(), frame(), height_is(400.0)]);
+    let (result, events) = run("sheet_floor", SheetDetent::Peek, &steps);
+    assert_passes(&result, &events);
+    let last = events.last().expect("the app was told");
+    assert_eq!((last.kind, last.detent), (BottomSheetEventKind::Settled, SheetDetent::Half), "{events:?}");
+}
+
+#[test]
 fn a_finger_in_the_content_is_not_the_sheets_and_moves_nothing() {
     // 100 px below the sheet's top edge is the content (the grip is the first 32 px).
     let (result, events) = run(
