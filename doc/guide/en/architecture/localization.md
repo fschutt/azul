@@ -147,10 +147,11 @@ let body = info.translate("backup-done".into(), vec![FluentArgKV {
 
 A widget of the engine (the window controls of a title bar, a sidebar's handle) has words of its own that no app wrote: the
 names it tells a screen reader. It cannot ask an app for them, because an app may register no resources at all, so the widget
-declares a key (`String::tr("azul-csd-close")` as an accessible name, a description, a tooltip title) and the window says it with
-the engine's table of words, English and German (`layout/src/engine_words.rs`, one row per key named
-`azul-<widget>-<what>`). An app that wants other words, or another language, defines the same id in its own resources: its
-message wins. A key nobody has a word for is said as it is.
+declares a key (`String::tr("azul-csd-close")` as an accessible name, a description, a tooltip title, or as a text node) and the
+window says it with the engine's table of words, English and German (`layout/src/engine_words.rs`, one row per key named
+`azul-<widget>-<what>`): the accessibility tree, the layout pass's translation of text nodes (also for an app that registered no
+resources) and `CallbackInfo::translate` all read through it. An app that wants other words, or another language, defines the
+same id in its own resources: its message wins. A key nobody has a word for is said as it is.
 
 ## Translation Completeness
 
