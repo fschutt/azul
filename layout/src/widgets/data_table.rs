@@ -2674,13 +2674,13 @@ pub(crate) fn grouped(n: u32) -> String {
 
 /// The header's label: the title, and for a sorted column its arrow (and
 /// its place among several keys).
-fn header_label(title: &str, sort: Option<(usize, DataTableSortDirection)>, keys: usize) -> String {
+pub(crate) fn header_label(title: &str, sort: Option<(usize, DataTableSortDirection)>, keys: usize) -> String {
     match sort {
         None => String::from(title),
         Some((i, direction)) => {
             let arrow = match direction {
-                DataTableSortDirection::Ascending => '\u{25B2}',
-                DataTableSortDirection::Descending => '\u{25BC}',
+                DataTableSortDirection::Ascending => '\u{2191}',
+                DataTableSortDirection::Descending => '\u{2193}',
             };
             if keys > 1 {
                 alloc::format!("{title} {arrow}{}", i + 1)
@@ -4458,7 +4458,7 @@ mod fit_tests {
             "the view keeps the width"
         );
         // A column whose title is its widest text fits the title (and a
-        // sorted column's arrow): "Code \u{25B2}" (6) against "C0000" (5).
+        // sorted column's arrow): "Code \u{2191}" (6) against "C0000" (5).
         let mut view = t.view.clone();
         view.click_sort(4, false);
         let sorted = t.clone().with_view(view);
