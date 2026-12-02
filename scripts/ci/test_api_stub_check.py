@@ -133,6 +133,18 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn('pub struct AzString', text)
         self.assertIn('pub struct AzRefAny', text)
 
+    def test_a_vec_wrapper_has_the_slices_methods_indexing_and_a_mutable_slice(self):
+        text, _ = self.stub('struct X(StringVec);')
+        self.assertIn('impl core::ops::Deref for AzStringVec { type Target = [AzString];', text)
+        self.assertIn('impl core::ops::Index<usize> for AzStringVec', text)
+        self.assertIn('pub fn as_slice_mut(&mut self) -> &mut [AzString]', text)
+
+    def test_every_type_is_send_and_sync_as_the_real_bindings_are(self):
+        text, _ = self.stub('struct X(Button);')
+        self.assertIn('unsafe impl Send for AzButton {}', text)
+        self.assertIn('unsafe impl Sync for AzButton {}', text)
+        self.assertIn('unsafe impl Send for AzRefAny {}', text)
+
     def test_the_hand_written_extras_of_a_run_are_appended(self):
         write(self.root / 'src.rs', 'struct X(Button);')
         text, _ = tool.generate(small_api(), [self.root / 'src.rs'], extra_rs_more='// extra marker')
@@ -266,7 +278,8 @@ class PlanTests(unittest.TestCase):
         labels = [label for label, _ in plan]
         self.assertEqual(labels, ['azul-appkit check', 'azul-appkit clippy', 'AzNotes check', 'AzNotes clippy'])
         self.assertEqual(plan[0][1], ['cargo', 'check', '-p', 'azul-appkit', '--features', 'azul', '--lib', '--tests'])
-        self.assertEqual(plan[1][1], ['cargo', 'clippy', '-p', 'azul-appkit', '--features', 'azul', '--all-targets', '--no-deps', '--', '-D', 'warnings'])
+        self.assertEqual(plan[1][1], ['cargo', 'clippy', '-p', 'azul-appkit', '--features', 'azul', '--all-targets', '--no-deps', '--', '-D', 'warnings',
+                                      '-A', 'improper_ctypes_definitions', '-A', 'improper_ctypes'])
         self.assertEqual(plan[2][1], ['cargo', 'check', '-p', 'AzNotes', '--lib', '--tests'])
 
     def test_a_target_adds_a_library_check_of_that_platform_before_clippy(self):

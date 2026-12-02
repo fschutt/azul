@@ -238,8 +238,9 @@ def derives(c):
 
 
 def impls(n, traits):
-    """Manual trait impls (no derive recursion into field types): bodies that never run."""
-    out = []
+    """Manual trait impls (no derive recursion into field types): bodies that never run; Send and Sync as the real bindings have them (their
+    pointers are the library's, and values move between threads on purpose)."""
+    out = ['unsafe impl Send for %s {}' % n, 'unsafe impl Sync for %s {}' % n]
     for t in traits:
         if t == 'Debug':
             out.append('impl core::fmt::Debug for %s { fn fmt(&self, f: &mut core::fmt::Formatter<\'_>) -> core::fmt::Result { f.write_str("%s") } }' % (n, n))
@@ -343,6 +344,13 @@ def emit_class(name, full, out, option_elem, vec_elem):
         # the rest of what the real `impl_vec!` (css/src/macros.rs) gives every vec wrapper
         out.append('impl %s {\n    pub fn new() -> Self { Self { items: Vec::new() } }\n    pub fn with_capacity(cap: usize) -> Self { Self { items: Vec::with_capacity(cap) } }\n    pub fn iter(&self) -> core::slice::Iter<\'_, %s> { self.items.iter() }\n    pub fn len(&self) -> usize { self.items.len() }\n    pub fn is_empty(&self) -> bool { self.items.is_empty() }\n    pub fn get(&self, index: usize) -> Option<&%s> { self.items.get(index) }\n    pub fn as_slice(&self) -> &[%s] { &self.items }\n}' % (n, e, e, e))
         out.append('impl AsRef<[%s]> for %s { fn as_ref(&self) -> &[%s] { &self.items } }' % (e, n, e))
+        # the generated bindings give every vec wrapper a slice's methods through Deref, indexing, and a mutable slice
+        out.append('impl core::ops::Deref for %s { type Target = [%s]; fn deref(&self) -> &[%s] { &self.items } }' % (n, e, e))
+        out.append('impl core::ops::DerefMut for %s { fn deref_mut(&mut self) -> &mut [%s] { &mut self.items } }' % (n, e))
+        out.append('impl core::ops::Index<usize> for %s { type Output = %s; fn index(&self, i: usize) -> &%s { &self.items[i] } }' % (n, e, e))
+        out.append('impl core::ops::IndexMut<usize> for %s { fn index_mut(&mut self, i: usize) -> &mut %s { &mut self.items[i] } }' % (n, e))
+        out.append('impl %s { pub fn as_slice_mut(&mut self) -> &mut [%s] { &mut self.items } }' % (n, e))
+        out.append("impl<'a> IntoIterator for &'a mut %s { type Item = &'a mut %s; type IntoIter = core::slice::IterMut<'a, %s>; fn into_iter(self) -> Self::IntoIter { self.items.iter_mut() } }" % (n, e, e))
         out.append('impl core::iter::FromIterator<%s> for %s { fn from_iter<I: IntoIterator<Item = %s>>(iter: I) -> Self { Self { items: iter.into_iter().collect() } } }' % (e, n, e))
         out.append("impl<'a> IntoIterator for &'a %s { type Item = &'a %s; type IntoIter = core::slice::Iter<'a, %s>; fn into_iter(self) -> Self::IntoIter { self.items.iter() } }" % (n, e, e))
         taken = {'from_vec', 'as_ref', 'into_library_owned_vec', 'from_item'}
@@ -465,6 +473,8 @@ HAND_RS = r'''
     pub struct AzRefAny {
         inner: std::rc::Rc<std::cell::RefCell<Box<dyn std::any::Any>>>,
     }
+    unsafe impl Send for AzRefAny {}
+    unsafe impl Sync for AzRefAny {}
     impl Clone for AzRefAny {
         fn clone(&self) -> Self {
             AzRefAny { inner: self.inner.clone() }
@@ -512,6 +522,9 @@ EXTRA_RS = r'''
     // ---- hand-written extras of the real bindings that api.json does not list as functions ----
     impl<'a> From<&'a [u8]> for AzU8VecRef {
         fn from(bytes: &'a [u8]) -> AzU8VecRef { unimplemented!() }
+    }
+    impl AzSystemStyle {
+        pub fn create_default() -> AzSystemStyle { unimplemented!() }
     }
 '''
 
@@ -804,7 +817,8 @@ def commands(packages, targets=()):
         plan.append(('%s check' % name, ['cargo', 'check', '-p', name] + feature_args + ['--lib', '--tests']))
         for target in targets:
             plan.append(('%s check %s' % (name, target), ['cargo', 'check', '-p', name] + feature_args + ['--lib', '--target', target]))
-        plan.append(('%s clippy' % name, ['cargo', 'clippy', '-p', name] + feature_args + ['--all-targets', '--no-deps', '--', '-D', 'warnings']))
+        # the stub's types are no `repr(C)`: the FFI-safety lints of the `extern "C"` callbacks are the stub's and are allowed
+        plan.append(('%s clippy' % name, ['cargo', 'clippy', '-p', name] + feature_args + ['--all-targets', '--no-deps', '--', '-D', 'warnings', '-A', 'improper_ctypes_definitions', '-A', 'improper_ctypes']))
     return plan
 
 
