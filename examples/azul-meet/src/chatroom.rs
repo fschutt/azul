@@ -658,7 +658,9 @@ impl ChatRoom {
 
     // ---- what the window reads ----
 
-    /// Whether the service no longer carries this room's messages: they travel over the peers.
+    /// Whether the service no longer carries this room's messages: they travel over the peers (what
+    /// the tests read; the room's own code reads the field).
+    #[cfg(test)]
     #[must_use]
     pub fn peers_only(&self) -> bool {
         self.peers_only
