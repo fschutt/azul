@@ -142250,19 +142250,33 @@
                                 "row_height": {
                                     "type": "f32",
                                     "doc": [
-                                        "A row's height in px."
+                                        "A row's least height in px (the text size may make it taller: `text_scale`)."
                                     ]
                                 },
                                 "header_height": {
                                     "type": "f32",
                                     "doc": [
-                                        "The header's height in px."
+                                        "The header's least height in px (0: no header)."
                                     ]
                                 },
                                 "font_size": {
                                     "type": "f32",
                                     "doc": [
                                         "The cells' font size in px."
+                                    ]
+                                },
+                                "text_scale": {
+                                    "type": "f32",
+                                    "doc": [
+                                        "The system's text size as the factor the user set (1.0: the sizes as",
+                                        "they are written). The engine makes the TEXT that much bigger (the",
+                                        "font size above is a px size) but never a box written in px, so the",
+                                        "table's own boxes that hold text follow it: a row, the header and",
+                                        "the filter row are at least as high as one line of the text (the",
+                                        "heights above are their MINIMUM), the columns are this many times as",
+                                        "wide, the editor's caret as high as the text. The table has no",
+                                        "window to ask: the app passes what its layout callback reads",
+                                        "(`LayoutCallbackInfo::get_accessibility_preferences`)."
                                     ]
                                 },
                                 "row_count": {
@@ -142515,7 +142529,8 @@
                             },
                             "set_row_height": {
                                 "doc": [
-                                    "A row's height in px."
+                                    "A row's least height in px (the filter row is as high; a larger text",
+                                    "size - `set_text_scale` - makes a row as high as its line needs)."
                                 ],
                                 "fn_args": [
                                     {
@@ -142932,6 +142947,39 @@
                                     "type": "DataTable"
                                 },
                                 "fn_body": "object.with_rows_draggable(draggable)"
+                            },
+                            "set_text_scale": {
+                                "doc": [
+                                    "The system's text size factor the table's boxes follow (1.0: the",
+                                    "sizes as set). A factor outside the engine's range is capped, one",
+                                    "that is not a number is 1.0."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "scale": "f32"
+                                    }
+                                ],
+                                "fn_body": "object.set_text_scale(scale)"
+                            },
+                            "with_text_scale": {
+                                "doc": [
+                                    "Builder method for `set_text_scale`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "scale": "f32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "DataTable"
+                                },
+                                "fn_body": "object.with_text_scale(scale)"
                             }
                         },
                         "repr": "C"
@@ -142957,7 +143005,7 @@
                                 "width": {
                                     "type": "f32",
                                     "doc": [
-                                        "The width in px (the user's resizing is kept in the view)."
+                                        "The width in px at a text scale of 1.0 (the user's resizing is kept in the view, in px as drawn)."
                                     ]
                                 },
                                 "align": {

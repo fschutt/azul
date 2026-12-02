@@ -415,6 +415,109 @@ fn a_scrolled_table_shows_its_rows_from_top_and_never_past_the_last_page() {
     assert_eq!(geo.rows.first().map(|b| b.index), Some(992));
 }
 
+// ---- the system's text size ----
+
+/// The window of a user who chose `scale` as the text size: what the engine lays the table's text out under.
+fn under_text_scale(styled: &mut StyledDom, scale: f32) {
+    let mut preferences = azul_css::accessibility::AccessibilityPreferences::default();
+    preferences.set_text_scale(scale);
+    styled.set_dynamic_selector_context(azul_css::dynamic_selector::DynamicSelectorContext {
+        preferences,
+        ..azul_css::dynamic_selector::DynamicSelectorContext::default()
+    });
+}
+
+/// The engine makes the TEXT bigger with the system's text size, never a box written in px, so the table's
+/// own boxes that hold text follow the factor the app passes: a row, the header and the filter row are as high
+/// as one line of the text needs (the heights set are their least), the columns are as many times as wide. The
+/// window of rows built is the one that still fits, and the last row can still be reached.
+#[test]
+fn the_rows_the_header_and_the_columns_follow_the_system_text_size() {
+    let plain = geo_of(&small());
+    assert_eq!(
+        (plain.header_height, plain.filter_height, plain.rows[0].size),
+        (30.0, 26.0, 26.0),
+        "the sizes as they were set, at 1.0"
+    );
+    let big = geo_of(&small().with_text_scale(2.0));
+    // 13 px text at twice the size is 26 px, its line 36.4, with 4 px of air: 41 whole px
+    assert_eq!(big.rows[0].size, 41.0);
+    assert_eq!(big.header_height, 41.0, "the header too: its 30 px were its least");
+    assert_eq!(big.filter_height, 41.0);
+    assert_eq!(big.body_top, 82.0);
+    assert_eq!(big.columns[0].size, 2.0 * plain.columns[0].size, "a column's width is for text too");
+    assert!(big.page_rows < plain.page_rows, "{} rows fit, not {}", big.page_rows, plain.page_rows);
+    assert_eq!(big.page_rows, 5, "(288 - 82) / 41");
+    assert_eq!(big.max_top, 1000 - big.page_rows);
+
+    let mut v = DataTableView::create();
+    v.top = 999_999;
+    let last = geo_of(&small().with_text_scale(2.0).with_view(v));
+    assert_eq!(last.rows.last().map(|b| b.index), Some(999), "the last row can still be reached");
+
+    // the setting 1.0 is no setting
+    assert_eq!(geo_of(&small().with_text_scale(1.0)), plain);
+    // what the engine does not take as a text scale is capped, or no scale: the table never crashes on it
+    assert_eq!(geo_of(&small().with_text_scale(f32::NAN)), plain, "not a number: no scale");
+    assert_eq!(
+        geo_of(&small().with_text_scale(1e9)).columns[0].size,
+        120.0 * azul_css::accessibility::MAX_TEXT_SCALE,
+        "beyond the range: the largest scale"
+    );
+}
+
+/// A row set taller than its text stays as set (a phone's 48 px touch row is 48 px at the largest sizes the
+/// text still fits in), a row set shorter than its text grows.
+#[test]
+fn a_row_taller_than_its_text_stays_as_set() {
+    for scale in [1.0_f32, 1.3, 2.0] {
+        let geo = geo_of(&small().with_row_height(48.0).with_text_scale(scale));
+        assert_eq!(geo.rows[0].size, 48.0, "at {scale}");
+        assert_eq!(geo.filter_height, 48.0, "at {scale}");
+    }
+    let tiny = geo_of(&small().with_row_height(10.0));
+    assert_eq!(tiny.rows[0].size, 23.0, "a 10 px row cannot hold 13 px text: one line and its air");
+    let mut headless = small().with_text_scale(2.0);
+    headless.header_height = 0.0;
+    assert_eq!(geo_of(&headless).header_height, 0.0, "a header of height 0 is no header, at any size");
+}
+
+/// The row and the header hold their line of text at every text size: laid out as the engine lays the table
+/// out (the font size it resolves for a cell under the user's setting), the line - at most 1.3 times the
+/// font - and 2 px above and below fit the box the geometry gives.
+#[test]
+fn a_row_and_the_header_hold_their_line_of_text_at_every_text_size() {
+    for scale in [1.0_f32, 1.3, 2.0, 3.0] {
+        let table = small().with_theme(UiTheme::Flat).with_text_scale(scale);
+        let geo = geo_of(&table);
+        let mut styled = StyledDom::create_from_dom(table.dom());
+        under_text_scale(&mut styled, scale);
+        for class in [CELL_CLASS_NAME, HEADER_CLASS_NAME] {
+            let node = nodes_with(&styled, class)[0];
+            let state = styled.get_styled_node_state(&node);
+            let font = crate::solver3::getters::get_element_font_size(&styled, node, &state);
+            assert!(
+                (font - 13.0 * scale).abs() < 0.01,
+                "{class} at {scale}: the engine lays the text out in {font} px"
+            );
+            let line = 1.3 * font + 4.0;
+            let boxed = if class == CELL_CLASS_NAME { geo.rows[0].size } else { geo.header_height };
+            assert!(boxed >= line, "{class} at {scale}: a {boxed} px box for a line of {line} px");
+        }
+    }
+}
+
+/// The pointer reads the same boxes the table was drawn with: at twice the text size the header ends at 41 px,
+/// the filter row at 82, the first row starts there, and a column's edge is where its doubled width ends.
+#[test]
+fn the_pointer_hits_the_boxes_of_the_text_size_the_table_was_drawn_in() {
+    let geo = geo_of(&small().with_text_scale(2.0));
+    assert_eq!(hit_test(&geo, 50.0, 35.0), Hit::Header(0), "the header is 41 px high now");
+    assert_eq!(hit_test(&geo, 238.5, 10.0), Hit::HeaderEdge(0), "the first column ends at 240");
+    assert_eq!(hit_test(&geo, 300.0, 60.0), Hit::Filter(1), "the filter row is 41 - 82");
+    assert_eq!(hit_test(&geo, 100.0, 82.0 + 41.0 * 2.0 + 3.0), Hit::Cell(2, 0));
+}
+
 #[test]
 fn the_table_is_one_focus_stop_with_the_grid_role_and_its_cells_carry_their_place() {
     let dom = small().with_theme(UiTheme::Flat).dom();
