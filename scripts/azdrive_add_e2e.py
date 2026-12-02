@@ -172,7 +172,7 @@ import azlin_mock_stack
 import azlin_period
 import azlin_vault
 from azlin_e2e import Failure
-from azdrive_e2e import Drive, I, item_names, open_item, select_item
+from azdrive_e2e import Drive, I, item_names, open_item, select_item, side_open
 
 # The ids of the dialog (examples/azul-drive/src/ids.rs).
 DIALOG = "#__azdrive_add_drive"
@@ -1414,6 +1414,8 @@ def cash_steps(app, stack, args, logs, out, binary, switches, env, keyring_file)
     dialog.screenshot(os.path.join(out, "14-cash-posted.png"))
     dialog.click("cancel")
     wait_closed(app)
+    # the waiting order stands in the source list's header: the list opens from the rail's toggle
+    side_open(app)
     app.until("the drive list's waiting order", lambda: app.has("#__azdrive_side_cash_0_line")
               and app.shows("Waiting for your letter"))
     if checkout not in pending_checkouts(keyring_file):
