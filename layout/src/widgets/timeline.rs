@@ -772,7 +772,7 @@ impl Timeline {
     /// Resulting `Dom` value from `Timeline::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::timeline(self),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::timeline(self),
             None => crate::widgets::themes::theme_blocks::follow_app_theme(
@@ -780,7 +780,7 @@ impl Timeline {
                 crate::widgets::themes::flat::timeline,
                 crate::widgets::themes::flora::timeline,
             ),
-        }
+        })
     }
 }
 

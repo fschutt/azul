@@ -688,6 +688,11 @@ impl ListView {
     /// Resulting `Dom` value from `ListView::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(self) -> Dom {
         let look = look_for(self.theme);
         // Snapshot the state handed to row/column click callbacks. Runtime-only
         // fields (scroll position / content height) aren't known at build time,
