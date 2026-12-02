@@ -49,7 +49,10 @@ pub(crate) enum Refusal {
     TooBig(usize),
 }
 
-/// How the platform answered a share.
+/// How the platform answered a share. `Shown` and `Refused` are only ever the platform's own
+/// answer ([`hand_over`] with the `share` feature maps it): a build without the feature has no
+/// sheet to answer, so nothing there builds them.
+#[cfg_attr(not(feature = "share"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Handed {
     /// The system's sheet is up.

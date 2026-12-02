@@ -335,7 +335,6 @@ pub(crate) enum SyncState {
     Idle,
     Running {
         thread: ThreadId,
-        account: String,
         status: String,
         percent: f32,
     },
@@ -1177,7 +1176,7 @@ fn keyring_reading(s: &MailApp, account: &str, dkim: bool) -> bool {
         KeyringOp::GetDkim { account: a } => dkim && a == account,
         _ => false,
     };
-    s.keyring.as_ref().is_some_and(|op| reads(op)) || s.keyring_queue.iter().any(|c| reads(&c.op))
+    s.keyring.as_ref().is_some_and(&reads) || s.keyring_queue.iter().any(|c| reads(&c.op))
 }
 
 /// Puts `secret` for `account` into the OS keyring (an IMAP account's password or token) and
@@ -1285,7 +1284,6 @@ pub(crate) fn start_sync(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) 
     let thread = ThreadId::unique();
     s.sync = SyncState::Running {
         thread,
-        account: account.id.clone(),
         status: if account.is_azlin() {
             t("azmail-connecting-azlin")
         } else {
@@ -1953,7 +1951,6 @@ pub(crate) fn send_local_outbox(s: &mut MailApp, info: &mut CallbackInfo, app: R
     let thread = ThreadId::unique();
     s.sync = SyncState::Running {
         thread,
-        account: String::from(account::LOCAL_ID),
         status: t("azmail-sending-outbox"),
         percent: 0.0,
     };
@@ -2600,7 +2597,7 @@ pub fn start() {
     let azmail_var = std::env::var(account::DATA_VAR).ok();
     let data_root = kit_data_root(&kit_ref);
     let root_path = account::data_root(azmail_var.as_deref(), &data_root);
-    if azmail_var.as_deref().map_or(true, |v| v.trim().is_empty()) {
+    if azmail_var.as_deref().is_none_or(|v| v.trim().is_empty()) {
         // Once: the folder an older AzMail kept in the user's data folder.
         if let Some(legacy) = account::legacy_root(user_data_dir().as_deref()) {
             match account::migrate_legacy_root(&legacy, &root_path) {
