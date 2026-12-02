@@ -1305,6 +1305,13 @@ impl Experiments {
             {
                 text = "    gl_Position = vec4(aPosition * 2.0 - 1.0, 0.5, 1.0);".to_owned();
             }
+            if self.tf_quad
+                && textured_quad_vertex
+                && trimmed.starts_with("gl_Position = uTransform * vec4(device_pos + final_offset * world_pos.w, z * world_pos.w, world_pos.w);")
+            {
+                // `gl_Position` is only written (an output read back is not what every ES compiler takes): the captured copy is the one assigned.
+                text = "    v_dbg0 = uTransform * vec4(device_pos + final_offset * world_pos.w, z * world_pos.w, world_pos.w);\n    gl_Position = v_dbg0;".to_owned();
+            }
             if self.txt_part_all && textured_quad_vertex && trimmed.starts_with("switch (qi.part_index) {") {
                 text = "    switch (5) {".to_owned();
             }
@@ -1358,9 +1365,6 @@ impl Experiments {
                     out.push_str("    v_dbg5 = vec4(prim.clip.p0, prim.clip.p1);\n");
                     out.push_str("    v_dbg6 = vec4(task.task_rect.p0, task.content_origin);\n");
                     out.push_str("    v_dbg7 = vec4(task.task_rect.p1, task.device_pixel_scale, z);\n");
-                }
-                if trimmed.starts_with("v_color = prim.color;") {
-                    out.push_str("    v_dbg0 = gl_Position;\n");
                 }
             }
         }
