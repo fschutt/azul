@@ -154,6 +154,13 @@ def run(args):
     meta = {"label": args.label, "package": package}
     run_ = q.Run(out, "android", meta)
     dev = q.Android(run_, package, activity=args.activity or activity, serial=args.serial)
+    if args.apk:
+        installed = str(dev.adb("install", "-r", "-t", "-g", args.apk, timeout=300))
+        (out / "install.log").write_text(installed)
+        if "Success" not in installed:
+            result = {"label": args.label, "started": False, "error": "the app did not install: " + installed.strip()[-300:]}
+            (out / "keyboard-lab.json").write_text(json.dumps(result, indent=1))
+            return 1
     dev.sh("setprop debug.az.env AZ_LOG=info")
     dev.sh("settings put secure show_ime_with_hard_keyboard 1")
     dev.sh("am force-stop " + package)
@@ -161,10 +168,12 @@ def run(args):
     time.sleep(2.0)
     dev.adb("logcat", "-c")
     dev.launch(cold=True)
-    seconds = dev.wait_for_front(timeout=60)
+    seconds = dev.wait_for_front(timeout=args.first_frame_timeout)
     result = {"label": args.label, "started": seconds is not None}
     if seconds is None:
-        result["error"] = "the app did not come up"
+        result["error"] = f"the app did not come up in {args.first_frame_timeout} s"
+        (out / "logcat.txt").write_text(dev.adb("logcat", "-d", "-v", "threadtime", timeout=120))
+        dev.capture("00-no-app")
         (out / "keyboard-lab.json").write_text(json.dumps(result, indent=1))
         return 1
     dev.settle(4.0)
@@ -218,6 +227,7 @@ def main(argv):
     ap.add_argument("--activity", default="")
     ap.add_argument("--label", default="Full name")
     ap.add_argument("--serial", default="")
+    ap.add_argument("--first-frame-timeout", type=int, default=150, help="seconds the app has to show a frame after a cold start")
     return run(ap.parse_args(argv))
 
 

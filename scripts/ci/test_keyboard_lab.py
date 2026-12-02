@@ -119,6 +119,96 @@ class LabTests(unittest.TestCase):
         self.assertEqual(swipes, kl.SCROLL_TRIES)
 
 
+class FakeAndroid:
+    """The whole `q.Android` surface `run` uses, over a fake phone: a tap into the field raises the keyboard, and the page then keeps the field where
+    it was (`lifts` False: the state before the fix) or puts it above the keyboard (`lifts` True)."""
+
+    lifts = False
+
+    def __init__(self, run_, package, activity="", serial=""):
+        self.y, self.dims, self.kb, self.log = 0.82 * 2400, (1080, 2400), False, []
+
+    def adb(self, *args, timeout=90, binary=False):
+        if args[:1] == ("install",):
+            return "Performing Streamed Install\nSuccess"
+        if args[:1] == ("logcat",) and "-d" in args:
+            return "01-01 [Android] insets top=0 bottom=126 left=0 right=0 ime=1040 (physical px)  (x.rs:1)" if self.kb else ""
+        return ""
+
+    def sh(self, command, timeout=90):
+        if command.startswith("cat "):
+            top, bottom = int(self.y) - 65, int(self.y) + 65
+            return (f'<hierarchy><node class="android.widget.EditText" content-desc="Full name" text="" focusable="true" '
+                    f'bounds="[48,{top}][1032,{bottom}]"/></hierarchy>')
+        if "type=ime" in command:
+            return "InsetsSource type=ime frame=[0,1360][1080,2400] visible=true" if self.kb else "InsetsSource type=ime frame=[0,2400][1080,2400] visible=false"
+        return ""
+
+    def launch(self, cold=False):
+        return ""
+
+    def wait_for_front(self, timeout=40):
+        return 1.5
+
+    def settle(self, seconds=2.0):
+        pass
+
+    def capture(self, name):
+        self.log.append(("capture", name))
+        return None, 1080, 2400, name
+
+    def swipe(self, x1, y1, x2, y2, ms=350):
+        self.y += y2 - y1
+
+    def tap(self, x, y):
+        if abs(y - self.y) < 65:
+            self.kb = True
+            if self.lifts:
+                self.y = 1360 - 80          # the page put the field above the keyboard
+
+    def ime_shown(self):
+        return self.kb
+
+    def back(self):
+        self.kb = False
+
+
+class FakeRun:
+    def __init__(self, out, platform, meta):
+        pass
+
+
+class RunTests(unittest.TestCase):
+    def run_lab(self, lifts):
+        import json
+        import tempfile
+        from unittest import mock
+        FakeAndroid.lifts = lifts
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(kl.q, "Android", FakeAndroid), mock.patch.object(kl.q, "Run", FakeRun), \
+                mock.patch.object(kl.fa, "apk_identity", lambda apk: ("com.example.app", ".Main")):
+            code = kl.main(["--out", out, "--apk", "app.apk", "--label", "Full name"])
+            report = json.loads(open(out + "/keyboard-lab.json").read())
+            markdown = open(out + "/keyboard-lab.md").read()
+        return code, report, markdown
+
+    def test_a_page_that_leaves_the_field_under_the_keyboard_is_the_finding(self):
+        code, report, markdown = self.run_lab(lifts=False)
+        self.assertEqual(code, 3)
+        self.assertFalse(report["field_above_keyboard"])
+        self.assertEqual(report["keyboard_box"], [0, 1360, 1080, 2400])
+        self.assertEqual(report["keyboard_box_from"], "the window system's IME inset")
+        self.assertIn("UNDER", report["verdict"])
+        self.assertEqual(report["engine_heard_ime"], [1040])
+        self.assertIn("NOT above the keyboard", markdown)
+
+    def test_a_page_that_lifts_the_field_passes(self):
+        code, report, markdown = self.run_lab(lifts=True)
+        self.assertEqual(code, 0)
+        self.assertTrue(report["field_above_keyboard"], report["verdict"])
+        self.assertIn("ABOVE the keyboard", markdown)
+
+
 class PlanTests(unittest.TestCase):
     def test_a_field_in_the_low_band_needs_no_swipe(self):
         self.assertEqual(kl.swipe_for(0.80 * 2400, 2400), 0)
