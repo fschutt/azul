@@ -1,28 +1,80 @@
 //! What a document app does with a file that goes OUT (an export it has just written into its own exports folder) and with a file that comes
-//! IN (a file the person picked, or the system handed over), in two functions the three apps (AzWriter, AzSheets, AzShow) call and nothing else
+//! IN (a file the person picked, or the system handed over), in the few functions the three apps (AzWriter, AzSheets, AzShow) call and nothing else
 //! (feature `azul`).
 //!
-//! [`share_out`] is the one place that decides what happens to an exported file. Today the file stays where the export wrote it
-//! (`<data>/.../exports/<name>`) and the person is told where. The system's share sheet - `CallbackInfo::share` with a
-//! `ShareRequest::file(path)`, offered only where `can_share()` says the platform has one - takes the place of the sentence in THIS function,
-//! behind the cargo feature `share`, once the share API is on master (the brief of 2026-12-02); a desktop has no share sheet and keeps
-//! the sentence. [`open_refusal`] is its twin for what comes in: a file bigger than the cap is refused with a sentence that names both sizes
+//! [`share_out`] is the one place that decides what happens to an exported file: the file stays where the export wrote it
+//! (`<data>/.../exports/<name>`), and where the platform has a share sheet (`CallbackInfo::can_share`: Android's chooser, iOS's activity view) it is
+//! offered to it (`CallbackInfo::share` with a `ShareRequest::file(path)`); a desktop has no sheet and keeps the sentence that says where the file is.
+//! [`arrived_files`] reads what the system handed to the app (`CallbackInfo::get_open_request`: the working copy of every file, or the reason one
+//! did not arrive). [`open_refusal`] is the twin of both for the size: a file bigger than the cap is refused with a sentence that names both sizes
 //! (the engine reads the whole file into a working copy, so an app caps what it opens), never read.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use azul::callbacks::CallbackInfo;
+use azul::{
+    callbacks::CallbackInfo,
+    dialog::{OpenRequest, OpenedKind, ShareRequest, ShareStatus},
+};
 
 use crate::{
     docs,
     l10n::{self, Arg},
 };
 
-/// What the person is told of the exported file at `path` (the file as they can find it); `title` is what a share sheet will call it. The
-/// notice an app shows until the share sheet exists, and what it shows where the platform has none.
+/// What the person is told of the exported file at `path` once it was offered to the share sheet (`shared`: the sheet's answer, `None` where the
+/// platform has no sheet): where the file is, and why it could not be shared when the platform said it could not.
 #[must_use]
-pub fn share_out(_info: &mut CallbackInfo, path: &str, _title: &str) -> String {
-    l10n::t_args(docs::EXPORTED_KEY, &[("path", Arg::from(path))])
+pub fn share_notice(path: &str, shared: Option<&ShareStatus>) -> String {
+    match shared {
+        Some(ShareStatus::Failed(why) | ShareStatus::Refused(why)) => {
+            l10n::t_args(SHARE_FAILED_KEY, &[("path", Arg::from(path)), ("why", Arg::from(why.as_str()))])
+        }
+        // shown, a platform without a sheet, or none asked: the file is where the export wrote it
+        Some(ShareStatus::Shown | ShareStatus::Unsupported(_)) | None => l10n::t_args(docs::EXPORTED_KEY, &[("path", Arg::from(path))]),
+    }
+}
+
+/// The export at `path` is offered to the platform's share sheet where it has one (`title` is what the sheet calls the file), and the person is
+/// told where the file is (or why it could not be shared).
+#[must_use]
+pub fn share_out(info: &mut CallbackInfo, path: &str, title: &str) -> String {
+    let shared = info.can_share().then(|| info.share(ShareRequest::file(path).with_title(title)));
+    share_notice(path, shared.as_ref())
+}
+
+/// The kit's key of the sentence for a file that was written but could not be shared.
+pub const SHARE_FAILED_KEY: &str = "kit-share-failed";
+
+/// The kit's key of the sentence for a file that did not arrive.
+pub const OPEN_FAILED_KEY: &str = "kit-open-failed";
+
+/// One file the system handed to the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Arrived {
+    /// The working copy of the file (`std::fs` opens it) and the name the sender gave it.
+    File { name: String, path: PathBuf },
+    /// A file that could not be copied (too large, the provider failed): the sentence the person reads.
+    Failed { sentence: String },
+}
+
+/// The files of an open request, in the order the system gave them (a link or a text is not a file: the app that wants those reads them itself).
+#[must_use]
+pub fn arrived_files(request: &OpenRequest) -> Vec<Arrived> {
+    request
+        .items
+        .as_ref()
+        .iter()
+        .filter(|item| matches!(item.kind, OpenedKind::File))
+        .map(|item| match item.path.clone().into_option() {
+            Some(path) => Arrived::File { name: item.name.as_str().to_string(), path: PathBuf::from(path.as_str()) },
+            None => {
+                let why = item.error.clone().into_option().map(|why| why.as_str().to_string()).unwrap_or_default();
+                Arrived::Failed {
+                    sentence: l10n::t_args(OPEN_FAILED_KEY, &[("name", Arg::from(item.name.as_str())), ("why", Arg::from(why.as_str()))]),
+                }
+            }
+        })
+        .collect()
 }
 
 /// The sentence that refuses a file of `len` bytes when it is more than `cap` bytes ([`docs::MAX_OPEN_BYTES`] is the default cap); `None`
@@ -43,3 +95,7 @@ pub fn open_refusal_at(path: &Path, cap: u64) -> Option<String> {
     let len = std::fs::metadata(path).ok()?.len();
     open_refusal(len, cap)
 }
+
+#[cfg(test)]
+#[path = "share_test.rs"]
+mod tests;
