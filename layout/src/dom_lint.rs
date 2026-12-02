@@ -1285,6 +1285,32 @@ mod semantic_and_a11y_lint_tests {
         azul_core::diagnostics::clear();
     }
 
+    /// `tabindex=-1` is no Tab stop: a node that has it and declares no accessibility is nothing the Tab key lands on (the window
+    /// node of every `Dialog`), so it is no "keyboard-focusable node with no accessibility info"; one with a tab index Tab does
+    /// visit is.
+    #[test]
+    fn a_node_that_no_tab_key_reaches_is_not_reported_as_focusable_without_accessibility() {
+        let _g = azul_core::diagnostics::test_lock().lock();
+        azul_core::diagnostics::clear();
+
+        let page = |index| {
+            styled(Dom::create_body().with_child(Dom::create_div().with_tab_index(index)))
+        };
+        warn_a11y_shape_in(&page(azul_core::dom::TabIndex::NoKeyboardFocus), 4101);
+        assert!(
+            !azul_core::diagnostics::any_contains("KEYBOARD-FOCUSABLE"),
+            "tabindex=-1 is no stop of the Tab key: {:?}",
+            azul_core::diagnostics::recorded()
+        );
+        warn_a11y_shape_in(&page(azul_core::dom::TabIndex::Auto), 4102);
+        assert!(
+            azul_core::diagnostics::any_contains("KEYBOARD-FOCUSABLE"),
+            "a Tab stop with no accessibility info is still the finding: {:?}",
+            azul_core::diagnostics::recorded()
+        );
+        azul_core::diagnostics::clear();
+    }
+
     /// A `<button>` element whose declared role is left `Unknown` (the "not
     /// specified" default) IS a button to both accessibility trees, which fall
     /// back to the element's own role. Naming it must not make the lint call
@@ -2116,7 +2142,9 @@ fn shape_finding(
     use azul_core::a11y::{AccessibilityRole, AccessibilityState};
 
     let interactive = is_user_interactive(node);
-    let focusable = node.get_tab_index().is_some();
+    // `tabindex=-1` (`NoKeyboardFocus`) is focusable by script and never a stop of the Tab key: the window node of a `<dialog>` is
+    // one (its name is an aria-label, its role stands on the panel inside it), and Tab never lands on it
+    let focusable = node.get_tab_index().is_some() && is_tab_stop(node);
 
     let Some(info) = node.accessibility.as_ref() else {
         // The interactive no-a11y case is warn_interactive_without_accessibility's.
