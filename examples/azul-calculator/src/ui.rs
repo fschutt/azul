@@ -876,7 +876,7 @@ fn bit_field(s: &CalcApp, app: &RefAny) -> Dom {
     for row in 0..4u32 {
         let top = 63 - row * 16;
         let mut line = Dom::create_div()
-            .with_css("display: flex; flex-direction: row; align-items: center; height: 17px;")
+            .with_css("display: flex; flex-direction: row; align-items: center; min-height: 17px;")
             .with_child(Dom::create_div_with_text(AzString::from(top.to_string())).with_css(look::BIT_LABEL));
         for i in 0..16u32 {
             let bit = top - i;
