@@ -1482,6 +1482,75 @@ mod autotest_generated {
         );
     }
 
+    /// Verifies a declaration that is conditional on the viewport and names no pseudo-state is a declaration of the
+    /// Normal state, like an unconditional one: an unconditional declaration written after it wins in every state of
+    /// the node, as it does at rest, and the gate itself still holds. It matched in every state tier before, so a
+    /// hovered, pressed or focused node took the conditional `display: none` over the `display: flex` that the ribbon's
+    /// desktop chrome pins after it, and its tab bar was gone while the pointer was over one of its tabs in a window of
+    /// 720 px or less (`AzWriter` on a phone, the `AzWidgets` page at 640 px).
+    #[test]
+    fn a_viewport_conditional_declaration_does_not_outrank_a_later_unconditional_one_in_any_state() {
+        use azul_css::{
+            dynamic_selector::{CssPropertyWithConditionsVec, MinMaxRange},
+            props::layout::LayoutDisplay,
+        };
+
+        static PHONE: &[DynamicSelector] = &[DynamicSelector::ViewportWidth(MinMaxRange {
+            min: f32::NAN,
+            max: 720.0,
+        })];
+        let display = CssProperty::const_display;
+        // The tab bar's own style: flex, none on a phone's viewport; the desktop chrome pins flex after both.
+        let styled = |pinned: bool| {
+            let mut nd = NodeData::create_div();
+            nd.set_css_props(CssPropertyWithConditionsVec::from_vec(vec![
+                CssPropertyWithConditions::simple(display(LayoutDisplay::Flex)),
+                CssPropertyWithConditions::with_single_condition(display(LayoutDisplay::None), PHONE),
+            ]));
+            if pinned {
+                nd.upsert_inline_css_property(display(LayoutDisplay::Flex));
+            }
+            nd
+        };
+        let under = |width: f32| {
+            let mut c = CssPropertyCache::empty(1);
+            c.dynamic_context = Some(Box::new(DynamicSelectorContext {
+                viewport_width: width,
+                viewport_height: 800.0,
+                ..Default::default()
+            }));
+            c
+        };
+        let states = [
+            ("at rest", normal()),
+            ("hovered", StyledNodeState { hover: true, ..normal() }),
+            ("pressed", StyledNodeState { hover: true, active: true, ..normal() }),
+            ("focused", StyledNodeState { focused: true, ..normal() }),
+        ];
+        let flex = display(LayoutDisplay::Flex);
+        let none = display(LayoutDisplay::None);
+        let (pinned, gated) = (styled(true), styled(false));
+        for (name, state) in &states {
+            let phone = under(411.0);
+            assert_eq!(
+                phone.get_property(&pinned, &n0(), state, &CssPropertyType::Display),
+                Some(&flex),
+                "{name}: the unconditional declaration written last wins on a phone's viewport"
+            );
+            assert_eq!(
+                phone.get_property(&gated, &n0(), state, &CssPropertyType::Display),
+                Some(&none),
+                "{name}: with nothing written after it the gate holds on a phone's viewport"
+            );
+            let desktop = under(1280.0);
+            assert_eq!(
+                desktop.get_property(&gated, &n0(), state, &CssPropertyType::Display),
+                Some(&flex),
+                "{name}: and it does not hold on a desktop's"
+            );
+        }
+    }
+
     /// Verifies a DOM built directly under a dark context (`create_with_context`) inherits
     /// parent conditional inline properties rather than materializing the light value as the
     /// child's own declaration.

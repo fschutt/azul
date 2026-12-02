@@ -12,7 +12,9 @@ The inputs are the dumps of ONE moment of ONE orientation (mobile_e2e.py writes 
 
 What it lists, per orientation (every list names the node: tag#id.class, the role and the text the accessibility tree gives it, the box in dp):
     edge          boxes that cross the window's right or left edge (the page does not fit the width); what lies inside a sideways scroller that fits the window is not counted (it is listed as a scroller)
-    bars          boxes of tappable or text nodes that lie under a system bar (a button no finger can reach, a text nobody can read)
+    bars          boxes of tappable or text nodes whose VISIBLE part lies under a system bar (a button no finger can reach, a text nobody can read). Visible = the box clipped by every ancestor that
+                  clips its children or scrolls and by the root group (the window's content area, which the bars inset by default): a node below the fold of a scroll container is scroll content,
+                  not under the bar (2 Dec 2026: the radio rows 'Option A / B' of the AzWidgets page, 22 and 5 dp 'under' the navigation bar, were a false positive of this check)
     small         tappable nodes smaller than 48 dp in either direction (Android's touch target guideline), without those inside a
                   large enough tappable parent (the finger lands on the parent anyway)
     cut text      text-bearing boxes that cross the window's edge or the edge of an ancestor that clips its children
@@ -30,6 +32,10 @@ from pathlib import Path
 MIN_TARGET_DP = 48.0
 SLACK_DP = 1.0                       # a box this far over an edge is rounding, not overflow
 MIN_UNDER_BAR_DP = 2.0               # a box this deep under a bar counts
+# A sideways scroller that excuses its content is a ROW (chips, a strip of tabs, a carousel): at most this share of the window's height. A scroller taller than that which also scrolls
+# sideways is the PAGE (or a big pane) whose content does not fit the width: that is the finding, not a reason to excuse it (2 Dec 2026: the AzWidgets page scrolled sideways by 195 dp
+# and the audit said "0 boxes cross the right edge, 104 inside a sideways scroller", while e02 counted the same 104 as crossing).
+SIDEWAYS_ROW_MAX_SHARE = 0.5
 INTERACTIVE_ROLES = {"Button", "RadioButton", "CheckBox", "Switch", "Slider", "Link", "Tab", "ComboBox", "SpinButton",
                      "TextInput", "MultilineTextInput", "SearchInput", "MenuItem", "MenuItemCheckBox", "MenuItemRadio", "ToggleButton"}
 TEXT_ROLES = {"Label", "Paragraph", "Heading", "StaticText", "Button", "Link", "Tab", "ListItem", "RadioButton", "CheckBox",
@@ -131,6 +137,20 @@ def a11y_nodes(answer):
     return (value or {}).get("nodes") or []
 
 
+def html_clips(html_answer):
+    """The ids of the nodes whose style says `overflow-x: hidden | clip` (what they hide cannot be reached), from the engine's pretty-printed DOM (`get_html_string`: one tag per line,
+    `data-az-node-id` and `style` on it). The accessibility export's `clips_children` is set for scroll containers only, so a box with `overflow: hidden` (a slider's track) is known from here."""
+    value = (((html_answer or {}).get("data") or {}).get("value") or {}) if isinstance(html_answer, dict) else {}
+    text = value.get("html") or ""
+    pat = re.compile(r'data-az-node-id="(\d+)"[^>]*?style="([^"]*)"')
+    out = set()
+    for line in text.split("\n"):
+        m = pat.search(line)
+        if m and re.search(r"overflow-x:\s*(hidden|clip)\b", m.group(2)):
+            out.add(int(m.group(1)))
+    return out
+
+
 def window_state(answer):
     return (answer or {}).get("window_state") or {}
 
@@ -156,10 +176,12 @@ def _inside(inner, outer, slack=SLACK_DP):
     return (inner[0] >= outer[0] - slack and inner[1] >= outer[1] - slack and inner[2] <= outer[2] + slack and inner[3] <= outer[3] + slack)
 
 
-def _entry(layout, a11y, rect, why):
+def _entry(layout, a11y, rect, why, section=""):
     l, t, r, b = rect
     out = {"node": _name(layout) if layout else (a11y or {}).get("html_tag") or (a11y or {}).get("role") or "?",
            "x": round(l, 1), "y": round(t, 1), "w": round(r - l, 1), "h": round(b - t, 1), "why": why}
+    if section:
+        out["section"] = section
     if a11y:
         out["role"] = a11y.get("role")
         if a11y.get("name"):
@@ -200,7 +222,7 @@ def _outer(entries):
 
 # ---- the audit --------------------------------------------------------------------------------------------------------------------
 
-def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_answer=None):
+def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_answer=None, html_answer=None):
     """The lists described in the module's docstring for one moment. `bars` is parse_system_bars()'s answer (or None)."""
     nodes = layout_nodes(layout_answer)
     a11y = a11y_nodes(a11y_answer)
@@ -232,13 +254,92 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
                 return border
         return content
 
+    # -- the VISIBLE part of a box: clipped by every ancestor that clips its children or scrolls (any axis), and by the root group (the window's content area)
+    all_scrollers = {st.get("node_id") for st in scroll_states(scroll_answer) if st.get("node_id") is not None}
+
+    def is_root_group(n):
+        up = by_id.get(n.get("parent"))
+        return up is None or up.get("role") == "Window"
+
+    def is_clipper(n):
+        return bool(n.get("clips_children")) or n.get("node_id") in all_scrollers or is_root_group(n)
+
+    def visible_box(a, full):
+        """`full` clipped by the boxes of the ancestors that clip; None when nothing of it is visible"""
+        l, t, r, b = full
+        parent, hops = by_id.get(a.get("parent")), 0
+        while parent is not None and hops < 128:
+            if parent.get("role") != "Window" and is_clipper(parent):
+                pb = box_of(parent)
+                if pb and pb[2] > pb[0] and pb[3] > pb[1]:
+                    l, t, r, b = max(l, pb[0]), max(t, pb[1]), min(r, pb[2]), min(b, pb[3])
+                    if r - l <= 0 or b - t <= 0:
+                        return None
+            parent, hops = by_id.get(parent.get("parent")), hops + 1
+        return (l, t, r, b)
+
+    # -- the box as far as it is visible INSIDE the window: clipped by an ancestor whose style says overflow-x: hidden, that does not scroll sideways (what it hides cannot be reached) and lies inside the
+    # window itself (a card, a slider's track). A clip at the window's own edge (the page's scroll container) is not a hiding place: that the content is cut there IS the finding. (2 Dec 2026: the 400 x 4 dp
+    # fill bars of three sliders, laid out at x -276 inside the overflow: hidden track, were counted as boxes crossing the left edge.)
+    x_scrollers = {st.get("node_id") for st in scroll_states(scroll_answer) if st.get("max_scroll_x", 0.0) > SLACK_DP}
+    css_clips = html_clips(html_answer)
+
+    def edge_box(info, box):
+        if not info:
+            return box
+        l, t, r, b = box
+        parent, hops = by_id.get(info.get("parent")), 0
+        while parent is not None and hops < 128:
+            if parent.get("node_id") in css_clips and parent.get("node_id") not in x_scrollers and parent.get("role") != "Window":
+                pb = box_of(parent)
+                if pb and pb[2] > pb[0] and pb[3] > pb[1]:
+                    # each side on its own: a track that ends past the window's right edge still hides what lies left of ITS left edge
+                    if pb[0] >= SLACK_DP:
+                        l = max(l, pb[0])
+                    if pb[2] <= width_dp - SLACK_DP:
+                        r = min(r, pb[2])
+                    if r - l <= 0:
+                        return None
+            parent, hops = by_id.get(parent.get("parent")), hops + 1
+        return (l, t, r, b)
+
+    # -- the SECTION of the page a node belongs to: the card on its way up that sits directly in the page's scroll container (the OUTERMOST ancestor that clips its children), named by the
+    # first heading or text in it. 2 Dec 2026: main asked for "the section of the page each finding belongs to" and it was dug out by hand; now every edge finding says it.
+    section_cache = {}
+
+    def first_named(card):
+        stack = [card]
+        while stack:
+            x = stack.pop(0)
+            if x is not card and x.get("name") and x.get("role") in ("Heading", "Label", "Paragraph", "StaticText"):
+                return str(x["name"])[:48]
+            stack = [by_id[c] for c in (x.get("children") or []) if c in by_id] + stack
+        return str(card.get("name") or "")[:48]
+
+    def section_of(info):
+        if not info:
+            return ""
+        chain, cur, hops = [], info, 0
+        while cur is not None and hops < 128:
+            chain.append(cur)
+            cur, hops = by_id.get(cur.get("parent")), hops + 1
+        for i in range(len(chain) - 1, 0, -1):               # from the top down: the first ancestor that clips its children is the page's scroll container
+            if chain[i].get("clips_children") and chain[i].get("role") != "Window":
+                card = chain[i - 1]
+                key = card.get("id")
+                if key not in section_cache:
+                    section_cache[key] = first_named(card)
+                return section_cache[key]
+        return ""
+
     # -- the scroll containers whose content is wider than they are and that fit the window themselves (a chips row, a strip of tabs): what lies inside one and passes
     # its edge is scrolled content, reached by scrolling, not a box that does not fit the window. (The first AzMaps audit counted the chips row's children as crossing.)
     scroller_ids = set()
     for st in scroll_states(scroll_answer):
         lay = layout_by_id.get(st.get("node_id"))
         r = lay.get("rect") if lay else None
-        if st.get("max_scroll_x", 0.0) > SLACK_DP and r and r.get("width", 0) > 0 and r["x"] >= -SLACK_DP and r["x"] + r["width"] <= width_dp + SLACK_DP:
+        if (st.get("max_scroll_x", 0.0) > SLACK_DP and r and r.get("width", 0) > 0 and r["x"] >= -SLACK_DP and r["x"] + r["width"] <= width_dp + SLACK_DP
+                and r.get("height", 0) <= SIDEWAYS_ROW_MAX_SHARE * height_dp):
             scroller_ids.add(st.get("node_id"))
     scroller_boxes = [_rect_dp(layout_by_id[i]["rect"]) for i in scroller_ids]
 
@@ -261,36 +362,60 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
         info = by_dom.get(n.get("node_id"))
         if info and info.get("hidden"):
             continue
+        box = edge_box(info, box)
+        if box is None:
+            continue
         if box[0] < width_dp and box[2] > width_dp + SLACK_DP:
             if in_scroller(info, box):
                 scrolled["right"] += 1
             else:
-                right.append(_entry(n, info, box, f"right edge at {width_dp:.0f}: box ends at {box[2]:.0f}"))
+                right.append(_entry(n, info, box, f"right edge at {width_dp:.0f}: box ends at {box[2]:.0f}", section_of(info)))
         if box[2] > 0 and box[0] < -SLACK_DP:
             if in_scroller(info, box):
                 scrolled["left"] += 1
             else:
-                left.append(_entry(n, info, box, f"left edge at 0: box starts at {box[0]:.0f}"))
+                left.append(_entry(n, info, box, f"left edge at 0: box starts at {box[0]:.0f}", section_of(info)))
     for name, found in (("right", right), ("left", left)):
         found.sort(key=lambda e: (-e["w"], e["y"]))
         outer = _outer(found)
-        result[f"edge_{name}"] = {"count": len(found), "outer": len(outer), "top": outer, "by_widget": by_widget(outer), "in_sideways_scrollers": scrolled[name]}
+        sections = {}
+        for e in outer:
+            if e.get("section"):
+                sections[e["section"]] = sections.get(e["section"], 0) + 1
+        result[f"edge_{name}"] = {"count": len(found), "outer": len(outer), "top": outer, "by_widget": by_widget(outer), "by_section": sections, "in_sideways_scrollers": scrolled[name]}
 
     # -- under the bars (the a11y tree: device pixels)
     bands = (bars or {}).get("bands") or []
     origin_x, origin_y = window_origin(bars, width_dp * scale, height_dp * scale)
     under = {"tappable": [], "text": [], "boxes": 0}
+    clipped_away = {"tappable": 0, "text": 0}       # in a bar's band by their laid-out box, but clipped away by a scroll container / the content area: below the fold, not under the bar
+
+    def band_rect(band):
+        return tuple((v - o) / scale for v, o in zip(band["rect"], (origin_x, origin_y, origin_x, origin_y)))    # the bars are in screen pixels, the boxes in the window's dp
+
     for a in a11y:
         if a.get("hidden") or a.get("dom_id") not in (0, None):
             continue
-        box = box_of(a)
-        if not box or box[2] - box[0] <= 0 or box[3] - box[1] <= 0:
+        full = box_of(a)
+        if not full or full[2] - full[0] <= 0 or full[3] - full[1] <= 0:
             continue
         role = a.get("role")
         tappable = bool(a.get("clickable")) or role in INTERACTIVE_ROLES
         texty = bool(a.get("name")) and role in TEXT_ROLES
+        box = visible_box(a, full)
+        if box is None:
+            # nothing of it is visible: say so when its laid-out box would have counted as under a bar
+            for band in bands:
+                bl, bt, br, bb = band_rect(band)
+                if min(full[2], br) - max(full[0], bl) >= MIN_UNDER_BAR_DP and min(full[3], bb) - max(full[1], bt) >= MIN_UNDER_BAR_DP:
+                    if tappable:
+                        clipped_away["tappable"] += 1
+                    elif texty:
+                        clipped_away["text"] += 1
+                    break
+            continue
         for band in bands:
-            bl, bt, br, bb = ((v - o) / scale for v, o in zip(band["rect"], (origin_x, origin_y, origin_x, origin_y)))   # the bars are in screen pixels, the boxes in the window's dp
+            bl, bt, br, bb = band_rect(band)
             dx = min(box[2], br) - max(box[0], bl)
             dy = min(box[3], bb) - max(box[1], bt)
             if dx >= MIN_UNDER_BAR_DP and dy >= MIN_UNDER_BAR_DP:
@@ -306,7 +431,7 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
     result["under_bars"] = {"bands_px": [{"name": b["name"], "rect": list(b["rect"])} for b in bands], "window_origin_px": [origin_x, origin_y],
                             "tappable": {"count": len(under["tappable"]), "top": under["tappable"]},
                             "text": {"count": len(under["text"]), "top": under["text"]},
-                            "other_boxes": under["boxes"]}
+                            "other_boxes": under["boxes"], "clipped_away": clipped_away}
 
     # -- touch targets
     small, tappable_count, covered, unknown = [], 0, 0, 0
@@ -419,7 +544,8 @@ def _table(entries, columns):
     lines = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
     for e in shown:
         text = e.get("text", "")
-        cells = {"node": e["node"], "role": e.get("role") or "", "text": text.replace("|", "/"), "x": e["x"], "y": e["y"], "w": e["w"], "h": e["h"], "why": e["why"]}
+        cells = {"node": e["node"], "role": e.get("role") or "", "text": text.replace("|", "/"), "x": e["x"], "y": e["y"], "w": e["w"], "h": e["h"], "why": e["why"],
+                 "section": e.get("section", "")}
         lines.append("| " + " | ".join(str(cells[c]) for c in columns) + " |")
     return lines + ([f"... and {more} more (all of them are in layout-audit.json)"] if more else []) + [""]
 
@@ -445,7 +571,9 @@ def report_markdown(audits, label=""):
                 out += [f"Not counted: {e['in_sideways_scrollers']} boxes inside a scroll container that scrolls sideways (listed below) and passes its edge: scrolled content, not a page that does not fit.", ""]
             if e.get("by_widget"):
                 out += ["by widget (outermost): " + _top_widgets(e["by_widget"]), ""]
-            out += _table(e["top"], ["node", "role", "text", "x", "y", "w", "h", "why"])
+            if e.get("by_section"):
+                out += ["by section of the page (outermost boxes): " + ", ".join(f"{k} {v}" for k, v in sorted(e["by_section"].items(), key=lambda kv: -kv[1])), ""]
+            out += _table(e["top"], ["section", "node", "role", "text", "x", "y", "w", "h", "why"])
         u = a["under_bars"]
         bands = ", ".join(f"{b['name']} {b['rect']}" for b in u["bands_px"]) or "none found"
         origin = u.get("window_origin_px") or [0, 0]
@@ -453,6 +581,10 @@ def report_markdown(audits, label=""):
                      if any(origin) else "")
         out += [f"### Under a system bar (bands in screen px: {bands})", "",
                 f"tappable: {u['tappable']['count']}, text: {u['text']['count']}, other boxes: {u['other_boxes']}.{letterbox}", ""]
+        ca = u.get("clipped_away") or {}
+        if ca.get("tappable") or ca.get("text"):
+            out += [f"Not counted: {ca.get('tappable', 0)} tappable and {ca.get('text', 0)} text nodes lie in a bar's band by their laid-out box but are clipped away by a scroll container "
+                    "(below its fold): scroll content, not under the bar.", ""]
         out += _table(u["tappable"]["top"] + u["text"]["top"], ["node", "role", "text", "x", "y", "w", "h", "why"])
         s = a["small_targets"]
         out += [f"### Tappable nodes smaller than {MIN_TARGET_DP:.0f} dp: {s['small']} of {s['tappable']} "
@@ -521,7 +653,10 @@ def load_dir(logs_dir, orientation):
         return None
     dump = logs / f"dumpsys-window-{orientation}.txt"
     bars = parse_system_bars(dump.read_text(encoding="utf-8", errors="replace")) if dump.exists() else None
-    return audit(layout, js("a11y-tree"), js("get_state"), bars, orientation, js("scroll-states"))
+    html = js("dom-html")
+    if html is None and orientation == "portrait" and (logs / "dom.html.json").exists():
+        html = json.loads((logs / "dom.html.json").read_text(encoding="utf-8"))
+    return audit(layout, js("a11y-tree"), js("get_state"), bars, orientation, js("scroll-states"), html)
 
 
 def main(argv):
