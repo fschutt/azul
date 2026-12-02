@@ -517,7 +517,7 @@ static GROUP_ITEMS_STYLE: &[Cond] = &[
     Cond::simple(P::const_display(LayoutDisplay::Flex)),
     Cond::simple(P::const_flex_direction(LayoutFlexDirection::Row)),
     Cond::simple(P::const_flex_grow(LayoutFlexGrow::const_new(0))),
-    Cond::simple(P::const_height(LayoutHeight::const_px(68))),
+    Cond::simple(P::const_min_height(LayoutMinHeight::const_px(68))),
     Cond::simple(P::const_align_items(LayoutAlignItems::Start)),
     Cond::simple(P::const_flex_shrink(LayoutFlexShrink {
         inner: FloatValue::const_new(0),
@@ -529,7 +529,7 @@ static GROUP_FOOTER_STYLE: &[Cond] = &[
     Cond::simple(P::const_display(LayoutDisplay::Flex)),
     Cond::simple(P::const_flex_direction(LayoutFlexDirection::Row)),
     Cond::simple(P::const_flex_grow(LayoutFlexGrow::const_new(0))),
-    Cond::simple(P::const_height(LayoutHeight::const_px(18))),
+    Cond::simple(P::const_min_height(LayoutMinHeight::const_px(18))),
     Cond::simple(P::const_align_items(LayoutAlignItems::Center)),
     Cond::simple(P::const_flex_shrink(LayoutFlexShrink {
         inner: FloatValue::const_new(0),
@@ -1197,7 +1197,7 @@ fn theme_large_button(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
         Cond::simple(P::const_flex_shrink(LayoutFlexShrink {
             inner: FloatValue::const_new(0),
         })),
-        Cond::simple(P::const_height(LayoutHeight::const_px(66))),
+        Cond::simple(P::const_min_height(LayoutMinHeight::const_px(66))),
         Cond::simple(P::const_min_width(LayoutMinWidth::const_px(44))),
     ];
     push_padding(&mut v, 3, 7, 3, 7);
@@ -1245,7 +1245,7 @@ fn theme_small_button(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
         Cond::simple(P::const_flex_shrink(LayoutFlexShrink {
             inner: FloatValue::const_new(0),
         })),
-        Cond::simple(P::const_height(LayoutHeight::const_px(22))),
+        Cond::simple(P::const_min_height(LayoutMinHeight::const_px(22))),
     ];
     push_padding(&mut v, 1, 3, 1, 3);
     push_button_chassis(&mut v, t);
@@ -1306,7 +1306,7 @@ fn theme_gallery_frame(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
         Cond::simple(P::const_display(LayoutDisplay::Flex)),
         Cond::simple(P::const_flex_direction(LayoutFlexDirection::Row)),
         Cond::simple(P::const_flex_grow(LayoutFlexGrow::const_new(1))),
-        Cond::simple(P::const_height(LayoutHeight::const_px(68))),
+        Cond::simple(P::const_min_height(LayoutMinHeight::const_px(68))),
         // The frame IS the gallery viewport (like classic office suites): overflow hidden
         // both clips partially-visible cells and zeroes the frame's
         // automatic minimum size so it yields space to rigid groups.
@@ -1501,7 +1501,7 @@ fn theme_combo_field(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
         Cond::simple(P::const_flex_direction(LayoutFlexDirection::Row)),
         Cond::simple(P::const_align_items(LayoutAlignItems::Center)),
         Cond::simple(P::const_flex_grow(LayoutFlexGrow::const_new(0))),
-        Cond::simple(P::const_height(LayoutHeight::const_px(22))),
+        Cond::simple(P::const_min_height(LayoutMinHeight::const_px(22))),
     ];
     push_padding(&mut v, 0, 2, 0, 5);
     v.push(Cond::simple(P::const_cursor(StyleCursor::Text)));
@@ -1545,7 +1545,7 @@ fn theme_mobile_tab_button(t: &RibbonTheme) -> CssPropertyWithConditionsVec {
         LayoutFlexDirection::Row,
     )));
     v.push(Cond::simple(P::const_align_items(LayoutAlignItems::Center)));
-    v.push(Cond::simple(P::const_height(LayoutHeight::const_px(48))));
+    v.push(Cond::simple(P::const_min_height(LayoutMinHeight::const_px(48))));
     v.push(Cond::simple(P::const_width(LayoutWidth::Px(
         PixelValue::const_percent(100),
     ))));
@@ -1615,7 +1615,7 @@ fn theme_mobile_tab_overlay_item(t: &RibbonTheme) -> CssPropertyWithConditionsVe
         Cond::simple(P::const_display(LayoutDisplay::Flex)),
         Cond::simple(P::const_flex_direction(LayoutFlexDirection::Row)),
         Cond::simple(P::const_align_items(LayoutAlignItems::Center)),
-        Cond::simple(P::const_height(LayoutHeight::const_px(48))),
+        Cond::simple(P::const_min_height(LayoutMinHeight::const_px(48))),
         Cond::simple(P::const_font_size(StyleFontSize::const_px(17))),
     ];
     v.extend(text_both(t, |p| p.text));
@@ -1677,7 +1677,7 @@ fn theme_mobile_group_list_item(t: &RibbonTheme) -> CssPropertyWithConditionsVec
         cond_border_box(),
         Cond::simple(P::const_display(LayoutDisplay::Flex)),
         Cond::simple(P::const_align_items(LayoutAlignItems::Center)),
-        Cond::simple(P::const_height(LayoutHeight::const_px(48))),
+        Cond::simple(P::const_min_height(LayoutMinHeight::const_px(48))),
         Cond::simple(P::const_font_size(StyleFontSize::const_px(15))),
     ];
     v.extend(text_both(t, |p| p.text));
@@ -3998,7 +3998,15 @@ impl Ribbon {
         if !own_band {
             // Whatever the look made of the band, it is the one height of every tab's band, and
             // it scrolls sideways (without a scrollbar) where its groups do not fit.
-            let band = one_band(self.style.resolved_content_style().into_library_owned_vec());
+            // The shown tab's location block fills the band (`height: 100%`) and a reveal opens it by its height: those
+            // keep the one height; the groups' band grows with them.
+            let grows = self.reveal.is_none()
+                && self
+                    .tabs
+                    .as_slice()
+                    .get(self.active_tab)
+                    .is_none_or(|tab| tab.location.is_none());
+            let band = one_band(self.style.resolved_content_style().into_library_owned_vec(), grows);
             self.style.content_style =
                 OptionCssPropertyWithConditionsVec::Some(CssPropertyWithConditionsVec::from_vec(band));
         }
@@ -4485,6 +4493,11 @@ impl Ribbon {
             .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_TAB_BAR))
             .with_css_props(tab_bar_style)
             .with_children(DomVec::from_vec(bar_children));
+        if pills {
+            // The row of buttons is chrome, as the tab header's rows are: its text takes at most 1.3 of the user's text size
+            // (the buttons are as tall as their text, so they grow with it up to that).
+            tab_bar.root.set_css(crate::widgets::tabs::TEXT_SCALE_CAP_CSS);
+        }
         if touch && in_lanes {
             // Icon pills that stand lane by lane around the camera hole: nothing to scroll.
             tab_bar.root.set_css("overflow-x: hidden; overflow-y: hidden; scrollbar-width: none;");
@@ -4954,9 +4967,17 @@ const BAND_FADE_PX: f32 = 20.0;
 
 /// `style` (a band's declarations) as the band of EVERY tab: [`crate::widgets::tabs::TAB_BAND_PX`]
 /// tall, whatever the look made it, and scrolling sideways without a scrollbar where its groups
-/// do not fit (the groups never shrink: `theme_group`).
-fn one_band(mut style: Vec<Cond>) -> Vec<Cond> {
-    let height = P::const_height(LayoutHeight::const_px(crate::widgets::tabs::TAB_BAND_PX));
+/// do not fit (the groups never shrink: `theme_group`). `grows`: the band is that tall at the
+/// LEAST, so at a larger text size it grows with its groups instead of clipping their captions
+/// (every tab is that tall at the default size, which is what a flip must not move); a band that
+/// is opened and closed by its height (a reveal) or filled by a location block keeps the one height.
+fn one_band(mut style: Vec<Cond>, grows: bool) -> Vec<Cond> {
+    let px = crate::widgets::tabs::TAB_BAND_PX;
+    let height = if grows {
+        P::const_min_height(LayoutMinHeight::const_px(px))
+    } else {
+        P::const_height(LayoutHeight::const_px(px))
+    };
     let mut set = false;
     for declaration in &mut style {
         if matches!(declaration.property, P::Height(_)) && declaration.apply_if.as_ref().is_empty() {
@@ -5060,7 +5081,7 @@ fn with_band_fades(groups: Vec<Dom>, light: ColorU, dark: ColorU) -> Vec<Dom> {
                 CLS_BAND_FADE_RIGHT
             }))
             .with_css(&format!(
-                "position: sticky; {edge}: 0px; top: 0px; width: {BAND_FADE_PX}px; height: 100%; \
+                "position: sticky; {edge}: 0px; top: 0px; width: {BAND_FADE_PX}px; align-self: stretch; \
                  flex-shrink: 0; margin-{other}: -{BAND_FADE_PX}px; background: {}; \
                  @theme(dark) {{ background: {}; }}",
                 gradient(light),
@@ -5103,7 +5124,7 @@ fn pill_row_style(mut s: RibbonStyle, theme: UiTheme) -> RibbonStyle {
             Cond::simple(P::const_flex_shrink(LayoutFlexShrink {
                 inner: FloatValue::const_new(0),
             })),
-            Cond::simple(P::const_height(LayoutHeight::const_px(PILL_ROW))),
+            Cond::simple(P::const_min_height(LayoutMinHeight::const_px(PILL_ROW))),
             Cond::simple(P::ColumnGap(props::property::LayoutColumnGapValue::Exact(LayoutColumnGap {
                 inner: PixelValue::const_px(PILL_GAP),
             }))),
@@ -5174,7 +5195,7 @@ fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32) ->
             Cond::simple(P::const_flex_shrink(LayoutFlexShrink {
                 inner: FloatValue::const_new(0),
             })),
-            Cond::simple(P::const_height(LayoutHeight::const_px(row))),
+            Cond::simple(P::const_min_height(LayoutMinHeight::const_px(row))),
             Cond::simple(P::ColumnGap(props::property::LayoutColumnGapValue::Exact(LayoutColumnGap {
                 inner: PixelValue::const_px(TOUCH_GAP),
             }))),
@@ -5474,7 +5495,7 @@ static SPLIT_LARGE_STYLE: &[Cond] = &[
     Cond::simple(P::const_flex_shrink(LayoutFlexShrink {
         inner: FloatValue::const_new(0),
     })),
-    Cond::simple(P::const_height(LayoutHeight::const_px(66))),
+    Cond::simple(P::const_min_height(LayoutMinHeight::const_px(66))),
     Cond::simple(P::const_margin_right(LayoutMarginRight::const_px(1))),
 ];
 
@@ -5487,13 +5508,13 @@ static SPLIT_SMALL_STYLE: &[Cond] = &[
     Cond::simple(P::const_flex_shrink(LayoutFlexShrink {
         inner: FloatValue::const_new(0),
     })),
-    Cond::simple(P::const_height(LayoutHeight::const_px(22))),
+    Cond::simple(P::const_min_height(LayoutMinHeight::const_px(22))),
 ];
 
 /// APPENDED to the large button style for a split button's main part: the
 /// icon alone, the top 38 px of the 66 px button.
 static SPLIT_LARGE_MAIN_STYLE: &[Cond] = &[
-    Cond::simple(P::const_height(LayoutHeight::const_px(38))),
+    Cond::simple(P::const_min_height(LayoutMinHeight::const_px(38))),
     Cond::simple(P::const_margin_right(LayoutMarginRight::const_px(0))),
     Cond::simple(P::const_padding_bottom(LayoutPaddingBottom::const_px(1))),
     Cond::simple(P::const_justify_content(LayoutJustifyContent::Center)),
@@ -5542,7 +5563,7 @@ static GALLERY_LIST_CELL_STYLE: &[Cond] = &[
     Cond::simple(P::const_flex_direction(LayoutFlexDirection::Row)),
     Cond::simple(P::const_justify_content(LayoutJustifyContent::Start)),
     Cond::simple(P::const_width(LayoutWidth::Auto)),
-    Cond::simple(P::const_height(LayoutHeight::const_px(22))),
+    Cond::simple(P::const_min_height(LayoutMinHeight::const_px(22))),
     Cond::simple(P::const_padding_top(LayoutPaddingTop::const_px(1))),
     Cond::simple(P::const_padding_bottom(LayoutPaddingBottom::const_px(1))),
     Cond::simple(P::const_padding_left(LayoutPaddingLeft::const_px(3))),
@@ -7116,7 +7137,7 @@ fn collapsed_group_dom(
     // and its label is the group's caption.
     button
         .root
-        .upsert_inline_css_property(P::const_height(LayoutHeight::const_px(
+        .upsert_inline_css_property(P::const_min_height(LayoutMinHeight::const_px(
             COLLAPSED_BUTTON_HEIGHT_PX,
         )));
     let popup = group_popup_window(group, s, b, theme, shared);
