@@ -56,6 +56,69 @@ def load_api(api):
         for cn, c in m['classes'].items():
             classes[cn] = c
             module_of[cn] = mod
+    expand_aliases()
+
+
+def expand_aliases():
+    """A class that is an alias (`PhysicalPositionI32 = PhysicalPosition<i32>`, `StyleCursorValue = CssPropertyValue<StyleCursor>`, `ScanCode = u32`) gets the
+    fields or variants of what it names, the generic parameters replaced by its arguments (the real bindings write each alias out as a type of its own); an alias
+    of a primitive or of something api.json does not describe becomes a `type`."""
+    for name, c in list(classes.items()):
+        alias = c.get('type_alias')
+        if not alias:
+            continue
+        target = alias.get('target', '')
+        pointer = {'constptr': '*const ', 'mutptr': '*mut '}.get(alias.get('ref_kind'), '')
+        if target not in classes or target == name:
+            if target:
+                classes[name] = dict(c, prim_alias=pointer + target)
+            continue
+        t = classes[target]
+        mapping = dict(zip(t.get('generic_params') or [], alias.get('generic_args') or []))
+
+        def subst(text):
+            return re.sub(r'[A-Za-z_][A-Za-z0-9_]*', lambda m: mapping.get(m.group(0), m.group(0)), text)
+
+        new = dict(c)
+        for key in ('struct_fields', 'enum_fields'):
+            if key in t and key not in c:
+                rows = []
+                for fd in t[key]:
+                    row = {}
+                    for k, v in fd.items():
+                        row[k] = dict(v, type=subst(v['type'])) if isinstance(v, dict) and 'type' in v else v
+                    rows.append(row)
+                new[key] = rows
+        # what the alias lists itself, then what the generic has - and Copy of the generic only when its arguments are Copy too
+        args = alias.get('generic_args') or []
+
+        def copy_of(arg):
+            ac = classes.get(arg, {})
+            return arg in PRIMS or 'Copy' in (ac.get('derive') or []) + (ac.get('custom_impls') or [])
+
+        for key in ('derive', 'custom_impls'):
+            kept = list(c.get(key) or [])
+            for trait in t.get(key) or []:
+                if trait not in kept and (trait != 'Copy' or all(copy_of(a) for a in args)):
+                    kept.append(trait)
+            if kept:
+                new[key] = kept
+        if 'repr' in t and 'repr' not in c:
+            new['repr'] = t['repr']
+        classes[name] = new
+
+
+def field_names(c):
+    """The classes the fields of a struct and the payloads of an enum name: a value of the class has them to read and to write."""
+    out = set()
+    for fd in c.get('struct_fields', []):
+        for k, v in fd.items():
+            out.add(re.sub(r'^\*(const|mut) ', '', v['type'].strip()))
+    for fd in c.get('enum_fields', []):
+        for k, v in fd.items():
+            if v and 'type' in v:
+                out.add(re.sub(r'^\*(const|mut) ', '', v['type'].strip()))
+    return {n for n in out if n in classes and n not in PRIMS}
 
 
 def ident_set(paths):
@@ -257,6 +320,9 @@ def emit_class(name, full, out, option_elem, vec_elem):
     n = az(name)
     ds = derives(c)
     ALL = ['Debug', 'Clone', 'Copy', 'PartialEq', 'Eq', 'PartialOrd', 'Ord', 'Hash', 'Default']
+    if 'prim_alias' in c:
+        out.append('pub type %s = %s;' % (n, rust_type(c['prim_alias'])))
+        return
     if 'callback_typedef' in c:
         cd = c['callback_typedef']
         args = ', '.join(rust_type(a['type']) for a in cd.get('fn_args', []))
@@ -482,11 +548,20 @@ def generate(api, scan_paths, extra=(), extra_rs_more=''):
 
     # what the full classes' functions RETURN is full too (code reaches it by inference without naming it),
     # and the payload of an Option / the element of a Vec of those; two rounds
-    for _ in range(2):
+    # the classes a full class has in its fields and variants are full too: code reads `state.size.dimensions`
+    # without ever naming WindowSize (a fixpoint: every class this adds has fields and returns of its own)
+    rounds = 0
+    grown = True
+    while grown and rounds < 20:
+        grown = False
+        rounds += 1
         for n in list(full):
-            for r in returns_of(classes[n]):
-                if r in classes and r not in HAND and r not in PRIMS:
+            if n not in classes or 'prim_alias' in classes[n]:
+                continue
+            for r in returns_of(classes[n]) | field_names(classes[n]):
+                if r in classes and r not in HAND and r not in PRIMS and r not in full:
                     full.add(r)
+                    grown = True
                     if r in option_elem and option_elem[r] in classes:
                         full.add(option_elem[r])
                     if r in vec_elem and vec_elem[r] in classes:
