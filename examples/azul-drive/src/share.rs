@@ -52,7 +52,7 @@ pub(crate) fn share_item(info: &mut CallbackInfo, s: &mut DriveState, key: &str)
     match info.share(request) {
         ShareStatus::Shown => println!("AZDRIVE_SHARED {key}"),
         ShareStatus::Unsupported(why) | ShareStatus::Failed(why) | ShareStatus::Refused(why) => {
-            s.warn(Phrase::new("azdrive-share-not-shown").arg("why", why.as_str()).into());
+            s.warn(Phrase::new("azdrive-share-not-shown").arg("why", why.as_str()));
         }
     }
 }
