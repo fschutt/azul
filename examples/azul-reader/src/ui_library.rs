@@ -86,9 +86,9 @@ extern "C" fn on_shelf(mut data: RefAny, mut info: CallbackInfo, state: Segmente
 fn tile(app: &RefAny, st: &AppState, index: usize, entry: &LibraryEntry) -> Dom {
     let id = entry.info.id.clone();
     let cover = match st.covers.get(&id) {
-        Some(image) => Dom::create_image(image.clone()).with_css(
-            "width: 120px; height: 180px; flex-shrink: 0; border: 1px solid system:separator;",
-        ),
+        Some(image) => Dom::create_image(image.clone())
+            .with_css("width: 120px; height: 180px; flex-shrink: 0; border: 1px solid system:separator;")
+            .with_accessibility_info(crate::ui_reader::decorative()),
         None => {
             let (background, text) = tile_colors(&entry.info.title);
             Dom::create_div()

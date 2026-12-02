@@ -84,9 +84,10 @@ fn a_window_has_exactly_one_chevron_whatever_its_page_holds() {
 
 #[test]
 fn the_chevron_points_up_while_the_content_shows_and_down_while_it_is_folded() {
+    // The name is a KEY of the engine's words, said in the window's language by the accessibility tree.
     for (hidden, icon, state, name) in [
-        (false, "expand_less", AccessibilityState::Expanded, "Hide the tab content"),
-        (true, "expand_more", AccessibilityState::Collapsed, "Show the tab content"),
+        (false, "expand_less", AccessibilityState::Expanded, "azul-tabs-content-hide"),
+        (true, "expand_more", AccessibilityState::Collapsed, "azul-tabs-content-show"),
     ] {
         let node = chevron(hidden, 28.0);
         let glyph = &node.children.as_ref()[0];
@@ -96,6 +97,10 @@ fn the_chevron_points_up_while_the_content_shows_and_down_while_it_is_folded() {
         );
         let info = node.root.get_accessibility_info().expect("the chevron is named");
         assert_eq!(info.accessibility_name.as_ref().map(AzString::as_str), Some(name));
+        assert!(
+            info.accessibility_name.as_ref().is_some_and(AzString::is_localizable),
+            "hidden={hidden}: the name is a key to translate, not a word of English"
+        );
         assert!(info.states.as_ref().contains(&state), "hidden={hidden}: {state:?}");
         assert!(node.root.get_tab_index().is_some(), "it takes the keyboard");
         assert_eq!(node.root.get_callbacks().as_ref().len(), 2, "a click, and Enter or Space");
@@ -191,3 +196,68 @@ fn a_panel_leaves_room_at_its_left_for_a_rail() {
     assert_eq!(margin_left(0.0), None, "no inset, no margin");
     assert_eq!(margin_left(18.0), Some(18.0), "the rail's width");
 }
+
+/// The first node of `dom` (itself or below) of the class `class`.
+fn find_class<'a>(dom: &'a Dom, class: &str) -> Option<&'a Dom> {
+    if has_class(dom, class) {
+        return Some(dom);
+    }
+    dom.children.as_ref().iter().find_map(|child| find_class(child, class))
+}
+
+/// A ribbon of one tab with one group (a large button), the chevron asked for or not.
+fn ribbon(toggle: bool) -> crate::widgets::ribbon::Ribbon {
+    use crate::widgets::ribbon::{Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, RibbonTabVec};
+    let group = RibbonGroup::new("Clipboard".into()).with_item(RibbonItem::LargeButton(RibbonButton::new(
+        "content_paste".into(),
+        "Paste".into(),
+    )));
+    Ribbon::new(RibbonTabVec::from_vec(vec![RibbonTab::new("Home".into()).with_group(group)]))
+        .with_theme(UiTheme::Flora)
+        .with_content_toggle(toggle)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn a_ribbon_of_a_window_of_compact_height_shows_the_chevron_whether_the_app_asked_or_not() {
+    use azul_core::callbacks::take_recorded_size_queries;
+    // A phone held sideways (865 x 411 on a preset, the audit's window): the band is the vertical chrome that takes the height,
+    // so the ribbon draws the chevron that unfolds it, and the band shows nothing while the window's flag says folded (the engine
+    // sets it at the first layout of such a window: `tab_fold`). The flag as it is: folded, and unfolded by a person.
+    let built = |width: f32, height: f32, phone: bool, hidden: bool, asked: bool| {
+        let _ = take_recorded_size_queries();
+        let _scope = WindowSizeScope::enter_for_window(LogicalSize::new(width, height), hidden, phone);
+        ribbon(asked).dom_desktop()
+    };
+    let band_folded = |dom: &Dom| {
+        displays_nothing(find_class(dom, "__azul-native-ribbon-content").expect("the ribbon has its band"))
+    };
+
+    let folded = built(865.0, 411.0, true, true, false);
+    assert_eq!(chevrons_in(&folded), 1, "the app did not ask: the chevron is there all the same");
+    assert!(band_folded(&folded), "folded: the band shows nothing, the window keeps its height");
+    let unfolded = built(915.0, 411.0, true, false, false);
+    assert_eq!(chevrons_in(&unfolded), 1, "a person unfolded it with the chevron");
+    assert!(!band_folded(&unfolded), "unfolded: the band shows");
+
+    // Upright, or on a desk: the ribbon is as the app made it, whatever the flag says (a band with no chevron never folds).
+    for (width, height, phone) in [
+        (411.0, 914.0, true),
+        (1280.0, 800.0, true),
+        (1280.0, 800.0, false),
+        (865.0, 411.0, false),
+        (800.0, 450.0, false),
+    ] {
+        for hidden in [false, true] {
+            let dom = built(width, height, phone, hidden, false);
+            assert_eq!(chevrons_in(&dom), 0, "{width} x {height}, a phone's preset {phone}: no chevron the app did not ask for");
+            assert!(!band_folded(&dom), "{width} x {height}: the band shows");
+        }
+    }
+
+    // An app that asked keeps what it had in every window.
+    let asked = built(1280.0, 800.0, false, true, true);
+    assert_eq!(chevrons_in(&asked), 1);
+    assert!(band_folded(&asked));
+}
+

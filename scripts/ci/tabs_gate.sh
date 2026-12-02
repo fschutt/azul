@@ -44,7 +44,7 @@ tests() {
   local code=0
   # the tests of this work by name: the module names carry them
   cargo test -p azul-css -p azul-core -p azul-layout --lib --features "$features" --no-fail-fast -- \
-    display_features display_ops tab_strip tab_pills tab_flip ribbon_touch 2>&1 | tee tabs-tests.txt
+    display_features display_ops tab_strip tab_pills tab_flip ribbon_touch tab_fold tab_content_toggle build_window_tests engine_words 2>&1 | tee tabs-tests.txt
   code=${PIPESTATUS[0]}
   return "$code"
 }

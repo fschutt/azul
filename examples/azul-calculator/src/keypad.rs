@@ -331,7 +331,7 @@ pub fn key_dom(app: &RefAny, k: &KeyDef, enabled: bool, on: bool, hooks: &KeyHoo
     if k.action == Action::Blank {
         return Dom::create_div();
     }
-    let mut dom = Dom::create_div_with_text(AzString::from(k.label))
+    let mut dom = look::text_div(AzString::from(k.label))
         .with_id(ids::named(k.id))
         .with_css(key_css(k, enabled, on))
         .with_accessibility_info(AccessibilityInfo::named(
@@ -390,7 +390,8 @@ pub fn grid(
         .with_id(id)
         .with_css(format!(
             "display: grid; grid-template-columns: {template_columns}; \
-             grid-template-rows: {template_rows}; gap: 5px; min-height: 0px; min-width: 0px; {css}"
+             grid-template-rows: {template_rows}; gap: 5px; min-height: 0px; min-width: 0px; \
+             spatial-navigation-function: grid; {css}"
         ))
         .with_children(DomVec::from_vec(cells))
 }

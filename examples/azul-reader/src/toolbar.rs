@@ -48,6 +48,14 @@ fn title_label(title: &str, width: f32) -> Dom {
 /// The title's width on a desktop's bar, px.
 const TITLE_DESKTOP_PX: f32 = 260.0;
 
+/// A custom item's width (px) at the system's text size. The item holds text (a page number, "100 %") and the toolbar takes its width in px, so it is stated at the size
+/// the text will have: the engine multiplies every font size by the system's text size (a size under 100 % is not applied, as for the pages), and a width of the design's
+/// 48 px made "100 %" wrap at twice the size.
+fn at_text_size(st: &AppState, px: f32) -> f32 {
+    let percent = u16::try_from(st.text_scale_pct.max(100)).unwrap_or(400);
+    px * f32::from(percent) / 100.0
+}
+
 /// The title's width on a phone's bar: what the window leaves after the five tools (each a
 /// finger's width and its margin), at least a few letters and at most the desktop's.
 #[must_use]
@@ -170,17 +178,18 @@ fn reader_items_desktop(app: &RefAny, st: &AppState) -> Vec<ToolbarItem> {
         t_args("azreader-fit-layout", &[("layout", Arg::from(t(st.settings.layout.label())))]),
         chrome::layout_icon(st.settings.layout),
     );
+    let title = at_text_size(st, TITLE_DESKTOP_PX);
     vec![
         ToolbarItem::create_toggle(ids::TB_STRIP, t("azreader-strip"), "menu", st.pane != Pane::None),
-        ToolbarItem::create_custom(ids::TB_TITLE, t("azreader-title"), title_label(&book_title(st), TITLE_DESKTOP_PX), TITLE_DESKTOP_PX),
+        ToolbarItem::create_custom(ids::TB_TITLE, t("azreader-title"), title_label(&book_title(st), title), title),
         ToolbarItem::create_spacer(),
         prev,
-        ToolbarItem::create_custom(ids::TB_PAGE, t("azreader-page"), page_field(app, page), 56.0),
-        ToolbarItem::create_custom(ids::TB_COUNT, t("azreader-page-count-name"), page_count_label(count), 44.0),
+        ToolbarItem::create_custom(ids::TB_PAGE, t("azreader-page"), page_field(app, page), at_text_size(st, 56.0)),
+        ToolbarItem::create_custom(ids::TB_COUNT, t("azreader-page-count-name"), page_count_label(count), at_text_size(st, 44.0)),
         next,
         ToolbarItem::create_separator(),
         zoom_out,
-        ToolbarItem::create_custom(ids::TB_ZOOM, t("azreader-zoom"), zoom_label(st.settings.font_px), 48.0),
+        ToolbarItem::create_custom(ids::TB_ZOOM, t("azreader-zoom"), zoom_label(st.settings.font_px), at_text_size(st, 48.0)),
         zoom_in,
         fit,
         ToolbarItem::create_separator(),

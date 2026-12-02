@@ -31,6 +31,11 @@ static CONTENT_TOGGLE_CLASSES: &[IdOrClass] = &[IdOrClass::Class(AzString::from_
 /// The chevron's width, px: the room a tab row keeps at its left end for it.
 pub const CONTENT_TOGGLE_PX: f32 = 32.0;
 
+/// The keys of the chevron's name, words of the engine's table (`crate::engine_words`): what a press does.
+pub(crate) const KEY_SHOW: &str = "azul-tabs-content-show";
+/// See [`KEY_SHOW`].
+pub(crate) const KEY_HIDE: &str = "azul-tabs-content-hide";
+
 /// The chevron for a tab row `row` px tall, if this strip of the build may draw it: the window's one
 /// chevron goes to the first strip that asks ([`azul_core::callbacks::build_take_tab_content_toggle`]).
 #[must_use]
@@ -46,11 +51,8 @@ pub(crate) fn chevron_for_row(row: f32) -> Option<Dom> {
 /// so a pill that slides under it is covered.
 #[must_use]
 pub(crate) fn chevron(hidden: bool, row: f32) -> Dom {
-    let name = if hidden {
-        "Show the tab content"
-    } else {
-        "Hide the tab content"
-    };
+    // The name is a KEY of the engine's words (`engine_words`): the accessibility tree says it in the window's language.
+    let name = if hidden { KEY_SHOW } else { KEY_HIDE };
     let mut node = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(CONTENT_TOGGLE_CLASSES))
         .with_child(Dom::create_icon(AzString::from_const_str(if hidden {
@@ -61,7 +63,7 @@ pub(crate) fn chevron(hidden: bool, row: f32) -> Dom {
         .with_tab_index(TabIndex::Auto)
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::PushButton,
-            accessibility_name: OptionString::Some(AzString::from_const_str(name)),
+            accessibility_name: OptionString::Some(AzString::tr(name)),
             states: AccessibilityStateVec::from_vec(vec![if hidden {
                 AccessibilityState::Collapsed
             } else {

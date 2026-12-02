@@ -29,6 +29,7 @@ pub mod content;
 /// The ops of the scenario files and the debug server (the sample book).
 pub mod e2e_ops;
 pub mod epub;
+pub mod exports;
 pub mod ids;
 pub mod jobs;
 mod l10n;
@@ -53,7 +54,7 @@ use azul::{
     callbacks::{
         CallbackInfo, LayoutCallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update,
     },
-    css::{DarkLightMode, EventFilter},
+    css::{DarkLightMode, EventFilter, SettingState},
     dom::{Dom, VirtualKeyCode},
     font::FontCacheSnapshot,
     shells::{ShellThemeAccent, ShellThemeScope},
@@ -66,6 +67,7 @@ use azul_appkit::{
     args::{AppArgs, AppSpec, LanguagePref},
     phone::phone_window,
     l10n::begin_layout,
+    share,
     shortcuts::Shortcut,
     ui as kit,
 };
@@ -195,10 +197,13 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let phone = phone_window(&info);
     // Reading the system's text size declares that this pass depends on it: a change builds the
     // window again, and the pages are laid out again at the new size.
-    let text_scale = chrome::text_scale_percent(info.get_accessibility_preferences().text_scale.into_option());
+    let preferences = info.get_accessibility_preferences();
+    let text_scale = chrome::text_scale_percent(preferences.text_scale.into_option());
+    let screen_reader = matches!(preferences.screen_reader, SettingState::On);
     let app = data.clone();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         st.dark = matches!(mode, DarkLightMode::Dark);
+        st.screen_reader = screen_reader;
         if st.text_scale_pct != text_scale {
             st.text_scale_pct = text_scale;
             // The pages' size changed: measured again after this frame, laid out again by the tick.
@@ -271,6 +276,10 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     };
     let st = &mut *guard;
     kit::on_window_created(&st.kit, &mut info);
+    st.can_share = info.can_share();
+    // The books other apps open with this one or share to it (the types it opens are declared in scripts/demo_apps.toml): a request that started the app waits
+    // for this handler and arrives when it is set.
+    info.set_open_handler(app.clone(), on_open);
     commands::scan_library(st, &mut info, &app);
     let files = st.import_on_start.clone();
     if !files.is_empty() {
@@ -283,6 +292,25 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     info.add_timer(TimerId::unique(), timer);
     println!("AZREADER_READY");
     Update::DoNothing
+}
+
+/// The system asks the app to open something (`set_open_handler`): each FILE of the request is a working copy in the app's folder and goes to the library like a
+/// book picked with the file dialog; a link or a text is no book and is left alone. A file that arrived with an error says so in the notice.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    let app = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let st = &mut *guard;
+    let (paths, failure) = exports::books_of(share::arrived_files(&request));
+    if let Some(sentence) = failure {
+        st.notice = sentence;
+    }
+    commands::import_files(st, &mut info, &app, paths);
+    Update::RefreshDom
 }
 
 /// Measures the reading area (its node, found by its marker) and lays the pages out again

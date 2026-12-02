@@ -1,0 +1,29 @@
+[
+  {
+    "name": "azreader_what_the_system_hands_it_goes_to_the_library",
+    "description": "What the system asks the app to open (open with, share to), played with `simulate_open` (the dll's event pass runs the handler the window's create callback set with `set_open_handler`): a link is no book and the library stays empty; a text file the system hands over (it exists: its name and size come from it) is added to the library like a book picked with the file dialog and shows as a tile. Host only: the file is one of the repository's, named from the folder the run starts in.",
+    "only_on": ["linux", "macos", "windows"],
+    "steps": [
+      {"op": "wait_frame"},
+      {"op": "wait_frame"},
+      {"op": "wait_settled"},
+      {"op": "assert_exists", "selector": "#__azreader_empty"},
+      {"op": "simulate_open", "action": "view", "urls": ["https://example.org/a-link"]},
+      {"op": "wait_frame"},
+      {"op": "wait_frame"},
+      {"op": "wait_settled"},
+      {"op": "assert_exists", "selector": "#__azreader_empty"},
+      {"op": "simulate_open", "action": "view", "files": ["doc/fonts/EBGaramond-OFL.txt"]},
+      {"op": "azreader_wait", "for": "library"},
+      {"op": "wait_frame"},
+      {"op": "wait_frame"},
+      {"op": "wait_settled"},
+      {"op": "assert_not_exists", "selector": "#__azreader_empty"},
+      {"op": "find_node_by_text", "text": "EBGaramond-OFL"},
+      {"op": "assert_response", "contains": "\"found\":true"},
+      {"op": "wait", "ms": 800},
+      {"op": "print", "text": "frame: the library after the system handed it a text file"},
+      {"op": "take_screenshot"}
+    ]
+  }
+]

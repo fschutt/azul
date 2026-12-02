@@ -4,17 +4,32 @@
 use super::*;
 
 /// The widgets whose sources name the keys of the table.
-const WIDGET_SOURCES: [&str; 1] = [include_str!("widgets/titlebar.rs")];
+const WIDGET_SOURCES: [&str; 3] = [
+    include_str!("widgets/titlebar.rs"),
+    include_str!("widgets/tab_content_toggle.rs"),
+    include_str!("widgets/ribbon.rs"),
+];
 
-/// The keys a source says: its literals that begin with `azul-csd-` (a widget hands the key to the helper that makes the
-/// declaration, so no call names it by `AzString::tr("..")` itself).
+/// The prefixes of the keys the widgets above say (each widget family has its own: a source holds other `azul-` literals, the
+/// keys of nodes and the names of classes among them).
+const KEY_PREFIXES: [&str; 3] = [
+    "azul-csd-",
+    "azul-tabs-content-",
+    "azul-ribbon-reveal-",
+];
+
+/// The keys a source says: its literals that begin with one of [`KEY_PREFIXES`] (a widget hands the key to the helper that makes
+/// the declaration, or to `AzString::tr` in a declaration of its own).
 fn keys_said_by(source: &str) -> Vec<String> {
     let mut keys = Vec::new();
-    let mut rest = source;
-    while let Some(at) = rest.find("\"azul-csd-") {
-        rest = &rest[at + 1..];
-        if let Some(end) = rest.find('"') {
-            keys.push(rest[..end].to_string());
+    for prefix in KEY_PREFIXES {
+        let needle = format!("\"{prefix}");
+        let mut rest = source;
+        while let Some(at) = rest.find(&needle) {
+            rest = &rest[at + 1..];
+            if let Some(end) = rest.find('"') {
+                keys.push(rest[..end].to_string());
+            }
         }
     }
     keys
@@ -55,6 +70,19 @@ fn german_is_said_for_a_german_language_and_english_for_every_other() {
     // a language that only STARTS with the letters is not German
     assert_eq!(engine_word("azul-csd-close", "deu-DE"), Some("Close"));
     assert_eq!(engine_word("azul-csd-minimize", "de-DE"), Some("Minimieren"));
+}
+
+#[test]
+fn the_chevrons_of_the_tab_row_are_named_in_german_and_in_english() {
+    for (key, english, german) in [
+        ("azul-tabs-content-show", "Show the tab content", "Tab-Inhalt anzeigen"),
+        ("azul-tabs-content-hide", "Hide the tab content", "Tab-Inhalt ausblenden"),
+        ("azul-ribbon-reveal-close", "Close the tab content", "Tab-Inhalt schlie\u{00DF}en"),
+        ("azul-ribbon-reveal-keep", "Keep the tab content open", "Tab-Inhalt offen halten"),
+    ] {
+        assert_eq!(engine_word(key, "en-US"), Some(english), "{key} in English: the words the chevrons had before they were keys");
+        assert_eq!(engine_word(key, "de-DE"), Some(german), "{key} in German");
+    }
 }
 
 #[test]
