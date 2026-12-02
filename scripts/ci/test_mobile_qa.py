@@ -1671,8 +1671,11 @@ class CodeScriptTests(unittest.TestCase):
     SHELL = (Path(__file__).resolve().parent / "android_qa.sh").read_text(encoding="utf-8")
 
     def test_the_script_is_registered_and_selectable(self):
+        import re
         self.assertIn('"code": s_script_code', self.TEXT)
-        self.assertIn('choices=["", "paint", "writer", "maps", "meet", "code"]', self.TEXT)
+        # one of the choices, whoever else adds a script (the list is not a literal to compare: AzClock, AzCalculator and AzReader have theirs)
+        choices = re.search(r'choices=\[("", (?:"[a-z]+"(?:, )?)+)\]', self.TEXT).group(1)
+        self.assertIn('"code"', choices.split(", "))
 
     def test_the_audit_names_the_script_after_the_apk(self):
         self.assertIn("AzCode-*) ascript=code", self.SHELL)
