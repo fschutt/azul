@@ -67,7 +67,7 @@ use azul_css::{
         layout::{
             LayoutAlignItems, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
             LayoutFlexShrink, LayoutFlexWrap, LayoutHeight, LayoutJustifyContent, LayoutMarginLeft,
-            LayoutMarginRight, LayoutMinWidth, LayoutOverflow, LayoutPaddingBottom,
+            LayoutMarginRight, LayoutMinHeight, LayoutMinWidth, LayoutOverflow, LayoutPaddingBottom,
             LayoutPaddingLeft, LayoutPaddingRight, LayoutPaddingTop, LayoutWidth,
         },
         property::CssProperty,
@@ -129,7 +129,8 @@ pub(crate) const TOOLBAR_MORE_PX: f32 = TOOLBAR_ITEM_PAD_PX + TOOLBAR_ICON_PX + 
 /// A label's width per character, in em (a little more than the UI face's
 /// average, so an estimate errs toward overflowing, never toward clipping).
 pub(crate) const TOOLBAR_CHAR_EM: f32 = 0.6;
-/// A tool's height, px.
+/// A tool's least height, px: a tool is as tall as its label needs when the system's text size
+/// makes the label taller than this.
 pub(crate) const TOOLBAR_ITEM_HEIGHT_PX: isize = 28;
 
 // ==== Types ====
@@ -936,8 +937,9 @@ pub(crate) static TOOLBAR_BASE: &[CssPropertyWithConditions] = &[
 ];
 
 /// A tool: its parts in a row a gap apart, centred, a 1 px border (the
-/// skin colours it: transparent at rest), 3 x 5 px of padding, a fixed
-/// height, never shrinking, the space after it.
+/// skin colours it: transparent at rest), 3 x 5 px of padding, a least
+/// height (the label grows with the system's text size, and the tool with
+/// it), never shrinking, the space after it.
 pub(crate) fn toolbar_item_base() -> Vec<CssPropertyWithConditions> {
     let mut v = alloc::vec![
         CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
@@ -949,7 +951,7 @@ pub(crate) fn toolbar_item_base() -> Vec<CssPropertyWithConditions> {
             inner: FloatValue::const_new(0),
         })),
         CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
-        CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(
+        CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(
             TOOLBAR_ITEM_HEIGHT_PX,
         ))),
         CssPropertyWithConditions::simple(CssProperty::const_cursor(StyleCursor::Default)),

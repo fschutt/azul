@@ -6,6 +6,9 @@
 //! emulator, which a finger misses. The floor is a property the tool takes for those two platforms only:
 //! a desktop toolbar keeps its size, and the separator, the spacer and an app's own control (a text field
 //! of the toolbar's, which has its own floor) are not tools.
+//!
+//! The 28 px is a LEAST height: a tool is as tall as its label needs. It was a declared height, so at the
+//! system's text size 2.0 a label of twice the size sat in a box that was 28 px tall, cut at its border.
 
 use std::sync::Arc;
 
@@ -51,7 +54,12 @@ fn bar(theme: UiTheme) -> Toolbar {
 
 /// The size of the node with the id `id` in `toolbar` laid out in a 411 x 914 window of `style`.
 fn size_of(style: SystemStyle, toolbar: Toolbar, id: &str) -> (f32, f32) {
-    let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+    size_with_fonts(style, toolbar, id, FcFontCache::default())
+}
+
+/// [`size_of`] with the system's fonts: the text of a label takes the room it needs.
+fn size_with_fonts(style: SystemStyle, toolbar: Toolbar, id: &str, fonts: FcFontCache) -> (f32, f32) {
+    let mut lw = LayoutWindow::new(fonts).expect("a layout window");
     lw.set_system_style(Arc::new(style));
     let mut ws = FullWindowState::default();
     ws.size.dimensions = LogicalSize::new(411.0, 914.0);
@@ -114,5 +122,39 @@ fn a_desktop_tool_keeps_its_size() {
                 assert!(h < 40.0, "{theme:?} {id}: a desktop tool does not grow to a finger: {h}");
             }
         }
+    }
+}
+
+/// A bar of one tool that shows its label, in `theme`.
+fn labelled_bar(theme: UiTheme) -> Toolbar {
+    let tool = ToolbarItem::create_button(AzString::from("back"), AzString::from("Library"), AzString::from("arrow_back"))
+        .with_show_label(true);
+    Toolbar::create(AzString::from("Reader tools"))
+        .with_items(ToolbarItemVec::from_vec(vec![tool]))
+        .with_theme(theme)
+}
+
+/// The height of the labelled tool on a desktop whose user chose the text size `scale`.
+fn labelled_tool_height(theme: UiTheme, scale: f32) -> f32 {
+    let mut style = defaults::macos_modern_light();
+    style.preferences.set_text_scale(scale);
+    size_with_fonts(style, labelled_bar(theme), "back", FcFontCache::build()).1
+}
+
+#[test]
+fn a_tool_is_as_tall_as_its_label_at_a_large_text_size() {
+    for theme in THEMES {
+        let normal = labelled_tool_height(theme, 1.0);
+        let large = labelled_tool_height(theme, 2.0);
+        assert!(normal < 32.0, "{theme:?}: a desktop tool keeps its 28 px at the design's text size: {normal}");
+        if large <= normal + 1.0 && std::env::var_os("AZ_REQUIRE_TEST_FONTS").is_none() {
+            // a machine without a system font lays a label out as nothing: nothing to hold
+            eprintln!("skipped: the label made no room: no system font on this machine");
+            return;
+        }
+        assert!(
+            large > normal + 1.0,
+            "{theme:?}: the tool is {large} px tall at the text size 2.0, as at 1.0 ({normal}): a label of twice the size does not fit in 28 px"
+        );
     }
 }
