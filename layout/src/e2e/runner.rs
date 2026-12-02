@@ -5481,6 +5481,7 @@ fn run_e2e_tests_in_one_window(
         window_id: None,
         wait_for_render: false,
         dom_id: None,
+        text_exact: false,
         response_tx: tx,
         answered: Mutex::new(None),
     };
@@ -6060,6 +6061,7 @@ mod tests {
                 window_id: None,
                 wait_for_render: false,
                 dom_id: None,
+                text_exact: false,
                 response_tx: tx,
                 answered: Mutex::new(None),
             };
@@ -6133,6 +6135,7 @@ mod tests {
                 window_id: None,
                 wait_for_render: false,
                 dom_id: None,
+                text_exact: false,
                 response_tx: tx,
                 answered: Mutex::new(None),
             };
@@ -6240,6 +6243,7 @@ mod tests {
                 window_id: None,
                 wait_for_render: false,
                 dom_id: None,
+                text_exact: false,
                 response_tx: tx,
                 answered: Mutex::new(None),
             };
@@ -8664,6 +8668,13 @@ mod tests {
 #[cfg(test)]
 #[path = "tooling_tests.rs"]
 mod tooling_tests;
+
+// ==== The `text` target of an op ====
+// An equal text first, a text that contains it second, `text_exact` for equal only. A child of this module: the tests run the real
+// dispatcher on a headless window.
+#[cfg(test)]
+#[path = "text_target_tests.rs"]
+mod text_target_tests;
 
 // ==== The on-screen keyboard over the debug server ====
 // `set_keyboard_inset` and `assert_above_keyboard`: the focused field is scrolled above a keyboard the scenario puts up. A child of
