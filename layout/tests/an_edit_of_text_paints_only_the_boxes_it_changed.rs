@@ -38,10 +38,10 @@ enum Around {
     ScrollContainerAndInlineBox,
 }
 
-/// The page, and the layout index of nothing: the node of the DOM the edits go to is [`Page::ifc_root`].
+/// The page, and the node of its DOM the edits go to.
 struct Page {
     dom: StyledDom,
-    /// The DOM node the edit goes to: the block that holds the text.
+    /// The block that holds the text: the node the edits go to.
     ifc_root: usize,
 }
 
