@@ -8,6 +8,9 @@
 # session taps `New E-mail` (scripts/ci/android_azmail.py) and takes the device's picture of what the screen shows then - the compose window, which
 # is a view pushed over the inbox on a phone.
 #
+# With AZ_QA_TAP_PROBE=1 the session also opens the Popover and the Dialog with REAL taps (adb input tap, not the debug server's click op) and
+# says what the engine and the screen show after each (scripts/ci/android_tap_probe.py; demo-out/qa-tabs/<mode>/tabs-<orientation>/tap-probe/).
+#
 #   scripts/remote.sh run <full sha | ref> ubuntu-22.04 'AZ_OVERLAYS_AZMAIL_RUN=<id> bash scripts/ci/android_overlays_job.sh' --codegen --artifacts 'demo-out/qa-tabs/**
 #   demo-out/results/*
 #   demo-out/plan.txt'

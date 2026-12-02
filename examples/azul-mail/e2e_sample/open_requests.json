@@ -1,0 +1,33 @@
+[
+  {
+    "name": "azmail_what_the_system_asks_it_to_open_reaches_the_open_handler",
+    "description": "The system's open requests, played with `simulate_open` (the dll's event pass runs the handler the main window's create callback set with `set_open_handler`): a link that is no mailto link, a mailto link that asks for more than a message takes (17 addresses: the first 16 are used and the cut is told), a file and a text are each answered with a notice in the status bar, so the handler is installed, runs, and a mailto link goes through the parser and opens its message window (the notice is set after the window was asked for).",
+    "steps": [
+      { "op": "set_mode", "mode": "light" },
+      { "op": "set_theme", "theme": "flora" },
+      { "op": "wait_frame" },
+      { "op": "wait_frame" },
+      { "op": "wait_settled", "timeout_ms": 8000 },
+      { "op": "simulate_open", "urls": ["https://example.org/"] },
+      { "op": "wait_frame" },
+      { "op": "wait_frame" },
+      { "op": "wait_settled", "timeout_ms": 8000 },
+      { "op": "assert_dom", "contains": "This link is not a mail address" },
+      { "op": "simulate_open", "urls": ["mailto:p00@example.org,p01@example.org,p02@example.org,p03@example.org,p04@example.org,p05@example.org,p06@example.org,p07@example.org,p08@example.org,p09@example.org,p10@example.org,p11@example.org,p12@example.org,p13@example.org,p14@example.org,p15@example.org,p16@example.org?subject=Seeds%20for%20Ada&body=Hello%20Ada"] },
+      { "op": "wait_frame" },
+      { "op": "wait_frame" },
+      { "op": "wait_settled", "timeout_ms": 8000 },
+      { "op": "assert_dom", "contains": "The link asked for more than a message takes" },
+      { "op": "simulate_open", "files": ["/etc/hostname"] },
+      { "op": "wait_frame" },
+      { "op": "wait_frame" },
+      { "op": "wait_settled", "timeout_ms": 8000 },
+      { "op": "assert_dom", "contains": "AzMail cannot open the file hostname yet." },
+      { "op": "simulate_open", "texts": ["a line somebody shared"] },
+      { "op": "wait_frame" },
+      { "op": "wait_frame" },
+      { "op": "wait_settled", "timeout_ms": 8000 },
+      { "op": "assert_dom", "contains": "AzMail opens mailto: links only." }
+    ]
+  }
+]

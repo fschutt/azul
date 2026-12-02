@@ -556,6 +556,11 @@ const OTHERS: &[(&str, &str)] = &[
         "a data source nobody can look into: only provably the same place as itself",
     ),
     (
+        "SafDrive",
+        "a tree of documents the system granted (Android's storage framework, an iOS folder): a place of its own, and no versions to ask \
+         for (its tags are size and time: a conditional call is refused as unsupported)",
+    ),
+    (
         "DatabaseDrive",
         "a database: only provably the same place as itself",
     ),

@@ -1,7 +1,6 @@
-//! The app's state: the editing session (if a deck is open), the screen and
-//! view, the backstage page, the canvas's zoom and its transient drawing
-//! (snap guides, marquee), the pictures, the slide show in flight; and the
-//! [`Command`]s the ribbon, the backstage, the menus and the keys run.
+//! The app's state: the open decks and the one shown, the screen and view, the backstage page, the
+//! canvas's zoom and its transient drawing (snap guides, marquee), the notes pane, the slide show in
+//! flight; and the [`Command`]s the ribbon, the backstage, the sidebar, the menus and the keys run.
 
 use std::{cell::Cell, collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
@@ -10,16 +9,20 @@ use azul::{
     image::ImageRef,
     option::OptionString,
     vec::MonitorVec,
-    widgets::{AdornerFrame, AdornerGuide},
+    widgets::{AdornerFrame, AdornerGuide, SidebarState},
 };
-use azul_appkit::l10n::{t_args, Arg};
+use azul_appkit::{
+    docs::{self, DocRow, DocSync},
+    l10n::{t_args, Arg},
+};
 use azul_storage::{Drive, LocalDrive};
 
 use crate::{
     args::Args,
     editor::Editor,
+    limits, pane,
     model::{
-        Align, AnimationEffect, Background, Blank, ChartKind, Color, ImageFit, LayoutKind, ShapeKind,
+        Align, AnimationEffect, Background, Blank, ChartKind, Color, Deck, ImageFit, LayoutKind, ShapeKind,
         ShowState, SlideSize, TransitionKind, ZOrder,
     },
     storage::DeckSummary,
@@ -280,22 +283,127 @@ impl PresenterMonitor {
     }
 }
 
+/// What an export writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Export {
+    /// Every shown slide as a page of a PDF.
+    Pdf,
+    /// A copy of the deck as a `.show` file, which another AzShow opens.
+    Deck,
+}
+
+/// The layout a new slide gets from the ribbon's New Slide, from its key and from the rail's "+": one
+/// place, so the three agree.
+pub const NEW_SLIDE_LAYOUT: LayoutKind = LayoutKind::TitleAndContent;
+
+/// The ribbon's tabs (keys of the resources): File shows the location of the deck, the rest are bands.
+pub static TABS: [&str; 5] = [
+    "azshow-tab-file",
+    "azshow-tab-home",
+    "azshow-tab-insert",
+    "azshow-tab-design",
+    "azshow-tab-present",
+];
+
+/// The contextual tab that follows them while something is selected.
+pub const FORMAT_TAB: &str = "azshow-tab-format";
+
+/// The icons of the tabs, where a phone's pills are icons: the order of [`TABS`], the Format tab's
+/// last.
+pub static TAB_ICONS: [&str; 6] = ["folder", "home", "add_circle", "palette", "slideshow", "format_shapes"];
+
+/// The tab the window starts on: File, the location of the deck.
+pub const START_TAB: usize = 0;
+
+/// One open deck: its editing session and what the app keeps of it beside the deck itself.
+pub struct OpenDeck {
+    /// The editing session: the deck, the slide on the canvas, the selection, the undo history.
+    pub editor: Editor,
+    /// The deck's pictures, decoded, by media key (a key is relative to the deck's folder, so two
+    /// decks may use the same one).
+    pub media: HashMap<String, ImageRef>,
+    /// Collaboration is switched on for the deck (UI only until the sync kit exists).
+    pub collab: bool,
+    /// A write of the deck is on its way.
+    pub saving: bool,
+    /// The last write of the deck failed.
+    pub save_failed: bool,
+    /// The deck has a file: it was opened from one, or written once.
+    pub written: bool,
+    /// The window's view when the deck was last left (`AppState::show_deck` hands it back).
+    pub view: View,
+    /// The window's zoom when the deck was last left.
+    pub zoom: Option<f32>,
+}
+
+impl OpenDeck {
+    /// An open deck: `written` says its file exists already (it was read from it).
+    #[must_use]
+    pub fn new(deck: Deck, media: HashMap<String, ImageRef>, written: bool) -> Self {
+        Self {
+            editor: Editor::new(deck),
+            media,
+            collab: false,
+            saving: false,
+            save_failed: false,
+            written,
+            view: View::Normal,
+            zoom: None,
+        }
+    }
+
+    /// Where the deck's save stands, as its pie in the sidebar says it.
+    #[must_use]
+    pub fn sync(&self) -> DocSync {
+        DocSync::of(self.editor.dirty, self.saving, self.save_failed)
+    }
+
+    /// A deck nobody touched and nobody wrote (and no write is on its way, which a deck left with
+    /// changes has): opening another deck replaces it rather than leaving an empty one behind.
+    #[must_use]
+    pub fn is_pristine(&self) -> bool {
+        !self.written && !self.editor.dirty && !self.saving && !self.save_failed
+    }
+}
+
 /// Everything the app holds.
 pub struct AppState {
-    pub editor: Option<Editor>,
+    /// The open decks, in the order of the sidebar.
+    pub open: Vec<OpenDeck>,
+    /// Which of them the main view shows (an index into `open`).
+    pub active: usize,
     pub screen: Screen,
+    /// The shown deck's view.
     pub view: View,
     pub page: BackstagePage,
     pub ribbon_tab: usize,
-    /// The canvas's zoom in percent; `None` fits the slide to the window.
+    /// The shown deck's zoom in percent; `None` fits the slide to the room it has.
     pub zoom: Option<f32>,
-    pub show_notes: bool,
+    /// The zoom that fits the slide, as the last layout worked it out (the zoom buttons step from
+    /// it).
+    pub fit_percent: Cell<f32>,
+    /// The notes pane was asked for: it holds the shown slide's notes while it is open.
+    pub notes_open: bool,
+    /// The size the person dragged the pane to, px (0: the default).
+    pub notes_size: f32,
+    /// The slide thumbnails stand beside (on a phone: under) the slide.
+    pub thumbs: bool,
+    /// The state of the sidebar: the rail (a phone starts there), expanded (a desktop starts so).
+    pub sidebar: SidebarState,
+    /// The form (phone or not) the sidebar's state and the thumbnails were last decided for (`shell::follow_form_factor`).
+    pub form_seen: Option<bool>,
+    /// Whether the last layout was a phone's (an event handler asks what the layout decided).
+    pub phone: bool,
+    /// The open deck whose action sheet shows (a phone's long press on its row).
+    pub sheet_deck: Option<usize>,
+    /// The name of the deck is a text field in the location now.
+    pub renaming: bool,
+    /// What the field holds.
+    pub rename_text: String,
     /// The snap guides of the drag in flight, handed back to the adorner.
     pub guides: Vec<AdornerGuide>,
     /// The marquee of the drag in flight.
     pub marquee: Option<AdornerFrame>,
-    /// The open deck's pictures, decoded, by media key.
-    pub media: HashMap<String, ImageRef>,
     /// The decks File > Open lists.
     pub decks: Vec<DeckSummary>,
     /// File > New: the theme, its colour variant, the font scheme, the size.
@@ -330,7 +438,7 @@ pub struct AppState {
     pub find: Option<crate::find::FindState>,
     /// The window is asking "save changes?" (the close guard).
     pub asking_close: bool,
-    /// The window closes once the save in flight is written.
+    /// The window closes once every write in flight is done and nothing is left to write.
     pub close_after_save: bool,
     /// Where the presenter view opens (remembered in settings.json).
     pub presenter_monitor: PresenterMonitor,
@@ -340,16 +448,25 @@ impl AppState {
     #[must_use]
     pub fn new(args: Args, data_root: PathBuf) -> Self {
         Self {
-            editor: None,
+            open: Vec::new(),
+            active: 0,
             screen: Screen::Editor,
             view: View::Normal,
             page: BackstagePage::New,
-            ribbon_tab: 0,
+            ribbon_tab: START_TAB,
             zoom: None,
-            show_notes: true,
+            fit_percent: Cell::new(100.0),
+            notes_open: false,
+            notes_size: 0.0,
+            thumbs: true,
+            sidebar: SidebarState::Rail,
+            form_seen: None,
+            phone: false,
+            sheet_deck: None,
+            renaming: false,
+            rename_text: String::new(),
             guides: Vec::new(),
             marquee: None,
-            media: HashMap::new(),
             decks: Vec::new(),
             new_theme: 1,
             new_variant: 0,
@@ -371,49 +488,197 @@ impl AppState {
         }
     }
 
-    /// The canvas's px per slide unit in a `window_w` x `window_h` window:
-    /// the zoom, or the slide fitted into the room the normal view leaves.
+    /// The deck the main view shows (`None`: nothing is open).
     #[must_use]
-    pub fn canvas_scale(&self, window_w: f32, window_h: f32) -> f32 {
-        if let Some(percent) = self.zoom {
-            return (percent / 100.0).clamp(0.05, 4.0);
-        }
-        let (sw, sh) = self
-            .editor
-            .as_ref()
-            .map_or((1920.0, 1080.0), |e| (e.deck.size.width(), e.deck.size.height()));
-        fit_scale(window_w, window_h, sw, sh, self.show_notes)
+    pub fn deck(&self) -> Option<&OpenDeck> {
+        self.open.get(self.active)
     }
 
-    /// The fitted zoom in percent (the status bar's slider shows it).
+    /// [`Self::deck`], to change it.
+    pub fn deck_mut(&mut self) -> Option<&mut OpenDeck> {
+        self.open.get_mut(self.active)
+    }
+
+    /// The editing session of the shown deck.
     #[must_use]
-    pub fn zoom_percent(&self, window_w: f32, window_h: f32) -> f32 {
-        (self.canvas_scale(window_w, window_h) * 100.0).round()
+    pub fn editor(&self) -> Option<&Editor> {
+        self.deck().map(|d| &d.editor)
+    }
+
+    /// [`Self::editor`], to change it.
+    pub fn editor_mut(&mut self) -> Option<&mut Editor> {
+        self.deck_mut().map(|d| &mut d.editor)
+    }
+
+    /// The index of the open deck with this id.
+    #[must_use]
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.open.iter().position(|d| d.editor.deck.id == id)
+    }
+
+    /// A write is on its way for some deck.
+    #[must_use]
+    pub fn is_saving(&self) -> bool {
+        self.open.iter().any(|d| d.saving)
+    }
+
+    /// Some open deck has changes its file does not (or its write is not answered yet): what the
+    /// close guard asks about.
+    #[must_use]
+    pub fn any_dirty(&self) -> bool {
+        self.open.iter().any(|d| d.editor.dirty || d.saving)
+    }
+
+    /// Where the save of open deck `index` stands, as its sidebar pie says it.
+    #[must_use]
+    pub fn sync_of(&self, index: usize) -> DocSync {
+        self.open.get(index).map_or(DocSync::Saved, OpenDeck::sync)
+    }
+
+    /// The rows of the open decks for the sidebar (`docs::DocRow`), the shown one selected.
+    #[must_use]
+    pub fn doc_rows(&self) -> Vec<DocRow> {
+        self.open
+            .iter()
+            .enumerate()
+            .map(|(index, d)| DocRow {
+                name: d.editor.deck.title.clone(),
+                sync: d.sync(),
+                collab: d.collab,
+                selected: index == self.active,
+            })
+            .collect()
+    }
+
+    /// Whether one more deck may be opened: [`limits::MAX_OPEN_DECKS`] is the most.
+    #[must_use]
+    pub fn can_open_more(&self) -> bool {
+        limits::can_open_more(self.open.len())
+    }
+
+    /// Whether the pane shows now (the notes were asked for, or a Find is open).
+    #[must_use]
+    pub fn pane_shown(&self) -> bool {
+        pane::shown(self.notes_open, self.find.is_some(), self.view == View::NotesPage)
+    }
+
+    /// Whether the pane holds the notes field now.
+    #[must_use]
+    pub fn pane_holds_notes(&self) -> bool {
+        pane::holds_notes(self.notes_open, self.view == View::NotesPage)
+    }
+
+    /// Makes open deck `index` the shown one: the window's view and zoom are kept for the deck it
+    /// leaves and taken from the one it shows; what belongs to the deck left (a drag in flight, a
+    /// preview, the text to focus, the place a Find stood at) is dropped.
+    pub fn show_deck(&mut self, index: usize) {
+        if index >= self.open.len() {
+            return;
+        }
+        let (view, zoom) = (self.view, self.zoom);
+        if let Some(left) = self.open.get_mut(self.active) {
+            left.view = view;
+            left.zoom = zoom;
+        }
+        self.active = index;
+        let (view, zoom) = (self.open[index].view, self.open[index].zoom);
+        self.view = view;
+        self.zoom = zoom;
+        self.forget_transients();
+    }
+
+    /// Takes open deck `index` out of the list; the one that takes the screen is the neighbour
+    /// that slid into its place (`docs::active_after_close`). `None` for an index past the list.
+    pub fn remove_deck(&mut self, index: usize) -> Option<OpenDeck> {
+        if index >= self.open.len() {
+            return None;
+        }
+        let before = self.open.len();
+        let was_shown = index == self.active;
+        let removed = self.open.remove(index);
+        self.sheet_deck = None;
+        match docs::active_after_close(before, self.active, index) {
+            Some(active) => {
+                self.active = active;
+                if was_shown {
+                    let (view, zoom) = (self.open[active].view, self.open[active].zoom);
+                    self.view = view;
+                    self.zoom = zoom;
+                    self.forget_transients();
+                }
+            }
+            None => {
+                self.active = 0;
+                self.view = View::Normal;
+                self.zoom = None;
+                self.forget_transients();
+            }
+        }
+        Some(removed)
+    }
+
+    /// "Don't Save" in the close question: the decks with changes close without writing, their
+    /// files keep what they had. The guard closes the window right after and judges that close by
+    /// the DOM rebuilt from this state, so nothing may be left to save here.
+    pub fn discard_dirty(&mut self) {
+        let mut at = 0;
+        while at < self.open.len() {
+            if self.open[at].editor.dirty {
+                let _ = self.remove_deck(at);
+            } else {
+                at += 1;
+            }
+        }
+        self.asking_close = false;
+    }
+
+    /// What belongs to the shown deck's moment and not to the deck: the drag in flight, a preview
+    /// playing, the text that gets the focus, where a Find stood.
+    fn forget_transients(&mut self) {
+        self.guides.clear();
+        self.marquee = None;
+        self.preview = None;
+        self.focus_text = None;
+        self.renaming = false;
+        if let Some(find) = self.find.as_mut() {
+            find.last = None;
+            find.status.clear();
+        }
+    }
+
+    /// The px per slide unit that fit the shown slide into `room` (the phone fits the width alone).
+    #[must_use]
+    pub fn fit_scale(&self, room: pane::Room, phone: bool) -> f32 {
+        let (sw, sh) = self
+            .editor()
+            .map_or((1920.0, 1080.0), |e| (e.deck.size.width(), e.deck.size.height()));
+        pane::fit_scale(room, sw, sh, phone)
+    }
+
+    /// The canvas's px per slide unit in `room`: the zoom, or the slide fitted into the room.
+    #[must_use]
+    pub fn canvas_scale(&self, room: pane::Room, phone: bool) -> f32 {
+        match self.zoom {
+            Some(percent) => pane::scale_of(percent),
+            None => self.fit_scale(room, phone),
+        }
+    }
+
+    /// The zoom the status bar's slider shows: the canvas's scale in whole percent.
+    #[must_use]
+    pub fn zoom_percent(&self, room: pane::Room, phone: bool) -> f32 {
+        pane::percent_of(self.canvas_scale(room, phone))
     }
 }
 
-/// The rail's share of the window (the shell's navigation split).
-pub const NAVIGATION_RATIO: f32 = 0.17;
-/// The document's share of the rest (the format pane has the remainder).
-pub const DOCUMENT_RATIO: f32 = 0.78;
 /// The zoom range in percent: what the zoom buttons reach and what the
 /// status bar's slider spans.
 pub const ZOOM_MIN: f32 = 10.0;
 /// See [`ZOOM_MIN`].
 pub const ZOOM_MAX: f32 = 400.0;
 
-/// The room the normal view leaves the slide: the window minus the rail,
-/// the format pane, the title row, the ribbon, the status bar, the notes
-/// and a margin; the slide fitted into it.
-#[must_use]
-pub fn fit_scale(window_w: f32, window_h: f32, slide_w: f32, slide_h: f32, notes: bool) -> f32 {
-    let room_w = window_w * (1.0 - NAVIGATION_RATIO) * DOCUMENT_RATIO - 48.0;
-    let room_h = window_h - 32.0 - 128.0 - 28.0 - if notes { 120.0 } else { 0.0 } - 48.0;
-    (room_w / slide_w).min(room_h / slide_h).clamp(0.05, 4.0)
-}
-
-/// Everything the user can ask for, from the ribbon, the backstage, a
-/// context menu or a key.
+/// Everything the user can ask for, from the ribbon, the backstage, the sidebar, a context menu or
+/// a key.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     // ---- file ----
@@ -430,7 +695,21 @@ pub enum Command {
     Save,
     ExportPdf,
     ExportImages,
+    /// Closes the shown deck (written first when it has changes).
     CloseDeck,
+    // ---- the open decks ----
+    /// Shows open deck `index`.
+    SwitchDeck(usize),
+    /// Closes open deck `index` (written first when it has changes).
+    CloseDeckAt(usize),
+    /// Switches collaboration on or off for open deck `index` (UI only).
+    Collab(usize, bool),
+    /// Exports open deck `index`; it is shown first.
+    ExportOf(usize, Export),
+    /// Asks for a `.show` file to open as a new deck.
+    ImportDeck,
+    /// The shown deck takes this title (typed in the location).
+    Rename(String),
     // ---- edit ----
     Undo,
     Redo,
@@ -447,6 +726,8 @@ pub enum Command {
     // ---- slides ----
     NewSlide(LayoutKind),
     Layout(LayoutKind),
+    /// The shown slide takes the layout after its own (the rail's layout button).
+    NextLayout,
     ResetSlide,
     AddSection,
     ToggleHidden,
@@ -479,6 +760,8 @@ pub enum Command {
     Outline(Option<Color>),
     // ---- design ----
     Theme(usize),
+    /// The deck takes the theme after its own (the rail's theme colour button).
+    NextTheme,
     Variant(usize),
     FontScheme(usize),
     SlideSize(SlideSize),
@@ -507,7 +790,12 @@ pub enum Command {
     GoToSlide(usize),
     Zoom(i32),
     ZoomFit,
+    /// Opens or closes the notes pane.
     ToggleNotes,
+    /// Closes the pane: the notes and a Find.
+    ClosePane,
+    /// Shows or hides the slide thumbnails.
+    ToggleThumbs,
     RibbonTab(usize),
     /// Slide Show > Monitors: where the presenter view opens.
     PresenterMonitor(PresenterMonitor),
@@ -529,17 +817,12 @@ pub fn command(app: &RefAny, cmd: Command) -> RefAny {
 }
 
 #[cfg(test)]
+#[path = "app_test.rs"]
+mod app_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_fitted_slide_fills_the_room_left_by_the_chrome() {
-        let s = fit_scale(1280.0, 800.0, 1920.0, 1080.0, true);
-        assert!(s > 0.35 && s < 0.45, "{s}");
-        let without_notes = fit_scale(1280.0, 800.0, 1920.0, 1080.0, false);
-        assert!(without_notes >= s);
-        assert_eq!(fit_scale(10.0, 10.0, 1920.0, 1080.0, true), 0.05, "never below 5%");
-    }
 
     #[test]
     fn the_presenter_view_opens_on_a_screen_of_its_own_or_on_the_chosen_one() {

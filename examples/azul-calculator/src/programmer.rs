@@ -211,7 +211,7 @@ fn group_from_right(text: &str, size: usize, sep: char) -> String {
     let len = text.len();
     let mut out = String::with_capacity(len + len / size);
     for (i, c) in text.chars().enumerate() {
-        if i > 0 && (len - i) % size == 0 {
+        if i > 0 && (len - i).is_multiple_of(size) {
             out.push(sep);
         }
         out.push(c);

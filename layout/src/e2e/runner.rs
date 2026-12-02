@@ -1202,6 +1202,8 @@ impl Runner {
                 &lw.permission_manager,
                 &lw.biometric_manager,
                 &lw.keyring_manager,
+                // The start and the end of a scroll gesture (`ScrollStart` / `ScrollEnd`).
+                &lw.scroll_manager,
                 &lw.media_session_manager,
                 // Media playback (11c) — the six media events fire from here.
                 &lw.media_player_manager,
@@ -1251,6 +1253,8 @@ impl Runner {
             lw.permission_manager.clear_pending_changed();
             lw.biometric_manager.clear_pending_event();
             lw.keyring_manager.clear_pending_event();
+            // One start and one end per gesture: `get_pending_events` takes `&self`.
+            lw.scroll_manager.pending_scroll_phase.clear();
             lw.gesture_drag_manager.clear_pen_event_pending();
             lw.gesture_drag_manager.clear_native_gesture();
             lw.gesture_drag_manager.note_pinch_dispatched();
@@ -1897,13 +1901,13 @@ impl Runner {
                             // The shell's plan (core's, one for both): along the
                             // path that goes on past a `VirtualView` page's root
                             // at its host; a key along the hovered node's path
-                            // too (`key_event_pointer_target`).
+                            // too (`event_pointer_target`).
                             let layout_results = &lw.layout_results;
                             let virtual_views = &lw.virtual_view_manager;
                             let reached = azul_core::events::hover_callbacks_along_paths(
                                 event,
                                 *filter,
-                                lw.key_event_pointer_target(event),
+                                lw.event_pointer_target(event),
                                 &|dom| layout_results.get(&dom).map(|lr| &lr.styled_dom),
                                 &|dom| virtual_views.host_of_nested_dom(dom),
                             );
@@ -2201,9 +2205,20 @@ impl Runner {
             // The headless runner drives the same physics timer, so a wheel
             // gesture closes here exactly as it does in a shell — otherwise an
             // e2e scenario would never see `ScrollEnd` and could not pin it.
+            // The end is told by a pass at once, as the shells' arm does: the physics timer that closes a wheel
+            // gesture runs none, and the end would wait for the next input.
             CallbackChange::SettleScrollGesture => {
                 self.layout_window.scroll_manager.settle_scroll_gesture();
-                ProcessEventResult::DoNothing
+                if self
+                    .layout_window
+                    .scroll_manager
+                    .pending_scroll_phase
+                    .is_empty()
+                {
+                    ProcessEventResult::DoNothing
+                } else {
+                    self.process_window_events(0)
+                }
             }
 
             // The headless runner drives the same state machine as a shell,
@@ -5180,6 +5195,8 @@ fn run_e2e_tests_in_one_window(
     if let Some(services) = services {
         runner.layout_window.join_app(services);
     }
+    // a scripted run shows no system sheet: a `share` is recorded for `assert_shared`
+    runner.layout_window.app_services.share.record_instead();
     if let Some(dom) = initial_dom {
         // The mount-less `regenerate_layout` arm takes the CURRENT tree back
         // out of `layout_results`, so laying the document out once here is
@@ -8507,6 +8524,11 @@ mod window_leave_tests;
 #[cfg(test)]
 #[path = "hover_keys_tests.rs"]
 mod hover_keys_tests;
+
+// ==== the start and the end of a scroll gesture reach the box under the pointer ====
+#[cfg(test)]
+#[path = "scroll_gesture_events_tests.rs"]
+mod scroll_gesture_events_tests;
 
 // ==== the system's style changing is one window event ====
 #[cfg(test)]

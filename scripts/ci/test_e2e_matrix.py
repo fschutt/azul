@@ -177,5 +177,69 @@ class ShotFolderTests(unittest.TestCase):
         self.assertEqual(m.android_shot_dir("com.azul.AzWidgets", "tab_touch_phone"), "/data/user/0/com.azul.AzWidgets/cache/tab_touch_phone")
 
 
+class PermissionTests(unittest.TestCase):
+    def test_the_notification_right_is_granted_after_the_install_so_no_dialog_stays_in_front_of_the_next_start(self):
+        # AzClock's first armed alarm asks for it; the permission controller's dialog stayed on top and three files of the clock never started
+        self.assertIn("pm grant com.azul.AzClock android.permission.POST_NOTIFICATIONS", m.grant_commands("com.azul.AzClock"))
+        self.assertEqual(m.PERMISSION_DIALOG_PACKAGE, "com.android.permissioncontroller")
+
+    def test_every_grant_names_the_package_and_a_runtime_permission(self):
+        for command in m.grant_commands("com.azul.AzX"):
+            words = command.split(" ")
+            self.assertEqual(words[:3], ["pm", "grant", "com.azul.AzX"], command)
+            self.assertTrue(words[3].startswith("android.permission."), command)
+
+
+class IosStartTests(unittest.TestCase):
+    def test_an_app_that_is_up_is_waited_for_whatever_the_time(self):
+        self.assertEqual(m.ios_start_step(True, 1000, 1), "wait")
+        self.assertEqual(m.ios_start_step(True, 0, m.IOS_START_TRIES), "wait")
+
+    def test_a_start_is_given_its_seconds_before_it_is_asked_for_again(self):
+        self.assertEqual(m.ios_start_step(False, 0, 1), "wait")
+        self.assertEqual(m.ios_start_step(False, m.IOS_START_SECONDS, 1), "wait")
+        self.assertEqual(m.ios_start_step(False, m.IOS_START_SECONDS + 1, 1), "again")
+
+    def test_the_last_start_that_was_waited_for_in_vain_gives_the_file_up(self):
+        # the first two files of the calculator never started on a Simulator that had just booted (run 46966620251): three starts, then no verdict
+        self.assertEqual(m.ios_start_step(False, m.IOS_START_SECONDS + 1, m.IOS_START_TRIES - 1), "again")
+        self.assertEqual(m.ios_start_step(False, m.IOS_START_SECONDS + 1, m.IOS_START_TRIES), "give up")
+
+
+class DesktopEnvTests(unittest.TestCase):
+    @staticmethod
+    def scn(stem):
+        return {"file": f"/work/examples/azul-calculator/e2e/{stem}.json", "rel": f"examples/azul-calculator/e2e/{stem}.json"}
+
+    def test_a_file_runs_under_the_executor_and_the_headless_backend(self):
+        with tempfile.TemporaryDirectory() as out:
+            env = m.desktop_env(self.scn("calculator_programmer"), out, base={"PATH": "/usr/bin"})
+        self.assertEqual(env["AZ_E2E"], str(Path("/work/examples/azul-calculator/e2e/calculator_programmer.json").resolve()))
+        self.assertEqual((env["AZ_BACKEND"], env["AZ_LOG"], env["PATH"]), ("headless", "off", "/usr/bin"))
+
+    def test_every_file_starts_on_an_empty_data_root_of_its_own(self):
+        # `calculator_popups` pins the Convert view and `reader_desktop_tools` leaves the sample book: the file after them must not find either
+        with tempfile.TemporaryDirectory() as out:
+            first = Path(m.desktop_env(self.scn("calculator_popups"), out, base={})[m.DATA_VAR])
+            (first / "calculator").mkdir()
+            (first / "calculator" / "settings.json").write_text('{"pin": "Convert"}', encoding="utf-8")
+            second = Path(m.desktop_env(self.scn("calculator_programmer"), out, base={})[m.DATA_VAR])
+            self.assertNotEqual(first, second)
+            self.assertEqual(list(second.iterdir()), [], "the next file's data root is empty")
+            self.assertEqual(second.parent, first.parent)
+            self.assertEqual(second.parent.parent, Path(out).resolve())
+
+    def test_a_data_root_of_the_environment_does_not_leak_into_a_run(self):
+        with tempfile.TemporaryDirectory() as out:
+            env = m.desktop_env(self.scn("calculator_first_look"), out, base={m.DATA_VAR: "/home/runner/.local/share/Azlin"})
+        self.assertNotEqual(env[m.DATA_VAR], "/home/runner/.local/share/Azlin")
+        self.assertTrue(env[m.DATA_VAR].endswith("calculator_first_look"))
+
+    def test_the_variable_is_the_one_the_kit_reads(self):
+        root = Path(__file__).resolve().parents[2]
+        data = (root / "examples" / "azul-appkit" / "src" / "data.rs").read_text(encoding="utf-8")
+        self.assertIn(f'pub const DATA_VAR: &str = "{m.DATA_VAR}";', data)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

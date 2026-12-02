@@ -10,6 +10,7 @@ kit-close-save = Speichern
 kit-close-discard = Nicht speichern
 
 ## Die offenen Dokumente einer Dokument-App (Zeilen der Seitenleiste: das Sync-Kuchendiagramm und das Zusammenarbeits-Symbol)
+kit-doc-sync = Sync
 kit-doc-saved = Gespeichert
 kit-doc-saving = Wird gespeichert
 kit-doc-unsaved = Ungespeicherte Änderungen
@@ -26,6 +27,8 @@ kit-doc-section = Offene Dokumente
 kit-doc-too-many = { $count } Dokumente sind geöffnet, mehr geht nicht. Schließe zuerst eines.
 kit-exported = Exportiert nach { $path }
 kit-open-too-big = Diese Datei ist { $size } MiB groß. Mehr als { $cap } MiB öffnet diese App nicht.
+kit-share-failed = Die Datei liegt in { $path }, ließ sich aber nicht teilen: { $why }
+kit-open-failed = { $name } ließ sich nicht öffnen: { $why }
 
 ## Die Schnellzugriffe des Fließtext-Editors (die Formatierungs-Knöpfe der eingeklappten Leiste einer Schreib-App)
 kit-flow-undo = Rückgängig
@@ -44,6 +47,8 @@ kit-flow-heading = Überschrift
 kit-flow-quote = Zitat
 kit-flow-outdent = Einzug verkleinern
 kit-flow-indent = Einzug vergrößern
+kit-flow-font-color = Textfarbe
+kit-flow-highlight = Hervorheben
 
 ## Die Kategorien der Einstellungsseite und die Zeile darüber
 kit-category-general = Allgemein

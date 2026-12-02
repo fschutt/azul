@@ -659,10 +659,10 @@ impl Dialog {
     /// Resulting `Dom` value from `Dialog::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
-        match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
             UiTheme::Flora => crate::widgets::themes::flora::dialog(self),
             UiTheme::Flat => crate::widgets::themes::flat::dialog(self),
-        }
+        })
     }
 
     /// Renders the dialog with `skin` supplying every part it does not

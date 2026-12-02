@@ -3,25 +3,35 @@
 //! its presenter window are opened and closed here, the text formats go to
 //! the rich text model.
 
+use std::{collections::HashMap, path::Path};
+
 use azul::{
     callbacks::{CallbackInfo, RefAny, Update},
     dialog::{FileDialog, FileOpenResult},
     dom::{Callback, Dom, DomId, DomNodeId},
+    image::ImageRef,
     option::{OptionFileTypeList, OptionString, OptionU32},
     pdf::Pdf,
     str::String as AzString,
-    task::{TimerId, Timer},
+    task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
     widgets::{RichFormat, RichTextCommand},
     window::{WindowCreateOptions, WindowDecorations, WindowFrame},
 };
 
-use azul_appkit::l10n::{t, t_args, Arg};
+use azul_appkit::{
+    docs,
+    l10n::{t, t_args, Arg},
+};
 
 use crate::{
-    app::{AppState, BackstagePage, Command, CommandData, Play, PlayTick, Screen, ShowRuntime, TransitionFrom},
-    editor::Editor,
-    model::{sample_deck, Deck, FontScheme, ShowMove, ShowState},
+    app::{
+        AppState, BackstagePage, Command, CommandData, Export, OpenDeck, Play, PlayTick, Screen, ShowRuntime,
+        TransitionFrom, View,
+    },
+    limits,
+    model::{sample_deck, Deck, FontScheme, LayoutKind, ShowMove, ShowState},
+    quick,
     render::{self, RenderOptions},
     storage::Job,
     text, themes,
@@ -53,24 +63,45 @@ pub fn new_deck_id() -> String {
     azul_storage::ids::new_uuid()
 }
 
-/// Opens `deck` for editing on its first slide (or `--slide`).
-pub fn open_deck(s: &mut AppState, deck: Deck) {
+/// Opens `deck` for editing right after the shown one, on its first slide (or `--slide`); it takes
+/// the screen. `written` says its file exists already (it was read from it). A deck with this id
+/// that is open already is shown instead. `false` when [`limits::MAX_OPEN_DECKS`] are open:
+/// nothing opens and the status bar says so.
+pub fn open_deck(s: &mut AppState, deck: Deck, media: HashMap<String, ImageRef>, written: bool) -> bool {
     let id = deck.id.clone();
-    let mut ed = Editor::new(deck);
-    if let Some(n) = s.args.slide.take() {
-        ed.go_to(n.saturating_sub(1));
+    if let Some(at) = s.index_of(&id) {
+        s.show_deck(at);
+        s.screen = Screen::Editor;
+        return true;
     }
-    s.editor = Some(ed);
+    // the untouched blank deck of a new window makes room for the deck that replaces it
+    if s.open.len() == 1 && s.deck().is_some_and(OpenDeck::is_pristine) {
+        s.open.clear();
+        s.active = 0;
+        s.view = View::Normal;
+        s.zoom = None;
+    }
+    if !s.can_open_more() {
+        s.message = t_args("kit-doc-too-many", &[("count", Arg::from(limits::MAX_OPEN_DECKS))]);
+        return false;
+    }
+    let mut open = OpenDeck::new(deck, media, written);
+    if let Some(n) = s.args.slide.take() {
+        open.editor.go_to(n.saturating_sub(1));
+    }
+    let at = docs::insert_at(s.open.len(), s.active);
+    s.open.insert(at, open);
+    s.show_deck(at);
     s.screen = Screen::Editor;
-    s.guides.clear();
-    s.marquee = None;
+    s.sheet_deck = None;
     println!("AZSHOW_DECK {id}");
+    true
 }
 
 /// Folds what was typed and not reported yet into the text being edited
 /// (the shared editor's state, then the body). Whether anything changed.
 pub fn sync_editing(s: &mut AppState, info: &mut CallbackInfo) -> bool {
-    let Some(ed) = s.editor.as_mut() else {
+    let Some(ed) = s.editor_mut() else {
         return false;
     };
     let Some(id) = ed.editing else {
@@ -95,6 +126,135 @@ pub fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, job: Job) 
     crate::spawn_storage(info, app, std::sync::Arc::clone(&s.drive), job);
 }
 
+/// Writes open deck `index` as it is on screen, on the storage thread. The deck counts as clean
+/// from here: what is edited while the write is on its way marks it changed again, and the answer
+/// (`on_storage_done`) says whether the write worked.
+pub fn save_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) {
+    let Some(d) = s.open.get_mut(index) else {
+        return;
+    };
+    let deck = d.editor.deck.clone();
+    d.editor.dirty = false;
+    d.saving = true;
+    d.save_failed = false;
+    spawn(info, app, s, Job::Save { deck: Box::new(deck) });
+}
+
+/// Writes every open deck that has changes and is not being written already (what was typed and
+/// not reported yet is folded into the shown deck first).
+pub fn save_all(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    sync_editing(s, info);
+    let due: Vec<usize> = (0..s.open.len())
+        .filter(|&i| s.open[i].editor.dirty && !s.open[i].saving)
+        .collect();
+    for index in due {
+        save_at(s, info, app, index);
+    }
+}
+
+/// The shown deck is written when it has changes: switching decks, opening or making another
+/// never loses an edit.
+fn save_if_dirty(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    sync_editing(s, info);
+    let index = s.active;
+    if s.deck().is_some_and(|d| d.editor.dirty && !d.saving) {
+        save_at(s, info, app, index);
+    }
+}
+
+/// The close question's "Save" went on: every deck with changes is written, and the window closes
+/// once no write is on its way and nothing is left to write (a deck edited while its write was on
+/// the way is written again first).
+pub fn finish_close(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    if !s.close_after_save {
+        return;
+    }
+    save_all(s, info, app);
+    if !s.is_saving() {
+        s.close_after_save = false;
+        info.close_window();
+    }
+}
+
+/// Shows open deck `index`; the deck it takes the screen from is written when it has changes.
+fn switch_to(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) -> Update {
+    if index >= s.open.len() {
+        return Update::DoNothing;
+    }
+    s.sheet_deck = None;
+    s.screen = Screen::Editor;
+    if index == s.active {
+        return Update::RefreshDom;
+    }
+    sync_editing(s, info);
+    if let Some(ed) = s.editor_mut() {
+        ed.stop_editing();
+    }
+    save_if_dirty(s, info, app);
+    s.show_deck(index);
+    if let Some(ed) = s.editor() {
+        println!("AZSHOW_SWITCHED {}", ed.deck.id);
+    }
+    Update::RefreshDom
+}
+
+/// Closes open deck `index` (written first when it has changes); the deck that takes the screen
+/// is the neighbour that slid into its place. Closing the last deck leaves File > New.
+fn close_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) -> Update {
+    if index >= s.open.len() {
+        return Update::DoNothing;
+    }
+    if index == s.active {
+        sync_editing(s, info);
+    }
+    if s.open.get(index).is_some_and(|d| d.editor.dirty && !d.saving) {
+        save_at(s, info, app, index);
+    }
+    let _ = s.remove_deck(index);
+    if s.open.is_empty() {
+        s.screen = Screen::Backstage;
+        s.page = BackstagePage::New;
+    } else {
+        s.screen = Screen::Editor;
+    }
+    Update::RefreshDom
+}
+
+/// The ONE function of AzShow for a file that comes in from outside the data tree (the dialog's
+/// pick, a path on the command line, the file the system hands to the app once that API is on
+/// master): a file above the cap is refused with a sentence, else it is read on the storage
+/// thread through a drive at its folder (no manifest there); the answer (`Outcome::Imported`)
+/// makes it a deck of its own in the data tree.
+pub fn open_external(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, path: &Path) {
+    if let Some(sentence) = azul_appkit::share::open_refusal_at(path, docs::MAX_OPEN_BYTES) {
+        s.message = sentence;
+        return;
+    }
+    if !s.can_open_more() {
+        s.message = t_args("kit-doc-too-many", &[("count", Arg::from(limits::MAX_OPEN_DECKS))]);
+        return;
+    }
+    s.message = t_args("azshow-importing", &[("path", Arg::from(path.display().to_string()))]);
+    spawn(
+        info,
+        app,
+        s,
+        Job::ImportDeck {
+            path: path.to_path_buf(),
+            id: new_deck_id(),
+        },
+    );
+}
+
+/// The ONE function of AzShow for a file that goes out: what the person is told once the export
+/// is written into the data tree's exports folder (`key`, `show/exports/<name>`); the platform's
+/// share sheet takes the place of the sentence in `azul_appkit::share::share_out`.
+#[must_use]
+pub fn share_out(s: &AppState, info: &mut CallbackInfo, key: &str) -> String {
+    let path = s.drive.local_path(key).map_or_else(|| key.to_string(), |p| p.display().to_string());
+    azul_appkit::share::share_out(info, &path, key)
+}
+
 /// The file name of an export of `title` with `ext`: the title with what a
 /// file system refuses replaced (azul-storage's one sanitizer).
 fn export_name(title: &str, ext: &str) -> String {
@@ -114,7 +274,7 @@ fn node_by_id(info: &CallbackInfo, id: &str) -> Option<DomNodeId> {
 /// whole text of the selected boxes otherwise.
 pub fn format(s: &mut AppState, info: &mut CallbackInfo, format: RichFormat) -> Update {
     sync_editing(s, info);
-    let Some(ed) = s.editor.as_mut() else {
+    let Some(ed) = s.editor_mut() else {
         return Update::DoNothing;
     };
     let Some(id) = ed.editing else {
@@ -141,7 +301,7 @@ pub fn format(s: &mut AppState, info: &mut CallbackInfo, format: RichFormat) -> 
 /// full screen and stays awake, the presenter view opens in a second window.
 pub fn start_show(s: &mut AppState, info: &mut CallbackInfo, from_current: bool) -> Update {
     sync_editing(s, info);
-    let Some(ed) = s.editor.as_mut() else {
+    let Some(ed) = s.editor_mut() else {
         return Update::DoNothing;
     };
     ed.stop_editing();
@@ -196,7 +356,7 @@ pub fn end_show(s: &mut AppState, info: &mut CallbackInfo) -> Update {
     let Some(rt) = s.show.take() else {
         return Update::DoNothing;
     };
-    if let Some(ed) = s.editor.as_mut() {
+    if let Some(ed) = s.editor_mut() {
         ed.go_to(rt.state.slide);
     }
     s.screen = Screen::Editor;
@@ -238,7 +398,7 @@ fn play(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo, play: Play) {
 /// transition on the canvas, from the slide before it (from black on the
 /// first). Nothing without a transition.
 pub fn preview_transition(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) {
-    let Some(ed) = s.editor.as_ref() else {
+    let Some(ed) = s.editor() else {
         return;
     };
     let t = ed.slide().transition;
@@ -258,7 +418,7 @@ pub fn preview_transition(s: &mut AppState, app: &RefAny, info: &mut CallbackInf
 /// selected object that has one - else the slide's first build - on the
 /// canvas, with every object of the same click.
 pub fn preview_build(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) {
-    let Some(ed) = s.editor.as_ref() else {
+    let Some(ed) = s.editor() else {
         return;
     };
     if s.show.is_some() {
@@ -289,7 +449,7 @@ pub fn preview_build(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) {
 
 /// A show key: forward, back, a blank screen, a jump.
 pub fn show_move(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo, cmd: &Command) -> Update {
-    let Some(deck) = s.editor.as_ref().map(|e| e.deck.clone()) else {
+    let Some(deck) = s.editor().map(|e| e.deck.clone()) else {
         return Update::DoNothing;
     };
     let Some(rt) = s.show.as_mut() else {
@@ -357,27 +517,30 @@ pub fn show_move(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo, cmd: &
 /// through the drive).
 pub fn export_pdf(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
     sync_editing(s, info);
-    let Some(ed) = s.editor.as_ref() else {
-        return Update::DoNothing;
+    let (body, w, h, title) = {
+        let Some(d) = s.deck() else {
+            return Update::DoNothing;
+        };
+        let deck = &d.editor.deck;
+        let scale = 0.5;
+        let (w, h) = (deck.size.width() * scale, deck.size.height() * scale);
+        let mut body = Dom::create_body().with_css("margin: 0px; padding: 0px;");
+        for slide in deck.slides.iter().filter(|sl| !sl.hidden) {
+            let opts = RenderOptions::still(scale, &d.media);
+            body.add_child(
+                Dom::create_div()
+                    .with_css(format!("width: {w:.0}px; height: {h:.0}px; overflow: hidden;"))
+                    .with_child(render::slide_dom(deck, slide, &opts)),
+            );
+        }
+        (body, w, h, deck.title.clone())
     };
-    let deck = &ed.deck;
-    let scale = 0.5;
-    let (w, h) = (deck.size.width() * scale, deck.size.height() * scale);
-    let mut body = Dom::create_body().with_css("margin: 0px; padding: 0px;");
-    for slide in deck.slides.iter().filter(|sl| !sl.hidden) {
-        let opts = RenderOptions::still(scale, &s.media);
-        body.add_child(
-            Dom::create_div()
-                .with_css(format!("width: {w:.0}px; height: {h:.0}px; overflow: hidden;"))
-                .with_child(render::slide_dom(deck, slide, &opts)),
-        );
-    }
     let bytes = Pdf::create().from_dom_in_callback(*info, body, w, h).as_ref().to_vec();
     if bytes.is_empty() {
         s.message = t("azshow-pdf-empty");
         return Update::RefreshDom;
     }
-    let name = export_name(&deck.title, "pdf");
+    let name = export_name(&title, "pdf");
     s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
     spawn(info, app, s, Job::Export { name, bytes });
     Update::RefreshDom
@@ -391,8 +554,7 @@ pub fn export_image(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> 
         return Update::RefreshDom;
     };
     let (current, title) = s
-        .editor
-        .as_ref()
+        .editor()
         .map_or((0, String::new()), |e| (e.current, e.deck.title.clone()));
     match info.take_screenshot_of_node(node).into_result() {
         Ok(png) => {
@@ -418,10 +580,10 @@ extern "C" fn on_picture_picked(mut data: RefAny, mut info: CallbackInfo, result
     let Some(mut s) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    let Some(deck) = s.editor.as_ref().map(|e| e.deck.id.clone()) else {
+    let Some(deck) = s.editor().map(|e| e.deck.id.clone()) else {
         return Update::DoNothing;
     };
-    spawn(&mut info, &handle, &mut *s, Job::ImportFile { deck, path });
+    spawn(&mut info, &handle, &mut s, Job::ImportFile { deck, path });
     Update::DoNothing
 }
 
@@ -441,10 +603,44 @@ fn picture_filter() -> OptionFileTypeList {
     })
 }
 
-/// The window's size, for the zoom steps.
-fn window_size(info: &CallbackInfo) -> (f32, f32) {
-    let ws = info.get_current_window_state();
-    (ws.size.dimensions.width, ws.size.dimensions.height)
+/// The dialog's filter for a file of AzShow: `.show`.
+fn show_filter() -> OptionFileTypeList {
+    use azul::file::FileTypeList;
+    OptionFileTypeList::Some(FileTypeList {
+        document_types: vec![AzString::from("*.show")].into(),
+        document_descriptor: AzString::from(t("azshow-show-files")),
+    })
+}
+
+/// File > Open > Open a file: the picked `.show` file becomes a deck of its own (`open_external`).
+extern "C" fn on_deck_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
+        return Update::DoNothing;
+    };
+    let Some(path) = picked.path.into_option() else {
+        return Update::DoNothing;
+    };
+    let path = std::path::PathBuf::from(path.as_string().as_str());
+    let handle = data.clone();
+    let Some(mut s) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    open_external(&mut s, &mut info, &handle, &path);
+    Update::RefreshDom
+}
+
+/// File > Export: a copy of the shown deck as `<title>.show` in `show/exports/`, the file another
+/// AzShow opens.
+pub fn export_deck(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Update {
+    sync_editing(s, info);
+    let Some(ed) = s.editor() else {
+        return Update::DoNothing;
+    };
+    let name = export_name(&ed.deck.title, "show");
+    let bytes = ed.deck.to_json().into_bytes();
+    s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
+    spawn(info, app, s, Job::Export { name, bytes });
+    Update::RefreshDom
 }
 
 /// Runs `cmd` with the state at hand.
@@ -457,7 +653,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         // window; its OK / Cancel return to where the user was.
         C::OpenBackstage(BackstagePage::Options) if s.kit.is_some() => {
             sync_editing(s, info);
-            if let Some(ed) = s.editor.as_mut() {
+            if let Some(ed) = s.editor_mut() {
                 ed.stop_editing();
             }
             if let Some(kit_ref) = &s.kit {
@@ -467,11 +663,12 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::OpenBackstage(page) => {
             sync_editing(s, info);
-            if let Some(ed) = s.editor.as_mut() {
+            if let Some(ed) = s.editor_mut() {
                 ed.stop_editing();
             }
             s.screen = Screen::Backstage;
             s.page = *page;
+            s.sheet_deck = None;
             if *page == BackstagePage::Open {
                 spawn(info, app, s, Job::List);
             }
@@ -481,7 +678,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             return Update::RefreshDom;
         }
         C::CloseBackstage => {
-            if s.editor.is_some() {
+            if s.editor().is_some() {
                 s.screen = Screen::Editor;
             }
             return Update::RefreshDom;
@@ -503,21 +700,32 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             return Update::RefreshDom;
         }
         C::NewDeck => {
+            save_if_dirty(s, info, app);
             let theme = themes::theme(s.new_theme, s.new_variant, s.new_fonts);
             let deck = Deck::new(&new_deck_id(), &t("azshow-presentation"), theme, s.new_size);
-            s.media.clear();
-            open_deck(s, deck);
-            s.message = t("azshow-new-presentation-made");
+            if open_deck(s, deck, HashMap::new(), false) {
+                s.message = t("azshow-new-presentation-made");
+            }
             return Update::RefreshDom;
         }
         C::OpenSample => {
+            save_if_dirty(s, info, app);
             let deck = sample_deck(&new_deck_id(), themes::theme(1, 0, 0));
-            s.media.clear();
-            open_deck(s, deck);
-            s.message = t("azshow-sample-opened");
+            if open_deck(s, deck, HashMap::new(), false) {
+                s.message = t("azshow-sample-opened");
+            }
             return Update::RefreshDom;
         }
         C::OpenDeck(id) => {
+            // open already: it takes the screen
+            if let Some(at) = s.index_of(id) {
+                return switch_to(s, info, app, at);
+            }
+            if !s.can_open_more() {
+                s.message = t_args("kit-doc-too-many", &[("count", Arg::from(limits::MAX_OPEN_DECKS))]);
+                return Update::RefreshDom;
+            }
+            save_if_dirty(s, info, app);
             s.message = t_args("azshow-opening", &[("id", Arg::from(id.as_str()))]);
             spawn(info, app, s, Job::Load { id: id.clone() });
             return Update::RefreshDom;
@@ -525,6 +733,36 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         C::RefreshDecks => {
             spawn(info, app, s, Job::List);
             return Update::RefreshDom;
+        }
+        C::ImportDeck => {
+            let _request = FileDialog::open_file(
+                AzString::from(t("azshow-open-file")),
+                OptionString::None,
+                show_filter(),
+                app.clone(),
+                on_deck_picked,
+            );
+            return Update::DoNothing;
+        }
+        C::SwitchDeck(index) => return switch_to(s, info, app, *index),
+        C::CloseDeckAt(index) => return close_at(s, info, app, *index),
+        C::Collab(index, on) => {
+            let Some(d) = s.open.get_mut(*index) else {
+                return Update::DoNothing;
+            };
+            d.collab = *on;
+            s.message = if *on { t(docs::COLLAB_NOTE_KEY) } else { String::new() };
+            return Update::RefreshDom;
+        }
+        C::ExportOf(index, kind) => {
+            // the deck of the row is shown first: the export lays out the deck on screen
+            if matches!(switch_to(s, info, app, *index), Update::DoNothing) {
+                return Update::DoNothing;
+            }
+            return match kind {
+                Export::Pdf => export_pdf(s, app, info),
+                Export::Deck => export_deck(s, app, info),
+            };
         }
         C::RibbonTab(i) => {
             s.ribbon_tab = *i;
@@ -551,6 +789,27 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             f.status.clear();
             return Update::RefreshDom;
         }
+        C::ToggleNotes => {
+            s.notes_open = !s.notes_open;
+            return Update::RefreshDom;
+        }
+        C::ClosePane => {
+            s.notes_open = false;
+            s.find = None;
+            return Update::RefreshDom;
+        }
+        C::ToggleThumbs => {
+            s.thumbs = !s.thumbs;
+            return Update::RefreshDom;
+        }
+        C::NextTheme => {
+            let Some(ed) = s.editor() else {
+                return Update::DoNothing;
+            };
+            let current = themes::index_of(&ed.deck.theme);
+            let next = quick::next_index(current, themes::names().len());
+            return apply(app, s, C::Theme(next), info);
+        }
         C::ShowNext | C::ShowPrev | C::ShowBlank(_) | C::ShowGoto(_) => {
             return show_move(s, app, info, &cmd);
         }
@@ -558,7 +817,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         _ => {}
     }
 
-    if s.editor.is_none() {
+    if s.editor().is_none() {
         return Update::DoNothing;
     }
     // Typing first, so every command sees the text as it is on screen.
@@ -566,11 +825,9 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
 
     match cmd {
         C::Save => {
-            let Some(deck) = s.editor.as_ref().map(|e| e.deck.clone()) else {
-                return Update::DoNothing;
-            };
+            let index = s.active;
             s.message = t("azshow-saving");
-            spawn(info, app, s, Job::Save { deck: Box::new(deck) });
+            save_at(s, info, app, index);
             if s.screen == Screen::Backstage {
                 s.screen = Screen::Editor;
             }
@@ -579,10 +836,28 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         C::ExportPdf => return export_pdf(s, app, info),
         C::ExportImages => return export_image(s, app, info),
         C::CloseDeck => {
-            s.editor = None;
-            s.media.clear();
-            s.screen = Screen::Backstage;
-            s.page = BackstagePage::New;
+            let index = s.active;
+            return close_at(s, info, app, index);
+        }
+        C::Rename(typed) => {
+            s.renaming = false;
+            s.rename_text.clear();
+            let title = match limits::clean_title(&typed) {
+                limits::Title::Kept(title) => title,
+                limits::Title::Cut(title) => {
+                    s.message = t_args("azshow-title-cut", &[("count", Arg::from(limits::MAX_TITLE_CHARS))]);
+                    title
+                }
+                limits::Title::Blank => {
+                    s.message = t("azshow-title-blank");
+                    return Update::RefreshDom;
+                }
+            };
+            if let Some(ed) = s.editor_mut() {
+                if ed.rename(&title) {
+                    println!("AZSHOW_RENAMED {title}");
+                }
+            }
             return Update::RefreshDom;
         }
         C::StartShow { from_current } => return start_show(s, info, from_current),
@@ -595,7 +870,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             return Update::RefreshDom;
         }
         C::View(v) => {
-            if let Some(ed) = s.editor.as_mut() {
+            if let Some(ed) = s.editor_mut() {
                 ed.stop_editing();
             }
             s.view = v;
@@ -604,32 +879,27 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             return Update::RefreshDom;
         }
         C::StopEditing => {
-            if let Some(ed) = s.editor.as_mut() {
+            if let Some(ed) = s.editor_mut() {
                 ed.stop_editing();
             }
             return Update::RefreshDom;
         }
         C::GoToSlide(i) => {
-            if let Some(ed) = s.editor.as_mut() {
+            if let Some(ed) = s.editor_mut() {
                 ed.go_to(i);
                 println!("AZSHOW_SLIDE {}", ed.current + 1);
             }
-            s.view = crate::app::View::Normal;
+            s.view = View::Normal;
             s.screen = Screen::Editor;
             return Update::RefreshDom;
         }
         C::Zoom(delta) => {
-            let (w, h) = window_size(info);
-            let now = s.zoom.unwrap_or_else(|| s.zoom_percent(w, h));
+            let now = s.zoom.unwrap_or_else(|| s.fit_percent.get());
             s.zoom = Some((now + delta as f32).clamp(crate::app::ZOOM_MIN, crate::app::ZOOM_MAX));
             return Update::RefreshDom;
         }
         C::ZoomFit => {
             s.zoom = None;
-            return Update::RefreshDom;
-        }
-        C::ToggleNotes => {
-            s.show_notes = !s.show_notes;
             return Update::RefreshDom;
         }
         C::Picture => {
@@ -653,7 +923,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
     // PowerPoint previews it.
     let preview_transition_after = matches!(cmd, C::Transition(_));
     let preview_build_after = matches!(cmd, C::Animation(Some(_)));
-    let Some(ed) = s.editor.as_mut() else {
+    let Some(ed) = s.editor_mut() else {
         return Update::DoNothing;
     };
     let editing = ed.editing.is_some();
@@ -678,17 +948,31 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::Cut | C::Copy | C::Paste | C::Duplicate | C::Delete | C::SelectAll => return Update::DoNothing,
         C::NewSlide(layout) => {
+            if !limits::can_add_slides(ed.deck.slides.len(), 1) {
+                s.message = t_args("azshow-too-many-slides", &[("count", Arg::from(limits::MAX_SLIDES))]);
+                return Update::RefreshDom;
+            }
             ed.new_slide(layout);
             println!("AZSHOW_SLIDES {} {}", ed.deck.slides.len(), ed.current + 1);
         }
         C::Layout(layout) => ed.apply_layout(layout),
+        C::NextLayout => {
+            let at = LayoutKind::ALL.iter().position(|l| *l == ed.slide().layout).unwrap_or(0);
+            ed.apply_layout(LayoutKind::ALL[quick::next_index(at, LayoutKind::ALL.len())]);
+        }
         C::ResetSlide => ed.reset_slide(),
         C::AddSection => {
             let n = ed.deck.slides.iter().filter(|sl| sl.section.is_some()).count() + 1;
             ed.add_section(&t_args("azshow-section-n", &[("n", Arg::from(n.to_string()))]));
         }
         C::ToggleHidden => ed.toggle_hidden(),
-        C::DuplicateSlides => ed.duplicate_slides(),
+        C::DuplicateSlides => {
+            if !limits::can_add_slides(ed.deck.slides.len(), ed.selected_slides().len()) {
+                s.message = t_args("azshow-too-many-slides", &[("count", Arg::from(limits::MAX_SLIDES))]);
+                return Update::RefreshDom;
+            }
+            ed.duplicate_slides();
+        }
         C::DeleteSlides => ed.delete_slides(),
         C::Align(a) => ed.set_align(a),
         C::Bullets => ed.toggle_bullets(),
@@ -757,3 +1041,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
     }
     Update::RefreshDom
 }
+
+#[cfg(test)]
+#[path = "commands_test.rs"]
+mod commands_test;

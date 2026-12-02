@@ -153,12 +153,31 @@ def not_applicable(scn, platform, reason):
 
 # ---- the platform runs -----------------------------------------------------------------------------------------------------------------
 
+# The variable that names the data root of every Azlin app (examples/azul-appkit/src/data.rs `DATA_VAR`): an app of the kit keeps its library, its
+# settings and its pinned view under it, and without it under the user's own data folder, where the next file of the same app finds them.
+DATA_VAR = "AZLIN_DATA"
+
+
+def desktop_env(scn, out, base=None):
+    """The environment of one scenario file's run in a desktop host app: the engine's executor (AZ_E2E=<file>), the headless backend, no log, and a data
+    root of its own (`<out>/data/<file stem>`, made empty here), so that a file starts from the first start of the app, whatever the files before it
+    left in the data folder: the calculator's pinned view (`calculator_popups` pins Convert, so `calculator_programmer`, which runs next, found no
+    programmer calculator at 720 x 560) and the reader's library (`reader_desktop_tools` left the sample book, so `reader_first_look` found no empty
+    library). The apps are read from `base` (default: this process's environment)."""
+    import os
+    env = dict(os.environ if base is None else base, AZ_E2E=str(Path(scn["file"]).resolve()), AZ_BACKEND="headless", AZ_LOG="off")
+    root = Path(out) / "data" / Path(scn["rel"]).stem
+    root.mkdir(parents=True, exist_ok=True)
+    env[DATA_VAR] = str(root.resolve())
+    return env
+
+
 def run_desktop(scns, bins, out, timeout=240, azul_doc=""):
     """The desktop run, two columns. `desktop`: the file runs in the host app's binary of the desktop QA build (the shipped libazul with the e2e
     executor, AZ_E2E=<file>, the headless backend) when one is given: the same path the phones take. `runner`: a file that MOUNTS its own DOM also
     runs in-process, headless, in `azul-doc e2e <file> --keep-going --jobs 1` (the CI's harness, `azul_layout::e2e` without a shell). A file
-    that asserts the DOM of a desktop C example is run by neither, with the reason."""
-    import os
+    that asserts the DOM of a desktop C example is run by neither, with the reason. Each file of a host app runs on a data root of its own
+    (`desktop_env`: the files are independent of one another and of the order they run in)."""
     records = []
     raw_dir = Path(out) / "raw" / "desktop"
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -180,7 +199,7 @@ def run_desktop(scns, bins, out, timeout=240, azul_doc=""):
         if host not in bins:
             records += not_applicable(scn, "desktop", NO_DESKTOP_BUILD_REASON.format(host=host))
             continue
-        env = dict(os.environ, AZ_E2E=str(Path(scn["file"]).resolve()), AZ_BACKEND="headless", AZ_LOG="off")
+        env = desktop_env(scn, out)
         started = time.time()
         try:
             done = subprocess.run([bins[host]], env=env, capture_output=True, text=True, timeout=timeout)
@@ -214,6 +233,21 @@ def android_shot_dir(package, stem):
     return base + stem[:max(room, 1)]
 
 
+# The runtime permissions an app asks for while a scenario file runs, granted once after the install. A system permission dialog is a task of
+# its own and STAYS in front of the app's next cold start: the notification right that AzClock asks for when its first alarm is armed left the
+# permission controller's dialog on top, `am start` answered "delivered to the running top-most instance" and the next three files of the clock
+# were "the app never started" (run 46947688844, the system's lines in raw/android/clock_pages.txt). A package that did not declare a permission
+# answers `pm grant` with an error, which is ignored.
+RUNTIME_PERMISSIONS = ("android.permission.POST_NOTIFICATIONS",)
+# the package that shows the dialogs: stopped before every start, so that a dialog an earlier file left (an app's other rights) is gone
+PERMISSION_DIALOG_PACKAGE = "com.android.permissioncontroller"
+
+
+def grant_commands(package):
+    """The shell commands that grant `package` the runtime permissions a scenario file may make it ask for."""
+    return [f"pm grant {package} {permission}" for permission in RUNTIME_PERMISSIONS]
+
+
 def run_android(scns, apks, out, serial="", timeout=240, shots=""):
     """The Android run: per host app its APK is installed once; per file the scenario is pushed, its path becomes `debug.az.e2e`, the app
     is started cold and the file's report is read from logcat when the process has exited. `shots`: a folder on this machine; the engine's
@@ -243,6 +277,9 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
             devices[host] = dev if "Success" in install else None
             if devices[host] is None:
                 print(f"install of {host} failed: {install.strip()[-160:]}")
+            else:
+                for command in grant_commands(dev.package):
+                    dev.sh(command)
         dev = devices[host]
         if dev is None:
             records += not_applicable(scn, "android", f"the e2e APK of {host} did not install")
@@ -256,9 +293,10 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
         shot_dev = android_shot_dir(dev.package, stem) if shots else ""
         dev.sh(f"setprop debug.az.env 'AZ_E2E_SHOT_DIR={shot_dev or '/data/user/0/' + dev.package + '/cache'}'")
         dev.sh(f"am force-stop {dev.package}")
+        dev.sh(f"am force-stop {PERMISSION_DIALOG_PACKAGE}")
         dev.adb("logcat", "-c")
         started = time.time()
-        dev.launch(cold=True)
+        launched = dev.launch(cold=True)
         seen, ended = False, False
         while time.time() - started < timeout:
             alive = dev.alive()
@@ -276,7 +314,16 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
             time.sleep(3.0)
         text = dev.adb("logcat", "-d", "-v", "raw", "RustStdoutStderr:I", "*:S", timeout=120)
         crash = dev.adb("logcat", "-d", "-b", "crash", "-v", "threadtime", timeout=60)
-        (raw_dir / (Path(scn["rel"]).stem + ".txt")).write_text(text + ("\n== crash buffer\n" + crash if crash.strip() else ""), encoding="utf-8")
+        raw = text + ("\n== crash buffer\n" + crash if crash.strip() else "")
+        if not seen:
+            # an app that never showed up leaves no log of its own: what the system says about the start (the `am start` answer and the activity
+            # manager's lines of the package: a crash loop that blocks the next start is written there) is what says why
+            system = dev.adb("logcat", "-d", "-b", "all", "-v", "threadtime", timeout=60)
+            lines = [l for l in system.splitlines() if dev.package in l or "AndroidRuntime" in l or "libc " in l or "DEBUG " in l]
+            front = dev.sh("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", timeout=60) + dev.sh("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'", timeout=60)
+            raw += ("\n== am start\n" + str(launched).strip() + "\n== what has the screen\n" + str(front).strip()
+                    + "\n== the system's lines of the package (the last 80)\n" + "\n".join(lines[-80:]) + "\n")
+        (raw_dir / (Path(scn["rel"]).stem + ".txt")).write_text(raw, encoding="utf-8")
         dev.sh("am force-stop " + dev.package)
         if shot_dev:
             dest = Path(shots) / stem
@@ -291,6 +338,21 @@ def run_android(scns, apks, out, serial="", timeout=240, shots=""):
         if dev is not None:
             dev.sh("setprop debug.az.e2e ''")
     return records
+
+
+# How long a start is waited for, counted from when `simctl launch` has RETURNED, and how many starts are made. A Simulator that has just booted
+# refuses or loses the first starts after an install (the first two files of the calculator in run 46966620251 left no console at all, "the app never
+# started", while the third file's start of the same install ran): the start is asked for again before the file is given up.
+IOS_START_SECONDS = 25
+IOS_START_TRIES = 3
+
+
+def ios_start_step(seen, waited, tries):
+    """What the iOS run does while a file's app has not been seen: `wait` (seen, or not yet long enough), `again` (long enough and starts are left:
+    launch it once more) or `give up` (the last start was waited for in vain)."""
+    if seen or waited <= IOS_START_SECONDS:
+        return "wait"
+    return "again" if tries < IOS_START_TRIES else "give up"
 
 
 def run_ios(scns, app_zips, udid, out, timeout=240, shots=""):
@@ -333,7 +395,9 @@ def run_ios(scns, app_zips, udid, out, timeout=240, shots=""):
         started = time.time()
         # /tmp: the Simulator's host folder; with `shots` one folder per file in it, the engine's frames of that file
         shot_dir = str(Path(shots).resolve() / Path(scn["rel"]).stem) if shots else "/tmp"
-        dev.launch(extra_env={"AZ_E2E": str(Path(scn["file"]).resolve()), "AZ_E2E_SHOT_DIR": shot_dir}, cold=True)
+        env = {"AZ_E2E": str(Path(scn["file"]).resolve()), "AZ_E2E_SHOT_DIR": shot_dir}
+        launched = dev.launch(extra_env=env, cold=True)
+        tries, waited_from = 1, time.time()    # `simctl launch` can take its 25 s itself: the app is waited for from when it has returned
         seen, ended = False, False
         while time.time() - started < timeout:
             alive = dev.alive()
@@ -341,13 +405,19 @@ def run_ios(scns, app_zips, udid, out, timeout=240, shots=""):
             if seen and not alive:
                 ended = True
                 break
-            if not seen and time.time() - started > 25:
+            step = ios_start_step(seen, time.time() - waited_from, tries)
+            if step == "give up":
                 break
+            if step == "again":
+                tries += 1
+                launched = dev.launch(extra_env=env, cold=True)
+                waited_from = time.time()
             time.sleep(1.0)
         text = dev.console_text()
         (raw_dir / (Path(scn["rel"]).stem + ".txt")).write_text(text, encoding="utf-8")
         why = ("the app was still running after the timeout" if not ended and seen else
-               "the app never started" if not seen else "the app exited without a verdict")
+               f"the app never started ({tries} starts; simctl said: {str(launched.get('err') or launched.get('out') or '').strip()[:160]})" if not seen
+               else "the app exited without a verdict")
         records += records_for(scn, "ios", text, started, why)
     return records
 

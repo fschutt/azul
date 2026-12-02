@@ -172,6 +172,11 @@ mod key_names_tests;
 #[cfg(test)]
 mod app_commands_tests;
 
+// The share sheet and the open requests: `share` is checked against the limits and recorded, `assert_shared`
+// reads it back, `simulate_open` queues what the system would ask the app to open.
+#[cfg(test)]
+mod files_ops_tests;
+
 // The system-sound ops: a callback asks for sounds, the window's SoundManager records them, `assert_sound`
 // and `assert_no_sound` read the recording (run through the real dispatcher on a headless window).
 #[cfg(test)]
@@ -233,6 +238,10 @@ mod wait_settled_tests;
 // pill and its row growing with their text.
 #[cfg(test)]
 mod text_scale_chrome_tests;
+// The hint chip of a flipping tab panel through the real dispatcher: a finger that pulls shows it as one row (the arrow, then
+// the name) at the edge the pull comes from.
+#[cfg(test)]
+mod tab_flip_chip_tests;
 
 // A mounted virtual view: the rows it materializes follow the scroll offset, the document stays
 // whole for the scroll bar, and a view that cannot land is refused at the `mount` (E2E-M1).

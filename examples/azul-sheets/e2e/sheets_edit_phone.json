@@ -1,0 +1,100 @@
+[
+  {
+    "name": "azsheets_edit_phone",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzSheets on a Pixel 8: a cell opened for editing and a formula typed into it. (The engine has no step that raises the soft keyboard's inset yet; the lift is the shell's pads, unit-tested.)",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "selector": "#__azsheets_grid"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "key_down",
+        "key": "Home",
+        "modifiers": {
+          "ctrl": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "Home"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "key_down",
+        "key": "F2"
+      },
+      {
+        "op": "key_up",
+        "key": "F2"
+      },
+      {
+        "op": "text_input",
+        "text": "=SUM(A1:A3)"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

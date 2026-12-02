@@ -927,6 +927,8 @@ fn build(sheet: BottomSheet) -> Dom {
         origin: None,
     });
 
+    // The system's text colour, not `currentColor`: the CSS parser has no such keyword, it drops the declaration and the pill had no
+    // background at all (an empty grip band on every platform).
     let pill = styled(
         Dom::create_div(),
         "width: 40px; height: 4px; border-radius: 2px; background: system:text; opacity: 0.45;",

@@ -49,7 +49,9 @@ use azul_css::{
             StyleBorderTopColor, StyleBorderTopLeftRadius, StyleBorderTopRightRadius,
             StyleBorderTopStyle, StyleBoxShadow, StyleLetterSpacing, StyleTextColor,
             StyleTextDecoration, LinearGradient, NormalizedLinearColorStop,
-            NormalizedLinearColorStopVec,
+            NormalizedLinearColorStopVec, BackgroundPositionHorizontal, BackgroundPositionVertical,
+            PixelValueSize, RadialGradient, RadialGradientSize, Shape, StyleBackgroundPosition,
+            StyleBackgroundRepeat, StyleBackgroundSize,
         },
     },
 };
@@ -97,6 +99,65 @@ pub(crate) const fn ink(color: ColorU) -> CssProperty {
 #[must_use]
 pub(crate) fn themed_fill(light: ColorU, dark: ColorU) -> [CssPropertyWithConditions; 2] {
     CssPropertyWithConditions::themed(fill(light), fill(dark))
+}
+
+/// The side of the tile a [`corner_dot`] is painted on, px: the dot is half of it in radius.
+pub(crate) const CORNER_DOT_PX: f32 = 4.0;
+
+/// A dot in the bottom-right corner of a box, with its dark twin: what a grid draws instead of its lines, at the
+/// place where the corners of four cells meet (every cell has its own, and the corners it shares with the cell
+/// beside it and the cell under it stand a few px apart).
+///
+/// ONE background layer, so a cell needs no node of its own for it: a radial gradient on a [`CORNER_DOT_PX`] tile
+/// that stands in the corner of the padding box and does not repeat. azul's radial sizes are keywords, and
+/// `closest-side` of a square tile is its half, so the dot is the same size in a narrow column and a wide one. The
+/// dot is solid out to 60 % of its radius and fades to nothing at the edge, so it is round on the CPU renderer too.
+/// The light value comes first and the dark one right after it, as every `themed_*` helper has it; the tile's size,
+/// place and repeat are the same in both modes.
+#[must_use]
+pub(crate) fn corner_dot(light: ColorU, dark: ColorU) -> Vec<CssPropertyWithConditions> {
+    let layer = |color: ColorU| {
+        StyleBackgroundContent::RadialGradient(RadialGradient {
+            shape: Shape::Circle,
+            size: RadialGradientSize::ClosestSide,
+            position: StyleBackgroundPosition {
+                horizontal: BackgroundPositionHorizontal::Center,
+                vertical: BackgroundPositionVertical::Center,
+            },
+            extend_mode: ExtendMode::Clamp,
+            stops: NormalizedLinearColorStopVec::from_vec(alloc::vec![
+                NormalizedLinearColorStop::new(PercentageValue::const_new(0), color),
+                NormalizedLinearColorStop::new(PercentageValue::const_new(60), color),
+                NormalizedLinearColorStop::new(
+                    PercentageValue::const_new(100),
+                    ColorU::new(color.r, color.g, color.b, 0),
+                ),
+            ]),
+        })
+    };
+    let mut v = CssPropertyWithConditions::themed(
+        layers(alloc::vec![layer(light)]),
+        layers(alloc::vec![layer(dark)]),
+    )
+    .to_vec();
+    v.push(CssPropertyWithConditions::simple(CssProperty::const_background_size(
+        alloc::vec![StyleBackgroundSize::ExactSize(PixelValueSize {
+            width: PixelValue::px(CORNER_DOT_PX),
+            height: PixelValue::px(CORNER_DOT_PX),
+        })]
+        .into(),
+    )));
+    v.push(CssPropertyWithConditions::simple(CssProperty::const_background_position(
+        alloc::vec![StyleBackgroundPosition {
+            horizontal: BackgroundPositionHorizontal::Right,
+            vertical: BackgroundPositionVertical::Bottom,
+        }]
+        .into(),
+    )));
+    v.push(CssPropertyWithConditions::simple(CssProperty::const_background_repeat(
+        alloc::vec![StyleBackgroundRepeat::NoRepeat].into(),
+    )));
+    v
 }
 
 /// A resting ink with its dark twin (`const`: usable in a `static` base).
@@ -1317,6 +1378,36 @@ pub(crate) fn touch_target_floor() -> [CssPropertyWithConditions; 4] {
             CssProperty::const_min_height(LayoutMinHeight::const_px(IOS_TOUCH_TARGET)),
             on(OsCondition::IOS),
         ),
+    ]
+}
+
+/// `min-width` alone of a touch target, for Android and iOS only: a column of cells a finger presses is as wide as the floor whatever a
+/// cell holds (the weekday names over the day cells of a calendar).
+#[must_use]
+pub(crate) fn touch_target_floor_across() -> [CssPropertyWithConditions; 2] {
+    let on = |os: OsCondition| DynamicSelector::Os(os);
+    [
+        CssPropertyWithConditions::with_condition(
+            CssProperty::const_min_width(LayoutMinWidth::const_px(ANDROID_TOUCH_TARGET)),
+            on(OsCondition::Android),
+        ),
+        CssPropertyWithConditions::with_condition(
+            CssProperty::const_min_width(LayoutMinWidth::const_px(IOS_TOUCH_TARGET)),
+            on(OsCondition::IOS),
+        ),
+    ]
+}
+
+/// A `line-height` as tall as the floor, for Android and iOS only: the number of a cell that [`touch_target_floor`] made as tall as the floor
+/// stays in its middle (its line box is the cell).
+#[must_use]
+pub(crate) fn touch_target_line_height() -> [CssPropertyWithConditions; 2] {
+    let line = |px: isize| {
+        CssProperty::const_line_height(StyleLineHeight::Length(PixelValue::const_px(px)))
+    };
+    [
+        CssPropertyWithConditions::with_condition(line(ANDROID_TOUCH_TARGET), DynamicSelector::Os(OsCondition::Android)),
+        CssPropertyWithConditions::with_condition(line(IOS_TOUCH_TARGET), DynamicSelector::Os(OsCondition::IOS)),
     ]
 }
 

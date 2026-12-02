@@ -17,6 +17,17 @@
 //! the app rebuilds with those rows. The scroll box listens for the SETTLED
 //! gesture, never the wheel, which stays the page's.
 //!
+//! FIXED HEIGHTS (opt in with [`SummaryList::fixed_heights`]): the position of a row in the whole
+//! list is only known when every row has the height the list assumes. With fixed heights a message
+//! row is exactly [`SummaryList::row_height`] tall and a group strip exactly
+//! [`SummaryList::group_height`] (both in px at text scale 1.0, drawn in `rem`, so they grow with
+//! the system's text size and the text inside them still fits), the app names the slots of its group
+//! strips ([`SummaryList::group_slots`]) and the list then knows where every row of the WHOLE list
+//! stands: the spacers add up to the height of the list whichever window is drawn (the list does not
+//! jump when the window slides) and the first row the scroll report names is the row at the top
+//! edge, exactly, at every text scale. Without it the heights are estimates (`row_height` for
+//! every row, the strips included) and the report is only as good as the estimate.
+//!
 //! THE APP OWNS THE SELECTION: a row carries [`SummaryRow::selected`], a
 //! click or an arrow reports [`SummaryListEventKind::Select`] with the
 //! modifiers held, and the shared list selection model
@@ -49,14 +60,15 @@ use azul_core::{
     window::VirtualKeyCode,
 };
 use azul_css::{
+    corety::U64Vec,
     dynamic_selector::{CssPropertyWithConditions, CssPropertyWithConditionsVec},
     impl_option, impl_vec, impl_vec_clone, impl_vec_debug, impl_vec_mut,
     props::{
-        basic::length::FloatValue,
+        basic::{length::FloatValue, pixel::PixelValue},
         layout::{
-            LayoutAlignItems, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
-            LayoutFlexShrink, LayoutFlexWrap, LayoutHeight, LayoutMinHeight, LayoutMinWidth,
-            LayoutOverflow,
+            LayoutAlignItems, LayoutBoxSizing, LayoutDisplay, LayoutFlexDirection,
+            LayoutFlexGrow, LayoutFlexShrink, LayoutFlexWrap, LayoutHeight, LayoutMinHeight,
+            LayoutMinWidth, LayoutOverflow,
         },
         property::CssProperty,
         style::{StyleCursor, StyleUserSelect},
@@ -78,6 +90,10 @@ use crate::{
         tile::{TILE_COLUMN_BASE, TILE_ICON_BASE, TILE_LINE_BASE},
     },
 };
+
+#[path = "summary_list_slots.rs"]
+mod slot_map;
+use slot_map::{measured_scale, SlotMap, ROOT_PX};
 
 static LIST_CLASS: &[IdOrClass] =
     &[Class(AzString::from_const_str("__azul-native-summary-list"))];
@@ -119,6 +135,8 @@ static ROW_SELECTED_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 static GROUP_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-summary-list-group",
 ))];
+/// The class string of [`GROUP_CLASS`], for the scroll report to measure a strip.
+const GROUP_CLASS_NAME: &str = "__azul-native-summary-list-group";
 static ICON_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-summary-list-icon",
 ))];
@@ -171,7 +189,8 @@ pub enum SummaryListEventKind {
     Search,
     /// A scope button was clicked: `index`.
     Scope,
-    /// A scroll settled: the rows `index..end` are in view - render them.
+    /// A scroll settled: the rows `index..end` are in view - render them. With
+    /// [`SummaryList::fixed_heights`] `index` is the row at the top edge, exactly.
     Scroll,
     /// A row was pressed and held (a phone's long press): `index` and `id` name it; the app opens
     /// its quick-action sheet.
@@ -462,6 +481,10 @@ pub struct SummaryList {
     /// The scope buttons over the rows ("All", "Unread"), or empty for
     /// none.
     pub scopes: StringVec,
+    /// The slots of the group strips in the whole list (the index of each strip among the
+    /// `total_rows` rows), ascending: what the list needs, with `fixed_heights`, to know where
+    /// every row of the whole list stands. Empty: the list has no strips.
+    pub group_slots: U64Vec,
     /// The search box's text.
     pub search: AzString,
     /// The search box's prompt when it is empty ("Search Inbox (Ctrl+E)").
@@ -494,9 +517,13 @@ pub struct SummaryList {
     pub total_rows: usize,
     /// The index of `rows[0]` in the whole list.
     pub first_row: usize,
-    /// Every row's height in px (group headers too): what the spacers and
-    /// the scroll window are computed from.
+    /// A message row's height in px at text scale 1.0: what the spacers and the scroll window are
+    /// computed from. With `fixed_heights` the rows are exactly this tall; without it, it is the
+    /// estimate for every row, the group strips included.
     pub row_height: usize,
+    /// A group strip's height in px at text scale 1.0, used with `fixed_heights`: the strips are
+    /// exactly this tall.
+    pub group_height: usize,
     /// The active scope.
     pub scope: usize,
     /// What the mark at a row's end stands for (the flag by default).
@@ -506,6 +533,11 @@ pub struct SummaryList {
     /// Newest first ("Newest on top"); the toggle shows the other text
     /// when unset.
     pub sort_descending: bool,
+    /// The rows and the strips have the exact heights `row_height` and `group_height` (in `rem`,
+    /// so they follow the text size), the spacers are computed from the strips' `group_slots`, and
+    /// the scroll report names the row at the top edge exactly. Off: the rows are as tall as their
+    /// content and the heights are estimates.
+    pub fixed_heights: bool,
 }
 
 /// What a theme decides about a message list: the SKIN of each part, laid
@@ -688,6 +720,7 @@ impl SummaryList {
         Self {
             rows,
             scopes: StringVec::from_const_slice(&[]),
+            group_slots: U64Vec::from_const_slice(&[]),
             search: AzString::from_const_str(""),
             search_placeholder: AzString::from_const_str("Search"),
             sort_label: AzString::from_const_str("Arrange by:"),
@@ -705,10 +738,12 @@ impl SummaryList {
             total_rows,
             first_row: 0,
             row_height: 48,
+            group_height: 24,
             scope: 0,
             mark: SummaryListMark::Flag,
             theme: crate::widgets::themes::OptionUiTheme::None,
             sort_descending: true,
+            fixed_heights: false,
         }
     }
 
@@ -725,7 +760,7 @@ impl SummaryList {
         self
     }
 
-    /// Every row's height in px.
+    /// A message row's height in px at text scale 1.0.
     pub const fn set_row_height(&mut self, row_height: usize) {
         self.row_height = row_height;
     }
@@ -734,6 +769,44 @@ impl SummaryList {
     #[must_use]
     pub const fn with_row_height(mut self, row_height: usize) -> Self {
         self.set_row_height(row_height);
+        self
+    }
+
+    /// A group strip's height in px at text scale 1.0 (used with `fixed_heights`).
+    pub const fn set_group_height(&mut self, group_height: usize) {
+        self.group_height = group_height;
+    }
+
+    /// Builder method for `set_group_height`.
+    #[must_use]
+    pub const fn with_group_height(mut self, group_height: usize) -> Self {
+        self.set_group_height(group_height);
+        self
+    }
+
+    /// The slots of the group strips in the whole list, ascending (used with `fixed_heights`).
+    /// At most 65,536 are taken; the rest are dropped with a diagnostic.
+    pub fn set_group_slots(&mut self, group_slots: U64Vec) {
+        self.group_slots = group_slots;
+    }
+
+    /// Builder method for `set_group_slots`.
+    #[must_use]
+    pub fn with_group_slots(mut self, group_slots: U64Vec) -> Self {
+        self.set_group_slots(group_slots);
+        self
+    }
+
+    /// Whether the rows and the strips have exact heights and the list knows where every row of
+    /// the whole list stands: see the module's FIXED HEIGHTS.
+    pub const fn set_fixed_heights(&mut self, fixed_heights: bool) {
+        self.fixed_heights = fixed_heights;
+    }
+
+    /// Builder method for `set_fixed_heights`.
+    #[must_use]
+    pub const fn with_fixed_heights(mut self, fixed_heights: bool) -> Self {
+        self.set_fixed_heights(fixed_heights);
         self
     }
 
@@ -1110,7 +1183,7 @@ impl SummaryList {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::summary_list(self),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::summary_list(self),
             None => crate::widgets::themes::theme_blocks::follow_app_theme(
@@ -1118,7 +1191,7 @@ impl SummaryList {
                 crate::widgets::themes::flat::summary_list,
                 crate::widgets::themes::flora::summary_list,
             ),
-        }
+        })
     }
 }
 
@@ -1149,6 +1222,10 @@ struct ListShared {
     total_rows: usize,
     first_row: usize,
     row_height: usize,
+    group_height: usize,
+    /// Exact heights: the scroll report and the page keys read the slots, not the estimate.
+    fixed: bool,
+    slots: SlotMap,
 }
 
 /// Hands `event` to `hook`.
@@ -1277,7 +1354,17 @@ extern "C" fn on_row_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     let shift = ks.shift_down();
     let ctrl = ks.primary_down();
-    let (on_select, on_open, on_delete, total_rows, first_row, row_height) = {
+    let (
+        on_select,
+        on_open,
+        on_delete,
+        total_rows,
+        first_row,
+        row_height,
+        group_height,
+        fixed,
+        slots,
+    ) = {
         let Some(shared) = shared.downcast_ref::<ListShared>() else {
             return Update::DoNothing;
         };
@@ -1288,6 +1375,9 @@ extern "C" fn on_row_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             shared.total_rows,
             shared.first_row,
             shared.row_height,
+            shared.group_height,
+            shared.fixed,
+            shared.slots.clone(),
         )
     };
 
@@ -1326,7 +1416,12 @@ extern "C" fn on_row_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
     let page = {
         let height = info.get_node_size(rows_box).map_or(0.0, |s| s.height);
-        ((height / row_height.max(1) as f32).floor() as usize).max(1)
+        if fixed {
+            let scale = rows_scale(&info, rows_box, row_height, group_height);
+            slots.page(f64::from(height), scale)
+        } else {
+            ((height / row_height.max(1) as f32).floor() as usize).max(1)
+        }
     };
     let last = rows.len() - 1;
     let target = match key {
@@ -1448,14 +1543,23 @@ extern "C" fn on_rows_scroll_settled(mut data: RefAny, info: CallbackInfo) -> Up
     let Some(shared) = data.downcast_ref::<ListShared>() else {
         return Update::DoNothing;
     };
-    let (offset, size) = scroll_window_of(&info, info.get_hit_node());
+    let rows_box = info.get_hit_node();
+    let (offset, size) = scroll_window_of(&info, rows_box);
     #[allow(clippy::cast_precision_loss)]
-    let (first, end) = ListView::visible_row_range(
-        offset.y,
-        size.height,
-        shared.row_height as f32,
-        shared.total_rows,
-    );
+    let (first, end) = if shared.fixed {
+        // the rows are in rem: the scroll offset is in the px they really have
+        let scale = rows_scale(&info, rows_box, shared.row_height, shared.group_height);
+        shared
+            .slots
+            .visible_range(f64::from(offset.y), f64::from(size.height), scale)
+    } else {
+        ListView::visible_row_range(
+            offset.y,
+            size.height,
+            shared.row_height as f32,
+            shared.total_rows,
+        )
+    };
     let mut event = SummaryListEvent::create(SummaryListEventKind::Scroll, first, 0);
     event.end = end;
     fire(&shared.on_scroll, info, event)
@@ -1473,13 +1577,49 @@ fn click(event: EventFilter, cb: extern "C" fn(RefAny, CallbackInfo) -> Update, 
     }
 }
 
-/// A spacer `rows` rows tall.
-#[allow(clippy::cast_possible_wrap)]
-fn spacer(rows: usize, row_height: usize) -> Dom {
+/// The scale the rows really have: the height of a rendered message row over its nominal one,
+/// else a strip's (1 where neither is rendered). The rows of a fixed-height list are in `rem`,
+/// so this is the system's text scale as the layout applied it.
+fn rows_scale(
+    info: &CallbackInfo,
+    rows_box: azul_core::dom::DomNodeId,
+    row_height: usize,
+    group_height: usize,
+) -> f64 {
+    let height_of = |class: &str| {
+        roving::items_of(info, rows_box, class)
+            .first()
+            .and_then(|node| info.get_node_size(*node))
+            .map(|size| size.height)
+    };
+    match height_of(ROW_CLASS_NAME) {
+        Some(real) => measured_scale(Some(real), row_height),
+        None => measured_scale(height_of(GROUP_CLASS_NAME), group_height),
+    }
+}
+
+/// `nominal_px` (px at text scale 1.0) as a length in `rem`: it grows with the text size.
+fn rem_height(nominal_px: f64) -> LayoutHeight {
+    LayoutHeight::Px(PixelValue::rem((nominal_px / ROOT_PX) as f32))
+}
+
+/// The box of a row or a strip with an EXACT height: `nominal_px` at text scale 1.0, in `rem`,
+/// padding and border inside it, whatever does not fit cut off.
+fn fixed_box(nominal_px: usize) -> [CssPropertyWithConditions; 4] {
+    [
+        CssPropertyWithConditions::simple(CssProperty::height(rem_height(nominal_px as f64))),
+        CssPropertyWithConditions::simple(CssProperty::const_box_sizing(
+            LayoutBoxSizing::BorderBox,
+        )),
+        CssPropertyWithConditions::simple(CssProperty::const_overflow_x(LayoutOverflow::Hidden)),
+        CssPropertyWithConditions::simple(CssProperty::const_overflow_y(LayoutOverflow::Hidden)),
+    ]
+}
+
+/// A spacer `height` tall: the rows outside the window.
+fn spacer(height: LayoutHeight) -> Dom {
     let mut style = SUMMARY_LIST_SPACER_BASE.to_vec();
-    style.push(CssPropertyWithConditions::simple(CssProperty::const_height(
-        LayoutHeight::const_px((rows * row_height) as isize),
-    )));
+    style.push(CssPropertyWithConditions::simple(CssProperty::height(height)));
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(SPACER_CLASS))
         .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
@@ -1498,6 +1638,7 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
     let SummaryList {
         rows,
         scopes,
+        group_slots,
         search,
         search_placeholder,
         sort_label,
@@ -1515,13 +1656,26 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         total_rows,
         first_row,
         row_height,
+        group_height,
         scope,
         mark,
         theme,
         sort_descending,
+        fixed_heights,
     } = list;
     let theme = theme.into_option();
     let row_height = row_height.max(1);
+    let group_height = group_height.max(1);
+    let slots = SlotMap::new(row_height, group_height, group_slots.as_ref(), total_rows);
+    if slots.dropped() > 0 {
+        let dropped = slots.dropped();
+        azul_core::diagnostics::emit_once(0x5c11_5701, || {
+            alloc::format!(
+                "SummaryList: {dropped} group slot(s) past the limit of {} were dropped",
+                slot_map::MAX_GROUP_SLOTS
+            )
+        });
+    }
     let has_scroll_hook = on_scroll.is_some();
     let shared = RefAny::new(ListShared {
         on_select,
@@ -1537,6 +1691,9 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         total_rows,
         first_row,
         row_height,
+        group_height,
+        fixed: fixed_heights,
+        slots: slots.clone(),
     });
 
     // The search row: the search box, then the scope buttons.
@@ -1625,16 +1782,26 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         .position(|i| rows.as_ref()[*i].selected)
         .unwrap_or(0);
     let mut row_doms: Vec<Dom> = Vec::with_capacity(rows.as_ref().len() + 2);
-    row_doms.push(spacer(first_row, row_height));
-    let mut message_at = 0usize;
     let window = rows.as_ref().len();
+    // the rows outside the window stand in as spacers: with fixed heights their exact height, else
+    // `row_height` each
+    row_doms.push(spacer(if fixed_heights {
+        rem_height(slots.above(first_row))
+    } else {
+        LayoutHeight::const_px((first_row * row_height) as isize)
+    }));
+    let mut group_skin = look.group.clone();
+    if fixed_heights {
+        group_skin.extend(fixed_box(group_height));
+    }
+    let mut message_at = 0usize;
     for (i, row) in rows.into_library_owned_vec().into_iter().enumerate() {
         let index = first_row + i;
         if row.kind == SummaryRowKind::Group {
             row_doms.push(
                 Dom::create_div()
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(GROUP_CLASS))
-                    .with_css_props(part(SUMMARY_LIST_STRIP_BASE, &look.group))
+                    .with_css_props(part(SUMMARY_LIST_STRIP_BASE, &group_skin))
                     .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                         role: azul_core::a11y::AccessibilityRole::Grouping,
                         accessibility_name: Some(row.subject.clone()).into(),
@@ -1745,6 +1912,9 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
             skin.extend(look.row_selected.iter().cloned());
             classes.push(ROW_SELECTED_CLASS[0].clone());
         }
+        if fixed_heights {
+            skin.extend(fixed_box(row_height));
+        }
         let callbacks = alloc::vec![
             click(EventFilter::Hover(HoverEventFilter::Click), on_row_click, data.clone()),
             click(
@@ -1793,10 +1963,11 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         );
         message_at += 1;
     }
-    row_doms.push(spacer(
-        total_rows.saturating_sub(first_row + window),
-        row_height,
-    ));
+    row_doms.push(spacer(if fixed_heights {
+        rem_height(slots.below(first_row + window))
+    } else {
+        LayoutHeight::const_px((total_rows.saturating_sub(first_row + window) * row_height) as isize)
+    }));
     let mut rows_box = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(ROWS_CLASS))
         .with_css_props(part(SUMMARY_LIST_ROWS_BASE, &look.rows))
@@ -2575,3 +2746,7 @@ mod a_sort_header_fits_its_column_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "summary_list_fixed_test.rs"]
+mod summary_list_fixed_test;

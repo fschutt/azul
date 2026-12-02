@@ -381,9 +381,24 @@ apksigner sign --ks debug.keystore --ks-pass pass:android aligned.apk
 **Files to copy** into your project (Java glue + manifest template) live in
 [`scripts/android/`](https://github.com/fschutt/azul/tree/master/scripts/android):
 `AndroidManifest.xml` (sets `android.app.lib_name` to your lib), `AzulActivity.java`
-(the `NativeActivity` subclass), `NativeGestureBridge.java`, `AzulFilePicker.java`.
+(the `NativeActivity` subclass), `NativeGestureBridge.java`, `AzulFilePicker.java` (the hand-over of a picker's result),
+`AzulShareProvider.java` (serves the files the app shares) and `AzulOpenIntent.java` (hands the intents that open the app to the
+engine). Copy all of `scripts/android/*.java`: `AzulActivity` imports most of them.
 The manifest's `lib_name` must match your `cdylib` name. Simplest path:
 `bash scripts/build-android.sh aarch64-linux-android <AppName> <com.pkg>`.
+
+**Files the app opens, and links.** An app that opens files from other apps (a mail attachment, a file in a file manager) or
+takes links (`mailto:`, `geo:`, its own scheme) declares them once, as a JSON file named by `AZ_DOCUMENTS`
+(`{"documents": [{"name": "Markdown document", "role": "editor", "extensions": ["md"], "mime": ["text/markdown"], "uti":
+"net.daringfireball.markdown"}], "links": {"schemes": ["mailto"]}}`): `build-android.sh` turns it into the intent filters of the
+activity (`python3 scripts/documents_manifest.py android <file>`) and `build-ios.sh` into `CFBundleDocumentTypes`,
+`CFBundleURLTypes` and the keys for opening in place. The repository's apps declare it in `scripts/demo_apps.toml`
+(`[[app.documents]]`, `[app.links]`). The app reads what arrives with `CallbackInfo::set_open_handler` and `get_open_request`.
+The activity is `singleTask`: a file shared while the app runs reaches the one instance.
+
+**All files access** (`MANAGE_EXTERNAL_STORAGE`) is the exception to scoped storage and a store policy matter: an app that
+wants it lists `android.permission.MANAGE_EXTERNAL_STORAGE` in `[app.android] permissions` of a build of its own; without it
+`Documents::all_files_access()` says `Unavailable`, and the person gives folders one by one (`FileDialog::open_folder`).
 
 Declare permissions in `AndroidManifest.xml` (`CAMERA`, `RECORD_AUDIO`,
 `ACCESS_FINE_LOCATION`, `INTERNET`, …) and request the dangerous ones at runtime.
@@ -522,10 +537,15 @@ inside `info.get_safe_area_insets()`. The soft keyboard is a separate inset (`Sa
 does not shrink the root, the engine scrolls the focused text field into view above it.
 
 **Touch targets.** Material asks for 48 dp, Apple for 44 pt. On a phone the engine's `Button`, `TextInput` and
-`DropDown` and the rows of a `Backstage`'s navigation and of a popup menu (a drop-down's choices, a context menu) are at least that big in each direction (a link keeps the
+`DropDown`, the tools of a `Toolbar`, the choices of a `Segmented`, the arrows and the AM/PM toggle of a `TimePicker` and the rows of a `Backstage`'s navigation and of a popup menu (a drop-down's choices, a context menu) are at least that big in each direction (a link keeps the
 height of its line, a desktop window keeps the desktop's sizes); the application button of a `Ribbon` is a row of
-its tab picker. Check boxes, switches and radio buttons
-have no such floor yet, and a node of your own with a click callback is as big as you made it: give it 48 dp.
+its tab picker. A control that is small on purpose (a switch is a 36 x 20 dp track, a check box 14 dp, a slider's track 16 dp,
+an icon button or a row of your own with a click callback) keeps its look and is heard from further out: a finger that
+lands beside such a control, on no control's own pixels, presses the nearest one whose box grown to the floor (round its
+centre) holds it. That is the touch hit-slop of the input layer: a control's own pixels always win over a neighbour's
+reach, the edge of a scroller or of an `overflow: hidden` box cuts it, an open popup covers it, and the accessibility tree
+publishes the grown box. It gives a control reach, not size: a row you want read as a target is best 48 dp tall. A `Slider`
+is 200 dp wide; give its root `width: 100%` for a scrubber as wide as its row (the thumb follows the track's width).
 
 **Language.** The phone's language is the system style's language: on Android the activity's configuration (language
 and country, read before the window is made and again when it changes while the app runs), on iOS
@@ -622,6 +642,19 @@ from a scenario. A rail beside the content, under the tab row (the sidebar's 18 
 `TabContent::with_content_inset(px)` / `Ribbon::with_content_inset(px)`: the content starts that far in while the row stays
 the whole width.
 
+**A phone held sideways folds the band by itself.** A landscape phone (865 x 411 dp, an iPhone at 852 x 393) is wider than
+tall, so it keeps the desktop forms (a preview on the right), but their vertical chrome takes most of its height. A window
+of COMPACT HEIGHT, Material's name for a window under 480 dp high on a touch platform (or one that simulates a phone,
+`display_preset`), therefore starts with its tab content folded: the engine sets `WindowFlags::tab_content_hidden` before the
+first layout, a `Ribbon` draws the chevron there whether the app asked for one or not, and the chevron unfolds the band. The
+engine writes the flag only while nobody else has: a value the app started the window with (a writing app that starts folded
+on a phone) and a choice of the person's with the chevron hold for the session, through every rotation; a fold the engine made
+is taken back when the phone is upright again. A desktop window of any height and a phone held upright keep the band. A widget
+of the layout crate that wants a form of its own for the short window (a location bar's crumbs row without the big directory
+name) asks the compact-height rule while the DOM is built, the way its phone rule asks the width, and an app's `layout()` asks
+`info.window_height_less_than(480.0)`: both go through the recorded size queries, so a rotation across the height builds the
+DOM again.
+
 **The strip in the status bar's band.** An app that does not need the clock and the battery while the user works (a
 word processor) gives that row to its tabs: the window draws under the bars (`extend_into_safe_area`), hides the status
 bar (`system_bars.status` as `HiddenTransient`), draws into the cutout area (`system_bars.draw_into_cutout`) and builds
@@ -643,7 +676,9 @@ below. Every other app keeps the default (the root inset below the bars).
 previous or next tab, told to the bar's `on_click` exactly as a tap on a pill is. The rules: (1) content that can scroll
 scrolls first, and a pull that starts with the panel already at the end it pulls past flips (lift, put the finger down
 again, pull); (2) content that does not scroll flips on a swipe either way; (3) a pull moves the content with
-resistance, shows a chip naming the tab a release goes to ("Next: Share"), and flips the moment it crosses 56 px of
+resistance, shows a chip naming the tab a release goes to (an arrow for the way of the finger, up for the next tab and
+down for the previous one, and the tab's name: "↑ Share"; the chip holds no word of a language, so nothing in it waits
+for a translation, and a name that is a Fluent key is translated like the pill's label), and flips the moment it crosses 56 px of
 pull: a finger that carries on flips one tab per 56 px of travel on content that does not scroll, a page that scrolls
 flips once per gesture; a lift that is fast flips on and carries over up to four more tabs in a slowing rhythm; (4)
 the first tab has no previous and the last no next: a stretch, no wrap; (5) never while the finger went down on a nested

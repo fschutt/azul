@@ -96,6 +96,7 @@ mod test_switch_tests;
 mod marks_tests;
 #[cfg(test)]
 mod sync_drive_tests;
+mod mailto;
 mod nav;
 mod ui_account;
 mod ui_backstage;
@@ -104,6 +105,7 @@ mod ui_compose;
 mod ui_frame;
 mod ui_location;
 mod ui_main;
+mod ui_open;
 mod ui_options;
 mod ui_preview;
 mod ui_sheet;

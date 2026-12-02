@@ -150,11 +150,11 @@ mod tests {
     #[test]
     fn every_variant_keeps_its_ink_readable_on_its_ground() {
         for index in 1..names().len() {
-            for variant in 0..VARIANTS.len() {
+            for (variant, name) in VARIANTS.iter().enumerate() {
                 let t = theme(index, variant, 0);
                 let (bg, ink) = (t.colors.background.luminance(), t.colors.text.luminance());
                 let contrast = (bg.max(ink) + 0.05) / (bg.min(ink) + 0.05);
-                assert!(contrast >= 4.5, "{} {}: {contrast}", t.name, VARIANTS[variant]);
+                assert!(contrast >= 4.5, "{} {name}: {contrast}", t.name);
                 assert_eq!(index_of(&t), index);
             }
         }

@@ -353,26 +353,9 @@ pub fn regenerate_layout(
             | azul_core::callbacks::RelayoutReason::ThemeChange
     );
 
-    // Register `OnceLock`-guarded platform capability backends before the layout callback runs so
-    // widgets mounted on frame 0 observe them (and early-return exits do not skip registration).
-    crate::desktop::extra::audio::ensure_mic_backend();
-
-    // Register the platform camera-capture backend once (v4l2 via rscam on
-    // Linux) so CameraWidget shows the real camera where available; guarded.
-    crate::desktop::extra::camera::ensure_camera_backend();
-    crate::desktop::extra::screencap::ensure_screen_backend();
-    // The platform frame scaler the capture fan-out uses (vImage on macOS;
-    // the portable scaler elsewhere) — same seam, same guard.
-    crate::desktop::extra::resample::ensure_frame_resampler();
-    // Same seam for the async OS file picker: on iOS / Android
-    // the resumable `FileDialog::open_file` dispatches to the dispatchers this
-    // installs; the desktop answers the same call synchronously via tfd.
-    crate::desktop::extra::file_picker::ensure_file_picker_backend();
-    // Same seam for the map tile fetcher: a map installs whatever fetcher is
-    // registered here when it mounts, and the worker lives in this crate.
-    crate::desktop::extra::map::ensure_map_tile_fetcher();
-    // And for the video widget's streaming decode worker.
-    crate::desktop::extra::video_codec::ensure_video_decoder();
+    // The platform backends (microphone, camera, screen capture, frame scaler, file picker, map tiles, video decode) are installed by
+    // `App::run` with the App's services (`extra::ensure_platform_backends`), before the first window: this pass comes after the
+    // callbacks of the first tick, which would have found none of them. Nothing is installed here (dll/tests/platform_backends_contract.rs).
 
     // E2E observability: count DOM regenerations (sticky until
     // `reset_frame_counters`) so that a test can assert an interaction did not
@@ -1778,7 +1761,14 @@ pub fn regenerate_layout(
                 retained.styled_dom.rebuild_derived_node_lists();
             }
 
-            if !window_size_changed && !safe_area_moved_precheck && !overlay_retires {
+            // The popups too: one that opened, closed or moved since the root was laid out has to be laid out
+            // (an overlay) or grafted (a dock) although the DOM reads alike. A build that is not the one
+            // before node for node - an icon that resolves to several nodes, a frame the engine draws - never
+            // takes the pre-cascade exit above, so this exit is the one such an app takes on every pass: with
+            // no check here the box the open asked for was never laid out and the popup stayed invisible.
+            let popups_moved = layout_window.transient_overlays_changed()
+                || layout_window.transient_docks_changed();
+            if !window_size_changed && !safe_area_moved_precheck && !overlay_retires && !popups_moved {
                 // Queue `VirtualView` re-invocations whose backing data changed despite equivalent DOM.
                 layout_window.queue_virtual_view_reinvoke_after_rebuild();
                 // And the caret an app asked for with this rebuild (the pre-cascade

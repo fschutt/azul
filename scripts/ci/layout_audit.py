@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """layout_audit.py: what the debug server's layout and accessibility dumps say about how an app fits a phone (standard library only).
 
-    layout_audit.py DIR [--orientation portrait|landscape ...]     re-reads the dumps mobile_e2e.py kept in DIR/logs and prints the report
+    layout_audit.py DIR [portrait|landscape|landscape-unfolded ...]     re-reads the dumps mobile_e2e.py kept in DIR/logs and prints the report
 
 The inputs are the dumps of ONE moment of ONE orientation (mobile_e2e.py writes them as logs/<name>-<orientation>.*):
     nodes-layout-<o>.json     `get_all_nodes_layout`: every DOM node's box in logical pixels (dp on Android)
@@ -200,6 +200,23 @@ def _inside(inner, outer, slack=SLACK_DP):
     return (inner[0] >= outer[0] - slack and inner[1] >= outer[1] - slack and inner[2] <= outer[2] + slack and inner[3] <= outer[3] + slack)
 
 
+# past this much (dp) the accessibility box is LONGER than the border box on an axis: layout rounding is below it
+GROWN_BY_DP = 0.05
+
+
+def _with_grown_axes(border, content):
+    """`border` with each axis on which the accessibility box passes beyond it taken from the accessibility box: the engine's touch hit-slop
+    publishes an interactive node smaller than the platform's floor at the floor's size round its centre (`layout::hit_slop`), and a finger
+    is heard from that far. The content box of an ordinary node lies inside the border box on both axes: nothing changes."""
+    l, t, r, b = border
+    cl, ct, cr, cb = content
+    if cl < l - GROWN_BY_DP or cr > r + GROWN_BY_DP:
+        l, r = min(l, cl), max(r, cr)
+    if ct < t - GROWN_BY_DP or cb > b + GROWN_BY_DP:
+        t, b = min(t, ct), max(b, cb)
+    return (l, t, r, b)
+
+
 def _entry(layout, a11y, rect, why, section=""):
     l, t, r, b = rect
     out = {"node": _name(layout) if layout else (a11y or {}).get("html_tag") or (a11y or {}).get("role") or "?",
@@ -277,6 +294,16 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
             if content is None or _inside(content, border, slack=2.0):
                 return border
         return content
+
+    def target_of(a):
+        """The box a finger is heard from: `box_of`, grown on the axes where the engine's touch hit-slop published a longer accessibility box
+        (a key 47.2 dp tall is 48 dp tall to a finger). Only the touch-target judgement uses it: the bars and the edges are about where a node is
+        DRAWN."""
+        box = box_of(a)
+        b = a.get("bounds")
+        if box and b:
+            return _with_grown_axes(box, tuple(v / scale for v in b))
+        return box
 
     # -- the VISIBLE part of a box: clipped by every ancestor that clips its children or scrolls (any axis), and by the root group (the window's content area)
     all_scrollers = {st.get("node_id") for st in scroll_states(scroll_answer) if st.get("node_id") is not None}
@@ -465,7 +492,7 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
             continue
         if not (a.get("clickable") or role in INTERACTIVE_ROLES):
             continue
-        box = box_of(a)
+        box = target_of(a)
         if not box:
             unknown += 1
             continue
@@ -476,7 +503,7 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
         # a larger tappable ancestor takes the finger anyway
         parent, big_parent = by_id.get(a.get("parent")), False
         while parent is not None:
-            pbox = box_of(parent)
+            pbox = target_of(parent)
             if pbox and (parent.get("clickable") or parent.get("role") in INTERACTIVE_ROLES):
                 if min(pbox[2] - pbox[0], pbox[3] - pbox[1]) >= MIN_TARGET_DP:
                     big_parent = True
@@ -559,7 +586,47 @@ def audit(layout_answer, a11y_answer, state_answer, bars, orientation, scroll_an
         elif raw[at]["w"] == 0 and entry["w"] > 0:
             raw[at] = entry
     result["raw_keys"] = {"count": len(raw), "top": raw}
+    result["a11y_units"] = a11y_units(a11y, layout_by_id, scale, width_dp, bars)
     return result
+
+
+def a11y_units(a11y, layout_by_id, scale, width_dp, bars):
+    """WP-A11Y's E16 (master 3d2c8beee4, 3 Dec 2026): the accessibility tree is published at the density the layout was made with, in DEVICE pixels. Two questions: (1) the root group's
+    bounds equal the window's (the system's app bounds): portrait [0, 128, 1080, 2274] on the Pixel 8 image for every app (before the fix an empty AzReader library was published at 1.0:
+    [0, 48.8, 411.4, 866.3]); (2) a node's accessibility box divided by the density lies inside its layout node's BORDER box (the export is the content box inside it, inset by padding and
+    border; a hit-slop grown box would lie outside it by the slop): the count of nodes that do not is the mixed-units count. -> {"root_bounds": [...] | None, "app_bounds": [...] | None,
+    "root_matches_app": bool | None, "published_in_dp": bool, "compared": n, "outside": m, "outside_top": [...]}"""
+    out = {"root_bounds": None, "app_bounds": None, "root_matches_app": None, "published_in_dp": False, "compared": 0, "outside": 0, "outside_top": []}
+    by_id = {n.get("id"): n for n in a11y}
+    roots = []
+    for n in a11y:
+        up = by_id.get(n.get("parent"))
+        if (up is None or up.get("role") == "Window") and n.get("bounds") and n.get("dom_id") in (0, None):
+            roots.append(n)
+    if roots:
+        root = max(roots, key=lambda n: (n["bounds"][2] - n["bounds"][0]) * (n["bounds"][3] - n["bounds"][1]))
+        out["root_bounds"] = [round(float(v), 1) for v in root["bounds"]]
+        out["published_in_dp"] = bool(width_dp) and abs(float(root["bounds"][2]) - float(root["bounds"][0]) - width_dp) < 2.0 and scale > 1.01
+    app = (bars or {}).get("app")
+    if app:
+        out["app_bounds"] = [round(float(v), 1) for v in app]
+        if out["root_bounds"]:
+            out["root_matches_app"] = all(abs(a - b) <= 2.0 for a, b in zip(out["root_bounds"], out["app_bounds"]))
+    outside = []
+    for a in a11y:
+        b, lay = a.get("bounds"), layout_by_id.get(a.get("node_id"))
+        r = lay.get("rect") if lay else None
+        if not b or not r or a.get("hidden") or a.get("dom_id") not in (0, None) or r.get("width", 0) <= 0 or r.get("height", 0) <= 0:
+            continue
+        if (b[2] - b[0]) <= 0 or (b[3] - b[1]) <= 0:
+            continue
+        out["compared"] += 1
+        content = tuple(float(v) / scale for v in b)           # both are in SCREEN coordinates: the layout rects in dp (the body starts at y 48.8 under the status bar), the accessibility boxes in px
+        if not _inside(content, _rect_dp(r), slack=2.0):
+            outside.append(_entry(lay, a, content, f"accessibility box {[round(float(v), 1) for v in b]} px is not inside the layout box ({scale} px per dp)"))
+    out["outside"] = len(outside)
+    out["outside_top"] = outside[:8]
+    return out
 
 
 # ---- the report -------------------------------------------------------------------------------------------------------------------
@@ -627,6 +694,13 @@ def report_markdown(audits, label=""):
         rk = a["raw_keys"]
         out += [f"### Text that is a localisation key instead of words: {rk['count']}", ""]
         out += _table(rk["top"], ["node", "role", "text", "x", "y", "w", "h"])
+        au = a.get("a11y_units")
+        if au:
+            verdict = "matches" if au["root_matches_app"] else ("DOES NOT match" if au["root_matches_app"] is False else "cannot be compared with")
+            out += [f"### Accessibility tree units (device pixels, the window's own density): the root group {au['root_bounds']} {verdict} the app bounds {au['app_bounds']}"
+                    + ("; it is published in dp (width = the window's dp width)" if au["published_in_dp"] else "")
+                    + f"; {au['outside']} of {au['compared']} nodes have an accessibility box outside their layout box", ""]
+            out += _table(au["outside_top"], ["node", "role", "text", "x", "y", "w", "h", "why"])
         sw = a["sideways_scroll"]
         out += [f"### Scroll containers whose content is wider than the container: {sw['count']} of {sw['scrollers']} ({sw.get('page_level', sw['count'])} page-level: the page scrolls sideways; {sw.get('rows', 0)} rows by design)", ""]
         if sw["top"]:
@@ -692,7 +766,8 @@ def main(argv):
         return 2
     logs = Path(argv[0])
     logs = logs / "logs" if (logs / "logs").is_dir() else logs
-    orients = [a for a in argv[1:] if a in ("portrait", "landscape")] or ["portrait", "landscape"]
+    known = ("portrait", "landscape", "landscape-unfolded", "portrait-text-2.0")        # the last two exist only when the run unfolded the tab content / audited at font scale 2.0
+    orients = [a for a in argv[1:] if a in known] or list(known)
     audits = [x for x in (load_dir(logs, o) for o in orients) if x]
     if not audits:
         print(f"no nodes-layout-<orientation>.json in {logs}")

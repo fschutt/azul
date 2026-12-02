@@ -411,6 +411,11 @@ impl ToastStack {
     /// Resulting `Dom` value from `ToastStack::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(self) -> Dom {
         let Self {
             toasts,
             max_visible,
@@ -1043,10 +1048,10 @@ impl Toast {
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {
-        match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
             UiTheme::Flora => crate::widgets::themes::flora::toast(self),
             UiTheme::Flat => crate::widgets::themes::flat::toast(self),
-        }
+        })
     }
 
     /// Renders the toast with `skin` styling its card, message and close -
