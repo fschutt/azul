@@ -131,7 +131,7 @@ pub(crate) const ICON_GRID_CLICK_SLOP_PX: f32 = 4.0;
 
 // ==== Types ====
 
-/// One item - what the DATA callback answers for an index.
+/// Single grid item returned by the data callback for an index.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct IconGridItem {
@@ -146,9 +146,7 @@ pub struct IconGridItem {
     pub badge: AzString,
     /// The thumbnail, once the app has it (it replaces the icon).
     pub image: OptionImageRef,
-    /// Extra lines under the label, in the secondary ink (an e-reader's
-    /// author and reading progress), or empty for none. The app gives the
-    /// cells the height they need (`IconGrid::with_cell_size`).
+    /// Optional secondary lines shown beneath the label (sized via `IconGrid::with_cell_size`), or empty for label-only items.
     pub lines: StringVec,
     /// The colour of the tile an item without a thumbnail shows its glyph
     /// on (a book without a cover), the glyph in black or white, whichever
@@ -158,6 +156,15 @@ pub struct IconGridItem {
 
 impl IconGridItem {
     /// An item labelled `label` showing the glyph `icon`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `icon` - Icon string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGridItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, icon: AzString) -> Self {
         Self {
@@ -172,6 +179,10 @@ impl IconGridItem {
     }
 
     /// An empty item (no label, no icon).
+    ///
+    /// # Returns
+    ///
+    /// A new `IconGridItem` instance initialized via `empty` (for example `IconGridItem::empty(...)`).
     #[must_use]
     pub const fn empty() -> Self {
         Self::create(AzString::from_const_str(""), AzString::from_const_str(""))
@@ -182,7 +193,7 @@ impl IconGridItem {
         self.image = OptionImageRef::Some(image);
     }
 
-    /// [`Self::set_image`] for the builder chain.
+    /// Builder method for `set_image`.
     #[must_use]
     pub fn with_image(mut self, image: ImageRef) -> Self {
         self.set_image(image);
@@ -194,20 +205,19 @@ impl IconGridItem {
         self.badge = badge;
     }
 
-    /// [`Self::set_badge`] for the builder chain.
+    /// Builder method for `set_badge`.
     #[must_use]
     pub fn with_badge(mut self, badge: AzString) -> Self {
         self.set_badge(badge);
         self
     }
 
-    /// The accessible name (when the label is not enough: "Holiday.jpg,
-    /// photo, 3 MB").
+    /// Sets an explicit accessible name when the visible label alone is insufficient (for example, `"Holiday.jpg, photo, 3 MB"`).
     pub fn set_name(&mut self, name: AzString) {
         self.name = name;
     }
 
-    /// [`Self::set_name`] for the builder chain.
+    /// Builder method for `set_name`.
     #[must_use]
     pub fn with_name(mut self, name: AzString) -> Self {
         self.set_name(name);
@@ -219,20 +229,20 @@ impl IconGridItem {
         self.lines = lines;
     }
 
-    /// [`Self::set_lines`] for the builder chain.
+    /// Builder method for `set_lines`.
     #[must_use]
     pub fn with_lines(mut self, lines: StringVec) -> Self {
         self.set_lines(lines);
         self
     }
 
-    /// The colour of the tile the glyph sits on while there is no
+    /// The color of the tile the glyph sits on while there is no
     /// thumbnail.
     pub const fn set_placeholder(&mut self, color: ColorU) {
         self.placeholder = OptionColorU::Some(color);
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub const fn with_placeholder(mut self, color: ColorU) -> Self {
         self.set_placeholder(color);
@@ -252,7 +262,16 @@ impl azul_core::host_invoker::HostOut for IconGridItem {
     }
 }
 
-/// The DATA callback: the item at `index`.
+/// The data callback: the item at `index`.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Zero-based item index requested from the icon grid data source (for example `0`).
+///
+/// # Returns
+///
+/// `IconGridItem` containing the label, icon spec, and optional badge for the item at `index`.
 pub type IconGridDataSourceCallbackType = extern "C" fn(RefAny, usize) -> IconGridItem;
 impl_widget_callback!(
     IconGridDataSource,
@@ -339,8 +358,7 @@ impl Default for IconGridDrag {
     }
 }
 
-/// The state of a grid the APP keeps. Every [`IconGridEvent`] carries the
-/// next one; store it and rebuild.
+/// Application-owned grid view state; each `IconGridEvent` carries the updated `IconGridView` to store before rebuilding.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct IconGridView {
@@ -355,7 +373,11 @@ pub struct IconGridView {
 }
 
 impl IconGridView {
-    /// Nothing selected, at the top.
+    /// Creates a default `IconGridView` scrolled to the top with an empty selection.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGridView` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self {
@@ -371,7 +393,7 @@ impl IconGridView {
         self.selection = selection;
     }
 
-    /// [`Self::set_selection`] for the builder chain.
+    /// Builder method for `set_selection`.
     #[must_use]
     pub fn with_selection(mut self, selection: ListSelection) -> Self {
         self.set_selection(selection);
@@ -383,7 +405,7 @@ impl IconGridView {
         self.top_row = top_row;
     }
 
-    /// [`Self::set_top_row`] for the builder chain.
+    /// Builder method for `set_top_row`.
     #[must_use]
     pub const fn with_top_row(mut self, top_row: usize) -> Self {
         self.set_top_row(top_row);
@@ -397,7 +419,7 @@ impl Default for IconGridView {
     }
 }
 
-/// What happened in the grid. Every event carries the next [`IconGridView`];
+/// What happened in the grid. Every event carries the next `IconGridView`;
 /// the kinds say what ELSE the app does.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -448,7 +470,16 @@ pub struct IconGridEvent {
 }
 
 impl IconGridEvent {
-    /// A `kind` event leaving `view`, nothing else set.
+    /// Creates an `IconGridEvent` of `kind` carrying `view` with all optional fields cleared to defaults.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`IconGridEventKind`, passed as `IconGridEventKind`).
+    /// * `view` - View parameter (`IconGridView`, passed as `IconGridView`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGridEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: IconGridEventKind, view: IconGridView) -> Self {
         Self {
@@ -492,6 +523,16 @@ fn rename_cancelled(g: &IconGrid, index: usize) -> IconGridEvent {
 }
 
 /// Callback invoked for an action in the grid.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `IconGridEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type IconGridOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, IconGridEvent) -> Update;
 impl_widget_callback!(
     IconGridOnEvent,
@@ -514,9 +555,7 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: IconGridEvent ],
 }
 
-/// A group of the grid's items under a header ("Today", "Folders"): from
-/// item `start` up to the next group's start (or the end). Groups are in
-/// the order of their starts; items before the first group have no header.
+/// Contiguous item group under a section header (such as `"Today"` or `"Folders"`), spanning from `start` until the next group's `start` in ascending order; leading items before the first group have no header.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IconGridGroup {
@@ -528,6 +567,15 @@ pub struct IconGridGroup {
 
 impl IconGridGroup {
     /// A group from item `start`, headed `label`.
+    ///
+    /// # Arguments
+    ///
+    /// * `start` - Start value as `usize` (for example `0` or `1`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGridGroup` instance ready for configuration or use.
     #[must_use]
     pub const fn create(start: usize, label: AzString) -> Self {
         Self { start, label }
@@ -580,8 +628,7 @@ pub struct IconGrid {
     pub cell_height: f32,
     /// The icon's (and the thumbnail's box's) size, px.
     pub icon_size: f32,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The groups the items fall into, each under its header; none: one
     /// run of items.
@@ -589,9 +636,17 @@ pub struct IconGrid {
 }
 
 impl IconGrid {
-    /// A grid of `count` items in a `width` x `height` px viewport: 96 x
-    /// 104 px cells with 48 px icons, nothing selected, no data until
-    /// [`Self::with_data_source`].
+    /// Creates an `IconGrid` with `count` items in a `width` x `height` px viewport (96 x 104 px cells, 48 px icons, unselected, empty until `with_data_source`).
+    ///
+    /// # Arguments
+    ///
+    /// * `count` - Count value as `usize` (for example `0` or `1`).
+    /// * `width` - Horizontal size in logical pixels (for example `320.0`).
+    /// * `height` - Vertical size in logical pixels (for example `240.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGrid` instance ready for configuration or use.
     #[must_use]
     pub fn create(count: usize, width: f32, height: f32) -> Self {
         Self {
@@ -616,7 +671,7 @@ impl IconGrid {
         self.groups = groups;
     }
 
-    /// [`Self::set_groups`] for the builder chain.
+    /// Builder method for `set_groups`.
     #[must_use]
     pub fn with_groups(mut self, groups: IconGridGroupVec) -> Self {
         self.set_groups(groups);
@@ -628,7 +683,7 @@ impl IconGrid {
         self.view = view;
     }
 
-    /// [`Self::set_view`] for the builder chain.
+    /// Builder method for `set_view`.
     #[must_use]
     pub fn with_view(mut self, view: IconGridView) -> Self {
         self.set_view(view);
@@ -636,6 +691,11 @@ impl IconGrid {
     }
 
     /// Where the items come from.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `IconGridDataSourceCallback` invoked by `IconGrid::set_data_source` (`IconGridDataSourceCallback` callback wrapper).
     pub fn set_data_source<C: Into<IconGridDataSourceCallback>>(&mut self, data: RefAny, callback: C) {
         self.data_source = OptionIconGridDataSource::Some(IconGridDataSource {
             refany: data,
@@ -643,7 +703,16 @@ impl IconGrid {
         });
     }
 
-    /// [`Self::set_data_source`] for the builder chain.
+    /// Builder method for `set_data_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `IconGridDataSourceCallback` invoked by `IconGrid::with_data_source` (`IconGridDataSourceCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconGrid` with `data source` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_data_source<C: Into<IconGridDataSourceCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_data_source(data, callback);
@@ -651,6 +720,11 @@ impl IconGrid {
     }
 
     /// Every action in the grid.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `IconGridOnEventCallback` invoked by `IconGrid::set_on_event` (`IconGridOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<IconGridOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = OptionIconGridOnEvent::Some(IconGridOnEvent {
             refany: data,
@@ -658,7 +732,16 @@ impl IconGrid {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `IconGridOnEventCallback` invoked by `IconGrid::with_on_event` (`IconGridOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconGrid` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<IconGridOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -670,7 +753,7 @@ impl IconGrid {
         self.count = count;
     }
 
-    /// [`Self::set_count`] for the builder chain.
+    /// Builder method for `set_count`.
     #[must_use]
     pub const fn with_count(mut self, count: usize) -> Self {
         self.set_count(count);
@@ -683,7 +766,7 @@ impl IconGrid {
         self.viewport_height = height.max(0.0);
     }
 
-    /// [`Self::set_viewport`] for the builder chain.
+    /// Builder method for `set_viewport`.
     #[must_use]
     pub const fn with_viewport(mut self, width: f32, height: f32) -> Self {
         self.set_viewport(width, height);
@@ -697,7 +780,7 @@ impl IconGrid {
         self.icon_size = icon_size.max(1.0);
     }
 
-    /// [`Self::set_cell_size`] for the builder chain.
+    /// Builder method for `set_cell_size`.
     #[must_use]
     pub const fn with_cell_size(mut self, width: f32, height: f32, icon_size: f32) -> Self {
         self.set_cell_size(width, height, icon_size);
@@ -709,7 +792,7 @@ impl IconGrid {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -721,7 +804,7 @@ impl IconGrid {
         self.id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -733,7 +816,7 @@ impl IconGrid {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -749,6 +832,10 @@ impl IconGrid {
     }
 
     /// The grid's DOM: only the items in view, asked from the data callback.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `IconGrid::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())

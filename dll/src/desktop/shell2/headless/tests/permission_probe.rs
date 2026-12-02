@@ -1,18 +1,5 @@
-//! A permission-bearing node subscribes its capability under ITS OWN node id
-//! (TEXT7, wave 7).
-//!
-//! The layout pass (`common::layout::regenerate_layout`, step 7) paired every
-//! `GeolocationProbe` with `NodeId::from_usize(i)` of its `enumerate` index -
-//! the 1-based FFI DECODER (0 = no node, n = node n - 1) - so the
-//! subscription named the node BEFORE the probe, and no node at all for a
-//! probe at index 0: a `PermissionChanged` aimed at the probe landed on its
-//! previous sibling. MAILENG6 fixed the same off-by-one in the font
-//! collection (`getters::collect_font_stacks_from_styled_dom`).
-//!
-//! Linux only: a probe also starts the OS location service for the PROCESS
-//! (step 7b) - CoreLocation on macOS, the COM Location API on Windows. On
-//! Linux it is a GeoClue thread that returns at once where the service is
-//! missing.
+//! Tests that permission-bearing nodes (such as `GeolocationProbe`) subscribe capabilities
+//! under their own `NodeId` rather than an off-by-one sibling index.
 #![cfg(target_os = "linux")]
 
 use super::*;

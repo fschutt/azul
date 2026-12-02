@@ -1,23 +1,14 @@
-//! A PDF parsed once and read many times (PDF9): page count, page sizes,
-//! page N as SVG text, the text of a page, the title and the outline.
+//! Parsed PDF handle (`ParsedPdf`) for on-demand page queries and per-page SVG rendering.
 //!
-//! printpdf parses the bytes into its op model (`PdfDocument::parse`) and
-//! renders ONE page of that model to a standalone SVG (`page_to_svg`). This
-//! handle keeps the parse, so a viewer renders only the pages it shows - the
-//! older `Pdf::to_svg_pages` renders every page in one call and is now built
-//! on this handle (one render path).
+//! Parses PDF bytes once via `PdfDocument::parse` and renders individual pages on demand
+//! (`page_to_svg`, shared with `Pdf::to_svg_pages`). The handle is reference-counted,
+//! immutable, and `Send + Sync` for background parsing and rendering. Without the `pdf`
+//! feature, handles remain available as invalid placeholders reporting the reason via
+//! `get_error`.
 //!
-//! The handle is reference counted and immutable: clones share the parse,
-//! and it is `Send + Sync`, so an app parses on a `Thread` and hands the
-//! handle back to the UI thread, and page renders can run on threads too.
-//!
-//! The API is always present; without the `pdf` feature every handle is
-//! invalid and says so in `get_error`.
-//!
-//! What the SVG carries (printpdf's renderer, `render.rs`): paths for
-//! fills / strokes, `<text>` with the fonts as `@font-face` data URLs, and
-//! `<image>` with data URLs. Colour spaces, inline images and shadings are
-//! not rendered by printpdf yet.
+//! SVG output includes fill/stroke paths, `<text>` with `@font-face` data URLs, and
+//! `<image>` data URLs; custom color spaces, inline images, and shadings are not yet
+//! rendered by `printpdf`.
 
 use alloc::sync::Arc;
 use core::ffi::c_void;
@@ -44,6 +35,10 @@ pub struct PdfPageSize {
 
 impl PdfPageSize {
     /// The size in CSS px (96 per inch): what the page measures at 100 %.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `LogicalSize` value from `PdfPageSize::to_logical_size`.
     #[must_use]
     pub fn to_logical_size(&self) -> LogicalSize {
         LogicalSize {
@@ -80,18 +75,15 @@ struct Inner {
     warnings: Vec<String>,
 }
 
-/// A PDF parsed once: page count, page sizes, page N as SVG, the text of a
-/// page, the title and the outline.
+/// Immutable, reference-counted (`Send + Sync`) handle to a parsed PDF document exposing page counts, dimensions, text, outlines, and SVG rendering.
 ///
-/// Reference counted (clones share one parse) and immutable, so it is
-/// `Send + Sync`: parse on a `Thread`, hand the handle to the UI thread,
-/// render pages on threads. Bytes that are not a PDF give a handle that is
-/// not valid (`is_valid` false, `get_error` says why) with no pages - never
-/// a null handle.
+/// - Safe to parse on a background thread and render across worker or UI threads; invalid PDF bytes yield an empty handle (`is_valid() == false`, reason in `get_error()`) rather than null.
 #[repr(C)]
 #[derive(Debug)]
 pub struct ParsedPdf {
+    /// Opaque pointer to the underlying `ParsedPdf` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -153,6 +145,14 @@ impl ParsedPdf {
     /// Parses PDF `bytes`. Slow for big documents: call it on a `Thread`.
     /// Bytes that are not a PDF give a handle with no pages whose
     /// `get_error` says why.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ParsedPdf` instance initialized via `create_from_bytes` (for example `ParsedPdf::create_from_bytes(...)`).
     #[must_use]
     pub fn create_from_bytes(bytes: &[u8]) -> Self {
         #[cfg(feature = "pdf")]
@@ -171,12 +171,20 @@ impl ParsedPdf {
     }
 
     /// `true` if the bytes parsed as a PDF.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.inner().is_some_and(|i| i.parsed)
     }
 
     /// Why the parse failed; empty when it did not.
+    ///
+    /// # Returns
+    ///
+    /// The requested error as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_error(&self) -> AzString {
         self.inner()
@@ -185,6 +193,10 @@ impl ParsedPdf {
     }
 
     /// What the parser skipped or guessed, one line each.
+    ///
+    /// # Returns
+    ///
+    /// The requested warnings as `StringVec` (passed as `StringVec`).
     #[must_use]
     pub fn get_warnings(&self) -> StringVec {
         self.inner()
@@ -193,6 +205,10 @@ impl ParsedPdf {
     }
 
     /// The document's title (the Info dictionary's /Title); empty if none.
+    ///
+    /// # Returns
+    ///
+    /// The requested title as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_title(&self) -> AzString {
         self.inner()
@@ -201,12 +217,24 @@ impl ParsedPdf {
     }
 
     /// The number of pages.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn page_count(&self) -> usize {
         self.inner().map_or(0, |i| i.sizes.len())
     }
 
     /// The size of page `index` (0-based) in points; zero past the end.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `PdfPageSize` value from `ParsedPdf::page_size`.
     #[must_use]
     pub fn page_size(&self, index: usize) -> PdfPageSize {
         self.inner()
@@ -214,10 +242,15 @@ impl ParsedPdf {
             .unwrap_or_default()
     }
 
-    /// Page `index` (0-based) as a standalone SVG document whose user space
-    /// is the page in points (`viewBox="0 0 <width_pt> <height_pt>"`).
-    /// `None` past the end. Renders on every call: cache the result, and call
-    /// it on a `Thread` for big pages.
+    /// Converts page `index` (0-based) to a standalone SVG string in point coordinates, or `None` if out of range.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn page_to_svg(&self, index: usize) -> OptionString {
         #[cfg(feature = "pdf")]
@@ -235,9 +268,16 @@ impl ParsedPdf {
         }
     }
 
-    /// [`Self::page_to_svg`] with `options`: the form fields' values drawn on
-    /// the page (`include_form_fields`) or not - a viewer that overlays live
-    /// inputs renders the page without them.
+    /// Converts page `index` to an SVG document using `options` (for example, to include or omit form field values).
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    /// * `options` - Options parameter (`PdfPageSvgOptions`, passed as `PdfPageSvgOptions`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn page_to_svg_with(&self, index: usize, options: PdfPageSvgOptions) -> OptionString {
         #[cfg(feature = "pdf")]
@@ -254,9 +294,11 @@ impl ParsedPdf {
         }
     }
 
-    /// The fields of the PDF's interactive form (AcroForm), in document order;
-    /// none for a PDF without a form. Their rects are in points from each
-    /// page's top-left corner (the page SVG's user space).
+    /// Returns interactive AcroForm fields in document order, or an empty vector if the PDF has no form; field rectangles are in points from each page's top-left corner.
+    ///
+    /// # Returns
+    ///
+    /// `PdfFormFieldVec` listing all interactive form fields in document order.
     #[must_use]
     pub fn form_fields(&self) -> PdfFormFieldVec {
         #[cfg(feature = "pdf")]
@@ -272,12 +314,18 @@ impl ParsedPdf {
         }
     }
 
-    /// The PDF with its form filled: `values` set by field name, `stamps`
-    /// (drawings - a signature) put onto their pages. With `flatten` the
-    /// fields are drawn into the pages and the form removed (a "printed"
-    /// copy); without, the fields keep the values and stay editable. A value
-    /// for a name the form does not have is ignored. Slow for big documents:
-    /// call it on a `Thread`.
+    /// Fills PDF form fields (`values`) and applies page `stamps`, optionally flattening them into static page content (`flatten`).
+    /// Unknown field names are ignored. Call from a background thread for large documents.
+    ///
+    /// # Arguments
+    ///
+    /// * `values` - Values parameter (`PdfFieldValueVec`, passed as `PdfFieldValueVec`).
+    /// * `stamps` - Stamps parameter (`PdfStampVec`, passed as `PdfStampVec`).
+    /// * `flatten` - Boolean flag controlling `flatten` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultU8VecString::Ok(...)` on success, or `Err(...)` describing what failed.
     #[must_use]
     pub fn fill_form(
         &self,
@@ -309,9 +357,15 @@ impl ParsedPdf {
         }
     }
 
-    /// The text of page `index` (0-based), one entry per text block in
-    /// content order (lines end in `\r\n`) - for search and copy. Empty past
-    /// the end or for a page without text (a scan).
+    /// Extracts text blocks from page `index` (0-based) in content order, returning empty if out of range or without selectable text.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `StringVec` value from `ParsedPdf::page_text`.
     #[must_use]
     pub fn page_text(&self, index: usize) -> StringVec {
         #[cfg(feature = "pdf")]
@@ -334,12 +388,24 @@ impl ParsedPdf {
     }
 
     /// The number of outline entries (the PDF's top-level bookmarks).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn outline_count(&self) -> usize {
         self.inner().map_or(0, |i| i.outline.len())
     }
 
     /// The title of outline entry `index`; empty past the end.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn outline_title(&self, index: usize) -> AzString {
         self.inner()
@@ -349,6 +415,14 @@ impl ParsedPdf {
     }
 
     /// The page (0-based) outline entry `index` jumps to; 0 past the end.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn outline_page(&self, index: usize) -> usize {
         self.inner()
@@ -522,9 +596,8 @@ mod engine {
         printpdf::forms::fill_form(&inner.bytes, &values, &stamps, flatten)
     }
 
-    /// The bookmarks in document order. printpdf keys them `bookmark_<n>` in
-    /// a `BTreeMap`, whose STRING order puts `bookmark_10` before
-    /// `bookmark_2`: sort by `<n>`. Their pages are 1-based.
+    /// Bookmarks in document order with 1-based page numbers, sorted numerically by
+    /// `bookmark_<n>` suffix rather than lexicographically.
     fn outline(doc: &PdfDocument) -> Vec<(String, usize)> {
         let mut entries: Vec<(usize, String, usize)> = doc
             .bookmarks
@@ -613,7 +686,7 @@ mod page_to_svg_tests {
             .expect("the SVG draws")
     }
 
-    /// The colour at (`x`, `y`) of a page picture, top-left origin.
+    /// Color at (`x`, `y`) in top-left image coordinates.
     fn at(image: &azul_core::resources::RawImage, x: usize, y: usize) -> (u8, u8, u8) {
         let azul_core::resources::RawImageData::U8(bytes) = &image.pixels else {
             panic!("an 8-bit picture");
@@ -629,10 +702,8 @@ mod page_to_svg_tests {
 
     #[test]
     fn a_shape_drawn_under_a_scaling_cm_is_where_the_pdf_puts_it() {
-        // A 100 x 100 pt red square at (100, 100) in a half-scale user space:
-        // on the page it covers x 50..100, y (from the top) 692..742. The SVG
-        // export flipped the points AND the translation, so it sat d * H = 396
-        // pt too low - below the page.
+        // 100 x 100 pt red square at (100, 100) under half-scale CTM: covers x 50..100
+        // and top-down y 692..742, catching combined Y-flip and translation bugs.
         let pdf = ParsedPdf::create_from_bytes(&tiny_pdf(
             "q 0.5 0 0 0.5 0 0 cm 1 0 0 rg 100 100 100 100 re f Q",
         ));
@@ -644,9 +715,7 @@ mod page_to_svg_tests {
 
     #[test]
     fn a_clip_rectangle_is_not_painted_and_a_rectangle_after_it_is() {
-        // `re W n` sets a clip and paints nothing; it came out as a rectangle
-        // filled in the current colour (black: a page-sized black box over
-        // most real PDFs, which clip their content area first).
+        // `re W n` sets a clip path without painting; must not render a filled box.
         let pdf = ParsedPdf::create_from_bytes(&tiny_pdf(
             "q 0 0 400 400 re W n 0 0.5 0 rg 10 10 50 50 re f Q",
         ));
@@ -658,10 +727,8 @@ mod page_to_svg_tests {
 
     #[test]
     fn a_cubic_curve_is_drawn_as_one() {
-        // A filled shape whose top edge is a cubic bulging up to y 700 pt
-        // (a control polygon at 760): (100, 600) -> curve -> (300, 600) ->
-        // down to 500 and back. Read as a quadratic through the second handle
-        // the curve ended at that handle and the shape lost its right half.
+        // Cubic curve between (100, 600) and (300, 600) with control points at y=760
+        // (apex at y=700 pt) must preserve both handles rather than collapsing to quadratic.
         let pdf = ParsedPdf::create_from_bytes(&tiny_pdf(
             "0 0 1 rg 100 600 m 150 760 250 760 300 600 c 300 500 l 100 500 l h f",
         ));

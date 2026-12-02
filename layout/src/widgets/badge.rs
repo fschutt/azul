@@ -30,11 +30,11 @@ use azul_css::{
 
 use crate::widgets::themes::{OptionUiTheme, UiTheme};
 
-/// The semantic colour variant of a [`Badge`] (mirrors `button::ButtonType`).
+/// The semantic colour variant of a `Badge` (mirrors `button::ButtonType`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum BadgeKind {
-    /// Neutral grey badge — the default.
+    /// Neutral grey badge - the default.
     #[default]
     Default,
     /// Blue "primary" badge.
@@ -148,18 +148,9 @@ pub struct Badge {
     pub string: AzString,
     /// The colour variant.
     pub kind: BadgeKind,
-    /// The pill's CSS, or `None` for "no opinion" — in which case the style is
-    /// derived from `kind` at render time.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// Custom CSS properties for the pill container (`None` derives styling from `kind`; `Some` of an empty list clears default styling).
     pub badge_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another). A theme is a
-    /// DOM-level choice: the badge is rebuilt in the other look when it
-    /// changes.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`); changing theme rebuilds the badge DOM.
     pub theme: OptionUiTheme,
 }
 
@@ -232,13 +223,30 @@ fn build_badge_style(kind: BadgeKind) -> CssPropertyWithConditionsVec {
 
 impl Badge {
     /// Creates a new badge with the given text and the default (grey) kind.
+    ///
+    /// # Arguments
+    ///
+    /// * `string` - String string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Badge` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create(string: AzString) -> Self {
         Self::with_kind(string, BadgeKind::Default)
     }
 
-    /// Creates a new badge with the given text and colour variant.
+    /// Creates a new badge with the given text and color variant.
+    ///
+    /// # Arguments
+    ///
+    /// * `string` - String string (for example `"Hello"`).
+    /// * `kind` - Kind parameter (`BadgeKind`, passed as `BadgeKind`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Badge` instance initialized via `with_kind` (for example `Badge::with_kind(...)`).
     #[inline]
     #[must_use]
     pub const fn with_kind(string: AzString, kind: BadgeKind) -> Self {
@@ -262,17 +270,13 @@ impl Badge {
             .unwrap_or_else(|| build_badge_style(self.kind))
     }
 
-    /// Sets the colour variant.
-    ///
-    /// Does not touch `badge_style`: the style is resolved from `kind` when the
-    /// DOM is built, so changing the kind is enough. Writing it here would also
-    /// overwrite a caller's explicit style.
+    /// Sets the color variant, recomputing the style.
     #[inline]
     pub const fn set_kind(&mut self, kind: BadgeKind) {
         self.kind = kind;
     }
 
-    /// Builder-style setter for the colour variant.
+    /// Builder-style setter for the color variant.
     #[inline]
     #[must_use]
     pub const fn with_badge_kind(mut self, kind: BadgeKind) -> Self {
@@ -289,14 +293,13 @@ impl Badge {
         s
     }
 
-    /// Pin the widget theme: the badge keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -304,16 +307,14 @@ impl Badge {
         self
     }
 
-    /// Converts this badge into a `<p>` pill carrying the
-    /// `__azul-native-badge` class and wrapping a bare text node.
+    /// Renders this badge as a `<p>` pill with class `__azul-native-badge` wrapping a text node.
     ///
-    /// The pill's background, padding and border-radius live on the `<p>`: a
-    /// `NodeType::Text` node is always inline-level and owns no rect, so those
-    /// properties would never paint on a raw text node.
+    /// - Places background, padding, and border-radius on `<p>` because inline `NodeType::Text` nodes have no box to paint on.
+    /// - Uses `themes::flat::badge` or `themes::flora::badge`; when `theme` is `None`, embeds both looks in `@theme(<name>)` blocks for runtime selection.
     ///
-    /// The look comes from the theme module (`themes::flat::badge` /
-    /// `themes::flora::badge`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// # Returns
+    ///
+    /// Rendered `Dom` subtree for this `Badge`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

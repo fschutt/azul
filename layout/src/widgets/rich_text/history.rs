@@ -46,6 +46,10 @@ impl Default for RichTextHistory {
 
 impl RichTextHistory {
     /// An empty history keeping up to 200 steps.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichTextHistory` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -56,10 +60,7 @@ impl RichTextHistory {
         }
     }
 
-    /// Records a step: `before` is the document as it was before it. A step
-    /// of the same group as the one before it (typing on in one block) adds
-    /// nothing - the snapshot before the first keystroke covers them all. A
-    /// new step forgets what was undone.
+    /// Records an undo snapshot `before` for an edit, coalescing consecutive edits with the same `group` and clearing the redo stack.
     pub fn record(&mut self, before: &RichTextDoc, group: RichEditGroup) {
         let merges = group != RichEditGroup::None && group == self.group;
         self.group = group;
@@ -95,8 +96,7 @@ impl RichTextHistory {
         !self.redo_stack.as_ref().is_empty()
     }
 
-    /// Undoes the newest step: returns the document to show (`current`
-    /// goes onto the redo list), or `None` with nothing to undo.
+    /// Undoes the most recent edit, pushing `current` onto the redo stack and returning the restored document (or `None` when the undo stack is empty).
     pub fn undo(&mut self, current: &RichTextDoc) -> Option<RichTextDoc> {
         let mut undo = core::mem::take(&mut self.undo_stack).into_library_owned_vec();
         let previous = undo.pop();

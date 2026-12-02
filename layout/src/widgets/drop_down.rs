@@ -40,6 +40,16 @@ use crate::callbacks::{Callback, CallbackInfo};
 /// Callback signature invoked when the user selects a new choice.
 ///
 /// The `usize` argument is the zero-based index of the chosen item.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the selected option (for example `0` for the first choice).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type DropDownOnChoiceChangeCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     DropDownOnChoiceChange,
@@ -73,9 +83,7 @@ azul_core::impl_managed_callback! {
 pub struct DropDown {
     /// The list of choices presented in the popup menu.
     pub choices: StringVec,
-    /// HTML `<optgroup>`s: labelled, NON-selectable headings over runs of
-    /// `choices`. A heading is never a choice, so every index the widget
-    /// reports still counts options only. Empty for an ungrouped list.
+    /// Optional HTML `<optgroup>` headings spanning ranges of `choices` (empty for an ungrouped list); non-selectable headings do not shift choice indices.
     pub groups: DropDownOptGroupVec,
     /// Zero-based index of the currently selected choice.
     pub selected: usize,
@@ -87,25 +95,20 @@ pub struct DropDown {
     pub label_style: OptionCssPropertyWithConditionsVec,
     /// Style of the drop-down arrow icon.
     pub arrow_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible label exposed to assistive technology via the widget's generated accessibility declaration.
     pub accessibility_name: OptionString,
-    /// The widget theme this drop-down is PINNED to (`with_theme`), or
-    /// `None` to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
-/// One `<optgroup>` of a [`DropDown`]: a heading over the options
+/// One `<optgroup>` of a `DropDown`: a heading over the options
 /// `choices[first_choice .. first_choice + len]`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct DropDownOptGroup {
     /// The heading - shown in the menu, never selectable.
     pub label: AzString,
-    /// Index into [`DropDown::choices`] of the group's first option.
+    /// Index into `DropDown::choices` of the group's first option.
     pub first_choice: usize,
     /// How many options the group holds (0 shows the heading alone).
     pub len: usize,
@@ -161,6 +164,16 @@ impl DropDown {
         self
     }
 
+    /// Creates a new dropdown with the given choices.
+    /// Opens a native popup menu on click.
+    ///
+    /// # Arguments
+    ///
+    /// * `choices` - Choices parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DropDown` instance ready for configuration or use.
     #[must_use]
     pub fn new(choices: StringVec) -> Self {
         Self {
@@ -169,29 +182,19 @@ impl DropDown {
         }
     }
 
-    /// Selects the choice at `index` - what the trigger DISPLAYS.
-    ///
-    /// A drop-down is rebuilt from the host's state on every layout, so the
-    /// host must write the index its `on_choice_change` callback was handed
-    /// back here; otherwise the trigger keeps showing choice 0 no matter what
-    /// the user picks (there was no setter at all, so this was the only
-    /// possible outcome). An out-of-range index displays the empty string
-    /// rather than panicking, the same as an empty choice list.
+    /// Sets the selected option index (`0`-based; out-of-range indices display an empty selection).
     pub const fn set_selected(&mut self, index: usize) {
         self.selected = index;
     }
 
-    /// Builder variant of [`Self::set_selected`].
+    /// Builder variant of `set_selected`.
     #[must_use]
     pub const fn with_selected(mut self, index: usize) -> Self {
         self.set_selected(index);
         self
     }
 
-    /// Appends an `<optgroup>`: the heading `label` over `options`, which are
-    /// appended to [`Self::choices`]. The heading is shown in the menu but is
-    /// never a choice - it cannot be picked, keyboard navigation passes over
-    /// it, and every index the widget reports keeps counting options only.
+    /// Appends a non-selectable `<optgroup>` heading `label` followed by `options` without shifting option indexes.
     pub fn add_optgroup(&mut self, label: AzString, options: StringVec) {
         let first_choice = self.choices.len();
         let len = options.len();
@@ -212,20 +215,19 @@ impl DropDown {
         self.groups = groups.into();
     }
 
-    /// [`Self::add_optgroup`] for the builder chain.
+    /// Builder method for `add_optgroup`.
     #[must_use]
     pub fn with_optgroup(mut self, label: AzString, options: StringVec) -> Self {
         self.add_optgroup(label, options);
         self
     }
 
-    /// Pin the widget theme: the widget keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -233,6 +235,11 @@ impl DropDown {
     }
 
     /// Sets the callback invoked when the user selects a different choice.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DropDownOnChoiceChangeCallback` invoked by `DropDown::set_on_choice_change` (`DropDownOnChoiceChangeCallback` callback wrapper).
     pub fn set_on_choice_change<C: Into<DropDownOnChoiceChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -245,7 +252,16 @@ impl DropDown {
         .into();
     }
 
-    /// Builder variant of [`Self::set_on_choice_change`].
+    /// Builder variant of `set_on_choice_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DropDownOnChoiceChangeCallback` invoked by `DropDown::with_on_choice_change` (`DropDownOnChoiceChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DropDown` with `on choice change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_choice_change<C: Into<DropDownOnChoiceChangeCallback>>(
         mut self,
@@ -265,6 +281,10 @@ impl DropDown {
     }
 
     /// Builds the DOM tree for this drop-down widget.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `DropDown::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};

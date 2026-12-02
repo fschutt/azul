@@ -18,7 +18,7 @@ fn the_state_of_the_device_comes_from_the_la_error_of_a_refusal() {
     assert_eq!(device_state(Some(LA_INVALID_CONTEXT)), DeviceState::Unavailable);
 }
 
-// ---- the read after the sheet (`keyring_unlock`) ---------------------------------------------------------------------
+// Read after the user prompt (`keyring_unlock`)
 
 #[test]
 fn an_unlock_that_worked_is_ok_and_a_dismissed_sheet_is_cancelled() {
@@ -54,8 +54,8 @@ fn a_sheet_that_was_forbidden_is_would_prompt_not_denied() {
     }
 }
 
-/// `Denied` is the SYSTEM refusing this app: it is not what a cancelled sheet, a wrong finger or a quiet read of a
-/// protected item turn into (the old `map_err` merged all of them).
+/// `Denied` is reserved for system refusal; cancelled sheets, failed biometrics, and quiet reads
+/// must not collapse into `Denied`.
 #[test]
 fn no_status_of_the_user_check_is_denied() {
     for status in [ERR_SEC_USER_CANCELED, ERR_SEC_AUTH_FAILED, ERR_SEC_INTERACTION_NOT_ALLOWED, ERR_SEC_ITEM_NOT_FOUND, ERR_SEC_PARAM] {
@@ -79,7 +79,7 @@ fn an_unknown_status_is_an_error_whatever_the_device_says() {
     assert_eq!(after_store(-9999, false, DeviceState::Ready), Outcome::Error);
 }
 
-// ---- the write ------------------------------------------------------------------------------------------------------
+// Write (`after_store`)
 
 /// Never a silently weaker store: where the device cannot do the check, a protected store is refused.
 #[test]
@@ -93,7 +93,7 @@ fn a_protected_store_the_device_cannot_bind_is_refused_not_downgraded() {
     assert_eq!(after_store(0, true, DeviceState::Ready), Outcome::Ok);
 }
 
-// ---- what an app learns before it asks ------------------------------------------------------------------------------
+// Pre-flight prompt check (`need_of`)
 
 #[test]
 fn needs_prompt_reads_the_meta_record_and_the_attributes_never_the_secret() {
@@ -105,7 +105,7 @@ fn needs_prompt_reads_the_meta_record_and_the_attributes_never_the_secret() {
     assert_eq!(need_of(Some(Level::UserPresence), ItemState::Absent), Need::Invalidated);
 }
 
-// ---- the gate ("confirm it is you", no secret) ----------------------------------------------------------------------
+// Biometric gate (`gate_outcome`)
 
 #[test]
 fn the_gate_tells_the_causes_apart() {
@@ -122,15 +122,14 @@ fn the_gate_tells_the_causes_apart() {
     assert_eq!(gate_outcome(-424242), GateOutcome::Error);
 }
 
-/// The old mapping said Unavailable for "not enrolled" and "no passcode", and Failed for a lockout: an app could not
-/// tell a missing enrolment (explain how to set it up) from a failed match (try again) from a lockout (use the passcode).
+/// Distinguishes lockout (`LockedOut`) and missing enrollment (`NotEnrolled`) from a failed match (`Failed`).
 #[test]
 fn a_lockout_and_a_missing_enrolment_are_not_a_failed_match() {
     assert_ne!(gate_outcome(LA_BIOMETRY_LOCKOUT), GateOutcome::Failed);
     assert_ne!(gate_outcome(LA_BIOMETRY_NOT_ENROLLED), GateOutcome::Unavailable);
 }
 
-// ---- the meta record ------------------------------------------------------------------------------------------------
+// Meta record serialization
 
 #[test]
 fn a_meta_record_round_trips_with_and_without_a_stamp() {

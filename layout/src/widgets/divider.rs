@@ -21,11 +21,11 @@ use azul_css::{
     AzString,
 };
 
-/// Orientation of a [`Divider`].
+/// Orientation of a `Divider`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum DividerOrientation {
-    /// A full-width horizontal rule (1px tall) — the default.
+    /// A full-width horizontal rule (1px tall) - the default.
     #[default]
     Horizontal,
     /// A full-height vertical rule (1px wide).
@@ -36,17 +36,13 @@ pub enum DividerOrientation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Divider {
+    /// Axis orientation (`Horizontal` or `Vertical`) of the separator rule.
     pub orientation: DividerOrientation,
-    /// The rule's CSS, or `None` for "no opinion" — in which case the style is
-    /// derived from `orientation` at render time.
+    /// CSS for the divider rule, or `None` to derive the default style from `orientation` at render time.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub divider_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme this divider is PINNED to, or `None` to follow the
-    /// app theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`; flat
-    /// unless the app chose another).
+    /// Widget theme override, or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`; defaults to `flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -108,6 +104,10 @@ static DIVIDER_SKIN_VERTICAL: &[CssPropertyWithConditions] = &[
 
 impl Divider {
     /// Creates a new horizontal divider with default styling.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Divider` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create() -> Self {
@@ -115,6 +115,14 @@ impl Divider {
     }
 
     /// Creates a new divider with the given orientation and default styling.
+    ///
+    /// # Arguments
+    ///
+    /// * `orientation` - Orientation parameter (`DividerOrientation`, passed as `DividerOrientation`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Divider` instance initialized via `create_with_orientation` (for example `Divider::create_with_orientation(...)`).
     #[inline]
     #[must_use]
     pub const fn create_with_orientation(orientation: DividerOrientation) -> Self {
@@ -143,11 +151,7 @@ impl Divider {
         })
     }
 
-    /// Sets the orientation.
-    ///
-    /// Does not touch `divider_style`: the axis-dependent geometry is resolved
-    /// from `orientation` when the DOM is built. Writing it here would also
-    /// overwrite a caller's explicit style, which it used to do.
+    /// Sets the divider orientation without modifying `divider_style`, as axis-dependent geometry is resolved from `orientation` when building the DOM.
     #[inline]
     pub const fn set_orientation(&mut self, orientation: DividerOrientation) {
         self.orientation = orientation;
@@ -170,14 +174,13 @@ impl Divider {
         s
     }
 
-    /// Pin the widget theme: the divider keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
@@ -185,10 +188,11 @@ impl Divider {
         self
     }
 
-    /// Converts this divider into a DOM node with the `__azul-native-divider`
-    /// class. The look comes from the theme module (`themes::flat::divider` /
-    /// `themes::flora::divider`): the pinned theme's, or - with no theme -
-    /// both, each in its `@theme(<name>)` block, so the app theme picks.
+    /// Converts this divider into a DOM node with class `__azul-native-divider`, resolving styling from `themes::flat::divider` and `themes::flora::divider` (either the pinned theme or `@theme(...)` blocks following the app theme).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Divider::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

@@ -1,6 +1,5 @@
-//! The streaming listen through the session's public face, on scripted recognizers (the same
-//! stream code a real run uses): the events and their order, utterances cut inside the stream,
-//! refusals before the first event, a failure part-way, a cancel during a partial, the blocking wait.
+//! Unit tests for streaming speech recognition (`SpeechSession` / `SpeechStream`) using
+//! scripted mock recognizers (event ordering, cut utterances, refusals, failures, cancel, wait).
 
 use std::{
     sync::Arc,
@@ -235,7 +234,7 @@ fn the_blocking_wait_returns_at_once_when_there_is_an_event_and_after_its_time_w
     let first = stream.wait_events(2_000);
     assert_eq!(first.as_slice().first().map(|e| e.kind), Some(SpeechEventKind::Ready));
     assert!(began.elapsed() < Duration::from_secs(2), "waited {:?} for an event that was there", began.elapsed());
-    // Nothing else is going to come for a while: the wait gives up when its time is up.
+    // No further events arrive yet; verify `wait_events` returns after its timeout.
     let began = Instant::now();
     let none = stream.wait_events(60);
     assert!(none.as_slice().is_empty());
@@ -266,10 +265,7 @@ fn a_closed_stream_has_no_events_and_is_not_running() {
     assert_eq!(events[0].heard.status, HeardStatus::Unavailable);
 }
 
-/// `is_running` is false once the `Ended` event can be read: the thread of a stream pushed the end and
-/// cleared the flag afterwards, so a caller that had just read `Ended` could still see `true` (the
-/// documented meaning of the flag is "events may still wait, but nothing is listening"). Many streams
-/// in a row, the flag read at once after each end.
+/// Verifies `is_running` is already `false` as soon as the `Ended` event is readable.
 #[test]
 fn a_stream_is_not_running_any_more_when_its_ended_event_can_be_read() {
     let session = session_of(vec![Step::Silence], None);
@@ -286,9 +282,9 @@ fn a_stream_is_not_running_any_more_when_its_ended_event_can_be_read() {
 }
 
 
-// ---- the stand-in of a headless run (AZ_SPEECH_HEARD) as a stream ----
+// Headless recognizer stand-in (`AZ_SPEECH_HEARD`) wrapped as a stream.
 
-/// A stand-in that hears `text` (or nothing, when empty) and whose text a test can change.
+/// Mock headless recognizer returning `text`, or `NothingHeard` when empty.
 fn stand_in(text: &Arc<std::sync::Mutex<String>>) -> HeadlessRecognizer {
     let text = Arc::clone(text);
     HeadlessRecognizer::hearing(Box::new(move || {
@@ -334,7 +330,7 @@ fn the_stand_in_stream_ends_after_the_utterances_asked_for_and_hears_nothing_in_
     let events = events_until_ended(&session.start_stream(AzString::from("en".to_string()), options(false, 1, 0)));
     assert_eq!(kinds(&events), [SpeechEventKind::Ready, SpeechEventKind::Final, SpeechEventKind::Ended]);
 
-    // Nothing set: nothing heard, only the room.
+    // Empty text reports `NothingHeard` with only quiet-room ticks.
     let nothing = Arc::new(std::sync::Mutex::new(String::new()));
     let clock = ManualClock::shared(ORIGIN);
     let session = SpeechSession::on_chain(Chain::new(clock).with(Box::new(stand_in(&nothing))));

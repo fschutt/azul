@@ -1,7 +1,4 @@
-//! Integration layer between gl_texture_cache and the rendering system
-//!
-//! This module provides the glue code to integrate the low-level gl_texture_cache
-//! with the high-level rendering and resource management system.
+//! Integration glue between `gl_texture_cache` and the core rendering/resource system.
 use azul_core::{
     gl::Texture,
     hit_test::DocumentId,

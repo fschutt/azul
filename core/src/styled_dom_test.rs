@@ -38,11 +38,9 @@ mod autotest_generated {
 
     use super::*;
 
-    // ---------------------------------------------------------------------
-    // helpers
-    // ---------------------------------------------------------------------
+    // Helpers
 
-    /// Builds a `NodeHierarchyItem` directly from the RAW (1-based) encoding:
+    /// Builds a `NodeHierarchyItem` directly from the raw (1-based) encoding:
     /// `0` = none, `n` = `NodeId(n - 1)`.
     const fn raw_item(parent: usize, prev: usize, next: usize, last: usize) -> NodeHierarchyItem {
         NodeHierarchyItem {
@@ -61,7 +59,7 @@ mod autotest_generated {
         StyledDom::create(&mut dom, Css::empty())
     }
 
-    /// `<body> > <div> > <div>` — the last direct child of the root is itself a parent.
+    /// `<body> > <div> > <div>`: the last direct child of the root is itself a parent.
     fn nested_body() -> StyledDom {
         let mut dom = Dom::create_body().with_children(
             vec![Dom::create_div().with_children(vec![Dom::create_div()].into())].into(),
@@ -100,9 +98,7 @@ mod autotest_generated {
         Menu::create(items.into())
     }
 
-    // ---------------------------------------------------------------------
     // RestyleResult (predicate + merge)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn restyle_result_default_reports_no_changes() {
@@ -116,7 +112,7 @@ mod autotest_generated {
 
     #[test]
     fn restyle_result_has_changes_keys_off_node_map_not_property_count() {
-        // A node entry with an EMPTY change list still counts as "changed":
+        // A node entry with an empty change list still counts as "changed":
         // has_changes() only looks at the node map, never at the inner Vec.
         let mut r = RestyleResult::default();
         r.changed_nodes.insert(NodeId::ZERO, Vec::new());
@@ -169,7 +165,7 @@ mod autotest_generated {
         });
         assert_eq!(low.max_relayout_scope, RelayoutScope::Full);
 
-        // ...and merging a cheaper scope must NOT downgrade it.
+        // ...and merging a cheaper scope must not downgrade it.
         let mut high = RestyleResult {
             max_relayout_scope: RelayoutScope::Full,
             ..RestyleResult::default()
@@ -183,9 +179,8 @@ mod autotest_generated {
 
     #[test]
     fn restyle_result_merge_of_default_is_not_the_identity_for_gpu_only() {
-        // `RestyleResult::default()` has gpu_only_changes == false, and merge()
-        // AND-s that flag — so merging an EMPTY result still clears it. Pinned
-        // here because it is a genuine footgun for callers that merge in a loop.
+        // `RestyleResult::default()` sets `gpu_only_changes = false`, and `merge()` ANDs
+        // that flag, so merging an empty result clears it.
         let mut a = RestyleResult {
             gpu_only_changes: true,
             ..RestyleResult::default()
@@ -226,9 +221,7 @@ mod autotest_generated {
         assert!(a.has_changes());
     }
 
-    // ---------------------------------------------------------------------
     // StyledNodeState (constructor + predicates)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn styled_node_state_new_is_all_false_and_normal() {
@@ -324,9 +317,7 @@ mod autotest_generated {
         assert!(!dbg.contains("normal"), "{dbg}");
     }
 
-    // ---------------------------------------------------------------------
     // StyledNodeVec containers
-    // ---------------------------------------------------------------------
 
     #[test]
     fn styled_node_vec_empty_container_is_empty_and_get_returns_none() {
@@ -352,9 +343,7 @@ mod autotest_generated {
         assert!(c.get(NodeId::new(2)).is_none());
     }
 
-    // ---------------------------------------------------------------------
     // Font family hashes
-    // ---------------------------------------------------------------------
 
     #[test]
     fn style_font_family_hash_is_deterministic_and_input_sensitive() {
@@ -426,9 +415,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // NodeHierarchyItemId: 1-based encode/decode round-trip
-    // ---------------------------------------------------------------------
 
     #[test]
     fn node_hierarchy_item_id_none_is_zero() {
@@ -519,9 +506,7 @@ mod autotest_generated {
         assert_eq!(none.into_raw(), 0);
     }
 
-    // ---------------------------------------------------------------------
     // NodeHierarchyItem getters
-    // ---------------------------------------------------------------------
 
     #[test]
     fn node_hierarchy_item_zeroed_has_no_links() {
@@ -582,9 +567,7 @@ mod autotest_generated {
         assert_eq!(item.last_child_id(), node.last_child);
     }
 
-    // ---------------------------------------------------------------------
     // NodeHierarchyItemVec container + subtree_len
-    // ---------------------------------------------------------------------
 
     #[test]
     fn node_hierarchy_item_vec_containers_read_and_write() {
@@ -620,10 +603,8 @@ mod autotest_generated {
     #[test]
     fn subtree_len_of_a_last_child_ends_where_an_ancestor_has_a_next_sibling() {
         // body(0) > [ row(1) > [ label(2), track(3) > knob(4) ], row(5) > track(6) ]
-        // The first row's track is its LAST child: no next sibling of its own,
-        // and yet the second row (5, 6) is not below it. The callers read
-        // `index + 1 .. index + 1 + subtree_len` as the node's descendants -
-        // a colour fade's patch range, a form's fields, a scoped stylesheet.
+        // Row 1's track is its last child without a next sibling, yet (5, 6) are outside its
+        // `index + 1 .. index + 1 + subtree_len` descendant range.
         let row = |children: Vec<Dom>| Dom::create_div().with_children(children.into());
         let mut dom = Dom::create_body().with_children(
             vec![
@@ -638,9 +619,7 @@ mod autotest_generated {
         let sd = StyledDom::create(&mut dom, Css::empty());
         let h = sd.node_hierarchy.as_container();
         assert_eq!(h.len(), 7, "harness: seven nodes in pre-order");
-        // (node, descendants): the first track holds its knob only, the knob
-        // is a leaf, the first row holds label + track + knob, the second
-        // row its track, the very last node nothing, the root everything.
+        // (node, descendants): track=1, knob=0, row1=3, row2=1, last node=0, root=6.
         for (node, descendants) in [(3, 1), (4, 0), (1, 3), (5, 1), (6, 0), (0, 6)] {
             assert_eq!(
                 h.subtree_len(NodeId::new(node)),
@@ -668,9 +647,7 @@ mod autotest_generated {
         assert_eq!(v2.as_container().subtree_len(NodeId::new(1)), 0);
     }
 
-    // ---------------------------------------------------------------------
     // StyledDomMemoryReport
-    // ---------------------------------------------------------------------
 
     #[test]
     fn memory_report_default_total_is_zero() {
@@ -719,9 +696,7 @@ mod autotest_generated {
         assert!(d.total_bytes() > 0);
     }
 
-    // ---------------------------------------------------------------------
     // StyledDom construction
-    // ---------------------------------------------------------------------
 
     #[test]
     fn default_styled_dom_is_a_single_rooted_body() {
@@ -737,12 +712,8 @@ mod autotest_generated {
         assert!(sd.get_styled_node_state(&NodeId::ZERO).is_normal());
     }
 
-    /// miniword ENGINE-ISSUE 4:
-    /// `Dom::create_text_do_not_use_without_block_level_wrapper(..).with_css(..)` silently
-    /// dropped EVERY declaration — the bare-decl wrapper parses to
-    /// `* { .. }`, and the `Global` matcher refused text nodes even for
-    /// rules scoped to exactly that node. All four reported strings now
-    /// cascade onto the text node.
+    /// Inline `with_css(..)` declarations on a text node (`* { .. }` scoped to self)
+    /// must cascade onto the text node rather than being rejected by the universal selector.
     #[test]
     fn with_css_on_a_text_node_applies_its_declarations() {
         use azul_css::props::basic::color::ColorU;
@@ -832,10 +803,8 @@ mod autotest_generated {
             );
         }
 
-        // Negative control: a text node WITHOUT inline css keeps taking its
-        // color by INHERITANCE (the parent's #444444 arrives via
-        // cascaded_props) — the matcher exception must not have rerouted or
-        // broken the inheritance lane.
+        // Negative control: a text node without inline CSS still inherits its parent's
+        // `#444444` color via `cascaded_props`.
         let dom = crate::dom::Dom::create_body().with_child(
             crate::dom::Dom::create_div()
                 .with_css("color: #444444;")
@@ -975,9 +944,7 @@ mod autotest_generated {
         assert_eq!(sd.root.into_crate_internal(), Some(NodeId::ZERO));
     }
 
-    // ---------------------------------------------------------------------
     // append_child / append_child_with_index / finalize / with_child
-    // ---------------------------------------------------------------------
 
     #[test]
     fn append_child_grows_the_node_count_by_the_child_dom_size() {
@@ -1010,10 +977,8 @@ mod autotest_generated {
         assert_eq!(h[NodeId::new(3)].next_sibling_id(), None);
     }
 
-    /// ADVERSARIAL: `append_child` reads `last_child_id()` to find the current
-    /// last sibling. If `last_child` names a *descendant* rather than the last
-    /// *direct child*, the appended root is spliced into the wrong sibling chain
-    /// and disappears from the root's children.
+    /// `append_child` uses `last_child_id()` to link siblings; it must point to the last
+    /// direct child rather than a deeper descendant so appended children stay reachable.
     #[test]
     fn append_child_keeps_the_root_children_reachable_for_a_nested_dom() {
         let mut base = nested_body(); // body(0) > div(1) > div(2)
@@ -1106,9 +1071,7 @@ mod autotest_generated {
         assert_eq!(sd.root.into_crate_internal(), Some(NodeId::ZERO));
     }
 
-    // ---------------------------------------------------------------------
     // Menus
-    // ---------------------------------------------------------------------
 
     #[test]
     fn context_menu_and_menu_bar_are_stored_on_the_root_node() {
@@ -1140,9 +1103,7 @@ mod autotest_generated {
         assert!(data[NodeId::ZERO].get_menu_bar().is_some());
     }
 
-    // ---------------------------------------------------------------------
     // restyle_nodes_* / restyle_on_state_change / restyle_user_property
-    // ---------------------------------------------------------------------
 
     #[test]
     fn restyle_nodes_hover_sets_and_clears_the_state_flag() {
@@ -1195,7 +1156,7 @@ mod autotest_generated {
     #[test]
     #[should_panic(expected = "index out of bounds")]
     fn get_styled_node_state_panics_on_an_out_of_range_node_id() {
-        // Documents the contract: unlike restyle_nodes_*, this getter does NOT
+        // Documents the contract: unlike restyle_nodes_*, this getter does not
         // bounds-check — callers must pass an id that indexes into this DOM.
         let sd = flat_body(1);
         let _ = sd.get_styled_node_state(&NodeId::new(99));
@@ -1251,14 +1212,8 @@ mod autotest_generated {
         );
     }
 
-    /// A geometry patch must leave the compact cache PRESENT and already
-    /// reflecting the override. The old behaviour (drop the cache, "the next
-    /// full cascade rebuilds it") broke every consumer that derives state
-    /// from the cache during the very relayout that applies the patch: the
-    /// font phase resolved an EMPTY font world (no stack signature, no
-    /// chains, empty GC keep-set), so the patched-in subtree's text laid out
-    /// at zero size and, pre-guard, the font GC evicted every loaded font
-    /// mid-frame.
+    /// Geometry overrides must keep the compact cache populated with the updated value
+    /// so relayout font resolution and font GC continue to see valid font entries.
     #[test]
     fn restyle_user_property_rebuilds_the_compact_cache_with_the_patch() {
         use azul_css::props::{layout::display::LayoutDisplay, property::CssProperty};
@@ -1387,9 +1342,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // get_html_string
-    // ---------------------------------------------------------------------
 
     #[test]
     fn get_html_string_test_mode_omits_the_html_wrapper() {
@@ -1430,9 +1383,7 @@ mod autotest_generated {
         assert!(!flat_body(200).get_html_string("", "", true).is_empty());
     }
 
-    // ---------------------------------------------------------------------
-    // rendering order
-    // ---------------------------------------------------------------------
+    // Rendering order
 
     #[test]
     fn get_rects_in_rendering_order_is_a_permutation_of_the_children() {
@@ -1546,9 +1497,7 @@ mod autotest_generated {
         assert!(group.children.as_ref().is_empty());
     }
 
-    // ---------------------------------------------------------------------
     // recursive_get_last_child / get_path_to_root
-    // ---------------------------------------------------------------------
 
     #[test]
     fn recursive_get_last_child_descends_to_the_deepest_last_child() {
@@ -1595,9 +1544,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
-    // document order
-    // ---------------------------------------------------------------------
+    // Document order
 
     #[test]
     fn is_before_in_document_order_is_false_for_identical_nodes() {
@@ -1730,9 +1677,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // is_layout_equivalent
-    // ---------------------------------------------------------------------
 
     #[test]
     fn is_layout_equivalent_holds_for_independently_built_identical_doms() {
@@ -1767,10 +1712,8 @@ mod autotest_generated {
         assert!(!is_layout_equivalent(&build("a"), &build("b")));
     }
 
-    /// A node's `Dom::with_css` sheet is cascaded from the collected author CSS, not kept in
-    /// `NodeData::style`, so two builds that differ only in it looked equivalent: a rebuild
-    /// that only changed such a value (AzCalendar's zoom: every hour `height: 72px` instead of
-    /// `48px`) kept the previous layout, and the change never showed.
+    /// Two DOMs differing only in `Dom::with_css` stylesheets (cascaded from author CSS
+    /// rather than `NodeData::style`) must not compare layout-equivalent.
     #[test]
     fn is_layout_equivalent_rejects_a_changed_node_stylesheet() {
         let build = |height: &str| {
@@ -1797,9 +1740,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // CompactDom + convert_dom_into_compact_dom
-    // ---------------------------------------------------------------------
 
     #[test]
     fn compact_dom_len_and_is_empty() {
@@ -1861,12 +1802,8 @@ mod autotest_generated {
         }
     }
 
-    /// ADVERSARIAL: `last_child` must name the last DIRECT child — that is the
-    /// contract `NodeHierarchyItem::last_child_id()` documents, the one
-    /// `az_reverse_children` walks backwards from, and the one `append_child`
-    /// splices new siblings onto. The flat encoding computes it as
-    /// `node_id + estimated_total_children`, which is the last node of the whole
-    /// SUBTREE — those coincide only when the last direct child is a leaf.
+    /// `last_child` must point to the last direct child (`last_child_id()` contract used
+    /// by `az_reverse_children` and `append_child`), not the last node of the subtree.
     #[test]
     fn convert_dom_into_compact_dom_last_child_is_the_last_direct_child() {
         // body(0) > div(1) > div(2): the body's only direct child is node 1.
@@ -1899,9 +1836,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // scope_inline_css / collect_css_from_dom / strip_css_from_dom
-    // ---------------------------------------------------------------------
 
     #[test]
     fn scope_inline_css_advances_next_id_once_per_node() {
@@ -2044,9 +1979,7 @@ mod autotest_generated {
         assert!(dom.css.as_ref().is_empty());
     }
 
-    // ---------------------------------------------------------------------
-    // hierarchy_ancestors — THE DOM ancestor walk, explicit inclusivity
-    // ---------------------------------------------------------------------
+    // hierarchy_ancestors: DOM ancestor walk with explicit inclusivity
 
     /// 0 <- 1 <- 2 (the `parent` field is 1-based encoded: 0 = none).
     fn linear_hierarchy() -> [NodeHierarchyItem; 3] {
@@ -2092,8 +2025,7 @@ mod autotest_generated {
     fn hierarchy_ancestors_survives_empty_and_out_of_range_input() {
         use crate::spaces::Inclusivity;
         for incl in [Inclusivity::AncestorsOnly, Inclusivity::SelfAndAncestors] {
-            // An empty hierarchy has a zero budget, so nothing is yielded even
-            // self-inclusively — and, crucially, nothing is indexed.
+            // Empty hierarchies yield no ancestors (even self-inclusively) and do not index.
             assert!(walk(&[], 0, incl).is_empty());
             assert!(walk(&[], 9_999, incl).is_empty());
         }
@@ -2128,13 +2060,8 @@ mod autotest_generated {
     }
 }
 
-/// Theme-chain analysis 2026-09-12, item 1: a theme flip is a RESTYLE.
-///
-/// `set_dynamic_selector_context` used to rebuild the compact cache only, so
-/// `cascaded_props` / `computed_values` — what the slow path and the display
-/// list read — kept the answers of the context the DOM was created under.
-/// These pin the re-cascade and its idempotence (a UA entry is replaced, never
-/// duplicated, on every flip).
+/// Tests that changing the theme triggers a full restyle across both the compact cache
+/// and `cascaded_props` / `computed_values`, replacing UA entries idempotently.
 #[cfg(test)]
 mod theme_flip_is_a_restyle {
     use azul_css::{
@@ -2152,8 +2079,8 @@ mod theme_flip_is_a_restyle {
         }
     }
 
-    /// `body > button`, no author css, no inline style: the button's border
-    /// colour is a themed UA default (light `#c8c8c8`, dark `#5a5a5a`).
+    /// `body > button` with no author CSS or inline style: the button border color
+    /// comes from the themed UA default (light `#c8c8c8`, dark `#5a5a5a`).
     fn body_with_button() -> Dom {
         Dom::create_body().with_child(Dom::create_node(NodeType::Button))
     }
@@ -2241,10 +2168,8 @@ mod theme_flip_is_a_restyle {
             Some(ua_border_top_color(azul_css::system::DarkLightMode::Dark)),
             "born dark: the first cascade already answered the dark table"
         );
-        // (Creation prunes the compact-encoded Normal entries out of
-        // `cascaded_props` — the compact cache and `computed_values` carry
-        // them — so the border is asserted through the readers, not the
-        // store: the slow path above, the compact tier here.)
+        // Creation prunes compact-encoded Normal entries from `cascaded_props` into the
+        // compact cache and `computed_values`, so check via the slow path and compact tier.
         let dark_raw = sd
             .get_css_property_cache()
             .compact_cache
@@ -2255,8 +2180,7 @@ mod theme_flip_is_a_restyle {
         let epoch_before = sd.get_css_property_cache().cascade_epoch;
         let cascaded_before = sd.get_css_property_cache().cascaded_props.clone();
 
-        // The funnel's offer of the SAME context is a no-op: no new
-        // generation, no second cascade, nothing pushed twice.
+        // Re-applying the same context is a no-op (no generation bump or duplicate UA entries).
         sd.set_dynamic_selector_context(ctx(azul_css::system::DarkLightMode::Dark));
         assert_eq!(
             sd.get_css_property_cache().cascade_epoch,
@@ -2289,9 +2213,8 @@ mod theme_flip_is_a_restyle {
         );
     }
 
-    /// `restyle` with an empty sheet used to push into a flattened (emptied)
-    /// build vec and panic; a theme flip on an inline-styled widget DOM is
-    /// exactly that call.
+    /// Restyling with an empty stylesheet must re-cascade without panicking on flattened
+    /// build vectors (such as theme changes on inline-styled widget DOMs).
     #[test]
     fn restyle_with_an_empty_stylesheet_recascades_instead_of_panicking() {
         let mut dom = body_with_button();
@@ -2327,9 +2250,7 @@ mod theme_flip_is_a_restyle {
             "no conditional declaration anywhere, same theme: the cascade must be untouched"
         );
     }
-    // ------------------------------------------------------------------
-    // Item 3: one themed UA table, the text colour IN the resolved style
-    // ------------------------------------------------------------------
+    // Themed UA root text color in resolved styles
 
     #[test]
     fn a_theme_flip_rebuilds_the_compact_cache_from_the_new_defaults() {
@@ -2357,10 +2278,8 @@ mod theme_flip_is_a_restyle {
         );
     }
 
-    /// `body > p > "text"`, nothing styled: the text colour is the UA's
-    /// document default, and it must be IN the resolved style of every node
-    /// on every reader — root `cascaded_props`, descendant `computed_values`
-    /// (the slow path), the compact text tier (the fast path).
+    /// Unstyled `body > p > "text"`: the UA document text color must appear in resolved
+    /// styles across root `cascaded_props`, `computed_values`, and the compact text tier.
     fn body_p_text() -> Dom {
         Dom::create_body().with_child(
             Dom::create_p()
@@ -2404,12 +2323,9 @@ mod theme_flip_is_a_restyle {
         let mut dom = body_p_text();
         let sd =
             StyledDom::create_with_context(&mut dom, Css::empty(), Some(ctx(azul_css::system::DarkLightMode::Dark)));
-        // `computed_values` is the record of the cascade (creation prunes
-        // the compact-encoded Normal entries out of `cascaded_props` once
-        // the compact cache holds them): the root OWNS the colour — it came
-        // from the UA table, not from a parent — and every descendant
-        // INHERITS it rather than declaring one of its own (a UA `color` on
-        // a child would block inheritance of an author colour above it).
+        // `computed_values` records cascade provenance (Normal compact entries are pruned
+        // from `cascaded_props`): the root owns the UA text color and descendants inherit it
+        // rather than declaring their own UA entry (which would block author inheritance).
         use crate::prop_cache::CssPropertyOrigin;
         let cv = &sd.get_css_property_cache().computed_values;
         let root = cv
@@ -2490,12 +2406,8 @@ mod theme_flip_is_a_restyle {
         );
     }
 
-    /// A UA default an ELEMENT gets - a link's `color` under a wrapper that
-    /// declares one - is inherited by the text inside it, and owned by nobody
-    /// below. The inheritance walk runs before the UA pass and had copied the
-    /// wrapper's colour onto the text; that stale copy is REMOVED, not
-    /// rewritten into a UA entry of the text's own: a child never owns a UA
-    /// colour (one that did would block an author colour above it).
+    /// Element UA defaults (e.g., link `color` inside a styled wrapper) are inherited by
+    /// child text nodes without being owned as UA entries on the text node.
     #[test]
     fn the_text_of_a_link_inherits_the_links_ua_colour_and_owns_none() {
         use crate::{
@@ -2584,9 +2496,8 @@ mod theme_flip_is_a_restyle {
     }
 }
 
-/// Theme-chain analysis 2026-09-12, item 4: `CssPropertyCache::cascade_epoch`
-/// is the ONE key that tells two cascades of one DOM apart for every cache
-/// that serves painted output.
+/// Tests that `CssPropertyCache::cascade_epoch` uniquely identifies each cascade
+/// generation for downstream display-list and paint caches.
 #[cfg(test)]
 mod cascade_epoch {
     use azul_css::{
@@ -2633,8 +2544,7 @@ mod cascade_epoch {
 
     #[test]
     fn a_context_change_without_a_recascade_still_bumps() {
-        // Plain DOM, same theme, different viewport: nothing re-cascades,
-        // but the context is a cascade input and the DL key must move.
+        // Same theme with a different viewport skips re-cascade, but still bumps the epoch.
         let mut sd = fixture();
         let e0 = epoch(&sd);
         sd.set_dynamic_selector_context(ctx(azul_css::system::DarkLightMode::Light).with_viewport(1.0, 1.0));
@@ -2674,10 +2584,8 @@ mod cascade_epoch {
         assert_ne!(epoch(&sd), e0);
     }
 
-    /// Design §9.1 pitfall 11: a custom property is a cascade input like the
-    /// theme. A context change that moves a variable is a new generation
-    /// (every cache serving painted output keys on the epoch), and it moves
-    /// exactly the nodes that read the variable.
+    /// Custom properties are cascade inputs: context changes affecting a variable bump
+    /// `cascade_epoch` and update only the nodes that reference that variable.
     #[test]
     fn a_variable_that_follows_the_mode_bumps_the_epoch_and_moves_only_its_readers() {
         let mut dom = Dom::create_body()
@@ -2708,11 +2616,8 @@ mod cascade_epoch {
     }
 }
 
-/// A DOM HOSTED by a node of another one - a `VirtualView`'s content -
-/// inherits from it (`CssPropertyCache::inherited_from_host`) in every
-/// cascade stage: the compact cache the layout reads, the slow path the
-/// paint-time readers ask, and the walk that hands a parent's values to a
-/// text node.
+/// Tests that a hosted DOM (e.g., `VirtualView` content) inherits properties via
+/// `CssPropertyCache::inherited_from_host` across compact cache, slow path, and text nodes.
 #[cfg(test)]
 mod hosted_dom_inheritance_tests {
     use azul_css::{
@@ -2766,7 +2671,7 @@ mod hosted_dom_inheritance_tests {
         StyledDom::create_from_dom_inheriting(p, None, &[], inherited)
     }
 
-    /// The colour the text layout reads (the compact cache).
+    /// Text color read by layout from the compact cache.
     fn ink(sd: &StyledDom, node: usize) -> u32 {
         sd.get_css_property_cache()
             .compact_cache
@@ -2945,14 +2850,13 @@ mod part_of_parent_tests {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A3-core (`audit/A3-core.md`).
+/// Regression tests for DOM CSS extraction, single-pass preparation, and append recompute flags.
 #[cfg(all(test, feature = "css_parser"))]
 mod audit_a3_core_tests {
     use super::*;
 
-    /// A3-core-09: the sheets nodes carry are moved out of the tree, not
-    /// copied and then dropped: in the order the copy listed them, and no
-    /// node keeps one.
+    /// `take_css_from_dom` moves node stylesheets out of the tree in collection order
+    /// without leaving any behind.
     #[test]
     fn take_css_from_dom_moves_what_collect_listed_and_strips_the_tree() {
         let tree = || {
@@ -2989,11 +2893,8 @@ mod audit_a3_core_tests {
         assert_eq!(more.len(), 6);
     }
 
-    /// A3-core-11b: `create_from_dom` prepared its `Dom` (exact node counts,
-    /// each node's sheet scoped to its subtree, the sheets taken out), then
-    /// handed it to the constructor that takes a `Dom` with a sheet, which
-    /// prepared it again: every walk of the tree twice. Each node is visited
-    /// once per walk now, and the DOM is styled as before.
+    /// `StyledDom::create_from_dom` visits each node once per preparation pass (scope
+    /// and take) rather than repeating tree preparation.
     #[test]
     fn a_dom_is_prepared_for_styling_once() {
         let steps_for = |labels: usize| {
@@ -3029,10 +2930,7 @@ mod audit_a3_core_tests {
         assert!(width(0).is_none(), "the body has none");
     }
 
-    /// A3-core-11a: styling a DOM generated the hit-test tag ids at the end
-    /// of the cascade, dropped them, and generated them again once the
-    /// compact cache existed: two walks of every node. Once now, and the ids
-    /// are the ones the second walk made.
+    /// Styling and restyling a DOM generate hit-test tag IDs in a single pass.
     #[test]
     fn styling_a_dom_generates_its_tag_ids_once() {
         let page = || {
@@ -3065,11 +2963,8 @@ mod audit_a3_core_tests {
         );
     }
 
-    /// A3-core-20 (A3-window-18): a styled DOM says whether the pass that
-    /// makes a COMPOSED tree's inheritance and compact cache right is owed.
-    /// One that came out of a cascade owes none; `append_child` owes one;
-    /// the pass pays it. And the pass on a DOM that owes none builds the
-    /// tables it had: skipping it there changes nothing a reader sees.
+    /// `needs_recompute_after_append` is false after initial cascade, set by
+    /// `append_child`, and cleared (idempotently) by `recompute_inheritance_and_compact_cache`.
     #[test]
     fn a_styled_dom_owes_the_recompute_only_after_an_append() {
         let page = || {
@@ -3106,7 +3001,7 @@ mod audit_a3_core_tests {
     }
 }
 
-// -- diff first, step `style`: the cascade over the nodes a rebuild changed ------------------------
+// Incremental restyle tests over nodes changed by a rebuild
 #[cfg(test)]
 mod audit_diff_first_tests {
     use azul_css::props::property::CssPropertyType;
@@ -3118,9 +3013,8 @@ mod audit_diff_first_tests {
         id::NodeId,
     };
 
-    /// One section of [`page`]: which `k<kind>` class its heading and its box wear, which of
-    /// [`PLACES`] styles the box (as a sheet hung on it in [`page`], as its own inline style
-    /// in [`page_own`]), the text of its paragraph, and whether the paragraph holds a link.
+    /// Section fixture descriptor: `k<kind>` class, style entry in [`PLACES`],
+    /// paragraph text, and optional link.
     #[derive(Clone, PartialEq, Debug)]
     struct Section {
         kind: usize,
@@ -3138,36 +3032,20 @@ mod audit_diff_first_tests {
     ];
     const WORDS: [&str; 4] = ["one", "two words", "", "Tuebingen"];
 
-    /// `body > div.list[.dense] > section*`, a section being
-    /// `div.box.k<n>[style] > (h1.k<n> > text), (p > text [, a > text])`: elements with UA
-    /// defaults (the headings' `2em`, the link's colour, the paragraphs' margins) under a
-    /// sheet with a `*` rule, class rules with inherited and font-relative values, a
-    /// descendant and a child rule, a hover rule with an inherited value and - with `siblings`
-    /// - two sibling rules.
-    ///
-    /// A section's place is a SHEET hung on its box here (`Dom::with_css`: scoped to the box,
-    /// listed in the fingerprints' `sheets`): a rebuild that changes one is no change of
-    /// nodes where they stand (`same_tree_changes` answers `None`), it is the reconciling
-    /// rebuild's ([`tree_page`], `cascade_reusing`). [`page_own`] is the page for the exits
-    /// that keep the DOM.
+    /// Builds `body > div.list[.dense] > section*` with UA defaults, class/descendant/child
+    /// rules, hover inheritance, and optional sibling rules, attaching section styles via `Dom::with_css`.
     fn page(sections: &[Section], dense: bool, siblings: bool) -> Dom {
         page_of(sections, dense, siblings, false, false)
     }
 
-    /// [`page`] with each section's place as its box's OWN inline style (`NodeData::set_css`):
-    /// what a rebuild changes "where the node stands", named by `same_tree_changes` and
-    /// styled again by the cascade over the changed nodes. The walks of that cascade were
-    /// written against [`page`] and never styled a place: a step that changed one found the
-    /// two builds "not a change of nodes" and compared the untouched DOM with a new one.
+    /// Variant of [`page`] placing each section's style inline via `NodeData::set_css` so
+    /// in-place rebuilds detect node diffs via `same_tree_changes`.
     fn page_own(sections: &[Section], dense: bool, siblings: bool) -> Dom {
         page_of(sections, dense, siblings, true, false)
     }
 
-    /// [`page`] whose links are LINKS: each `<a>` has an `href`, so the UA's `:link` colour is
-    /// its own (`ua_css::is_link`: an `<a>` without an `href` is a placeholder, not `:link`,
-    /// and inherits its colour). Added by the verifier for
-    /// `a_state_that_hands_a_colour_down_costs_no_other_node_what_it_inherits`, the only test
-    /// that builds it: every other walk keeps the page it was written against.
+    /// Variant of [`page`] where every `<a>` includes `href` so `ua_css::is_link` applies
+    /// the UA `:link` color instead of inheriting parent color.
     fn page_with_hrefs(sections: &[Section]) -> Dom {
         page_of(sections, false, false, false, true)
     }
@@ -3259,10 +3137,8 @@ mod audit_diff_first_tests {
         }
     }
 
-    /// Every difference between what the cascades of `kept` and `full` answer, as lines: per
-    /// node its matched and inherited rows, its computed inherited values, its compact
-    /// entries and every property in the state it is in, at rest and hovered; then the
-    /// tables beside the rows.
+    /// Compares resolved cascade rows, inherited values, compact cache entries, and rest/hover
+    /// properties between `kept` and `full`.
     fn differences(kept: &StyledDom, full: &StyledDom) -> Vec<String> {
         let (a, b) = (kept.get_css_property_cache(), full.get_css_property_cache());
         let mut out = Vec::new();
@@ -3340,12 +3216,8 @@ mod audit_diff_first_tests {
         out
     }
 
-    /// Writes the nodes `fresh` changed onto `kept` and styles them again as the window does:
-    /// the cascade over the nodes the changes reach, and the whole cascade (with the prune a
-    /// created DOM has) where that says no. Answers how many nodes the changes reach and
-    /// whether the cascade over them ran; `None` when the two builds are alike - and when the
-    /// rebuild is no change of nodes where they stand (another tree, a sheet hung on a node
-    /// that changed): `kept` is then untouched, and the caller must not take it for rebuilt.
+    /// Applies in-place node changes from `fresh` onto `kept` via incremental or full restyle,
+    /// returning `(reached_count, used_incremental)` or `None` when `same_tree_changes` declines.
     fn rebuild_onto(kept: &mut StyledDom, old: &Dom, fresh: &Dom) -> Option<(usize, bool)> {
         let changed = same_tree_changes(&fingerprint_dom(old).0, &fingerprint_dom(fresh).0)?;
         let _ = adopt_changed_nodes(kept.node_data.as_mut(), fresh, &changed);
@@ -3359,12 +3231,8 @@ mod audit_diff_first_tests {
         Some((reached.iter().filter(|r| **r).count(), over_the_nodes))
     }
 
-    /// A random walk of changes to one page: after each, the kept DOM with the changed nodes
-    /// styled again answers what a DOM styled from scratch answers, row by row and property
-    /// by property. With `hover`, section 1's box is hovered in both (its hover rule hands
-    /// its children a colour); with `siblings` the sheet has sibling rules, so a changed box
-    /// reaches every section and most steps take the whole cascade. Answers how many steps
-    /// the cascade over the changed nodes ran for.
+    /// Runs a randomized sequence of in-place page mutations, asserting incremental restyle
+    /// matches a full cascade on every step; returns the incremental step count.
     fn walk(hover: bool, siblings: bool) -> usize {
         let mut over_the_nodes = 0;
         for seed in [1u64, 7, 20261121] {
@@ -3399,9 +3267,7 @@ mod audit_diff_first_tests {
                 mutate(&mut spec, &mut dense, kind, picks);
                 let fresh = page_own(&spec, dense, siblings);
                 let rebuilt = rebuild_onto(&mut kept, &old, &fresh);
-                // A step the kept DOM was not rebuilt for must be a step that changed
-                // nothing (a pick that names the value a section has): anything else left
-                // `kept` as it was and the comparison below would blame the cascade.
+                // Steps skipped by `rebuild_onto` must correspond to identical DOM fingerprints.
                 assert!(
                     rebuilt.is_some() || fingerprint_dom(&old).0 == fingerprint_dom(&fresh).0,
                     "harness: seed {seed}, step {step} (kind {kind}, picks {picks:?}) changed \
@@ -3469,62 +3335,22 @@ mod audit_diff_first_tests {
         };
         assert_eq!(cost(8, false), (5, true, 5), "8 sections: the section's five nodes");
         assert_eq!(cost(32, false), (5, true, 5), "32 sections: the same five nodes");
-        // With a sibling rule in the sheet the sections after the changed one can match
-        // another rule: the change names the subtree of the list, which is more than half of
-        // the page, and the whole cascade runs (every node of the page: 2 + 5 per section).
+        // Sibling rules expand the affected scope to the list subtree (>50% of nodes),
+        // falling back to a full cascade over all `2 + 5 * n` nodes.
         assert_eq!(cost(8, true), (1 + 8 * 5, false, 2 + 8 * 5));
     }
 
-    /// diff-first-19: a state that hands its children a value reaches every node below it
-    /// that declares none of its own, in BOTH stores (what `get_property` answers and the
-    /// compact entry the text is painted from), and costs no OTHER node an inherited value.
-    /// Section 1's box comes under the pointer (`.box:hover { color }`): its heading, its
-    /// paragraph and their texts take the colour; the list keeps its colour, and the link of
-    /// section 0 keeps the UA's link colour, which its text inherits - a colour that is not
-    /// black and that no rule of the page declares. First on a DOM cascaded at rest that is
-    /// given the state flag by flag (what a full rebuild under the pointer does:
-    /// `let_raised_states_in`), then for nodes below the hovered box styled again on their
-    /// own (a rebuild that changed them), then as the pointer moves on
-    /// (`restyle_on_state_change`): to a section whose heading has a colour of its own, to a
-    /// section with a link, and away.
-    ///
-    /// Two defects, one after the other:
-    /// 1. before `8e9ead705` both paths ran the inheritance pass over the rows as they lay,
-    ///    after the cascade had pruned the resting rows the compact cache holds - the UA's
-    ///    defaults among them - so every node whose colour came from such a row lost it: the
-    ///    link read the list's colour. Mutation: `recascade_subtrees` replaced by
-    ///    `compute_inherited_values` over the whole DOM: "the list and the link keep their
-    ///    colours" fails for the link and its text (#222222 for #0000ee).
-    /// 2. `8e9ead705` styled the subtree by the cascade over named nodes, whose inheritance
-    ///    pass reads the rows BEFORE their prune: a child's row holds a copy of what its
-    ///    parent holds at rest, and the pass applied the copy over the hover colour the
-    ///    child had just inherited. The compact entries (copied slot by slot from the
-    ///    parent) had the hover colour, `get_property` the resting one. Mutations, each
-    ///    named at the assertion that fails for it:
-    ///    - the copy is applied again (`apply_cascade_properties` without `from_a_state`):
-    ///      "the hovered box hands its text its hover colour", and every node below the box;
-    ///    - a node does not hand on what it took from above (`hands_on` without the types
-    ///      of `held_above`): the TEXTS below the box (grandchildren) keep the list's;
-    ///    - the kept parent of a named node is asked nothing (`types_shown_from_a_state`
-    ///      answers none): "a paragraph styled again below the hovered box";
-    ///    - it is asked for its own state only (no walk up): "its text styled again alone";
-    ///    - a UA default of the type is passed over like a copy (`p.ua_origin ||` dropped):
-    ///      "the link below a hovered box keeps the UA's colour";
-    ///    - the node that LEFT the state is not styled again: "the pointer left".
+    /// Verifies state-induced inherited values (`.box:hover { color }`) propagate to
+    /// unstyled descendants in both `get_property` and the compact cache without disturbing
+    /// sibling subtrees or UA link colors across full restyle, subtree restyle, and hover moves.
     #[test]
     // the index addresses more than one list and is the number the failure message names
     #[allow(clippy::needless_range_loop)]
     fn a_state_that_hands_a_colour_down_costs_no_other_node_what_it_inherits() {
         use crate::styled_dom::HoverChange;
 
-        // Pre-order: body 0, the list 1; section 0 (with a link): box 2, heading 3 and its
-        // text 4, paragraph 5 and its text 6, the link 7 and its text 8; section 1: box 9,
-        // heading 10 and its text 11, paragraph 12 and its text 13; section 2 (class `k2`,
-        // which gives the box and the heading a colour): box 14, heading 15 and its text
-        // 16, paragraph 17 and its text 18; section 3 (with a link): box 19, heading 20 and
-        // its text 21, paragraph 22 and its text 23, the link 24 and its text 25. The texts
-        // watched first are the paragraphs': a paragraph has no colour of its own, so its
-        // text shows what the box hands down.
+        // Node indices (pre-order): body=0, list=1, sec0(link)=2..=8, sec1=9..=13,
+        // sec2(.k2)=14..=18, sec3(link)=19..=25.
         const HOVER: (u8, u8, u8) = (0x00, 0xaa, 0x00);
         const LIST: (u8, u8, u8) = (0x22, 0x22, 0x22);
         const K2: (u8, u8, u8) = (0xaa, 0x00, 0x00);
@@ -3562,10 +3388,7 @@ mod audit_diff_first_tests {
             (slow, fast)
         };
         let in_both = |c: (u8, u8, u8)| (Some(c), Some(c));
-        // Premise corrected by the verifier: an `<a>` without `href` is not `:link` and gets no
-        // UA colour (`ua_css::is_link`): on `page` the link answered the list's #222222 and
-        // the third premise below could not hold. The page is `page` with an `href` on each
-        // link.
+        // Requires `href` on each `<a>` so `ua_css::is_link` applies the UA link color.
         let mut dom = StyledDom::create_from_dom(page_with_hrefs(&sections(4)));
         let count = dom.node_data.as_ref().len();
         assert_eq!(count, 26, "premise: the page is the one numbered above");
@@ -3603,8 +3426,7 @@ mod audit_diff_first_tests {
         );
         assert_eq!(colour(&dom, second_text), second_rest, "a text beside it stays at rest");
 
-        // Nodes below the hovered box styled again on their own (a rebuild changed them):
-        // their parent is KEPT, and what it shows from the state is read from the cache.
+        // Subtree nodes restyled under a kept hovered parent read its state color from cache.
         let mut named = vec![false; count];
         named[12] = true;
         named[13] = true;
@@ -3623,7 +3445,7 @@ mod audit_diff_first_tests {
         assert!(dom.restyle_changed_nodes(&named), "harness: the cascade over one node runs");
         assert_eq!(both(&dom, 13), in_both(HOVER), "its text styled again alone");
 
-        // The pointer moves on to the next section, whose heading has a colour of its own.
+        // Move hover to section 2, whose heading declares its own color.
         let _ = dom.restyle_on_state_change(
             None,
             Some(HoverChange {
@@ -3654,9 +3476,7 @@ mod audit_diff_first_tests {
             "after the pointer moved: the list and the link (with its text) keep their colours"
         );
 
-        // On to the section with a link: the paragraph and its text take the colour, the
-        // link (a grandchild of the box) keeps the UA's, which is its own, and its text
-        // inherits the link's.
+        // Move hover to section 3 (with link): paragraph inherits hover, link keeps UA color.
         let _ = dom.restyle_on_state_change(
             None,
             Some(HoverChange {
@@ -3694,18 +3514,8 @@ mod audit_diff_first_tests {
         }
     }
 
-    /// The same for a property the compact cache has no slot the prune trusts for
-    /// (`cursor`): the child's copy of the resting value SURVIVES the prune, and
-    /// `get_property` finds the row before it asks the inherited values. A bar under the
-    /// pointer hands its paragraph and the text in it `cursor: pointer`; they answer what
-    /// the bar answers, and the resting cursor again once the pointer is gone. With four
-    /// more nodes beside the bar the cascade over the bar's three nodes runs; without them
-    /// they are more than half of the DOM and the whole cascade runs in place: both ways.
-    ///
-    /// Mutation: the lookup's third tier answers the row's resting copy where the node
-    /// holds the type as an inherited value (the branch on `CssPropertyOrigin::Inherited`
-    /// in `get_declared_property_ranked` removed): the paragraph and its text answer
-    /// `default` under the hovered bar.
+    /// Verifies state-induced inheritance for non-compact properties like `cursor`
+    /// (`:hover { cursor: pointer }`) across both subtree and full-cascade paths.
     #[test]
     fn a_state_hands_down_a_property_whose_copy_survives_the_prune() {
         use crate::styled_dom::HoverChange;
@@ -3801,8 +3611,7 @@ mod audit_diff_first_tests {
         assert!(found.is_empty(), "{found:?}");
     }
 
-    /// A custom property anywhere is the whole cascade's: the cascade over changed nodes
-    /// says no and changes nothing.
+    /// DOMs using CSS custom properties fall back to a full cascade.
     #[test]
     fn a_dom_with_a_custom_property_is_left_to_the_whole_cascade() {
         let dom = |class: &'static str| {
@@ -3823,7 +3632,7 @@ mod audit_diff_first_tests {
         assert_eq!(kept.get_css_property_cache().cascade_epoch, epoch, "nothing was cascaded");
     }
 
-    // -- diff first, step `tree`: the first cascade of a DOM whose tree changed ---------------
+    // Incremental cascade tests across structural DOM tree changes
 
     /// [`page`], with a second sheet of structural rules (`:first-child`, `:nth-child`,
     /// `:last-child`) when `structural`: a section that moves among its siblings can then
@@ -3841,10 +3650,8 @@ mod audit_diff_first_tests {
         }
     }
 
-    /// The step `kind` of the random walk of a page whose TREE changes: a section comes (7),
-    /// goes (8), moves (9), gains or loses its link (10: a subtree inside a paragraph), a
-    /// section comes while another one changes its class (11); the kinds below 7 are
-    /// [`mutate`]'s (nodes change where they stand).
+    /// Applies structural page mutations for `kind >= 7` (insert, remove, move, toggle link,
+    /// edit + insert) and delegates `kind < 7` to [`mutate`].
     fn mutate_tree(spec: &mut Vec<Section>, dense: &mut bool, kind: usize, picks: [usize; 6]) {
         let n = spec.len();
         let new_section = Section {
@@ -3876,12 +3683,8 @@ mod audit_diff_first_tests {
         }
     }
 
-    /// The first cascade of `fresh` as a rebuild that changed the tree runs it: the DOM is
-    /// flattened unstyled, the reconciliation pairs its nodes with those of `old`, the hover
-    /// follows the node it is on (`hovered`, a node of `old`), and the cascade keeps the rows
-    /// of the nodes that are what they were. Where it keeps none, the whole cascade at rest
-    /// and then the states, as a rebuild always ran. Answers the DOM, whether rows were kept,
-    /// and the hovered node in it.
+    /// Reconciles `fresh` against `old`, carries over hover state, and runs `cascade_reusing`
+    /// (falling back to a full cascade when no rows are reused).
     fn rebuild_reusing(
         old: &StyledDom,
         old_dom: &Dom,
@@ -3934,11 +3737,8 @@ mod audit_diff_first_tests {
         (new, kept, hovered)
     }
 
-    /// A random walk of rebuilds that change the tree of one page: after each, the DOM whose
-    /// cascade kept the rows of the DOM before answers what a DOM styled from scratch
-    /// answers, row by row and property by property ([`differences`]). With `hover`, a box
-    /// is hovered and stays hovered while the reconciliation finds it again. Answers how
-    /// many of the rebuilds kept rows.
+    /// Runs a randomized sequence of structural page rebuilds, verifying `cascade_reusing`
+    /// matches a fresh full cascade on every step; returns the count of steps reusing rows.
     fn tree_walk(hover: bool, siblings: bool, structural: bool) -> usize {
         let mut kept_rows = 0;
         for seed in [1u64, 7, 20261121] {
@@ -4057,10 +3857,8 @@ mod audit_diff_first_tests {
         )
     }
 
-    /// Sections that come style their own nodes: 10 new sections are 50 nodes, in a page of
-    /// 30 sections and in one of 120. (The bound is exact: a section that comes at the end
-    /// leaves every other node its data, its ancestors and - without a structural rule - all
-    /// a rule can read of its place.)
+    /// Appending 10 sections only cascades those 50 new nodes (55 with `:last-child`),
+    /// independent of existing page size.
     #[test]
     fn sections_that_come_are_cascaded_and_no_other_node() {
         assert_eq!(cost_of_sections_that_come(30, 10, false), (2 + 40 * 5, 50));
@@ -4071,9 +3869,8 @@ mod audit_diff_first_tests {
         assert_eq!(cost_of_sections_that_come(120, 10, true), (2 + 130 * 5, 55));
     }
 
-    /// The rows are compared on the arenas, not on what an earlier build said: a node of the
-    /// old DOM whose style a callback wrote since (here: by hand) does not hand its rows to
-    /// the node the next build makes at its place.
+    /// A node modified in place since its prior build must not pass its cached rows to the
+    /// next build.
     #[test]
     fn a_node_written_since_its_build_does_not_hand_on_its_rows() {
         let spec = sections(6);
@@ -4102,9 +3899,8 @@ mod audit_diff_first_tests {
         assert!(found.is_empty(), "{found:?}");
     }
 
-    /// A sheet hung on a node (`Dom::with_css`, the usual inline style) is no field of the
-    /// node in the arena: the node whose sheet changed is cascaded again, with what is below
-    /// it, because the sheets are compared by what the two `Dom`s said hangs where.
+    /// Changing a node's `Dom::with_css` stylesheet forces a re-cascade of that node and
+    /// its subtree.
     #[test]
     fn a_node_whose_own_sheet_changed_is_cascaded_again() {
         let mut spec = sections(6);

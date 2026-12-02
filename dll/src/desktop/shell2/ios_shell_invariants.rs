@@ -1,8 +1,6 @@
-//! Source-text invariants of the iOS shell, pinned the way `window_teardown_invariants` pins the
-//! desktop backends: a test binary on one host cannot run `shell2/ios` (it needs UIKit), and the
-//! shapes below are the ones a phone app dies of or silently loses its input to.
-//!
-//! Each pin names what went wrong when it did not hold.
+//! Source-text invariants for `shell2/ios` (which requires UIKit to run),
+//! guarding against Objective-C runtime aborts, dropped input, and lifecycle
+//! regressions. Each check documents the failure mode it prevents.
 
 const IOS_MOD_RS: &str = include_str!("ios/mod.rs");
 const IOS_A11Y_RS: &str = include_str!("ios/accessibility.rs");
@@ -70,11 +68,9 @@ fn code_of(source: &str) -> String {
         .join("\n")
 }
 
-/// A panic in a phone app is an abort: no window, a crash report and nothing on screen. The
-/// launch of the iOS app died of `Protocol::get("UIApplicationDelegate").unwrap()` (the runtime
-/// had no such protocol registered by name on the iOS 26.2 simulator), and `ClassDecl::new(..)
-/// .unwrap()` / `.expect(..)` on a class name that is taken are the same abort. A failed lookup
-/// degrades or logs; it does not panic.
+/// Objective-C runtime lookups (`Protocol::get`, `ClassDecl::new`) must degrade or log
+/// instead of panicking/unwrapping, since unwinding through iOS frames aborts the app
+/// (e.g., `UIApplicationDelegate` is absent by name on the iOS 26.2 simulator).
 #[test]
 fn the_ios_shell_does_not_unwrap_what_the_objective_c_runtime_hands_it() {
     for (file, source) in [
@@ -104,11 +100,8 @@ fn the_ios_shell_does_not_unwrap_what_the_objective_c_runtime_hands_it() {
     }
 }
 
-/// UIKit's recognizers own the touches they analyse unless told not to: `cancelsTouchesInView`
-/// (default YES) sends the view `touchesCancelled:` once a recognizer succeeds - a scrolling flick
-/// IS a swipe, so every quick scroll was cut off after its first fifty points - and
-/// `delaysTouchesEnded` (default YES) holds `touchesEnded:` back until the double-tap recognizer
-/// has failed, which put every tap on every button a third of a second late.
+/// UIKit gesture recognizers must disable `cancelsTouchesInView` (to keep scroll swipes
+/// from cancelling touches mid-scroll) and `delaysTouchesEnded` (to avoid 300 ms tap delays).
 #[test]
 fn every_gesture_recognizer_of_the_ios_shell_only_observes_the_touches() {
     let install = body(IOS_MOD_RS, "unsafe fn install_gesture_recognizers(");
@@ -128,10 +121,8 @@ fn every_gesture_recognizer_of_the_ios_shell_only_observes_the_touches() {
     );
 }
 
-/// `UIKeyboardWillChangeFrameNotification` writes the keyboard's inset and every layout pass of
-/// the view reads the others: the pass must keep what the notification wrote (it rebuilt the whole
-/// struct with `keyboard: None`), and a change of the insets alone - landscape-left to
-/// landscape-right keeps the bounds - must ask for a layout.
+/// Layout passes must preserve the keyboard inset from `UIKeyboardWillChangeFrameNotification`
+/// and trigger relayout when safe-area insets change without changing bounds (e.g., orientation flips).
 #[test]
 fn a_layout_pass_of_the_ios_view_keeps_the_keyboard_inset_and_asks_for_a_layout_when_the_insets_move() {
     let pass = body(IOS_MOD_RS, "extern \"C\" fn layout_subviews(");
@@ -144,9 +135,9 @@ fn a_layout_pass_of_the_ios_view_keeps_the_keyboard_inset_and_asks_for_a_layout_
     at(pass, "request_regeneration", "layout_subviews");
 }
 
-/// `becomeFirstResponder` / `resignFirstResponder` call back into the view SYNCHRONOUSLY, and the
-/// view's `UITextInput` answers read the window through the global pointer: the display tick takes
-/// the request first and calls UIKit after the borrow of the layout window has ended.
+/// `becomeFirstResponder` / `resignFirstResponder` call back into the view synchronously and
+/// `UITextInput` reads the window via the global pointer, so `display_tick` must dequeue and
+/// invoke UIKit after releasing its borrow of the layout window.
 #[test]
 fn the_display_tick_calls_uikit_for_the_keyboard_outside_its_borrow_of_the_layout_window() {
     let tick = body(IOS_MOD_RS, "extern \"C\" fn display_tick(");
@@ -167,10 +158,8 @@ fn the_display_tick_calls_uikit_for_the_keyboard_outside_its_borrow_of_the_layou
     );
 }
 
-/// `run()` called `setup_debug_and_e2e` and dropped the receiver: `AZ_E2E` queued its scenarios
-/// and nothing ever read them, so no e2e run could work on a phone. The channel travels to the
-/// delegate in the one launch value (`IosLaunch::debug_channel`, no second global) and the
-/// delegate registers the timer that the display tick drives.
+/// `IosLaunch::debug_channel` carries the `AZ_E2E` receiver from `run()` to the delegate
+/// so the display tick polls and runs queued debug/E2E commands instead of dropping them.
 #[test]
 fn the_debug_channel_of_an_ios_run_reaches_the_window_instead_of_being_dropped() {
     let run = body(RUN_RS, "#[cfg(target_os = \"ios\")]\npub fn run(");
@@ -184,9 +173,8 @@ fn the_debug_channel_of_an_ios_run_reaches_the_window_instead_of_being_dropped()
     assert!(register < publish);
 }
 
-/// A panic is an abort in a phone app and its `stderr` goes nowhere: the hook also writes the
-/// message to the system log, where the simulator's `log stream`, Console.app and a device's
-/// syslog read it. The launch failures say so there too.
+/// Panics and launch failures write to the system log (visible in `log stream` / Console.app)
+/// because iOS app `stderr` is discarded.
 #[test]
 fn a_panic_and_a_failed_launch_of_the_ios_app_are_written_to_the_system_log() {
     const LOGGING_RS: &str = include_str!("../logging.rs");
@@ -201,10 +189,8 @@ fn a_panic_and_a_failed_launch_of_the_ios_app_are_written_to_the_system_log() {
     at(finish, "system_log(&message)", "did_finish_launching");
 }
 
-/// The escalation ladder: a pass's result is acted on at the weight it was classified. The iOS
-/// shell rebuilt the DOM (the app's `layout()`) for every result but `DoNothing` - at the touch
-/// rate while a finger scrolled, and over a committed IME string (the app's model had not caught
-/// up) - and again on every timer tick that asked for a repaint.
+/// Event passes act only at the classified escalation level instead of rebuilding the DOM on
+/// every scroll touch, IME commit, or repaint-only timer tick.
 #[test]
 fn the_ios_shell_acts_on_a_result_at_the_weight_the_pass_classified_it() {
     // One tail for every input site.
@@ -225,7 +211,7 @@ fn the_ios_shell_acts_on_a_result_at_the_weight_the_pass_classified_it() {
         "handle_touch must not rebuild the DOM per touch event"
     );
 
-    // A timer tick that asks for a redraw asks for a REPAINT.
+    // A timer tick requesting redraw triggers a repaint.
     let tick = body(IOS_MOD_RS, "extern \"C\" fn display_tick(");
     at(tick, "window.needs_rerender = true", "display_tick");
     assert!(
@@ -245,10 +231,8 @@ fn the_ios_shell_acts_on_a_result_at_the_weight_the_pass_classified_it() {
     assert!(only < regenerate, "relayout-only is tested before the regeneration request");
 }
 
-/// A latched native gesture only becomes an event inside a pass, and the pass that consumes it
-/// clears it: macOS injects, snapshots and runs that pass at once. The iOS recognizers asked for a
-/// DOM rebuild and waited for a later pass, so no double-tap, long-press, swipe, pinch or rotation
-/// callback ran in time.
+/// Native gestures must be injected, snapshotted, and dispatched in an immediate pass
+/// (matching macOS) rather than waiting for a deferred DOM rebuild.
 #[test]
 fn a_recognized_ios_gesture_is_dispatched_by_a_pass_of_its_own() {
     let inject = body(IOS_MOD_RS, "fn inject(window: &mut IOSWindow");
@@ -262,9 +246,8 @@ fn a_recognized_ios_gesture_is_dispatched_by_a_pass_of_its_own() {
     in_order(inject, "process_window_events(0)", "settle(window, result)", "inject");
 }
 
-/// State first, then the pass: the pen's pressure and tilt are written before the pass that
-/// dispatches the touch's callbacks (macOS writes them in the tablet handler, ahead of the mouse
-/// event). After it, a callback read the previous sample's.
+/// Pen pressure and tilt are written before the touch dispatch pass so callbacks read the
+/// current sample instead of the prior one.
 #[test]
 fn the_pen_state_of_an_ios_touch_is_written_before_the_pass_that_reads_it() {
     let touch = body(IOS_MOD_RS, "fn handle_touch(");
@@ -286,10 +269,8 @@ fn in_order(haystack: &str, first: &str, then: &str, what: &str) {
     assert!(a < b, "{what}: `{first}` must come before `{then}`");
 }
 
-/// UIKit sets `UITraitCollection.current` (thread-local) only around `drawRect:`,
-/// `layoutSubviews` and the trait-change callbacks, and documents its contents as undefined
-/// anywhere else. The display tick is not one of them: the device's appearance is read from the
-/// view's own `traitCollection`.
+/// Appearance must be read from the view's own `traitCollection`, since
+/// `UITraitCollection.current` is undefined inside `display_tick`.
 #[test]
 fn the_ios_shell_reads_the_appearance_from_the_view_not_from_the_current_trait_collection() {
     assert!(
@@ -300,10 +281,8 @@ fn the_ios_shell_reads_the_appearance_from_the_view_not_from_the_current_trait_c
     at(probe, "msg_send![view, traitCollection]", "probe_user_interface_style");
 }
 
-/// Every `CallbackInfo` of a window carries the window's handle: macOS passes
-/// `self.get_raw_window_handle()`, and the iOS shell passed an all-null one, so what needs the
-/// UIWindow (the web-authentication anchor, the document picker) fell back to the deprecated
-/// `[UIApplication keyWindow]`.
+/// `CallbackInfo` on iOS must carry the real window handle so web-auth and document-picker
+/// anchors do not fall back to deprecated `[UIApplication keyWindow]`.
 #[test]
 fn a_callback_of_an_ios_window_carries_the_real_window_handle() {
     let prepare = body(IOS_MOD_RS, "fn prepare_callback_invocation(");
@@ -314,11 +293,8 @@ fn a_callback_of_an_ios_window_carries_the_real_window_handle() {
     );
 }
 
-/// UIKit validates the edit menu's actions again and again; answering "is there something to
-/// paste" by READING the pasteboard's string copies the whole contents each time, and is the read
-/// iOS reports to the user as a paste (14+) and asks permission for (16+). `hasStrings` is the
-/// documented question ("Do not use the string or strings properties to determine whether a
-/// pasteboard contains string data, because doing so consumes resources needlessly").
+/// Edit menu validation must check `UIPasteboard.hasStrings` instead of reading `string`
+/// (which triggers iOS 14+ paste banners and iOS 16+ permission prompts).
 #[test]
 fn the_ios_edit_menu_asks_the_pasteboard_whether_it_has_strings_without_reading_them() {
     let has_text = body(IOS_CLIPBOARD_RS, "pub fn has_text()");
@@ -329,11 +305,8 @@ fn the_ios_edit_menu_asks_the_pasteboard_whether_it_has_strings_without_reading_
     );
 }
 
-/// The picker asked `UTType` for its well-known types with `performSelector:` (`png`, `pdf`,
-/// `data`, `folder`): they are Objective-C global constants, not class methods, so the runtime
-/// answered "unrecognized selector" - an exception that aborts through Rust frames - and the
-/// selector itself was registered from a string with a NUL in it, which panics first. Every use of
-/// the picker died. The types are asked for by identifier, through the pure mapping.
+/// File picker must look up `UTType` by identifier rather than calling `performSelector:`
+/// on global C constants (which raises an aborting unrecognized-selector exception).
 #[test]
 fn the_ios_file_picker_asks_uttype_only_for_selectors_that_exist() {
     let code = code_of(FILE_PICKER_RS);
@@ -355,13 +328,9 @@ fn the_ios_file_picker_asks_uttype_only_for_selectors_that_exist() {
     at(&code, "startAccessingSecurityScopedResource", "the picker's delegate");
 }
 
-/// UIKit's documented shapes of the view's overrides and of the display link: `layoutSubviews`
-/// calls super (the default implementation applies constraints and autoresizing to the subviews,
-/// and the `<webview>` containers are subviews), super is `UIView` itself and not `[self
-/// superclass]` (a KVO subclass of the view would send it back into the same override), the
-/// press sequence's cancellation is handled (a stuck key after an app switch), and the display
-/// link runs in the COMMON run-loop modes (in the default mode alone it stops while UIKit
-/// tracks a scroll, a menu or a keyboard drag).
+/// `AzulView` must call `[super layoutSubviews]` directly on `UIView` (avoiding KVO recursion
+/// from `[self superclass]`), handle `pressesCancelled:`, and attach its display link to
+/// common run-loop modes so tracking scrolls/menus does not stall rendering.
 #[test]
 fn the_ios_view_follows_uikits_documented_override_and_run_loop_rules() {
     let layout = body(IOS_MOD_RS, "extern \"C\" fn layout_subviews(");
@@ -390,11 +359,8 @@ fn the_ios_view_follows_uikits_documented_override_and_run_loop_rules() {
     at(IOS_MOD_RS, "sel!(pencilInteractionDidTap:)", "the view class");
 }
 
-/// An editable `UITextInteraction` brings tap, double-tap and long-press recognizers of its own;
-/// on a view that fills the window they would turn a tap on a plain button into a request for the
-/// keyboard and a system caret. It is added while an editable node has the focus and removed when
-/// it does not (UIKit: "add the interaction that matches the state of text to the view while
-/// removing the other").
+/// `UITextInteraction` is attached only while an editable node has focus so its gesture
+/// recognizers do not intercept taps on non-editable buttons.
 #[test]
 fn the_ios_text_interaction_belongs_to_the_view_only_while_text_is_being_edited() {
     let create = body(IOS_MOD_RS, "pub fn new(\n        mut options: WindowCreateOptions,");
@@ -415,10 +381,8 @@ fn the_ios_keyboard_notification_ignores_another_apps_keyboard() {
     at(frame, "keyboard_event_is_ours(is_local)", "ui_keyboard_frame_changed");
 }
 
-/// `delete_selection(target, forward)`: `false` is Backspace (`CallbackChange::DeleteBackward`
-/// passes `false`, `DeleteForward` `true`). `UIKeyInput.deleteBackward` is the soft keyboard's
-/// Backspace; the shell passed `true` and so deleted FORWARD: nothing at the end of a field, the
-/// next character anywhere else.
+/// `UIKeyInput.deleteBackward` must call `delete_selection(target, false)` so the soft
+/// keyboard deletes backward rather than forward (`true`).
 #[test]
 fn the_soft_keyboards_backspace_deletes_backward() {
     let backspace = body(IOS_MOD_RS, "extern \"C\" fn ui_delete_backward(");
@@ -457,21 +421,17 @@ fn the_ios_text_input_converts_between_utf16_units_and_bytes_at_every_seam() {
     assert!(!code_of(replace).contains("0..(end - start)"));
 }
 
-/// The CPU renderer's pixels are sRGB (CSS colours); handed to Core Graphics as a DEVICE colour
-/// space they are read in the display's own gamut (Display P3 on a phone) and come out more
-/// saturated than the author set them.
+/// CPU renderer pixels are sRGB and must be presented in an sRGB Core Graphics color space
+/// rather than a device color space (Display P3), which oversaturates colors.
 #[test]
 fn the_ios_frame_is_presented_in_the_srgb_colour_space() {
     let layer = body(IOS_MOD_RS, "fn present_pending_frame(");
     at(layer, "CGColorSpaceCreateWithName(kCGColorSpaceSRGB)", "present_pending_frame");
 }
 
-/// A Rust `extern static` is a STRONG import: the Mach-O requires the symbol and dyld refuses to
-/// launch the whole app where it is missing - a null check on its value comes too late. The camera
-/// module named `AVCaptureDeviceTypeExternal` and `AVCaptureDeviceTypeContinuityCamera` (iOS 17.0)
-/// and `AVCaptureDeviceTypeExternalUnknown` (unavailable on iOS) as statics in an app whose
-/// `MinimumOSVersion` is 16.0. They are looked up by name at run time (`dlsym`); the build's
-/// `scripts/ci/ios_symbol_gate.py` fails on any other symbol newer than the target.
+/// Newer device-type symbols (`AVCaptureDeviceTypeExternal`, `AVCaptureDeviceTypeContinuityCamera`,
+/// `AVCaptureDeviceTypeExternalUnknown`) must be resolved via `dlsym` rather than strong
+/// `extern static` imports that cause dyld launch failures below iOS 17 (`ios_symbol_gate.py`).
 #[test]
 fn the_camera_does_not_import_device_types_newer_than_the_deployment_target() {
     let code = code_of(CAMERA_RS);
@@ -488,9 +448,8 @@ fn the_camera_does_not_import_device_types_newer_than_the_deployment_target() {
     at(&code, "dlsym(RTLD_DEFAULT", "the camera's device types");
 }
 
-/// A bundle that asks the system for the camera, the microphone or motion data without the
-/// purpose string in its Info.plist is stopped by the system. The engine asks `info_plist` first and
-/// answers "unavailable" with the missing key named (never a crash, never a silent no-op).
+/// Camera, microphone, and motion backends check `info_plist` for required usage descriptions
+/// before requesting access and report missing keys as unavailable rather than crashing.
 #[test]
 fn the_protected_requests_of_the_ios_build_check_their_purpose_string_first() {
     let auth = code_of(AVF_AUTH_RS);
@@ -524,10 +483,8 @@ fn the_protected_requests_of_the_ios_build_check_their_purpose_string_first() {
     );
 }
 
-/// The default iOS audio session "disallows audio recording" (the engine's input reads zero Hz:
-/// "there is no microphone to listen with", every time) and is silenced by the Ring/Silent switch
-/// and the screen lock. The microphone of the speech recognizer and the audio sink set a session
-/// that allows what they do before they build their engine.
+/// Audio input and output configure an appropriate `AVAudioSession` before initializing
+/// their audio engines so recording and playback are not blocked by defaults or Ring/Silent.
 #[test]
 fn the_audio_users_of_the_ios_build_set_an_audio_session_before_their_engine() {
     let mic = body(SPEECH_APPLE_RS, "unsafe fn start() -> Result<Self, (Outcome, String)>");
@@ -596,9 +553,8 @@ fn the_touch_handler_asks_the_pure_rule_for_the_primary_finger() {
     );
 }
 
-/// "It is strongly recommended that you implement this method. If your app does not release enough
-/// memory during low-memory conditions, the system may terminate it outright": the delegate
-/// implements it and gives the frame pool back.
+/// App delegate implements `applicationDidReceiveMemoryWarning:` and releases frame-pool
+/// allocations to prevent OS memory termination.
 #[test]
 fn the_ios_delegate_answers_a_memory_warning_by_releasing_what_it_can() {
     at(IOS_MOD_RS, "sel!(applicationDidReceiveMemoryWarning:)", "the app delegate class");
@@ -606,13 +562,8 @@ fn the_ios_delegate_answers_a_memory_warning_by_releasing_what_it_can() {
     at(warning, "FrameBufferPool::new()", "app_did_receive_memory_warning");
 }
 
-/// A finger that went down is a TAP CANDIDATE: until it has moved more than the touch slop it scrolls nothing and the
-/// pointer stays where it landed, a lift inside the slop is a click at the landing point, the lift of a pan clicks
-/// nothing, and `touchesCancelled:` ("clean up any state": the system took the gesture over) releases the button over
-/// NOTHING. The handler moved the pointer and the page by any move above a hundredth of a point (a real finger's
-/// jitter scrolled the page and lost the click) and treated a cancelled touch as an ended one (a click on whatever
-/// the finger was over). The rule is the Android shell's (`android_core::slop`), the decision table is pure
-/// (`ios_logic::mouse_plan`).
+/// Touch handling applies `android_core::slop` / `ios_logic::mouse_plan` so sub-slop jitter
+/// does not scroll or lose taps, pan lifts do not click, and `touchesCancelled:` never clicks.
 #[test]
 fn the_touch_handler_applies_the_touch_slop_and_never_clicks_a_cancelled_gesture() {
     at(IOS_MOD_RS, "tap: TapSlop,", "IOSWindow: the slop state of the primary finger");
@@ -639,15 +590,9 @@ fn the_touch_handler_applies_the_touch_slop_and_never_clicks_a_cancelled_gesture
     );
 }
 
-/// THE BLACK WINDOW of the first Simulator launch (iOS 26.2: the app ran, the display link ticked, the debug server
-/// answered, and nothing was ever laid out or drawn). The render view implements `displayLayer:` (the layer's delegate
-/// method) and NOT `drawRect:`, and every request for a frame was `-[UIView setNeedsDisplay]` sent to the VIEW: UIKit
-/// documents that call for a view that draws in `drawRect:`, a view without one is given no backing store to draw
-/// into, and the request did not reach `displayLayer:`. So (1) every request goes to the view's LAYER
-/// (`request_display`), the object `displayLayer:` is a delegate method of, and (2) the display tick, which runs
-/// at the screen's refresh rate while a frame is owed, produces that frame itself (`present_pending_frame`, the body
-/// of `displayLayer:`) instead of waiting for Core Animation to ask: the first layout never depends on a
-/// UIKit call whose rules are not ours.
+/// Render requests target the `CALayer` (`request_display`) rather than `UIView::setNeedsDisplay`
+/// (which is ignored without `drawRect:`), and `display_tick` drives `present_pending_frame`
+/// directly instead of waiting on Core Animation callbacks.
 #[test]
 fn a_frame_is_requested_from_the_layer_and_the_display_tick_produces_it_itself() {
     for (file, source) in [("ios/mod.rs", IOS_MOD_RS), ("ios/webview.rs", IOS_WEBVIEW_RS)] {
@@ -681,11 +626,8 @@ fn a_frame_is_requested_from_the_layer_and_the_display_tick_produces_it_itself()
     );
 }
 
-/// The scan of an iOS app (CoreText's AvailableFonts) does not hold San Francisco, so the family the `system-ui`
-/// chain starts with was in no scan and every launch warned `the system UI font "System Font" was NOT found` (the
-/// Simulator consoles of 2026-11-26): the window registers it itself, before its first layout, from the file CoreText
-/// made the system UI font from, only when the registry does not know the family already (a persisted manifest of an
-/// earlier launch holds it), under the name the chain asks for, with the file's own coverage and style.
+/// CoreText's `AvailableFonts` omits San Francisco on iOS, so the window registers the
+/// system UI font file before its first layout when absent from the registry.
 #[test]
 fn the_ios_window_registers_the_system_ui_font_the_scan_does_not_list() {
     let new = body(IOS_MOD_RS, "pub fn new(");
@@ -706,9 +648,8 @@ fn the_ios_window_registers_the_system_ui_font_the_scan_does_not_list() {
     assert!(known < read, "the file is read only when the registry does not know the family");
 }
 
-/// GameController.framework is not linked into the iOS app: `class!(GCController)` is a PANIC (an abort in a phone app)
-/// when nothing has loaded the framework. Every lookup goes through the helper that `dlopen`s it first and answers
-/// `None` for a missing class.
+/// `GameController.framework` is not linked into iOS apps, so `GCController` must be looked
+/// up via a helper that `dlopen`s the framework first and returns `None` if absent.
 #[test]
 fn the_gamepad_backend_loads_game_controller_before_it_looks_up_its_class() {
     let code = code_of(GAMEPAD_APPLE_RS);
@@ -722,10 +663,8 @@ fn the_gamepad_backend_loads_game_controller_before_it_looks_up_its_class() {
     in_order(helper, "game_controller()?", "Class::get(\"GCController\")", "game_controller_class");
 }
 
-/// What CoreLocation says must reach the app: a failure (`didFailWithError:` was not implemented: a denied grant and a
-/// failed lookup were swallowed), the moment the fix was MEASURED (`CLLocation.timestamp`: the callback's own clock made a
-/// cached first fix look fresh), an invalid fix (negative horizontal accuracy) dropped, and a request that cannot show
-/// (no purpose string) said out loud instead of a silent no-op.
+/// CoreLocation delegate forwards errors (`didFailWithError:`), uses `CLLocation.timestamp`,
+/// drops negative-accuracy fixes, and logs missing `Info.plist` purpose strings.
 #[test]
 fn the_ios_location_delegate_reports_failures_and_the_fixs_own_time() {
     let code = code_of(GEOLOCATION_IOS_RS);
@@ -742,9 +681,8 @@ fn the_ios_location_delegate_reports_failures_and_the_fixs_own_time() {
     }
 }
 
-/// An iPhone's `AVCaptureAudioDataOutput` delivers 16-bit signed integer PCM unless asked otherwise, the macOS HAL
-/// Float32: the converter reads the format of EVERY sample buffer from its description (`read_asbd`), and on iOS that
-/// read used to answer `None` (the Float32 assumption), so each sample was read as the wrong type.
+/// Reads the sample buffer format via `read_asbd` on every buffer (iOS `AVCaptureAudioDataOutput`
+/// defaults to 16-bit signed PCM rather than macOS HAL's `f32`).
 #[test]
 fn the_microphone_reads_the_format_of_its_samples_on_ios_too() {
     let code = code_of(MIC_APPLE_RS);
@@ -762,11 +700,8 @@ fn the_microphone_reads_the_format_of_its_samples_on_ios_too() {
     );
 }
 
-/// Nothing starts at launch, and the sensors that cost something start only for an app that READS them: CoreMotion
-/// started only for an app with a `SensorChanged` node (an app that read the magnetometer from a timer saw `None` for
-/// ever) and started everything, the barometer and the step counter included, at the first pump of any app with a
-/// listener (the Motion & Fitness prompt at launch). The pump syncs what is wanted (a read wants a kind for a lease), the
-/// groups start and stop on their own, proximity monitoring is switched off again, and the background stops them.
+/// CoreMotion sensors remain idle at launch, start only on active leases/subscriptions,
+/// disable proximity monitoring when unused, and stop on background transition.
 #[test]
 fn the_ios_sensors_start_on_demand_and_stop_when_nobody_reads_them() {
     let pump = code_of(CAPABILITY_PUMP_RS);
@@ -797,11 +732,8 @@ fn the_ios_sensors_start_on_demand_and_stop_when_nobody_reads_them() {
     at(background, "sensors::pause(", "app_did_enter_background");
 }
 
-/// `Url::open` on iOS: the core crate's opener starts a process and iOS starts none, so it answered `false` and an app
-/// could not open a page or its own settings (`app-settings:`). The core crate calls the shell's hook
-/// (`azul_ios_open_url`), which asks `UIApplication` on the MAIN thread: a call from a worker is handed to the main queue
-/// (UIKit is main-thread only), the string is made with a factory that cannot raise on bad bytes, and no object is used
-/// before it is checked for nil.
+/// `Url::open` delegates to `azul_ios_open_url`, dispatching onto the main queue for
+/// `UIApplication` and checking constructed URL/string objects for nil.
 #[test]
 fn url_open_on_ios_asks_uikit_on_the_main_thread() {
     let code = code_of(IOS_OPEN_URL_RS);
@@ -824,11 +756,9 @@ fn url_open_on_ios_asks_uikit_on_the_main_thread() {
     at(IOS_MOD_RS, "mod open_url;", "the iOS shell declares the opener");
 }
 
-/// E63: AzMeet and AzCompanion did not build for iOS because the networking dependencies of the `iroh` feature reference 23
-/// SystemConfiguration symbols that the iOS SDK marks unavailable (`scripts/ci/ios_symbol_gate.py` refuses such a binary). The
-/// engine DEFINES every one of them (`ios/system_configuration.rs`; the table is `common/ios_system_configuration.rs`, tested on
-/// every host): a symbol of the table without a definition is an import again and the gate fails again. The definitions answer
-/// "nothing is configured" (NULL, an empty array, an empty string) and never panic, and the constants are set before `main`.
+/// Defines all 23 iOS-unavailable `SystemConfiguration` symbols referenced by `iroh`
+/// (`ios/system_configuration.rs`, table in `common/ios_system_configuration.rs`) as
+/// non-panicking unconfigured stubs so `ios_symbol_gate.py` passes.
 #[test]
 fn every_systemconfiguration_symbol_the_gate_listed_is_defined_by_the_ios_shell() {
     let table = code_of(IOS_SYSTEM_CONFIGURATION_TABLE_RS);
@@ -860,10 +790,8 @@ fn every_systemconfiguration_symbol_the_gate_listed_is_defined_by_the_ios_shell(
     in_order(IOS_MOD_RS, "#[cfg(not(target_abi = \"macabi\"))]", "mod system_configuration;", "ios/mod.rs");
 }
 
-/// `ASWebAuthenticationPresentationContextProviding` is a protocol apps adopt and Apple's own classes do not, so the runtime
-/// may have no object for it (the same lookup of `UIApplicationDelegate` came back nil on the iOS 26.2 Simulator and
-/// aborted every launch): the attach registers a protocol of the NAME when the lookup is empty (conformance is compared by
-/// name), and a start that could not attach answers "not available" instead of presenting a sheet that cannot be shown.
+/// Registers `ASWebAuthenticationPresentationContextProviding` dynamically if absent from the
+/// Objective-C runtime and returns unavailable if presentation fails to attach.
 #[test]
 fn the_web_sign_in_makes_its_protocol_when_the_runtime_has_none() {
     let code = code_of(AUTH_APPLE_RS);
@@ -878,11 +806,8 @@ fn the_web_sign_in_makes_its_protocol_when_the_runtime_has_none() {
     }
 }
 
-/// A permission request on iOS is the capability's own, from the permission manager (after a user gesture), and the
-/// state read is quiet and cheap: `handle_event` was a no-op (a probe node never asked), `probe_status` had no caller
-/// (Camera, Microphone, Motion read NotDetermined for ever), the location status made a `CLLocationManager` per probe,
-/// and a when-in-use grant was reported as Denied for the background capability (a final-looking refusal; the app may
-/// still ask for the upgrade to Always).
+/// iOS permission backend prompts one capability per `Subscribe` (with `Always` distinct
+/// from `WhenInUse` for background location) and probes cached status without spawning managers.
 #[test]
 fn the_ios_permission_backend_requests_one_capability_at_a_time_and_reads_quietly() {
     let code = code_of(PERMISSION_IOS_RS);
@@ -905,8 +830,7 @@ fn the_ios_permission_backend_requests_one_capability_at_a_time_and_reads_quietl
         status.contains("PermissionState::NotDetermined") && !status.contains("PermissionState::Denied\n                } else"),
         "a when-in-use grant is not a refusal of the background capability"
     );
-    // a Subscribe (which the manager lets through only after a user gesture, for an undecided capability) asks for THAT
-    // capability, location excepted (the geolocation backend asks with its own Subscribe); a Release asks nothing
+    // `Subscribe` requests only the specified capability (except Location, handled by geolocation); `Release` is a no-op.
     let event = body(PERMISSION_IOS_RS, "pub fn handle_event(");
     at(event, "PermissionDiffEvent::Subscribe { capability, .. }", "handle_event");
     at(event, "Capability::Geolocation | Capability::GeolocationBackground => {}", "handle_event");
@@ -938,10 +862,8 @@ fn the_ios_window_feeds_the_engines_gesture_config_from_uikits_numbers() {
     assert!(!code_of(touch).contains("10.0"), "the slop is the table's, not a literal");
 }
 
-/// "The permission dialog appears only when needed" has to be checkable from a console: every place that asks the system
-/// for a grant says so in the log, right before it asks, in words the Simulator driver
-/// (`scripts/ci/ios_sim_selftest.py`) looks for ("OS prompt"). A fresh install that asked for nothing has none of those
-/// lines; a dialog nobody explained would have one.
+/// Every OS permission prompt logs `"OS prompt"` before triggering so `ios_sim_selftest.py`
+/// can verify that fresh launches do not trigger unexpected permission dialogs.
 #[test]
 fn every_place_the_ios_shell_asks_the_system_for_a_permission_says_so_in_the_log_first() {
     for (file, source, asks) in [
@@ -973,11 +895,8 @@ fn every_place_the_ios_shell_asks_the_system_for_a_permission_says_so_in_the_log
     }
 }
 
-/// The engine is told what the system does with a touch, in three places and nowhere else: the numbers of gesture detection
-/// are UIKit's (`set_gesture_config` at window creation, the names it had to replace logged), the zones where the system takes
-/// its own swipes come out of the display class in the same `layout_subviews` pass that reports the display features
-/// (`set_system_gesture_insets`, approximate), and `touchesCancelled:` lets every recogniser of the engine go
-/// (`cancel_touch_gestures`), not only the shell's own tap state.
+/// Passes UIKit gesture thresholds (`set_gesture_config`), edge gesture zones
+/// (`set_system_gesture_insets`), and touch cancellations (`cancel_touch_gestures`) to the engine.
 #[test]
 fn the_engine_hears_uikits_gesture_numbers_the_system_gesture_zones_and_the_cancel_of_a_touch() {
     let new = body(IOS_MOD_RS, "pub fn new(");
@@ -997,12 +916,9 @@ fn the_engine_hears_uikits_gesture_numbers_the_system_gesture_zones_and_the_canc
     in_order(touch, "mouse_plan(", "cancel_touch_gestures()", "handle_touch");
 }
 
-/// The system's chrome and the display features reach UIKit and the engine through ONE place each: the window's root view
-/// controller is the `AzulViewController` (a plain `UIViewController` answers "as ever" to the status bar, the home
-/// indicator and the deferred edges for good), the options of the window are applied at creation and again by
-/// `sync_window_state`, and `layoutSubviews` reports the display's features beside the insets (and a change of them is a
-/// change of layout). UIKit APIs newer than the oldest iOS the shell runs on are asked about before they are called: an
-/// unrecognised selector is an exception, and an exception through Rust frames is an abort.
+/// Routes status bar, home indicator, deferred edges, and display features through
+/// `AzulViewController` and `sync_window_state`, guarding newer UIKit selectors against
+/// unrecognized-selector exceptions.
 #[test]
 fn the_ios_window_hands_the_system_chrome_and_the_display_features_to_uikit_and_the_engine() {
     let new = body(IOS_MOD_RS, "pub fn new(");
@@ -1056,9 +972,8 @@ fn the_ios_window_hands_the_system_chrome_and_the_display_features_to_uikit_and_
     // (that every cutout is reported approximate is a unit test of `common/ios_display_features.rs`)
 }
 
-/// The app hears of its life from the delegate: `Paused` before `applicationDidEnterBackground:` returns (iOS may suspend
-/// the process right after), `Resumed` on the way back, `LowMemory` after the shell gave back its own memory,
-/// `WillTerminate` before anything is taken down. One helper raises them, so each is delivered the same way.
+/// App delegate delivers `Paused`, `Resumed`, `LowMemory`, and `WillTerminate` lifecycle
+/// events uniformly via a shared helper before background suspension or teardown.
 #[test]
 fn the_ios_delegate_tells_the_app_of_its_life() {
     let helper = body(IOS_MOD_RS, "fn raise_lifecycle(");
@@ -1083,4 +998,24 @@ fn the_ios_delegate_tells_the_app_of_its_life() {
     let terminate = body(IOS_MOD_RS, "extern \"C\" fn app_will_terminate(");
     in_order(terminate, "LifecycleEvent::WillTerminate", "gpu_event(gpu_lifecycle::Event::Shutdown)", "app_will_terminate");
     in_order(terminate, "LifecycleEvent::WillTerminate", "Box::from_raw(AZUL_IOS_WINDOW)", "app_will_terminate");
+}
+
+/// The app becoming active repaints the frame it has and asks for no new DOM (E76). Every cold start becomes active once,
+/// a moment after its first picture, and the handler used to raise `request_regeneration(RefreshDom)`: the app's whole
+/// `layout()` and the whole solve a second time, 58 to 93 ms after `first_present` on the QA's iOS Simulator timelines
+/// (`late: layout_begin #2 reason=RefreshDom`), for the same picture. What the app's layout reads has its own triggers:
+/// the language is adopted in the handler, the mode by the display tick's appearance probe, a permission by its event.
+///
+/// Mutation: the request back in the handler.
+#[test]
+fn the_app_becoming_active_repaints_and_asks_for_no_new_dom() {
+    let handler = code_of(body(IOS_MOD_RS, "extern \"C\" fn app_did_become_active"));
+    assert!(
+        !handler.contains("request_regeneration"),
+        "applicationDidBecomeActive asks for a new DOM: every cold start lays the page out a second time"
+    );
+    assert!(
+        handler.contains("request_redraw"),
+        "applicationDidBecomeActive repaints the frame the window holds (the layer's contents may be stale)"
+    );
 }

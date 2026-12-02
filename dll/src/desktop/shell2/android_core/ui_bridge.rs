@@ -1,28 +1,9 @@
-//! The queues between the Java UI thread and the loop thread (`android_main`).
+//! Lock-free/mutex-backed bridge between the Android UI thread and the `android_main` event loop.
 //!
-//! # The rule
-//!
-//! NativeActivity runs `android_main` on a thread of its own; every callback of the Java side (the
-//! `InputConnection`, the insets listener, the gesture detectors, the selection toolbar, the
-//! accessibility provider) arrives on the UI thread. The shell handed those callbacks the address of the
-//! `AndroidWindow` on `android_main`'s stack and they formed `&mut AndroidWindow` from it while the loop
-//! thread held its own: two live `&mut` to one window (undefined behaviour) and real races (the IME
-//! replacing the preedit `String` while the layout read it; `getTextBeforeCursor` walking the layout
-//! window while a regeneration freed what it walked). After `android_main` returned the address dangled.
-//!
-//! Now the Java side holds the address of a [`UiQueues`] (leaked, so it never dangles; closed when the
-//! loop ends): everything a UI callback does is `push` an event, set the theme, or read the mirror the
-//! loop published. The loop drains the events at the top of each iteration and applies them with the
-//! window it owns. `UiQueues` is `Send + Sync` by construction (locks and atomics), and holds nothing
-//! of the window.
-//!
-//! # Reads
-//!
-//! `InputConnection.getTextBeforeCursor` and its siblings must answer on the UI thread, now. They read the
-//! [`ImeMirror`] the loop publishes after it has applied events. An IME asks again right after a
-//! `commitText`, so a read made after a push waits (a few milliseconds, bounded) for the loop to publish
-//! a mirror that has seen that event, then answers with what it has: a loop that is busy or in the
-//! background makes the answer late-stale, never a deadlock.
+//! Java callbacks (`InputConnection`, insets, gestures, accessibility) run on the UI thread while
+//! `android_main` owns the `AndroidWindow`. A leaked [`UiQueues`] instance queues UI events and
+//! exposes an [`ImeMirror`] snapshot published each frame, with bounded waits on IME reads to
+//! avoid deadlocks when the loop is busy or backgrounded.
 
 use std::{
     sync::{
@@ -34,7 +15,7 @@ use std::{
 
 use super::ime::ImeMirror;
 
-/// A gesture the Android detectors recognised, in the Java side's units (PHYSICAL pixels).
+/// Gesture recognized by Android detectors, in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RawGesture {
     /// `GestureDetector.onDoubleTap`.
@@ -43,7 +24,7 @@ pub enum RawGesture {
     LongPress { x: f32, y: f32, duration_ms: i64 },
     /// `GestureDetector.onFling`: 0 up, 1 down, 2 left, 3 right (`GestureDirection`).
     Swipe { direction: i32 },
-    /// `ScaleGestureDetector`: the scale is CUMULATIVE since the pinch began.
+    /// `ScaleGestureDetector`: cumulative scale factor since pinch start.
     Pinch {
         scale: f32,
         center_x: f32,
@@ -76,12 +57,11 @@ pub enum UiEvent {
     PointerCapture(bool),
     /// `View.onCapturedPointerEvent`: a delta of a captured mouse or touchpad.
     RawMotion { dx: f32, dy: f32, device: i32 },
-    /// `View.onApplyWindowInsets`, PHYSICAL pixels (the keyboard apart from the bars).
+    /// `View.onApplyWindowInsets` in physical pixels (separating IME from system bars).
     Insets { top: i32, bottom: i32, left: i32, right: i32, ime: i32 },
-    /// The display features that came with the insets (cutouts, rounded corners, system bars, fingerprint sensor): the flat
-    /// array of `NativeTextBridge.dispatchDisplayFeatures`, PHYSICAL px (`android_core::display` reads it).
+    /// Display features (cutouts, rounded corners, system bars, fingerprint sensor) from `NativeTextBridge.featuresArray` in physical pixels.
     DisplayFeatures(Vec<i32>),
-    /// A recognised gesture.
+    /// A recognized gesture.
     Gesture(RawGesture),
     /// `Activity.onTrimMemory(level)` (the `TRIM_MEMORY_*` of `ComponentCallbacks2`).
     TrimMemory(i32),
@@ -89,11 +69,11 @@ pub enum UiEvent {
 
 /// The inbox and the mirror. Everything is behind a lock or an atomic.
 pub struct UiQueues {
-    /// Set when `android_main` has ended: every entry point then answers its default and queues nothing.
+    /// Set when `android_main` exits; entry points then return defaults and drop incoming events.
     closed: AtomicBool,
     /// The device's night mode as the activity last reported it: 0 none pending, 1 light, 2 dark.
     theme: AtomicI32,
-    /// The soft keyboard the engine asked for since the loop last raised it: -1 nothing, 0 hide, 1 show.
+    /// Pending soft-keyboard request since last drain (-1 = none, 0 = hide, 1 = show).
     keyboard: AtomicI32,
     /// Events pushed by the UI thread, oldest first.
     events: Mutex<Vec<UiEvent>>,
@@ -101,7 +81,7 @@ pub struct UiQueues {
     pushed: AtomicU64,
     /// The mirror the loop published and the number of pushed events it had applied by then.
     mirror: Mutex<Published>,
-    /// Signalled when a mirror was published.
+    /// Signaled when a new mirror snapshot is published.
     published: Condvar,
 }
 
@@ -128,7 +108,7 @@ impl core::fmt::Debug for UiQueues {
     }
 }
 
-/// A poisoned lock still holds consistent queues (nothing in here panics while holding one): take it.
+/// Locks a `Mutex`, recovering from poison because internal operations do not panic while holding it.
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -163,8 +143,7 @@ impl UiQueues {
         }
     }
 
-    /// `android_main` ended: nothing is queued from now on, reads answer their defaults, and a reader
-    /// that waits is let go.
+    /// Marks the bridge closed after `android_main` exits, clearing queued events and waking waiting readers.
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
         locked(&self.events).clear();
@@ -177,7 +156,7 @@ impl UiQueues {
         self.closed.load(Ordering::Acquire)
     }
 
-    // ---- UI thread -> loop ---------------------------------------------------------------------
+    // UI thread -> loop
 
     /// Queue an event for the loop. Dropped when the loop has ended.
     pub fn push(&self, event: UiEvent) {
@@ -189,26 +168,23 @@ impl UiQueues {
         self.pushed.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// The device's night mode changed: `1` light, `2` dark (anything else is ignored: the device
-    /// expressed no preference).
+    /// Records pending device night mode (`1` = light, `2` = dark; other values ignored).
     pub fn set_theme(&self, night_mode: i32) {
         if !self.is_closed() && matches!(night_mode, 1 | 2) {
             self.theme.store(night_mode, Ordering::Release);
         }
     }
 
-    // ---- loop side -----------------------------------------------------------------------------
+    // Loop side
 
-    /// Take every queued event, oldest first, and the number of events ever pushed up to and including
-    /// them (counted under the same lock as the push, so the two always agree). Publish a mirror made
-    /// after applying them with that number.
+    /// Drains queued events in FIFO order along with the monotonic `pushed` count to pass to [`Self::publish`].
     pub fn drain(&self) -> (Vec<UiEvent>, u64) {
         let mut events = locked(&self.events);
         let pushed = self.pushed.load(Ordering::Acquire);
         (core::mem::take(&mut *events), pushed)
     }
 
-    /// Whether the UI thread has queued anything the loop has not taken.
+    /// Returns `true` if queued UI events are awaiting drain.
     #[must_use]
     pub fn has_events(&self) -> bool {
         !locked(&self.events).is_empty()
@@ -219,17 +195,13 @@ impl UiQueues {
         self.theme.swap(0, Ordering::AcqRel)
     }
 
-    /// The engine asks for the soft keyboard (`true`) or for it to go (`false`) while it handles an event.
-    /// Only recorded, the last word wins: the loop raises it AFTER it has published the mirror of the focused
-    /// text (see [`Self::take_keyboard_request`]).
+    /// Queues a soft-keyboard visibility request; applied after the next mirror publish (last call wins).
     pub fn request_keyboard(&self, visible: bool) {
         self.keyboard.store(i32::from(visible), Ordering::Release);
     }
 
-    /// Take the keyboard request of this iteration of the loop, once. The loop publishes the mirror first and
-    /// raises the keyboard then: the IME asks the mirror which kind of field has the focus
-    /// (`onCreateInputConnection`) within milliseconds of `showSoftInput`, and a keyboard raised from inside
-    /// the event handling reached the UI thread before the mirror said which field that was.
+    /// Consumes the pending keyboard request; called after publishing [`ImeMirror`] so `onCreateInputConnection`
+    /// sees the current field.
     pub fn take_keyboard_request(&self) -> Option<bool> {
         match self.keyboard.swap(-1, Ordering::AcqRel) {
             -1 => None,
@@ -259,10 +231,9 @@ impl UiQueues {
         self.published.notify_all();
     }
 
-    // ---- UI thread reads -----------------------------------------------------------------------
+    // UI thread reads
 
-    /// The mirror, once the loop has seen every event pushed before this call (it waits at most
-    /// [`Self::READ_WAIT`] for that), else what was last published. Empty after `close`.
+    /// Returns the latest [`ImeMirror`], waiting up to [`Self::READ_WAIT`] for events pushed prior to this call to be applied.
     #[must_use]
     pub fn read_mirror(&self) -> ImeMirror {
         self.read_mirror_within(Self::READ_WAIT)

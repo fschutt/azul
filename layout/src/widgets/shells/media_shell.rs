@@ -32,11 +32,7 @@ pub const CONTENT_ID: &str = "shell-content";
 /// The now-playing bar's DOM id (the shell's footer row).
 pub const NOW_PLAYING_ID: &str = "shell-status";
 
-/// S7: sidebar | content, the now-playing bar under both.
-///
-/// The preset holds its panes and slots; the chrome (title row, the F6 / splitter hooks, the
-/// theme) is the [`OfficeShell`]'s:
-/// `MediaShell::create(sidebar, content, now_playing).office_shell().with_title_row(t)`.
+/// Sidebar and content layout preset (`S7`) with a bottom now-playing bar, wrapped in `OfficeShell` for window chrome (`.office_shell().with_title_row(t)`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct MediaShell {
@@ -75,7 +71,7 @@ impl MediaShell {
         self.sidebar_ratio = ratio;
     }
 
-    /// [`Self::set_sidebar_ratio`] for the builder chain.
+    /// Builder method for `set_sidebar_ratio`.
     #[must_use]
     pub const fn with_sidebar_ratio(mut self, ratio: f32) -> Self {
         self.set_sidebar_ratio(ratio);
@@ -90,7 +86,7 @@ impl MediaShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: sidebar | content, the
+    /// The `OfficeShell` this shell is: sidebar | content, the
     /// now-playing bar as the footer.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

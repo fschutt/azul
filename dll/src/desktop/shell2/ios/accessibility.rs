@@ -1,56 +1,15 @@
-//! iOS accessibility bridge — UIKit `UIAccessibility` ↔ Azul.
+//! iOS accessibility bridge between UIKit `UIAccessibility` and Azul.
 //!
-//! `accesskit` has adapters for Windows, macOS and Unix. It has NONE for
-//! UIKit, so iOS cannot reuse the `accesskit::TreeUpdate` the four desktop
-//! backends push. This module is the hand-written equivalent: it turns
-//! [`azul_layout::managers::a11y_snapshot::A11ySnapshot`] into a list of
-//! `UIAccessibilityElement`s that VoiceOver / Switch Control / Voice Control
-//! can navigate, and turns the actions those technologies invoke back into
-//! [`azul_core::dom::AccessibilityAction`]s on the shared queue.
+//! Because `accesskit` has no UIKit adapter, this module converts
+//! [`azul_layout::managers::a11y_snapshot::A11ySnapshot`] into retained `AzulA11yElement`
+//! (`UIAccessibilityElement`) instances vended by `AzulView` as a `UIAccessibilityContainer`.
 //!
-//! # Shape
-//!
-//! `AzulView` is a **`UIAccessibilityContainer`**: it is not itself an element
-//! (`isAccessibilityElement` → `NO`) and instead vends one element per exposed
-//! DOM node through `accessibilityElementCount` /
-//! `accessibilityElementAtIndex:` / `indexOfAccessibilityElement:`. That is the
-//! standard shape for a single-view app that draws its own UI — UIKit has no
-//! other way to expose sub-elements of a view it cannot introspect.
-//!
-//! The vended elements are instances of `AzulA11yElement`, a
-//! `UIAccessibilityElement` subclass carrying one ivar: the snapshot index of
-//! the node it stands for. Everything else (label, value, traits, frame) is set
-//! on the element itself, so VoiceOver reads it without calling back into Rust.
-//! Only ACTIONS call back:
-//!
-//! | UIKit                                  | Azul                            |
-//! |----------------------------------------|---------------------------------|
-//! | `accessibilityActivate`                | `AccessibilityAction::Default`  |
-//! | `accessibilityIncrement`               | `Increment`                     |
-//! | `accessibilityDecrement`               | `Decrement`                     |
-//! | `accessibilityScroll:` (up/down/l/r)   | `ScrollUp` / `Down` / `Left` / `Right` |
-//! | `accessibilityElementDidBecomeFocused` | `Focus`                         |
-//! | `accessibilityElementDidLoseFocus`     | `Blur`                          |
-//!
-//! Each pushes onto the window's [`A11yActionQueue`]; `IOSWindow::
-//! process_accessibility_actions()` drains it from the `CADisplayLink` tick,
-//! i.e. on the same thread and in the same phase the desktop backends drain
-//! their adapters. Applying an action inline from the UIKit callback would
-//! re-enter the layout window while UIKit holds the main thread mid-traversal.
-//!
-//! # Ownership
-//!
-//! UIKit does NOT retain the elements a container vends — the container must
-//! keep them alive for as long as it reports them. [`IOSAccessibilityAdapter`]
-//! owns the retained `id`s and releases them when the snapshot is replaced or
-//! the adapter is dropped.
-//!
-//! # Element indices are snapshot-scoped
-//!
-//! An index is only meaningful for the snapshot that produced it. Every rebuild
-//! posts `UIAccessibilityLayoutChangedNotification`, which is UIKit's signal to
-//! re-read the container, and a stale index resolves to `None` rather than
-//! panicking — the index arrives from UIKit, i.e. from outside our control.
+//! UIKit callbacks (`accessibilityActivate`, `accessibilityIncrement`/`Decrement`,
+//! `accessibilityScroll:`, focus changes) push [`azul_core::dom::AccessibilityAction`]s onto
+//! [`A11yActionQueue`], drained from the `CADisplayLink` tick to avoid re-entering layout during
+//! UIKit traversal. [`IOSAccessibilityAdapter`] retains elements (UIKit does not retain container
+//! elements), posts `UIAccessibilityLayoutChangedNotification` on rebuild, and safely ignores
+//! stale element indices.
 
 #[cfg(feature = "a11y")]
 use std::ffi::CString;
@@ -73,12 +32,7 @@ use crate::desktop::shell2::common::debug_server::LogCategory;
 #[cfg(feature = "a11y")]
 use crate::log_error;
 
-// ─── UIKit constants ──────────────────────────────────────────────────
-//
-// The trait values are `UIKIT_EXTERN const UIAccessibilityTraits` — the
-// header declares the symbols, not the numbers, so they are linked rather
-// than hard-coded. A guessed constant is silently wrong; a wrong symbol is a
-// link error, which is the failure mode to prefer.
+// UIKit constants: linked rather than hardcoded so mismatched symbols fail at link time.
 
 #[cfg(feature = "a11y")]
 #[link(name = "UIKit", kind = "framework")]
@@ -119,7 +73,7 @@ const NS_NOT_FOUND: i64 = i64::MAX;
 #[cfg(feature = "a11y")]
 const INDEX_IVAR: &str = "azulSnapshotIndex";
 
-// ─── Adapter ──────────────────────────────────────────────────────────
+// Adapter
 
 /// Owns the UIKit element list and the inbound action queue.
 #[cfg(feature = "a11y")]
@@ -152,12 +106,7 @@ impl IOSAccessibilityAdapter {
         self.queue.poll_action()
     }
 
-    /// Queue an action for the element at `index`.
-    ///
-    /// Refuses when the index is stale (a rebuild raced UIKit's traversal) or
-    /// when the element does not declare the action. Refusing is the point: the
-    /// engine would drop an unsupported action anyway, and a silently-dropped
-    /// action is indistinguishable from a working one.
+    /// Queues `action` for `index`, returning `false` if the index is stale or unsupported.
     pub fn queue_action_for(&self, index: usize, action: &AccessibilityAction) -> bool {
         let Some(element) = self.snapshot.element(index) else {
             return false;
@@ -191,13 +140,8 @@ impl IOSAccessibilityAdapter {
         self.elements.iter().position(|e| *e == element)
     }
 
-    /// Replace the exposed tree.
-    ///
-    /// Called after every layout: rebuild the element objects from `snapshot`,
-    /// release the previous ones, and tell UIKit the layout changed so it
-    /// re-reads the container. Doing the release AFTER the rebuild would be
-    /// simpler; doing it in this order means the container is never observed
-    /// holding dangling pointers.
+    /// Rebuilds the UIKit elements from `snapshot`, releases the previous elements afterwards so the
+    /// container never holds dangling pointers, and posts `UIAccessibilityLayoutChangedNotification`.
     pub fn update_snapshot(&mut self, snapshot: A11ySnapshot, container: *mut Object) {
         let old = core::mem::take(&mut self.elements);
 
@@ -205,11 +149,7 @@ impl IOSAccessibilityAdapter {
         for (index, element) in snapshot.elements.iter().enumerate() {
             let obj = unsafe { make_element(container, index, element, &snapshot.language) };
             if obj.is_null() {
-                // Element construction failed (class registration refused, OOM).
-                // Push the null so indices stay aligned with the snapshot —
-                // `element_at` hands UIKit a null, which it treats as "no
-                // element", rather than silently shifting every later index onto
-                // the wrong DOM node.
+                // Keep vector indices aligned with the snapshot by pushing null on creation failure.
                 log_error!(
                     LogCategory::General,
                     "[iOS a11y] could not create UIAccessibilityElement for snapshot index {}",
@@ -241,12 +181,8 @@ impl IOSAccessibilityAdapter {
         }
     }
 
-    /// Is VoiceOver actually listening?
-    ///
-    /// Informational only — the element list is built regardless, because
-    /// Switch Control and Voice Control are not VoiceOver and this query does
-    /// not see them. Skipping the build on `false` would leave those two users
-    /// with nothing.
+    /// Returns whether VoiceOver is active (informational; elements are still built for Switch
+    /// Control and Voice Control).
     #[must_use]
     pub fn voiceover_running(&self) -> bool {
         unsafe { UIAccessibilityIsVoiceOverRunning() }
@@ -273,10 +209,9 @@ impl Drop for IOSAccessibilityAdapter {
     }
 }
 
-// ─── Element construction ─────────────────────────────────────────────
+// Element construction
 
-/// UTF-8 → `NSString*` (autoreleased). Returns null for a string containing an
-/// interior NUL, which `stringWithUTF8String:` cannot represent.
+/// Converts UTF-8 to an autoreleased `NSString*`, returning null if `s` contains interior NUL bytes.
 #[cfg(feature = "a11y")]
 unsafe fn ns_string(s: &str) -> *mut Object {
     let Ok(c) = CString::new(s) else {
@@ -343,10 +278,7 @@ unsafe fn make_element(
         }
     }
 
-    // `accessibilityFrameInContainerSpace` (iOS 10+) lets UIKit do the
-    // view→screen conversion itself. The snapshot's bounds are logical units,
-    // which on iOS ARE points, so no scaling is needed here — the reason the
-    // snapshot deliberately does not pre-multiply by the HiDPI factor.
+    // Use `accessibilityFrameInContainerSpace` (iOS 10+) since snapshot bounds are already in points.
     let frame = CGRect {
         origin: CGPoint {
             x: f64::from(element.bounds.origin.x),
@@ -362,13 +294,8 @@ unsafe fn make_element(
     obj
 }
 
-/// Map an Azul role + state onto `UIAccessibilityTraits`.
-///
-/// Traits are how VoiceOver decides what to SAY ("button", "link", "heading")
-/// and which gestures to offer (`Adjustable` is what enables the swipe-up /
-/// swipe-down increment gesture). Getting this wrong is not cosmetic: an
-/// element with no `Adjustable` trait can never be incremented no matter what
-/// the engine supports.
+/// Maps an Azul role and state to `UIAccessibilityTraits` (setting `Adjustable` only when
+/// increment/decrement actions are supported).
 #[cfg(feature = "a11y")]
 fn traits_for(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> u64 {
     unsafe {
@@ -406,19 +333,15 @@ fn traits_for(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> u6
             traits |= UIAccessibilityTraitSelected;
         }
 
-        // KNOWN GAP, stated rather than faked: `AccessibilityRole` has no
-        // Heading variant, so `<h1>`-`<h6>` currently arrive here as
-        // `StaticText` (see `a11y_snapshot::node_type_to_role`) and VoiceOver's
-        // heading rotor will not list them. Fixing it needs a Heading role in
-        // `core/src/a11y.rs`, which is an FFI-visible enum change and belongs
-        // in its own commit. The symbol is named so the intent is greppable.
+        // Gap: AccessibilityRole lacks Heading, so h1-h6 arrive as StaticText
+        // (see a11y_snapshot::node_type_to_role; adding Heading is an FFI-visible change).
         let _ = UIAccessibilityTraitHeader;
 
         traits
     }
 }
 
-// ─── AzulA11yElement class ────────────────────────────────────────────
+// AzulA11yElement class
 
 #[cfg(feature = "a11y")]
 fn get_or_create_a11y_element_class() -> Option<&'static Class> {
@@ -472,12 +395,8 @@ fn element_index(this: &Object) -> usize {
     usize::try_from(raw).unwrap_or(usize::MAX)
 }
 
-/// Queue `action` for the element `this` stands for.
-///
-/// Returns whether the action was accepted, which UIKit uses as the return
-/// value of `accessibilityActivate` / `accessibilityScroll:` — VoiceOver plays
-/// the "failed" earcon on `NO`, so answering `YES` for an action that will be
-/// dropped would tell the user something happened when nothing did.
+/// Queues `action` for `this`'s element and returns whether it was accepted (UIKit plays an error
+/// sound on `NO`).
 #[cfg(feature = "a11y")]
 fn queue_from_element(this: &Object, action: AccessibilityAction) -> bool {
     let index = element_index(this);
@@ -506,9 +425,7 @@ extern "C" fn a11y_decrement(this: &Object, _cmd: Sel) {
 
 #[cfg(feature = "a11y")]
 extern "C" fn a11y_scroll(this: &Object, _cmd: Sel, direction: i64) -> bool {
-    // UIKit's direction is where the CONTENT should move toward; the engine's
-    // ScrollUp/Down move the viewport. Up == show earlier content, which is
-    // what `UIAccessibilityScrollDirectionUp` asks for.
+    // UIKit scroll direction names where content moves (matching viewport ScrollUp/Down/Left/Right).
     let action = match direction {
         scroll_direction::UP => AccessibilityAction::ScrollUp,
         scroll_direction::DOWN => AccessibilityAction::ScrollDown,
@@ -531,12 +448,7 @@ extern "C" fn a11y_did_lose_focus(this: &Object, _cmd: Sel) {
     let _ = queue_from_element(this, AccessibilityAction::Blur);
 }
 
-// ─── UIAccessibilityContainer methods, installed on AzulView ──────────
-//
-// `UIAccessibilityContainer` is an INFORMAL protocol (a category on NSObject),
-// so it must NOT be passed to `ClassDecl::add_protocol` — `Protocol::get`
-// returns None for it and the unwrap would abort at startup. Adding the four
-// methods is the whole conformance.
+// UIAccessibilityContainer methods installed on AzulView (informal protocol; do not call add_protocol).
 
 /// A container is not itself an element; returning `YES` here would collapse
 /// the entire UI into one unreadable blob.
@@ -601,12 +513,7 @@ pub fn install_container_methods(decl: &mut ClassDecl) {
     }
 }
 
-// ─── Stub when the `a11y` feature is off ──────────────────────────────
-//
-// Same shape as `linux/x11/accessibility.rs`: the field on `IOSWindow` stays
-// unconditional so the struct literal does not need feature gating, but every
-// operation is a no-op and `poll_action` yields nothing, so
-// `process_accessibility_actions` returns immediately.
+// Stub when the `a11y` feature is disabled (no-op matching linux/x11/accessibility.rs).
 
 #[cfg(not(feature = "a11y"))]
 #[derive(Debug, Default, Clone, Copy)]

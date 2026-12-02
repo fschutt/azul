@@ -96,8 +96,10 @@ pub(crate) const THUMB_CLASS: &str = "__azul-native-thumbnail-strip-thumb";
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum ThumbnailStripLayout {
+    /// Single vertical strip of thumbnails.
     #[default]
     Column,
+    /// Wrapping multi-column grid of thumbnails.
     Grid,
 }
 
@@ -125,6 +127,16 @@ pub struct ThumbnailItem {
 
 impl ThumbnailItem {
     /// An item showing `content`, numbered `label`, named `name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ThumbnailItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(content: Dom, label: AzString, name: AzString) -> Self {
         Self {
@@ -242,6 +254,16 @@ impl ThumbnailStripEvent {
 }
 
 /// Callback invoked for an action in the strip.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ThumbnailStripEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ThumbnailStripOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ThumbnailStripEvent) -> Update;
 impl_widget_callback!(
@@ -283,13 +305,20 @@ pub struct ThumbnailStrip {
     pub thumb_height: f32,
     /// A column or a grid.
     pub layout: ThumbnailStripLayout,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
 }
 
 impl ThumbnailStrip {
     /// A column of `items` with 160 x 90 px previews, the first active.
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Items parameter (`ThumbnailItemVec`, passed as `ThumbnailItemVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ThumbnailStrip` instance ready for configuration or use.
     #[must_use]
     pub fn create(items: ThumbnailItemVec) -> Self {
         Self {
@@ -312,7 +341,7 @@ impl ThumbnailStrip {
         self.items = ThumbnailItemVec::from_vec(items);
     }
 
-    /// [`Self::add_item`] for the builder chain.
+    /// Builder method for `add_item`.
     #[must_use]
     pub fn with_item(mut self, item: ThumbnailItem) -> Self {
         self.add_item(item);
@@ -324,7 +353,7 @@ impl ThumbnailStrip {
         self.active = active;
     }
 
-    /// [`Self::set_active`] for the builder chain.
+    /// Builder method for `set_active`.
     #[must_use]
     pub const fn with_active(mut self, active: usize) -> Self {
         self.set_active(active);
@@ -337,7 +366,7 @@ impl ThumbnailStrip {
         self.thumb_height = height.max(1.0);
     }
 
-    /// [`Self::set_thumb_size`] for the builder chain.
+    /// Builder method for `set_thumb_size`.
     #[must_use]
     pub const fn with_thumb_size(mut self, width: f32, height: f32) -> Self {
         self.set_thumb_size(width, height);
@@ -349,7 +378,7 @@ impl ThumbnailStrip {
         self.layout = layout;
     }
 
-    /// [`Self::set_layout`] for the builder chain.
+    /// Builder method for `set_layout`.
     #[must_use]
     pub const fn with_layout(mut self, layout: ThumbnailStripLayout) -> Self {
         self.set_layout(layout);
@@ -361,7 +390,7 @@ impl ThumbnailStrip {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -369,6 +398,11 @@ impl ThumbnailStrip {
     }
 
     /// Every action in the strip.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ThumbnailStripOnEventCallback` invoked by `ThumbnailStrip::set_on_event` (`ThumbnailStripOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<ThumbnailStripOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_event = Some(ThumbnailStripOnEvent {
             refany: data,
@@ -377,7 +411,16 @@ impl ThumbnailStrip {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ThumbnailStripOnEventCallback` invoked by `ThumbnailStrip::with_on_event` (`ThumbnailStripOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ThumbnailStrip` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<ThumbnailStripOnEventCallback>>(
         mut self,
@@ -393,7 +436,7 @@ impl ThumbnailStrip {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -408,7 +451,12 @@ impl ThumbnailStrip {
         s
     }
 
-    /// The strip's DOM, in the look of its theme (pinned, or the app's).
+    /// The strip's DOM, in the pinned theme's look or both looks merged
+    /// (the previews are built once).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ThumbnailStrip::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())

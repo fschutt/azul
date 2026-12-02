@@ -1,13 +1,7 @@
-//! Safe Rust wrapper around `dll/src/web/cpp/azul_remill.cpp`'s
-//! C ABI. Only compiled with the `web-transpiler-static` feature;
-//! when off, the lift pipeline falls back to subprocess invocations
-//! of `remill-lift-17` + `opt` + `llc` + `wasm-ld`.
+//! Safe Rust wrapper around `dll/src/web/cpp/azul_remill.cpp` (`web-transpiler-static` feature).
 //!
-//! All FFI calls are wrapped in a process-wide Mutex because LLVM's
-//! TargetRegistry and LLD's static state are NOT thread-safe.
-//! Workloads that need parallelism should batch lifts via the
-//! upcoming `lift_batch` API, not call lift_single from multiple
-//! threads.
+//! Serializes all FFI calls behind a process-wide `Mutex` because LLVM's `TargetRegistry` and LLD's
+//! static state are not thread-safe.
 
 #![cfg(feature = "web-transpiler-static")]
 
@@ -68,10 +62,7 @@ extern "C" {
     fn az_remill_free_buf(ptr: *mut u8);
 }
 
-/// Anchor static references so the linker's `-Wl,-dead_strip` pass
-/// keeps the FFI symbols even before any Rust callsite invokes them.
-/// Without this, the linker sees the extern decls as unused and
-/// strips libazul_remill_wrapper.a's bodies from the final dylib.
+/// Anchor static references so `-Wl,-dead_strip` retains wrapper symbols from `libazul_remill_wrapper.a`.
 #[used]
 static ANCHOR_LIFT: unsafe extern "C" fn(
     *const c_char,
@@ -124,10 +115,7 @@ static ANCHOR_FREE: unsafe extern "C" fn(*mut c_char) = az_remill_free;
 #[used]
 static ANCHOR_FREE_BUF: unsafe extern "C" fn(*mut u8) = az_remill_free_buf;
 
-/// Serializes every FFI call. LLVM's TargetRegistry has shared state;
-/// LLD's wasm driver uses CommandLine globals. Concurrent calls would
-/// race. Per-fn parallelism happens at the higher level (multiple
-/// callbacks, batched lift, dep-cache reuse).
+/// Serializes all FFI calls because LLVM `TargetRegistry` and LLD `CommandLine` globals are not thread-safe.
 static FFI_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug)]
@@ -144,10 +132,7 @@ impl std::fmt::Display for NativeRemillError {
 }
 impl std::error::Error for NativeRemillError {}
 
-/// Lift native bytes to LLVM IR text via the in-process wrapper.
-///
-/// `arch_name`, `os_name`: same strings as remill-lift-17's `--arch`
-/// and `--os` (e.g., "aarch64", "macos").
+/// Lifts machine code bytes to LLVM IR text (`arch_name`/`os_name` match `remill-lift-17`, e.g. `"aarch64"`, `"macos"`).
 pub fn lift(
     arch_name: &str,
     os_name: &str,
@@ -192,14 +177,8 @@ pub fn lift(
     Ok(ir)
 }
 
-/// Lift a batch of (address, bytes) items in one in-process call,
-/// sharing `LoadArchSemantics` (~30 ms) and one TraceLifter across
-/// every item. Output IR contains N top-level `define ptr @sub_<hex>(`
-/// entries — one per item — plus extern declarations for every
-/// out-of-batch bl target.
-///
-/// Per-fn cost drops from ~50 ms (single-shot via [`lift`]) to ~5 ms
-/// once `LoadArchSemantics` is amortized over the batch.
+/// Lifts a batch of `(address, bytes)` items in one call, amortizing `LoadArchSemantics` (~30 ms -> ~5 ms/fn)
+/// and returning one LLVM IR module per item (`@sub_<hex>` plus external `bl` declarations).
 pub fn lift_batch(
     arch_name: &str,
     os_name: &str,
@@ -272,16 +251,8 @@ pub fn lift_batch(
     Ok(out)
 }
 
-/// Link multiple LLVM IR text inputs into one module via llvm::Linker,
-/// then compile to a wasm32 .o object via in-process opt -O2 + llc.
-///
-/// Use multi-IR form for `[patched_ir, helper_ir]` etc. — text
-/// concatenation can't handle cross-module type / linkonce_odr /
-/// attribute-group conflicts that occur when patched_ir declares
-/// `__remill_function_return` and helper_ir defines it (different
-/// param attributes between the two cause parseIR to reject as a
-/// redefinition). The Linker handles this per LLVM's standard
-/// linkage semantics — same as `llvm-link a.ll b.ll`.
+/// Links multiple LLVM IR modules via `llvm::Linker` (avoiding text-concatenation redefinition conflicts
+/// such as `__remill_function_return`) and compiles to a `wasm32` object via `opt -O2` + `llc`.
 pub fn compile_to_wasm32_obj(ir_texts: &[&str]) -> Result<Vec<u8>, NativeRemillError> {
     let _guard = FFI_LOCK.lock().unwrap();
     if ir_texts.is_empty() {
@@ -407,4 +378,3 @@ unsafe fn take_byte_buf(ptr: *mut u8, len: usize) -> Vec<u8> {
     az_remill_free_buf(ptr);
     v
 }
-// touched Sa 16 Mai 2026 23:45:36 CEST

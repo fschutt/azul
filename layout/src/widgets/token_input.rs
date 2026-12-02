@@ -115,8 +115,7 @@ pub const TOKEN_INPUT_MAX_SUGGESTIONS: usize = 8;
 
 // ==== Types ====
 
-/// The state of a token input the APP keeps. Every [`TokenInputEvent`]
-/// carries the next one; store it and rebuild.
+/// Application-managed state for a `TokenInput`; store the updated `TokenInputState` carried by each `TokenInputEvent` and rebuild.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenInputState {
@@ -124,12 +123,20 @@ pub struct TokenInputState {
     pub tokens: StringVec,
     /// What is typed in the entry (not yet a token).
     pub text: AzString,
-    /// The highlighted suggestion: its place among the suggestions SHOWN.
+    /// Zero-based index of the currently highlighted entry among the displayed suggestions, or `None`.
     pub active: OptionUsize,
 }
 
 impl TokenInputState {
-    /// `tokens`, nothing typed, nothing highlighted.
+    /// Creates a `TokenInputState` holding initial `tokens` with empty input text and no highlighted suggestion.
+    ///
+    /// # Arguments
+    ///
+    /// * `tokens` - Initial list of committed token strings.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TokenInputState` instance ready for configuration or use.
     #[must_use]
     pub const fn create(tokens: StringVec) -> Self {
         Self {
@@ -144,7 +151,7 @@ impl TokenInputState {
         self.text = text;
     }
 
-    /// [`Self::set_text`] for the builder chain.
+    /// Builder method for `set_text`.
     #[must_use]
     pub fn with_text(mut self, text: AzString) -> Self {
         self.set_text(text);
@@ -156,7 +163,7 @@ impl TokenInputState {
         self.active = OptionUsize::Some(active);
     }
 
-    /// [`Self::set_active`] for the builder chain.
+    /// Builder method for `set_active`.
     #[must_use]
     pub const fn with_active(mut self, active: usize) -> Self {
         self.set_active(active);
@@ -171,7 +178,7 @@ impl Default for TokenInputState {
 }
 
 /// What happened in the token input. Every event carries the next
-/// [`TokenInputState`]; the kinds say what ELSE happened.
+/// `TokenInputState`; the kinds say what ELSE happened.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TokenInputEventKind {
@@ -207,7 +214,16 @@ pub struct TokenInputEvent {
 }
 
 impl TokenInputEvent {
-    /// A `kind` event leaving `state`, nothing else set.
+    /// Creates a `TokenInputEvent` of `kind` carrying `state` with all other fields defaulted.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Event discriminant specifying the token input action.
+    /// * `state` - Updated `TokenInputState` resulting from the interaction.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TokenInputEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: TokenInputEventKind, state: TokenInputState) -> Self {
         Self {
@@ -234,6 +250,14 @@ pub struct TokenInputVerdict {
 
 impl TokenInputVerdict {
     /// The token is taken - as `token` (empty: as typed).
+    ///
+    /// # Arguments
+    ///
+    /// * `token` - Token string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TokenInputVerdict` instance initialized via `create_accepted` (for example `TokenInputVerdict::create_accepted(...)`).
     #[must_use]
     pub const fn create_accepted(token: AzString) -> Self {
         Self {
@@ -244,6 +268,14 @@ impl TokenInputVerdict {
     }
 
     /// The token is refused, for `message`.
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TokenInputVerdict` instance initialized via `create_refused` (for example `TokenInputVerdict::create_refused(...)`).
     #[must_use]
     pub const fn create_refused(message: AzString) -> Self {
         Self {
@@ -263,6 +295,16 @@ impl azul_core::host_invoker::HostOut for TokenInputVerdict {
 }
 
 /// Callback invoked for an action in the token input.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `TokenInputEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TokenInputOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, TokenInputEvent) -> Update;
 impl_widget_callback!(
     TokenInputOnEvent,
@@ -285,8 +327,18 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: TokenInputEvent ],
 }
 
-/// The VALIDATE callback: the app accepts (and may normalise) or refuses a
+/// The validate callback: the app accepts (and may normalise) or refuses a
 /// token before it is added.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Candidate token string entered by the user before acceptance (for example `"rust"`).
+///
+/// # Returns
+///
+/// `TokenInputVerdict` accepting (optionally normalized, e.g. lowercase) or rejecting the candidate token.
 pub type TokenInputOnValidateCallbackType =
     extern "C" fn(RefAny, CallbackInfo, AzString) -> TokenInputVerdict;
 impl_widget_callback!(
@@ -318,7 +370,7 @@ pub struct TokenInput {
     pub state: TokenInputState,
     /// The candidates the suggestions are picked from.
     pub suggestions: StringVec,
-    /// The entry's prompt while nothing is typed ("Add people").
+    /// Placeholder prompt displayed in the input field when no text is entered (for example `"Add people"`).
     pub placeholder: AzString,
     /// What a screen reader calls the field ("To").
     pub accessibility_name: AzString,
@@ -328,8 +380,7 @@ pub struct TokenInput {
     pub on_validate: OptionTokenInputOnValidate,
     /// How many suggestions show at most.
     pub max_suggestions: usize,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The same token may be added twice.
     pub allow_duplicates: bool,
@@ -338,6 +389,15 @@ pub struct TokenInput {
 impl TokenInput {
     /// A token input holding `tokens`, a screen reader calls it
     /// `accessibility_name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `tokens` - Tokens parameter (`StringVec`, passed as `StringVec`).
+    /// * `accessibility_name` - Accessibility name string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TokenInput` instance ready for configuration or use.
     #[must_use]
     pub const fn create(tokens: StringVec, accessibility_name: AzString) -> Self {
         Self {
@@ -358,7 +418,7 @@ impl TokenInput {
         self.state = state;
     }
 
-    /// [`Self::set_state`] for the builder chain.
+    /// Builder method for `set_state`.
     #[must_use]
     pub fn with_state(mut self, state: TokenInputState) -> Self {
         self.set_state(state);
@@ -370,7 +430,7 @@ impl TokenInput {
         self.state.text = text;
     }
 
-    /// [`Self::set_text`] for the builder chain.
+    /// Builder method for `set_text`.
     #[must_use]
     pub fn with_text(mut self, text: AzString) -> Self {
         self.set_text(text);
@@ -382,7 +442,7 @@ impl TokenInput {
         self.suggestions = suggestions;
     }
 
-    /// [`Self::set_suggestions`] for the builder chain.
+    /// Builder method for `set_suggestions`.
     #[must_use]
     pub fn with_suggestions(mut self, suggestions: StringVec) -> Self {
         self.set_suggestions(suggestions);
@@ -394,7 +454,7 @@ impl TokenInput {
         self.placeholder = placeholder;
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
@@ -406,7 +466,7 @@ impl TokenInput {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -414,6 +474,11 @@ impl TokenInput {
     }
 
     /// Every action in the field.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TokenInputOnEventCallback` invoked by `TokenInput::set_on_event` (`TokenInputOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<TokenInputOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = OptionTokenInputOnEvent::Some(TokenInputOnEvent {
             refany: data,
@@ -421,7 +486,16 @@ impl TokenInput {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TokenInputOnEventCallback` invoked by `TokenInput::with_on_event` (`TokenInputOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TokenInput` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<TokenInputOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -429,6 +503,11 @@ impl TokenInput {
     }
 
     /// The validator asked for every token before it is added.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TokenInputOnValidateCallback` invoked by `TokenInput::set_on_validate` (`TokenInputOnValidateCallback` callback wrapper).
     pub fn set_on_validate<C: Into<TokenInputOnValidateCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_validate = OptionTokenInputOnValidate::Some(TokenInputOnValidate {
             refany: data,
@@ -436,7 +515,16 @@ impl TokenInput {
         });
     }
 
-    /// [`Self::set_on_validate`] for the builder chain.
+    /// Builder method for `set_on_validate`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TokenInputOnValidateCallback` invoked by `TokenInput::with_on_validate` (`TokenInputOnValidateCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TokenInput` with `on validate` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_validate<C: Into<TokenInputOnValidateCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_validate(data, callback);
@@ -448,7 +536,7 @@ impl TokenInput {
         self.max_suggestions = max;
     }
 
-    /// [`Self::set_max_suggestions`] for the builder chain.
+    /// Builder method for `set_max_suggestions`.
     #[must_use]
     pub const fn with_max_suggestions(mut self, max: usize) -> Self {
         self.set_max_suggestions(max);
@@ -460,7 +548,7 @@ impl TokenInput {
         self.allow_duplicates = allow;
     }
 
-    /// [`Self::set_allow_duplicates`] for the builder chain.
+    /// Builder method for `set_allow_duplicates`.
     #[must_use]
     pub const fn with_allow_duplicates(mut self, allow: bool) -> Self {
         self.set_allow_duplicates(allow);
@@ -472,7 +560,7 @@ impl TokenInput {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -487,8 +575,12 @@ impl TokenInput {
         s
     }
 
-    /// The field's DOM, in the look of its theme (pinned, or the app's; the
-    /// chips and the entry follow the app theme with it).
+    /// The field's DOM, in the pinned theme's look or both looks merged
+    /// (built once; the chips and the entry follow the app theme with it).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TokenInput::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())

@@ -1,44 +1,16 @@
-//! The surface and context lifecycle of a phone's GPU path, as a pure reducer.
+//! Pure state reducer for the mobile GPU context, surface, and renderer lifecycle (Android EGL, iOS EAGL).
 //!
-//! Phone GL breaks at the lifecycle, not at the drawing: the surface goes away under a live context
-//! (Android's `TerminateWindow`), the context is lost, the app is pushed into the background where a single GL
-//! command ends the process (iOS: "an OpenGL ES app is terminated if it attempts to execute OpenGL ES commands
-//! on the graphics hardware" in the background), the screen turns, the density changes, the system asks for
-//! memory back. This module is the ONE place that decides what happens to the context, the surface and the
-//! renderer on each of those events, for both phone shells, and it decides without touching GL: the shell gives
-//! it [`Event`]s, it answers with [`Action`]s, and the shell's executor (EGL on Android, EAGL on iOS) performs
-//! them. The same reducer therefore runs on the host, against a fake platform that enforces the platforms'
-//! rules (`gpu_lifecycle_test.rs`).
+//! Consumes [`Event`]s and emits ordered [`Action`]s executed by the platform shell; tested on host
+//! against a mock platform in `gpu_lifecycle_test.rs`.
 //!
-//! # The contract between the machine and its executor
-//!
-//! - The executor performs the actions of one answer in order and stops at the first that fails; it reports the
-//!   failure as [`Event::ActionFailed`] (the stage and the platform's cause). The machine had assumed the
-//!   actions would work; it corrects what it believes exists and answers with the teardown and
-//!   [`Action::FallBackToCpu`].
-//! - The teardown actions ([`Action::StopFrames`], [`Action::DestroySurface`], [`Action::DestroyRenderer`],
-//!   [`Action::DestroyContext`], [`Action::AbandonGl`]) never fail the machine: the executor logs a failure and
-//!   goes on, and each is a no-op when there is nothing to destroy. They make the context current themselves
-//!   (a renderer is `deinit`ed on a current context, on Android surfaceless), which is why no answer that
-//!   destroys has a `MakeCurrent` in it: an answer that destroys cannot fail half way. An answer that ends the
-//!   machine ([`Action::FallBackToCpu`], [`Event::Shutdown`]) is performed to its end whatever fails in it.
-//! - Every other action makes its own preconditions true too (a `CreateSurface` on iOS makes the context current
-//!   first); [`Action::MakeCurrent`] in a sequence is the "this thread draws now" whose failure is a stage of
-//!   its own (`make_current`), and it is a no-op when the context already is current.
-//! - After [`Action::FallBackToCpu`] the machine owns nothing and answers every event with nothing.
-//! - [`Action::FallBackToCpu`] always comes after [`Action::DestroySurface`]: Android's `ANativeWindow` has one
-//!   producer, a window the GPU path connected cannot be locked by the CPU path until `eglDestroySurface` has
-//!   disconnected it, and the other way round (so the CPU path must never draw on a window before the GPU
-//!   attempt has ended).
-//!
-//! # iOS and Android
-//!
-//! iOS sends [`Event::Paused`] (`applicationWillResignActive:`), [`Event::Backgrounded`]
-//! (`applicationDidEnterBackground:`) and [`Event::Resumed`] (`applicationDidBecomeActive:`); its surface lives
-//! as long as the view. Android sends [`Event::SurfaceCreated`] and [`Event::SurfaceDestroyed`] (`InitWindow`,
-//! `TerminateWindow`) and keeps its context through a missing surface. Both send [`Event::Resized`] (rotation,
-//! a new density), [`Event::TrimMemory`], [`Event::ContextLost`], [`Event::Frame`] (a frame is wanted),
-//! [`Event::FramePresented`] (the frame went out) and [`Event::Shutdown`].
+//! Contract:
+//! - Actions run in order; on the first error, the executor sends [`Event::ActionFailed`] and the
+//!   machine tears down existing resources and emits [`Action::FallBackToCpu`].
+//! - Teardown actions (`StopFrames`, `DestroySurface`, `DestroyRenderer`, `DestroyContext`,
+//!   `AbandonGl`) bind the context themselves, are no-ops if absent, and never abort fallback/shutdown.
+//! - [`Action::FallBackToCpu`] always follows [`Action::DestroySurface`] so Android's
+//!   `ANativeWindow` producer is disconnected before CPU `ANativeWindow_lock` runs.
+//! - On iOS, zero GL calls may run while backgrounded (the OS terminates the process).
 
 use super::gpu_select::{GpuFallback, GpuStage};
 
@@ -120,7 +92,7 @@ pub enum Event {
     ContextLost,
     /// The system wants memory back.
     TrimMemory(TrimLevel),
-    /// A frame is wanted: the answer is [`Action::Present`], or nothing when no frame can be drawn.
+    /// Request to draw and present a frame (emits [`Action::Present`] only when ready).
     Frame,
     /// A frame went out: the context is good, past losses are forgiven.
     FramePresented,
@@ -159,9 +131,8 @@ pub enum Action {
     Finish,
     /// Render one frame and present it.
     Present,
-    /// Drop every GL object the machine knew of (the renderer, the context, a surface that is left) WITHOUT any
-    /// GL command or context call: the context is lost, or the platform forbids GL (iOS background). What must
-    /// not be released is leaked.
+    /// Drop tracked GL objects without issuing GL calls (used on context loss or iOS background);
+    /// platform handles that cannot be safely released are intentionally leaked.
     AbandonGl,
     /// The GPU path ends: draw with the CPU renderer from now on. The last action of its answer.
     FallBackToCpu(GpuFallback),
@@ -172,7 +143,7 @@ pub enum Action {
 pub enum Suspend {
     /// Active.
     Running,
-    /// Inactive (iOS `WillResignActive`): the frames are stopped, nothing is drawn; teardown is still allowed.
+    /// Inactive (iOS `WillResignActive`): frame clock stopped and drawing paused; teardown allowed.
     Inactive,
     /// In the background: NO GL command, and no call that flushes one, until [`Event::Resumed`].
     Background,
@@ -251,7 +222,7 @@ impl Default for GpuLifecycle {
 }
 
 impl GpuLifecycle {
-    /// A window that has asked for the GPU and has nothing yet.
+    /// Creates an uninitialized GPU lifecycle state machine.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -361,7 +332,7 @@ impl GpuLifecycle {
         }
     }
 
-    // ----- the surface -------------------------------------------------------------------------
+    // Surface handling
 
     fn surface_created(&mut self, surface: Surface) -> Vec<Action> {
         self.wanted = Some(surface);
@@ -394,7 +365,7 @@ impl GpuLifecycle {
             self.frames = false;
         }
         if self.surface.take().is_some() {
-            // the surface goes BEFORE the native window does; the context and the renderer stay
+            // Destroy the surface before releasing the native window; keep context and renderer.
             actions.push(Action::DestroySurface);
         }
         actions
@@ -425,8 +396,7 @@ impl GpuLifecycle {
         vec![Action::MakeCurrent, Action::ResizeSurface(surface)]
     }
 
-    /// What takes what exists to a context with a surface and a renderer, in an order every platform can follow.
-    /// Nothing happens without a surface of some area to draw on (the view is not laid out yet).
+    /// Create context, surface, and renderer in platform-safe order once a non-empty surface exists.
     fn bring_up(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
         let Some(wanted) = self.wanted.filter(|surface| !surface.is_empty()) else {
@@ -457,7 +427,7 @@ impl GpuLifecycle {
         actions
     }
 
-    // ----- the app's state ---------------------------------------------------------------------
+    // App lifecycle state
 
     fn paused(&mut self) -> Vec<Action> {
         if self.suspend != Suspend::Running {
@@ -488,9 +458,8 @@ impl GpuLifecycle {
             self.frames = false;
         }
         if self.context {
-            // the last GL the platform allows until the app is back: what was owed to the system first,
-            // then everything submitted is made to finish. The framebuffer stays: the layer keeps the last
-            // frame for the app switcher, and the next foreground needs no new storage.
+            // Flush pending trims and `glFinish` as the last GL work permitted before backgrounding;
+            // keep the framebuffer so the app switcher retains the last frame and foregrounding avoids reallocation.
             actions.push(Action::MakeCurrent);
             if self.trim_owed.take().is_some() && self.renderer {
                 actions.push(Action::ReleaseCaches);
@@ -512,7 +481,7 @@ impl GpuLifecycle {
             self.bring_up()
         };
         if !(self.context && self.renderer && self.surface.is_some()) {
-            // nothing to draw with yet (no surface was asked for): the frames start with the surface
+            // Defer starting frames until a non-empty surface is created.
             return actions;
         }
         if actions.is_empty() {
@@ -537,7 +506,7 @@ impl GpuLifecycle {
         actions
     }
 
-    // ----- loss and memory ---------------------------------------------------------------------
+    // Context loss and memory trim
 
     fn context_lost(&mut self) -> Vec<Action> {
         if !self.context {
@@ -558,7 +527,7 @@ impl GpuLifecycle {
         self.rebuild()
     }
 
-    /// A new context under the same window: the old one's objects are gone with it.
+    /// Recreate context, surface, and renderer after losing the previous context.
     fn rebuild(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
         if self.frames {
@@ -586,7 +555,7 @@ impl GpuLifecycle {
             return Vec::new();
         }
         if level == TrimLevel::Heavy && self.surface.is_none() {
-            // nothing on screen needs the renderer or the context: both go, and come back with a surface
+            // With no surface on screen, drop both renderer and context until a new surface arrives.
             let mut actions = Vec::new();
             if self.renderer {
                 actions.push(Action::DestroyRenderer);
@@ -603,7 +572,7 @@ impl GpuLifecycle {
         }
     }
 
-    // ----- frames and the end ------------------------------------------------------------------
+    // Frame presentation and teardown
 
     fn frame(&self) -> Vec<Action> {
         if self.suspend == Suspend::Running
@@ -648,10 +617,8 @@ impl GpuLifecycle {
             // a frame that could not go out and a lost context are the same trouble: rebuild once
             GpuStage::Frame | GpuStage::Lost => self.context_lost(),
             stage => {
-                // What the platform could not make does not exist, and nor does what came after it in the
-                // answer (the order of `bring_up`: context, surface, current, renderer): of those, what THIS
-                // answer was making is taken back. A resize that failed leaves the surface in the books: its
-                // teardown removes the half of it that exists.
+                // Roll back only resources created during the failing step (`bring_up` order: context,
+                // surface, renderer); a failed resize keeps the surface active until teardown runs.
                 let made = self.made;
                 if matches!(stage, GpuStage::Library | GpuStage::Context) && made.context {
                     self.context = false;

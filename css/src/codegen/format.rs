@@ -1,11 +1,5 @@
-//! Generates const-compatible Rust source code from parsed CSS values.
-//!
-//! This module provides the [`FormatAsRustCode`] trait for converting CSS types
-//! into Rust source strings, [`GetHash`] for content-based deduplication, and
-//! [`VecContents`] for collecting heap-allocated CSS values that must be
-//! declared as `const` slices before use in generated code.
-//!
-//! Primary consumer: `core::xml` uses this for CSS-to-Rust code generation.
+//! Generates const-compatible Rust source code from parsed CSS values via
+//! [`FormatAsRustCode`], [`GetHash`], and [`VecContents`].
 
 use alloc::{
     collections::btree_map::BTreeMap,
@@ -29,8 +23,7 @@ pub trait FormatAsRustCode {
     fn format_as_rust_code(&self, tabs: usize) -> String;
 }
 
-/// Re-exported for the old import path `azul_css::codegen::format::GetHash`;
-/// the trait itself is always compiled in [`crate::hash`].
+/// Re-exported for backwards-compatible paths; [`GetHash`] is defined in [`crate::hash`].
 pub use crate::hash::GetHash;
 
 // In order to generate the Rust code, all items that implement Drop
@@ -235,7 +228,6 @@ impl VecContents {
         result
     }
 
-    // given a CSS property, clones all the necessary strings (see class documentation)
     // Cross-type dispatch over CssProperty variants; identical-looking arm bodies
     // bind different value types and can't merge (clippy::match_same_arms FP).
     #[allow(clippy::match_same_arms)]
@@ -284,7 +276,7 @@ impl VecContents {
             CssProperty::BackgroundOrigin(CssPropertyValue::Exact(v)) => {
                 self.style_background_origins.insert(v.get_hash(), v.clone());
             }
-            // An empty list (`none`) borrows `&[]` and declares nothing.
+            // An empty list (`none`) borrows `&[]` and requires no static declaration.
             CssProperty::CounterReset(CssPropertyValue::Exact(v)) if !v.is_none() => {
                 self.counter_entries.insert(v.counters.get_hash(), v.counters.clone());
             }
@@ -343,9 +335,7 @@ impl VecContents {
 pub fn format_pixel_value(p: &PixelValue) -> String {
     let value = p.number.get();
 
-    // Decompose into integer + fractional parts using the absolute value so
-    // that negative numbers are handled correctly.  Previously, floorf on a
-    // negative value (e.g. -1.5 → -2) caused the wrong reconstruction.
+    // Decompose abs(value) so negative numbers truncate toward zero (`floorf(-1.5)` would be `-2`).
     let abs_val = libm::fabsf(value);
     let sign: isize = if value < 0.0 { -1 } else { 1 };
     let pre_comma = f32_to_isize(libm::floorf(abs_val)) * sign;
@@ -361,10 +351,8 @@ pub fn format_pixel_value(p: &PixelValue) -> String {
     }
 }
 
-/// Truncating `f32` → `isize` for the integer / fractional parts of const CSS
-/// dimension values (always small and non-negative after `fabsf`). Rust's
-/// `as isize` saturates out-of-range floats; this isolates the one unavoidable
-/// float→int cast behind a documented attribute. Behaviour-preserving.
+/// Truncates `f32` to `isize` for const CSS dimension parts (small and non-negative after `fabsf`),
+/// isolating the saturating cast behind `clippy::cast_possible_truncation`.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
 const fn f32_to_isize(v: f32) -> isize {

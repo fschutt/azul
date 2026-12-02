@@ -1,30 +1,9 @@
-//! The shipped demos must be named consistently, and the release page must
-//! link the names that are actually produced.
+//! Verify package names, binary targets, and `AzXxx` naming for shipped demos.
 //!
-//! This is a guard for a class that has now bitten twice in one release:
-//!
-//! 1. `examples/azul-writer` declared `[[bin]] name = "azwriter"` — the only demo whose binary name
-//!    differed from its package name. CI staged `target/release/${package}`, a path that never
-//!    existed, and a `[reuse]` branch swallowed the miss. The 0.2.0 release shipped ZERO
-//!    azul-writer assets on all three desktop OSes while the job stayed green, and the release page
-//!    advertised three downloads that 404.
-//! 2. The resolver written to fix that did not resolve it either: cargo omits
-//!    the package name after `#` when the directory is already named after the
-//!    package (`path+file:///…/examples/azul-writer#0.1.0`), a spelling the
-//!    matcher did not know. That turned a silent miss into a hard build failure.
-//!
-//! Both bugs are the same shape: a name is derived in one place and consumed in
-//! another, and nothing checks that the two agree. So this asserts the
-//! agreement directly, from the manifests, without needing a build.
-//!
-//! WHICH apps: every `[[app]]` of `scripts/demo_apps.toml`, the ONE list of the demo apps (rust.yml
-//! builds from it, the release page is generated from it). This file keeps no list of its own, and
-//! it does not read the workflow: `scripts/demo_apps.py check` is what holds rust.yml to the
-//! manifest (it fails on a hard-coded list of apps there).
-//!
-//! The manifest is read line by line, as the `[[bin]]` tables of the apps are: this crate has no
-//! toml dependency, and a test of the reader (below) pins the little of the format it relies on
-//! (`package` and `dir` of an `[[app]]`, and whether the app has a `known_failing` table).
+//! Reads every `[[app]]` entry in `scripts/demo_apps.toml` (the single source
+//! used by CI and the release page) using a minimal line parser because `dll`
+//! has no TOML dependency, and checks each example's `Cargo.toml` directly so
+//! mismatched `[[bin]]` names do not cause missing release assets.
 
 use std::path::{Path, PathBuf};
 
@@ -212,13 +191,8 @@ fn every_demo_of_the_manifest_exists() {
     assert_eq!(packages.len(), before, "an app is listed twice in scripts/demo_apps.toml");
 }
 
-/// The asset name CI produces is `<package>-<os>`; the binary it copies is
-/// whatever cargo built. Those must be the same name, or the copy misses.
-///
-/// This is the azul-writer bug, asserted from the manifests: a demo may declare
-/// `[[bin]]` names, but one of them must equal the package name, because that is what
-/// the staging step and the release page both assume. (An app whose build is listed in
-/// `known_failing` says in the manifest why it does not have that binary yet, and is not held to it.)
+/// Every non-pending demo must declare a `[[bin]]` matching its package name so
+/// CI asset staging (`<package>-<os>`) finds the built binary.
 #[test]
 fn a_demos_binary_is_named_after_its_package() {
     let root = repo_root();

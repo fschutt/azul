@@ -1,16 +1,9 @@
-//! Dump the SystemStyle that azul actually detects on this machine.
+//! Prints the `SystemStyle` detected at runtime by `App::create()`.
 //!
-//! The public `AzSystemStyle_detect()` is a STUB that returns hard-coded
-//! platform defaults. The REAL runtime discovery (XDG portal / gsettings /
-//! kreadconfig on Linux) lives in azul-dll and runs inside `App::create()`,
-//! which overwrites `config.system_style`. This example uses the internal
-//! `App` type to surface that real result for comparison against the desktop's
-//! actual settings (e.g. `kreadconfig6` / KDE System Settings).
+//! Uses the internal `App` type directly rather than `AzSystemStyle_detect()`
+//! (which only returns static defaults) without opening a window or starting an event loop.
 //!
-//! Run:
-//!     cargo run --release -p azul-dll --example system_style --features link-static
-//!
-//! It does NOT open a window or run the event loop.
+//! Run: `cargo run --release -p azul-dll --example system_style --features link-static`
 
 use azul::desktop::app::App;
 use azul_core::{refany::RefAny, resources::AppConfig};

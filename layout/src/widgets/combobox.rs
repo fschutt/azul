@@ -174,8 +174,18 @@ static WHITE_BG_ITEMS: &[StyleBackgroundContent] = &[StyleBackgroundContent::Col
 const WHITE_BG_VEC: StyleBackgroundContentVec =
     StyleBackgroundContentVec::from_const_slice(WHITE_BG_ITEMS);
 
-/// Callback invoked when an option is chosen. The [`ComboBoxState`] carries the
+/// Callback invoked when an option is chosen. The `ComboBoxState` carries the
 /// new `selected` index and the field `text` (set to the chosen label).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ComboBoxState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ComboBoxOnSelectCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ComboBoxState) -> Update;
 impl_widget_callback!(
@@ -199,11 +209,17 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: ComboBoxState ],
 }
 
-/// Callback invoked when the user TYPES into the field (each insertion and
-/// deletion): the [`ComboBoxState`] carries the field's new `text` - HTML's
-/// `input` event on an `<input list>`. What the user typed is the value,
-/// whether or not it matches a suggestion; a pick from the list reports
-/// through `on_select`.
+/// Callback invoked on each text insertion or deletion in the combobox field (matching HTML `<input list>` `input` events), where `ComboBoxState.text` holds the typed value regardless of whether it matches a suggestion; list selections report via `on_select`.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ComboBoxState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ComboBoxOnTextInputCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ComboBoxState) -> Update;
 impl_widget_callback!(
@@ -237,64 +253,35 @@ pub struct ComboBox {
     pub combo_state: ComboBoxStateWrapper,
     /// Greyed text shown in the field when no value has been typed/selected.
     pub placeholder: AzString,
-    /// Style of the outer wrapper (the `position: relative` context), or `None`
-    /// for "no opinion" — in which case the widget's default applies.
+    /// Style for the outer `position: relative` wrapper, or `None` to use the widget default.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub wrapper_style: OptionCssPropertyWithConditionsVec,
-    /// Style of the clickable, focusable, editable input field, or `None` for
-    /// "no opinion" — in which case the widget's default applies.
+    /// Style for the clickable, focusable, editable input field, or `None` to use the widget default.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub field_style: OptionCssPropertyWithConditionsVec,
-    /// Style of the text inside the field, or `None` for "no opinion" — in which
-    /// case the widget's default applies.
+    /// Style for the text inside the input field, or `None` to use the widget default.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub text_style: OptionCssPropertyWithConditionsVec,
-    /// Style of the drop-down arrow icon on the right of the field, or `None` for
-    /// "no opinion" — in which case the widget's default applies.
+    /// Style for the drop-down arrow icon on the right of the field, or `None` to use the widget default.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub arrow_style: OptionCssPropertyWithConditionsVec,
-    /// Style of each option row inside the list panel, or `None` for "no opinion"
-    /// — in which case the widget's default applies.
+    /// Style for each option row inside the drop-down list panel, or `None` to use the widget default.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub option_style: OptionCssPropertyWithConditionsVec,
-    /// EXTRA properties appended to the options-list panel style, or `None` for
-    /// "no extras". The open/close `display` toggle stays widget-managed;
-    /// anything here wins over it (inline properties resolve last-wins).
+    /// Additional CSS properties merged into the options-list panel style, or `None` for no extra properties.
     ///
-    /// The one field on this widget where `Some` MERGES rather than replaces:
-    /// the panel's `display` is what opens and closes the list, so a caller
-    /// cannot be allowed to drop it. An empty vec used to mean "no extras",
-    /// which is why this needed the option most — the widget could not tell a
-    /// caller asking for nothing from a caller who had not spoken.
+    /// Unlike the other style fields, `Some` merges rather than replaces so the widget retains control over the panel's open/close `display` toggle (properties specified here still override defaults via last-wins inline resolution).
     pub list_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible name announced for this control by assistive technology, stored on the widget so build-time checks can verify it was provided.
     pub accessibility_name: OptionString,
-    /// A line at the end of the list that is NOT an option ("Searching...",
-    /// "No matches", "40 more - type to narrow"): what the list says about
-    /// its options while the app finds them. `None`: no line.
+    /// Non-selectable status line shown at the bottom of the options list (for example, `"Searching..."` or `"No matches"`), or `None` for no status line.
     pub status: OptionString,
-    /// The widget theme, or `None` to follow the app theme
-    /// (`AppConfig::with_theme`). A theme is a DOM-level choice: it picks the
-    /// skin the field, its arrow, the list and its rows are built from, so
-    /// switching it rebuilds the combobox.
+    /// Widget theme override, or `None` to follow the application theme (`AppConfig::with_theme`); changing this rebuilds the combobox skin.
     pub theme: OptionUiTheme,
 }
 
@@ -335,6 +322,7 @@ pub(crate) fn skin_of(theme: OptionUiTheme) -> ComboBoxSkin {
     skin_for(crate::widgets::themes::theme_blocks::live_theme(theme))
 }
 
+/// Retained FFI state wrapper holding selected item state and selection callback for a `ComboBox`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ComboBoxStateWrapper {
@@ -344,26 +332,15 @@ pub struct ComboBoxStateWrapper {
     pub items: StringVec,
     /// Optional: function to call when an option is selected.
     pub on_select: OptionComboBoxOnSelect,
-    /// Optional: function to call when the user types into the field (the
-    /// typed text is the value, picked or not). Appended at the END of the
-    /// `repr(C)` struct.
+    /// Optional callback invoked when the user types into the field, where the typed text is treated as the value whether or not an option is selected.
     pub on_text_input: OptionComboBoxOnTextInput,
-    /// A second, quieter line under each option (`item_details[i]` under
-    /// `items[i]`): a record's details in a reference picker, a font's
-    /// sample, a command's shortcut. Empty (the default) or an empty string
-    /// for one item: that option is its label alone.
+    /// Optional secondary detail line displayed below each option (`item_details[i]` under `items[i]`), such as font samples or shortcut labels; empty by default.
     pub item_details: StringVec,
-    /// The user typed into the field (or deleted) since the list last made
-    /// an option ACTIVE: that option no longer counts (WAI-ARIA combobox -
-    /// typing clears the active option). The list's next arrow starts over
-    /// from no active option, and Enter keeps the typed text instead of
-    /// picking it. The list clears the flag when it makes an option active.
-    /// The shared state is the one channel from the field (parent window) to
-    /// the list (popup window). Appended at the END of the `repr(C)` struct.
+    /// Tracks whether the user typed or deleted text since the list last highlighted an option, clearing the active option per WAI-ARIA combobox behavior.
+    ///
+    /// While set, arrow navigation restarts from no active selection and pressing Enter keeps the typed text; the popup clears this flag when highlighting an option.
     pub active_option_cleared: bool,
-    /// Typing into the field opens its list when it is closed: suggestions
-    /// as you type (a reference picker, a search with results). Off by
-    /// default - a plain combobox opens on a click or Down.
+    /// Whether typing into the closed field automatically opens the suggestions list (off by default, where the list opens on click or Down arrow).
     pub open_on_type: bool,
 }
 
@@ -381,7 +358,7 @@ impl Default for ComboBoxStateWrapper {
     }
 }
 
-/// The live state of a [`ComboBox`]: whether the list is open, the currently
+/// The live state of a `ComboBox`: whether the list is open, the currently
 /// selected index, and the current (editable) field text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
@@ -685,14 +662,22 @@ pub(crate) static COMBOBOX_OPTION_STYLE: &[CssPropertyWithConditions] = &[
 ];
 
 impl ComboBox {
-    /// Creates a new combobox with the given options (no callback, nothing typed).
-    /// Name this control for assistive technology.
+    /// Sets the accessible name announced for this combobox by assistive technology.
     #[must_use]
     pub fn with_accessibility_name<S: Into<AzString>>(mut self, name: S) -> Self {
         self.accessibility_name = Some(name.into()).into();
         self
     }
 
+    /// Creates a new combobox with the given options, empty text, and no callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Items parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ComboBox` instance initialized via `create_with_items` (for example `ComboBox::create_with_items(...)`).
     #[must_use]
     pub fn new(items: StringVec) -> Self {
         Self {
@@ -714,12 +699,12 @@ impl ComboBox {
     }
 
     /// A second line under each option (`details[i]` under item `i`; see
-    /// [`ComboBoxStateWrapper::item_details`]).
+    /// `ComboBoxStateWrapper::item_details`).
     pub fn set_item_details(&mut self, details: StringVec) {
         self.combo_state.item_details = details;
     }
 
-    /// [`Self::set_item_details`] for the builder chain.
+    /// Builder method for `set_item_details`.
     #[must_use]
     pub fn with_item_details(mut self, details: StringVec) -> Self {
         self.set_item_details(details);
@@ -727,12 +712,12 @@ impl ComboBox {
     }
 
     /// A line at the end of the list that is not an option (see
-    /// [`Self::status`]).
+    /// `status`).
     pub fn set_status(&mut self, status: AzString) {
         self.status = OptionString::Some(status);
     }
 
-    /// [`Self::set_status`] for the builder chain.
+    /// Builder method for `set_status`.
     #[must_use]
     pub fn with_status(mut self, status: AzString) -> Self {
         self.set_status(status);
@@ -740,12 +725,12 @@ impl ComboBox {
     }
 
     /// Typing opens the closed list (see
-    /// [`ComboBoxStateWrapper::open_on_type`]).
+    /// `ComboBoxStateWrapper::open_on_type`).
     pub const fn set_open_on_type(&mut self, open_on_type: bool) {
         self.combo_state.open_on_type = open_on_type;
     }
 
-    /// [`Self::set_open_on_type`] for the builder chain.
+    /// Builder method for `set_open_on_type`.
     #[must_use]
     pub const fn with_open_on_type(mut self, open_on_type: bool) -> Self {
         self.set_open_on_type(open_on_type);
@@ -753,6 +738,10 @@ impl ComboBox {
     }
 
     /// Creates an empty combobox.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComboBox` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::new(StringVec::from_const_slice(&[]))
@@ -765,7 +754,7 @@ impl ComboBox {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -816,6 +805,11 @@ impl ComboBox {
     }
 
     /// Sets the callback invoked when an option is selected.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_select` - Callback of type `ComboBoxOnSelectCallback` invoked by `ComboBox::set_on_select` (`ComboBoxOnSelectCallback` callback wrapper).
     #[inline]
     pub fn set_on_select<C: Into<ComboBoxOnSelectCallback>>(&mut self, data: RefAny, on_select: C) {
         self.combo_state.on_select = Some(ComboBoxOnSelect {
@@ -826,6 +820,15 @@ impl ComboBox {
     }
 
     /// Builder-style setter for the select callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_select` - Callback of type `ComboBoxOnSelectCallback` invoked by `ComboBox::with_on_select` (`ComboBoxOnSelectCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ComboBox` with `on select` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_select<C: Into<ComboBoxOnSelectCallback>>(
@@ -838,6 +841,11 @@ impl ComboBox {
     }
 
     /// Sets the callback invoked when the user types into the field.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_text_input` - Callback of type `ComboBoxOnTextInputCallback` invoked by `ComboBox::set_on_text_input` (`ComboBoxOnTextInputCallback` callback wrapper).
     #[inline]
     pub fn set_on_text_input<C: Into<ComboBoxOnTextInputCallback>>(
         &mut self,
@@ -852,6 +860,15 @@ impl ComboBox {
     }
 
     /// Builder-style setter for the text-input callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_text_input` - Callback of type `ComboBoxOnTextInputCallback` invoked by `ComboBox::with_on_text_input` (`ComboBoxOnTextInputCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ComboBox` with `on text input` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_text_input<C: Into<ComboBoxOnTextInputCallback>>(
@@ -950,13 +967,12 @@ impl ComboBox {
         s
     }
 
-    /// Renders the combobox into a [`Dom`] subtree with the `__azul-native-combobox`
+    /// Renders the combobox into a `Dom` subtree with the `__azul-native-combobox`
     /// class.
     ///
-    /// Rendering goes through the theme modules (as `Button::dom` does): each
-    /// hands [`Self::build`] its skin. Unpinned (`theme: None`), the combobox
-    /// follows the APP theme: built in the look of the theme its DOM is
-    /// built for.
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ComboBox::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         crate::widgets::ua_layout::defaults_below_the_apps_css(match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

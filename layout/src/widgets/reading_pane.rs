@@ -124,6 +124,16 @@ pub struct ReadingPaneEvent {
 }
 
 /// Callback invoked for an action in the pane.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ReadingPaneEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ReadingPaneOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ReadingPaneEvent) -> Update;
 impl_widget_callback!(
@@ -180,8 +190,7 @@ pub struct ReadingPane {
     pub on_load_images: OptionReadingPaneOnEvent,
     /// An attachment chip was clicked.
     pub on_attachment: OptionReadingPaneOnEvent,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -291,6 +300,15 @@ pub(crate) static READING_PANE_FIXED_BASE: &[CssPropertyWithConditions] = &[
 impl ReadingPane {
     /// A pane showing a message with `subject` from `sender`, no date, no
     /// fields, no notice, no attachments, an empty body and no people.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject` - Subject string (for example `"Hello"`).
+    /// * `sender` - Sender string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ReadingPane` instance ready for configuration or use.
     #[must_use]
     pub fn create(subject: AzString, sender: AzString) -> Self {
         Self {
@@ -315,7 +333,7 @@ impl ReadingPane {
         self.date = date;
     }
 
-    /// [`Self::set_date`] for the builder chain.
+    /// Builder method for `set_date`.
     #[must_use]
     pub fn with_date(mut self, date: AzString) -> Self {
         self.set_date(date);
@@ -327,7 +345,7 @@ impl ReadingPane {
         self.fields = fields;
     }
 
-    /// [`Self::set_fields`] for the builder chain.
+    /// Builder method for `set_fields`.
     #[must_use]
     pub fn with_fields(mut self, fields: StringPairVec) -> Self {
         self.set_fields(fields);
@@ -340,7 +358,7 @@ impl ReadingPane {
             .push(azul_core::window::AzStringPair::create(key, value));
     }
 
-    /// [`Self::add_field`] for the builder chain.
+    /// Builder method for `add_field`.
     #[must_use]
     pub fn with_field(mut self, key: AzString, value: AzString) -> Self {
         self.add_field(key, value);
@@ -352,7 +370,7 @@ impl ReadingPane {
         self.attachments = attachments;
     }
 
-    /// [`Self::set_attachments`] for the builder chain.
+    /// Builder method for `set_attachments`.
     #[must_use]
     pub fn with_attachments(mut self, attachments: StringVec) -> Self {
         self.set_attachments(attachments);
@@ -364,7 +382,7 @@ impl ReadingPane {
         self.info_bar = OptionInfoBar::Some(info_bar);
     }
 
-    /// [`Self::set_info_bar`] for the builder chain.
+    /// Builder method for `set_info_bar`.
     #[must_use]
     pub fn with_info_bar(mut self, info_bar: InfoBar) -> Self {
         self.set_info_bar(info_bar);
@@ -376,7 +394,7 @@ impl ReadingPane {
         self.body = OptionDom::Some(body);
     }
 
-    /// [`Self::set_body`] for the builder chain.
+    /// Builder method for `set_body`.
     #[must_use]
     pub fn with_body(mut self, body: Dom) -> Self {
         self.set_body(body);
@@ -389,7 +407,7 @@ impl ReadingPane {
         self.people_line = line;
     }
 
-    /// [`Self::set_people`] for the builder chain.
+    /// Builder method for `set_people`.
     #[must_use]
     pub fn with_people(mut self, people: StringVec, line: AzString) -> Self {
         self.set_people(people, line);
@@ -401,7 +419,7 @@ impl ReadingPane {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -409,11 +427,25 @@ impl ReadingPane {
     }
 
     /// The sender line or the people line was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::set_on_link` (`ReadingPaneOnEventCallback` callback wrapper).
     pub fn set_on_link<C: Into<ReadingPaneOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_link = OptionReadingPaneOnEvent::Some(ReadingPaneOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_link`] for the builder chain.
+    /// Builder method for `set_on_link`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::with_on_link` (`ReadingPaneOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ReadingPane` with `on link` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_link<C: Into<ReadingPaneOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_link(data, cb);
@@ -421,6 +453,11 @@ impl ReadingPane {
     }
 
     /// The notice's action was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::set_on_load_images` (`ReadingPaneOnEventCallback` callback wrapper).
     pub fn set_on_load_images<C: Into<ReadingPaneOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -429,7 +466,16 @@ impl ReadingPane {
         self.on_load_images = OptionReadingPaneOnEvent::Some(ReadingPaneOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_load_images`] for the builder chain.
+    /// Builder method for `set_on_load_images`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::with_on_load_images` (`ReadingPaneOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ReadingPane` with `on load images` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_load_images<C: Into<ReadingPaneOnEventCallback>>(
         mut self,
@@ -441,6 +487,11 @@ impl ReadingPane {
     }
 
     /// An attachment chip was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::set_on_attachment` (`ReadingPaneOnEventCallback` callback wrapper).
     pub fn set_on_attachment<C: Into<ReadingPaneOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -449,7 +500,16 @@ impl ReadingPane {
         self.on_attachment = OptionReadingPaneOnEvent::Some(ReadingPaneOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_attachment`] for the builder chain.
+    /// Builder method for `set_on_attachment`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::with_on_attachment` (`ReadingPaneOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ReadingPane` with `on attachment` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_attachment<C: Into<ReadingPaneOnEventCallback>>(
         mut self,
@@ -468,10 +528,11 @@ impl ReadingPane {
         s
     }
 
-    /// The pane's DOM. The look comes from the theme module
-    /// (`themes::flat::reading_pane` / `themes::flora::reading_pane`);
-    /// `None` carries both looks, each in its `@theme(<name>)` block, and
-    /// the app theme picks.
+    /// Builds the reading pane DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ReadingPane::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

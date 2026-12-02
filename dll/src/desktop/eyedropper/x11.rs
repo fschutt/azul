@@ -1,8 +1,5 @@
-//! X11 screen read for the eyedropper: `XGetImage` of the root window.
-//!
-//! No permission model on X11 - any client may read the root. With a
-//! compositing manager the root carries the composited frame, which is what
-//! `scrot` / `import` read as well.
+//! X11 eyedropper pixel read via `XGetImage` on the root window (reads the composited frame
+//! when a compositing manager is active, without extra permissions).
 
 use azul_core::geom::LogicalPosition;
 

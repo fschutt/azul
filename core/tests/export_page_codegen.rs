@@ -1,17 +1,8 @@
-//! A whole PAGE (`<html>` with a `<head><style>` and a `<body>`, what the live
-//! page export and a pasted HTML document are) → an app project, through the
-//! ONE code generator: `azul_core::codegen::dom::lower_xml_page_app` lowers it
-//! to the IR, `azul_core::codegen::backend(lang)` prints it. Needs azul-core's
-//! `codegen` feature.
+//! Integration tests for full-page HTML/CSS export via `azul_core::codegen::dom::lower_xml_page_app`
+//! and `azul_core::codegen::backend` across Rust, C, C++, and Python (requires the `codegen` feature).
 //!
-//! These pin what the deleted page walkers (`str_to_{rust,c,cpp,python}_code`)
-//! were fixed for (B3 audit, scripts/B3_BUILDER_EXPORT.PROGRESS.md §1 row 13)
-//! and what `dll/tests/xml_to_rust_compilation.rs` checked of them, now
-//! against the shared lowering: a node's `style` attribute is its inline CSS
-//! after the stylesheet's rules, mixed text keeps every run exactly once, the
-//! semantic constructors (`create_p_with_text`, `create_button(.., aria)`),
-//! the C app's reflected data, the C++ callback that releases its RefAny and
-//! the Python link without `OptionString`.
+//! Covers computed `style` attribute inlining, stylesheet precedence, mixed text runs,
+//! semantic node constructors, and target-language memory/FFI conventions.
 
 use azul_core::{
     codegen::{backend, dom::lower_xml_page_app},
@@ -96,10 +87,8 @@ fn has(hay: &str, needle: &str) {
 
 #[test]
 fn a_node_style_attribute_is_exported_as_its_inline_css_in_every_language() {
-    // `get_html_string` (the live-page export) writes each node's computed
-    // style into `style="…"`; an export that only matched `<style>` rules
-    // made an unstyled app. Newlines collapse: a newline inside a C / C++ /
-    // Python string literal would not compile.
+    // Live-page export (`get_html_string`) writes computed styles into `style="..."`,
+    // and newlines must collapse so C, C++, and Python string literals remain valid.
     let d = page(
         "",
         vec![elem(node(
@@ -141,8 +130,7 @@ fn a_style_attribute_comes_after_the_matching_stylesheet_rules_so_it_wins() {
 
 #[test]
 fn a_node_with_text_and_element_children_keeps_every_text_run_exactly_once() {
-    // `<p>Before <span>mid</span> after</p>`: an old walker baked the text
-    // into the constructor and then emitted the children again.
+    // Ensure mixed text and element children emit each text run once without duplicating constructor text.
     let d = page(
         "",
         vec![elem(node(
@@ -222,8 +210,7 @@ fn the_exported_c_app_gives_its_refany_a_destructor() {
 
 #[test]
 fn the_exported_cpp_layout_callback_releases_the_refany_it_owns() {
-    // The framework hands a callback an OWNED AzRefAny
-    // (examples/cpp/cpp20/hello-world.cpp adopts it into azul::RefAny).
+    // Callbacks receive an owned `AzRefAny` that C++ code must adopt into `azul::RefAny`.
     let cpp = file("cpp", &page("", vec![]), "main");
     has(&cpp, "azul::RefAny adopted(data);");
 }

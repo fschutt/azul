@@ -1,6 +1,5 @@
-//! The engine starts no I/O before the platform has what it needs: on Android a bind that comes
-//! before the activity exists (the library's constructor, `main`) is an error the app can read, and
-//! never an abort.
+//! Verifies that iroh refuses to bind before the Android activity context exists,
+//! returning an error rather than aborting.
 
 use std::sync::{atomic::AtomicU64, Arc, Mutex};
 
@@ -52,7 +51,7 @@ impl LocalDiscovery for Recording {
     }
 }
 
-/// A config without relays, so nothing leaves this computer.
+/// Test configuration with relays disabled so traffic stays local.
 fn config() -> IrohConfig {
     IrohConfig::create(AzString::from_const_str("azul/iroh-platform-test/1"))
         .with_relay_mode(IrohRelayMode::Disabled)

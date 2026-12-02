@@ -30,16 +30,26 @@ use crate::{
 // separated/collapsing border models
 #[derive(Default)]
 pub enum BorderStyle {
+    /// CSS `border-style: none` line style.
     #[default]
     None,
+    /// CSS `border-style: solid` line style.
     Solid,
+    /// CSS `border-style: double` line style.
     Double,
+    /// CSS `border-style: dotted` line style.
     Dotted,
+    /// CSS `border-style: dashed` line style.
     Dashed,
+    /// CSS `border-style: hidden` line style.
     Hidden,
+    /// CSS `border-style: groove` line style.
     Groove,
+    /// CSS `border-style: ridge` line style.
     Ridge,
+    /// CSS `border-style: inset` line style.
     Inset,
+    /// CSS `border-style: outset` line style.
     Outset,
 }
 
@@ -102,8 +112,8 @@ macro_rules! define_border_side_property {
                 write!(f, "{}", self.inner.to_hash())
             }
         }
-        // The default border color is 'currentcolor', but for simplicity we default to BLACK.
-        // The style property resolver should handle the 'currentcolor' logic.
+        // The default border color is 'currentcolor', but defaults to black here.
+        // The style property resolver handles 'currentcolor'.
         impl Default for $struct_name {
             fn default() -> Self {
                 Self {
@@ -227,15 +237,15 @@ impl_border_width_helpers!(
 pub struct StyleBorderSide {
     pub border_width: PixelValue,
     pub border_style: BorderStyle,
-    /// The shorthand's colour; black when it names none (see `color_given`).
+    /// The shorthand's color; black when it names none (see `color_given`).
     pub border_color: ColorU,
-    /// Whether the shorthand named a colour. Without one the side's colour
+    /// Whether the shorthand named a color. Without one the side's color
     /// is reset to its initial value, `currentcolor` (CSS Backgrounds 3
-    /// s4.2) - `border: 1px solid` is drawn in the text colour, not black.
+    /// s4.2) - `border: 1px solid` is drawn in the text color, not black.
     pub color_given: bool,
 }
 
-// --- PARSERS ---
+// Parsers
 
 // -- BorderStyle Parser --
 
@@ -252,10 +262,12 @@ impl_display! { CssBorderStyleParseError<'a>, {
     InvalidStyle(val) => format!("Invalid border style: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `css border style` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssBorderStyleParseErrorOwned {
+    /// Parse error `invalid style` while parsing `css border style`.
     InvalidStyle(AzString),
 }
 
@@ -329,13 +341,18 @@ impl_from!(CssBorderStyleParseError<'a>, CssBorderSideParseError::Style);
 #[cfg(feature = "parser")]
 impl_from!(CssColorParseError<'a>, CssBorderSideParseError::Color);
 
+/// Owned parse error returned when parsing a CSS `css border side` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssBorderSideParseErrorOwned {
+    /// Parse error `invalid declaration` while parsing `css border side`.
     InvalidDeclaration(AzString),
+    /// Parse error `width` while parsing `css border side`.
     Width(CssPixelValueParseErrorOwned),
+    /// Parse error `style` while parsing `css border side`.
     Style(CssBorderStyleParseErrorOwned),
+    /// Parse error `color` while parsing `css border side`.
     Color(CssColorParseErrorOwned),
 }
 
@@ -382,6 +399,7 @@ pub type CssBorderParseError<'a> = CssBorderSideParseError<'a>;
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct CssBorderParseErrorOwned {
+    /// Underlying border side parse error.
     pub inner: CssBorderSideParseErrorOwned,
 }
 
@@ -893,9 +911,7 @@ mod autotest_generated {
         BorderStyle::Outset,
     ];
 
-    // =====================================================================
     // BorderStyle: Display / PrintAsCssValue / Default
-    // =====================================================================
 
     #[test]
     fn border_style_display_is_a_unique_lowercase_keyword_for_every_variant() {
@@ -929,9 +945,7 @@ mod autotest_generated {
         assert_eq!(BorderStyle::default().to_string(), "none");
     }
 
-    // =====================================================================
     // Side-property structs: Default / Debug / const_px / interpolate
-    // =====================================================================
 
     #[test]
     fn border_side_property_defaults_match_the_css_initial_values() {
@@ -941,7 +955,7 @@ mod autotest_generated {
         assert_eq!(StyleBorderBottomStyle::default().inner, BorderStyle::None);
         assert_eq!(StyleBorderLeftStyle::default().inner, BorderStyle::None);
 
-        // border-*-color has no `currentcolor` here; the documented stand-in is BLACK
+        // border-*-color uses black as the stand-in default for `currentcolor`.
         assert_eq!(StyleBorderTopColor::default().inner, ColorU::BLACK);
         assert_eq!(StyleBorderRightColor::default().inner, ColorU::BLACK);
         assert_eq!(StyleBorderBottomColor::default().inner, ColorU::BLACK);
@@ -1095,9 +1109,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // parse_border_style
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1170,9 +1182,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_border_style_rejects_uppercase_keywords() {
-        // NOTE: CSS keywords are ASCII case-insensitive, so a spec-conformant
-        // parser would accept these. This parser does not — asserted here so
-        // the divergence is visible rather than silent.
+        // CSS keywords are ASCII case-insensitive; pin current case-sensitive parser behavior.
         for input in ["SOLID", "Solid", "sOlId", "NONE", "Dashed"] {
             assert!(
                 parse_border_style(input).is_err(),
@@ -1229,9 +1239,7 @@ mod autotest_generated {
         assert_eq!(parse_border_style(&padded).unwrap(), BorderStyle::Solid);
     }
 
-    // =====================================================================
     // border-*-style longhands
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1267,9 +1275,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // parse_border_width_value (private)
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1433,9 +1439,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // border-*-width longhands
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1490,9 +1494,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn border_width_longhands_inherit_the_vmin_suffix_shadowing_bug() {
-        // FIXED (this pin flipped, as intended): the suffix table used to test "in"
-        // before "vmin", so "5vmin" stripped "in" and failed to parse "5vm" — every
-        // `border-width: 5vmin` was rejected. The table now orders "vmin" ahead of "in".
+        // Regression test: "vmin"/"vmax" must be checked before "in" in `parse_pixel_value`.
         assert_eq!(
             parse_border_top_width("5vmin").unwrap().inner,
             PixelValue::from_metric(crate::props::basic::SizeMetric::Vmin, 5.0)
@@ -1511,9 +1513,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // border-*-color longhands
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1632,9 +1632,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // parse_border_side / parse_style_border
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1815,9 +1813,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // border-color shorthand
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1953,9 +1949,7 @@ mod autotest_generated {
         assert_eq!(parse_style_border_color(&encoded).unwrap(), colors);
     }
 
-    // =====================================================================
     // border-style shorthand
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2003,8 +1997,7 @@ mod autotest_generated {
     fn parse_style_border_style_rejects_zero_and_more_than_four_values() {
         for input in ["", "   ", "\t\n"] {
             let err = parse_style_border_style(input).unwrap_err();
-            // NOTE: the error payload here is the *trimmed* input, unlike
-            // parse_border_style, which echoes the raw input back.
+            // The error payload here is the trimmed input, unlike `parse_border_style`.
             assert!(
                 matches!(err, CssBorderStyleParseError::InvalidStyle(s) if s == input.trim()),
                 "{input:?} -> {err:?}"
@@ -2076,9 +2069,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // border-width shorthand
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2144,11 +2135,8 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_style_border_width_rejects_the_thin_medium_thick_keywords() {
-        // KNOWN DIVERGENCE: the longhands (parse_border_top_width) go through
-        // parse_border_width_value and DO accept thin/medium/thick, but this
-        // shorthand calls parse_pixel_value directly, so `border-width: thin`
-        // is rejected. Worse, "thin" ends with the "in" (inch) suffix, so it is
-        // reported as a broken *inches* value rather than an unknown keyword.
+        // Note: longhands accept `thin`/`medium`/`thick` via `parse_border_width_value`,
+        // whereas this shorthand calls `parse_pixel_value` directly (and "thin" matches "in").
         let err = parse_style_border_width("thin").unwrap_err();
         assert!(
             matches!(err, CssPixelValueParseError::ValueParseErr(_, s) if s == "th"),
@@ -2212,9 +2200,7 @@ mod autotest_generated {
         assert_eq!(parse_style_border_width(&encoded).unwrap(), widths);
     }
 
-    // =====================================================================
     // Error types: to_contained / to_shared / From / Display
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     #[test]

@@ -35,6 +35,16 @@ pub static CHECKBOX_CONTENT_CLASS: &[IdOrClass] = &[Class(AzString::from_const_s
 ))];
 
 /// Callback function type invoked when the checkbox is toggled.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `CheckBoxState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type CheckBoxOnToggleCallbackType =
     extern "C" fn(RefAny, CallbackInfo, CheckBoxState) -> Update;
 impl_widget_callback!(
@@ -62,22 +72,19 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct CheckBox {
+    /// Wrapped checked state and toggle callback.
     pub check_box_state: CheckBoxStateWrapper,
+    /// Optional `UiTheme` override (`None` follows the window/app theme).
     pub theme: OptionUiTheme,
     /// Style for the checkbox container
     pub container_style: OptionCssPropertyWithConditionsVec,
     /// Style for the checkbox content
     pub content_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET rather than patched onto the finished `Dom`: that
-    /// is what lets the widget know at build time whether it was named, so its
-    /// warning fires only when nobody supplied one. Forwarded into the
-    /// accessibility declaration the widget builds anyway, beside its role and
-    /// state.
+    /// Accessible label announced by assistive technology, stored on the widget so build-time missing-label checks can detect it before generating accessibility metadata.
     pub accessibility_name: OptionString,
 }
 
+/// Retained FFI state wrapper holding `CheckBoxState` and toggle callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct CheckBoxStateWrapper {
@@ -87,10 +94,11 @@ pub struct CheckBoxStateWrapper {
     pub on_toggle: OptionCheckBoxOnToggle,
 }
 
-/// The checked/unchecked state of a [`CheckBox`].
+/// The checked/unchecked state of a `CheckBox`.
 #[derive(Copy, Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct CheckBoxState {
+    /// Whether the checkbox is currently checked (`true`) or unchecked (`false`).
     pub checked: bool,
 }
 
@@ -214,6 +222,15 @@ impl CheckBox {
         self
     }
 
+    /// Creates a `CheckBox` initialized to `checked`.
+    ///
+    /// # Arguments
+    ///
+    /// * `checked` - Boolean flag controlling `checked` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CheckBox` instance ready for configuration or use.
     #[must_use]
     pub fn create(checked: bool) -> Self {
         Self {
@@ -266,6 +283,7 @@ impl CheckBox {
         })
     }
 
+    /// Swaps `self` with an unchecked default `CheckBox` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -274,19 +292,25 @@ impl CheckBox {
         s
     }
 
-    /// Pin the widget theme: the widget keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Pick the widget theme. Unset (`None`), the widget renders in the
+    /// default theme (`UiTheme::default()`).
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
+    /// Registers a callback fired when the checkbox toggles state.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_toggle` - Callback of type `CheckBoxOnToggleCallback` invoked by `CheckBox::set_on_toggle` (`CheckBoxOnToggleCallback` callback wrapper).
     #[inline]
     pub fn set_on_toggle<C: Into<CheckBoxOnToggleCallback>>(&mut self, data: RefAny, on_toggle: C) {
         self.check_box_state.on_toggle = Some(CheckBoxOnToggle {
@@ -296,6 +320,16 @@ impl CheckBox {
         .into();
     }
 
+    /// Attaches an `on_toggle` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_toggle` - Callback of type `CheckBoxOnToggleCallback` invoked by `CheckBox::with_on_toggle` (`CheckBoxOnToggleCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CheckBox` with `on toggle` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_toggle<C: Into<CheckBoxOnToggleCallback>>(
@@ -307,6 +341,11 @@ impl CheckBox {
         self
     }
 
+    /// Builds and returns the styled `Dom` subtree representing this `CheckBox`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `CheckBox::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

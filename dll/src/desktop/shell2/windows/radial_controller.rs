@@ -1,29 +1,9 @@
-//! Surface Dial via `RadialController` (WinRT).
+//! Surface Dial input via WinRT `RadialController`.
 //!
-//! # Why this is the interesting dial backend
-//!
-//! It is the ONLY one that reports a real ANGLE and the only one that can ever
-//! fill `DialState::contact_position`.
-//!
-//! The Wayland tablet-pad dial reports rotation but no position; the Android
-//! Wear crown reports detents and no angle at all (9c-i-a records that there is
-//! no honest conversion). `RadialController` gives
-//! `RotationDeltaInDegrees` - an actual angular delta - and, when the Dial is
-//! placed ON a Surface Studio's display, a screen contact point so an app can
-//! draw a radial menu around it.
-//!
-//! # `CreateForWindow` is what makes it reachable
-//!
-//! `RadialController::CreateForCurrentView()` is the UWP entry point and is
-//! useless to a Win32 app - there is no CoreWindow. The desktop route is the
-//! `IRadialControllerInterop` activation factory's `CreateForWindow(hwnd)`,
-//! which is why this needs `Win32_UI_Input_Radial` on top of `UI_Input`.
-//!
-//! # Failure is ordinary
-//!
-//! No Dial paired, a Windows build without the interface, or a machine that
-//! never had the feature all land in the same place: `None`, and no dial
-//! events. Nothing else in the shell changes.
+//! Uses `IRadialControllerInterop::CreateForWindow(hwnd)` (requiring `Win32_UI_Input_Radial`)
+//! instead of UWP's `CreateForCurrentView`. Reports real `RotationDeltaInDegrees` and screen
+//! contact coordinates (when used on a Surface Studio display); returns `None` when Dial support
+//! is absent.
 
 use azul_core::geom::{LogicalPosition, OptionLogicalPosition};
 use windows::{
@@ -38,10 +18,7 @@ use windows::{
 
 use crate::{desktop::shell2::common::debug_server::LogCategory, log_debug};
 
-/// Keeps the controller alive for the window's lifetime.
-///
-/// Dropping it unregisters the app from the Dial's menu, so it is held rather
-/// than created per event.
+/// Keeps the WinRT `RadialController` alive for the window's lifetime so the app stays registered in the Dial menu.
 pub struct RadialControllerOwner {
     _controller: RadialController,
 }
@@ -64,10 +41,7 @@ fn emit_dial(hwnd: isize, delta_rad: f32, pressed: bool, contact: OptionLogicalP
                 // Windows exposes no per-dial id; a machine pairs one Dial.
                 device_id: 0,
                 delta_rad,
-                // The Dial HAS physical detents, but the API reports a
-                // continuous angle and never says a detent was crossed - so
-                // claiming a count would be inventing one. The mirror of the
-                // Android backend, which reports detents and no angle.
+                // API reports continuous angular deltas without discrete detent boundaries.
                 detent_count: 0.0,
                 pressed,
                 contact_position: contact,
@@ -78,15 +52,11 @@ fn emit_dial(hwnd: isize, delta_rad: f32, pressed: bool, contact: OptionLogicalP
 }
 
 impl RadialControllerOwner {
-    /// Create a controller for `hwnd` and subscribe to rotation and clicks.
-    ///
-    /// `None` where there is no Dial support at all, which is the common case
-    /// and not an error.
+    /// Creates a `RadialController` for `hwnd` and subscribes to rotation and click events; returns `None` if unsupported.
     pub fn new(hwnd: isize) -> Option<Self> {
         let hwnd_t = windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void);
 
-        // The activation factory, cast to the INTEROP interface. This is the
-        // step that turns a UWP-only API into a desktop-reachable one.
+        // Use IRadialControllerInterop to bind a WinRT RadialController to a desktop HWND.
         let interop: IRadialControllerInterop =
             windows::core::factory::<RadialController, IRadialControllerInterop>().ok()?;
         let controller: RadialController = unsafe { interop.CreateForWindow(hwnd_t) }.ok()?;
@@ -115,9 +85,7 @@ impl RadialControllerOwner {
         });
         controller.RotationChanged(&rotation_handler).ok()?;
 
-        // The click. `update_dial_state` arms `DialClick` on the EDGE, so
-        // reporting pressed=true here is enough - it does not have to be
-        // released, and there is no release event to hook anyway.
+        // ButtonClicked is an edge event with no matching release; pressed=true triggers DialClick.
         let click_handler = TypedEventHandler::<
             RadialController,
             RadialControllerButtonClickedEventArgs,

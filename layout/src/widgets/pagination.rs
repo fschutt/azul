@@ -72,6 +72,16 @@ const PREV_LABEL: AzString = AzString::from_const_str("Prev");
 const NEXT_LABEL: AzString = AzString::from_const_str("Next");
 
 /// Callback function type invoked when the current page changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `PaginationState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type PaginationOnChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, PaginationState) -> Update;
 impl_widget_callback!(
@@ -99,21 +109,19 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Pagination {
+    /// Wrapped current page, total page count, and page-change callback.
     pub pagination_state: PaginationStateWrapper,
-    /// Style for the row container, or `None` for "no opinion" — in which case
-    /// the widget's default applies.
+    /// Inline CSS overrides for the row container.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` uses the widget's default style, whereas `Some(empty)` explicitly clears all
+    /// default properties.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
-    /// theme is a DOM-level choice: it picks the skin the buttons are built
-    /// from (and the colours a click restyles them with), so switching it
-    /// rebuilds the bar.
+    /// Widget theme, or `None` to follow the application theme (`AppConfig::with_theme`);
+    /// switching the theme rebuilds the bar with the new button skins and state colors.
     pub theme: OptionUiTheme,
 }
 
+/// Retained FFI state wrapper holding `PaginationState` and page-change callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct PaginationStateWrapper {
@@ -123,7 +131,7 @@ pub struct PaginationStateWrapper {
     pub on_change: OptionPaginationOnChange,
 }
 
-/// State of a [`Pagination`]: the current (1-based) page and the total page count.
+/// State of a `Pagination`: the current (1-based) page and the total page count.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct PaginationState {
@@ -452,6 +460,15 @@ pub(crate) fn skin_for(theme: UiTheme) -> PaginationSkin {
 impl Pagination {
     /// Creates a pager for `total_pages` pages with `current_page` (1-based)
     /// selected. `current_page` is clamped into `[1, total_pages.max(1)]`.
+    ///
+    /// # Arguments
+    ///
+    /// * `current_page` - Current page value as `usize` (for example `0` or `1`).
+    /// * `total_pages` - Total pages value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Pagination` instance ready for configuration or use.
     #[must_use]
     pub fn create(current_page: usize, total_pages: usize) -> Self {
         let total_pages = total_pages.max(1);
@@ -469,14 +486,14 @@ impl Pagination {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the bar follows the app theme
-    /// (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the bar renders in the default
+    /// theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -513,6 +530,7 @@ impl Pagination {
         self
     }
 
+    /// Swaps `self` with a single-page `Pagination` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -521,6 +539,12 @@ impl Pagination {
         s
     }
 
+    /// Registers a callback fired when the user navigates to another page.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_change` - Callback of type `PaginationOnChangeCallback` invoked by `Pagination::set_on_change` (`PaginationOnChangeCallback` callback wrapper).
     #[inline]
     pub fn set_on_change<C: Into<PaginationOnChangeCallback>>(
         &mut self,
@@ -534,6 +558,16 @@ impl Pagination {
         .into();
     }
 
+    /// Attaches a page-change callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_change` - Callback of type `PaginationOnChangeCallback` invoked by `Pagination::with_on_change` (`PaginationOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Pagination` with `on change` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_change<C: Into<PaginationOnChangeCallback>>(
@@ -545,10 +579,11 @@ impl Pagination {
         self
     }
 
-    /// Renders the bar. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands [`Self::build`] its skin. Unpinned
-    /// (`theme: None`), the bar follows the APP theme: built in the look
-    /// of the theme its DOM is built for.
+    /// Renders the pagination bar using the resolved widget or application theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Pagination::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         crate::widgets::ua_layout::defaults_below_the_apps_css(match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

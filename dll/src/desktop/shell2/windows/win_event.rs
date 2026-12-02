@@ -1,20 +1,13 @@
 //! Win32 keyboard event handling: VK code translation, scancode processing,
-//! and cursor management. Adapted from winit.
+//! and cursor management (adapted from winit).
 //!
-//! The translation TABLE itself lives in
-//! [`crate::desktop::shell2::common::event::win32_vkey_to_virtual_key`], next to
-//! the macOS one, so the shared keycode-coverage manifest
-//! (`layout/tests/keycode_table_manifest_is_exhaustive.rs`) can compare all
-//! four platform tables against each other. Under `#[cfg(target_os = "windows")]`
-//! it was invisible to every test the CI host can run. What stays here is the
-//! part that genuinely needs Windows: resolving the seven layout-dependent
-//! `VK_OEM_*` codes through `MapVirtualKeyA`.
+//! The static translation table lives in
+//! [`crate::desktop::shell2::common::event::win32_vkey_to_virtual_key`] for
+//! cross-platform testing; this module resolves layout-dependent `VK_OEM_*`
+//! codes via `MapVirtualKeyA`.
 //
-// Copied and modified from:
+// Adapted from:
 // https://github.com/rust-windowing/winit/blob/1c4d6e7613c3a3870cecb4cfa0eecc97409d45ff/src/platform_impl/windows/event.rs
-//
-// We don't need the entire winit crate just to handle events,
-// that's why it is copied here
 
 /*
     Apache License
@@ -227,11 +220,7 @@ use winapi::um::winuser;
 
 use crate::desktop::shell2::common::event::{win32_vk, win32_vkey_to_virtual_key};
 
-/// The shared table's `VK_*` constants must be `winapi`'s, digit for digit.
-///
-/// `common/event.rs` is compiled on every platform and cannot depend on
-/// `winapi`, so it transcribes the codes. This makes a mistyped transcription a
-/// BUILD ERROR on Windows instead of one key that quietly stops working.
+/// Assert at compile time that the shared `VK_*` constants match `winapi`.
 const _: () = {
     macro_rules! transcribed_correctly {
         ($($name:ident),* $(,)?) => { $( assert!(win32_vk::$name == winuser::$name); )* };
@@ -344,19 +333,12 @@ const _: () = {
     );
 };
 
-/// Translate a Win32 VK code to a [`VirtualKeyCode`] against the ACTIVE layout.
-///
-/// The table is shared (`common::event::win32_vkey_to_virtual_key`); all this
-/// adds is the one thing only Windows can answer — which character the active
-/// layout puts on a `VK_OEM_*` position.
+/// Translate a Win32 VK code to [`VirtualKeyCode`] using the active keyboard layout.
 pub fn vkey_to_winit_vkey(vkey: i32) -> Option<VirtualKeyCode> {
     win32_vkey_to_virtual_key(vkey, active_layout_char(vkey))
 }
 
-/// The character the active keyboard layout produces for `vkey`, if any.
-///
-/// This is needed as windows doesn't properly distinguish
-/// some virtual key codes for different keyboard layouts.
+/// Look up the character produced for `vkey` under the active keyboard layout.
 fn active_layout_char(win_virtual_key: i32) -> Option<char> {
     let char_key =
         unsafe { winuser::MapVirtualKeyA(win_virtual_key as u32, winuser::MAPVK_VK_TO_CHAR) }

@@ -1,21 +1,9 @@
-//! A decoration flip alone rebuilds the window's DOM.
+//! Regression test verifying that a compositor decoration-mode change rebuilds the window DOM and
+//! inserts or removes the CSD titlebar in the same `regenerate_layout` pass.
 //!
-//! The window asks the compositor for server-side decorations; the compositor
-//! answers with the other mode (KWin grants `client_side` where we asked for
-//! `server_side`). The shell then flips the window to frameless + CSD and asks
-//! for a regeneration — and the CSD titlebar has to be in the tree when that
-//! regeneration returns.
-//!
-//! It was not. `regenerate_layout`'s pre-cascade skip compares a fingerprint of
-//! the *app's* DOM against the previous one, and the app's DOM is byte-identical
-//! across a decoration flip — the flip lives in the window flags, which nothing
-//! downstream of the layout callback reads. So the skip fired, the titlebar was
-//! never injected, and it appeared only at the next app-driven rebuild: a 14-node
-//! prepend that shifts every NodeId, mass-unmatches the reconciler and drops
-//! focus, long after the window was up.
-//!
-//! Headless runs the same `shell2::common::layout::regenerate_layout` as every
-//! desktop backend, so the skip — and this regression — is shared by all of them.
+//! A decoration flip changes only window flags while the app's DOM stays byte-identical, so the
+//! pre-cascade DOM fingerprint check must account for decoration changes to avoid missing or
+//! duplicating the titlebar. Shared across all backends via `shell2::common::layout::regenerate_layout`.
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -37,8 +25,7 @@ const CSD_TITLEBAR_CLASS: &str = "csd-titlebar";
 
 struct AppState;
 
-/// A DOM that does NOT change between passes — exactly the case the pre-cascade
-/// skip is built for, and exactly the case that hid this bug.
+/// Layout callback returning an identical DOM across passes to exercise the pre-cascade skip check.
 extern "C" fn constant_layout(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     Dom::create_div().with_child(Dom::create_div())
 }
@@ -89,8 +76,7 @@ fn root_dom_shape(window: &HeadlessWindow) -> (usize, bool) {
 
 #[test]
 fn a_refused_server_side_decoration_grows_the_titlebar_in_the_same_pass() {
-    // The window went up expecting the compositor to draw its frame, so its
-    // first DOM is the app's and nothing else.
+    // Initially server-decorated, so the DOM contains no CSD titlebar.
     let mut window = make_window(WindowDecorations::Normal);
     window.regenerate_layout().expect("initial regenerate_layout");
 
@@ -100,9 +86,8 @@ fn a_refused_server_side_decoration_grows_the_titlebar_in_the_same_pass() {
         "a server-decorated window must not carry a CSD titlebar"
     );
 
-    // The compositor answers `client_side`. Nothing about the APP changed —
-    // `constant_layout` returns the identical DOM — so the only evidence of the
-    // flip is the window flags.
+    // Compositor switches to client-side decorations while `constant_layout` returns the same DOM;
+    // only the window flags changed.
     window.simulate_decoration_change(WindowDecorations::None, true);
     window
         .regenerate_layout()
@@ -149,9 +134,7 @@ fn dropping_the_decoration_flip_drops_the_titlebar_again() {
 
 #[test]
 fn an_unchanged_decoration_mode_still_takes_the_skip() {
-    // The guard must cost nothing in the steady state: an identical DOM with
-    // unchanged flags still reports LayoutUnchanged, i.e. the pre-cascade skip
-    // is not disarmed by merely having the precheck.
+    // Unchanged DOM and unchanged decoration flags must still hit the `LayoutUnchanged` fast path.
     use azul::desktop::shell2::common::layout::LayoutRegenerateResult;
 
     let mut window = make_window(WindowDecorations::Normal);

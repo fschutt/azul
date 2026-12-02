@@ -4,12 +4,10 @@
 
 #![allow(dead_code)]
 
-/// The smallest case - the one the golden files were first written for by
-/// hand: an api.json constructor (`width`), a struct literal (`color`), a
-/// C-like enum (`display`), `FloatValue` sugar (`flex-grow`), a CSS-wide
-/// keyword (`inherit`), a property WITHOUT an api.json constructor
-/// (`white-space` -> `CssProperty::WhiteSpace(StyleWhiteSpaceValue::Exact(..))`)
-/// and a `:hover` state merged into the same style.
+/// Minimal baseline stylesheet covering the original golden cases: an `api.json` constructor
+/// (`width`), a struct literal (`color`), a C-like enum (`display`), `FloatValue` sugar
+/// (`flex-grow`), a CSS-wide keyword (`inherit`), a variant-only property (`white-space`), and
+/// a `:hover` state.
 pub const BASIC: &str = r"
 .btn {
     width: 100px;
@@ -403,17 +401,7 @@ pub fn keyword_module() -> azul_css::codegen::ir::Module {
     azul_css::codegen::lower::lower_property_list("keywords", &keyword_list())
 }
 
-// ── DOM export (AzBuilder "Subtree -> code" / "Component -> code") ──
-//
-// What `azul_core::xml::lower_xml_fragment` produces for a converted
-// component's template
-//
-//     <div class="card" style="padding: 8px">
-//       <h2>{title}</h2><p>{text}</p>
-//       <a href="{href}">Read more</a><span>by {author}</span>
-//     </div>
-//
-// (core's own tests pin that lowering; these pin the printers).
+// DOM export fixtures matching `azul_core::xml::lower_xml_fragment` output.
 
 /// The card template as one item `render_card(title, text, href, author)`:
 /// builder methods, parameters, a joined string, an accessible link.
@@ -522,16 +510,11 @@ pub fn dom_app_module() -> azul_css::codegen::ir::Module {
     }
 }
 
-/// Component boundaries: what the component-aware lowering
-/// (`azul_core::codegen::dom::lower_components_fragment`) produces for
+/// Component-aware DOM lowering fixture representing
+/// `<body><user:card title="Hi" tag="Beta"/><widgets:button label="OK"/></body>`.
 ///
-///     <body><user:card title="Hi" tag="Beta"/><widgets:button label="OK"/></body>
-///
-/// where `user:card` is `<div class="card"><h2>{title}</h2><user:badge text="{tag}"/></div>`,
-/// `user:badge` is `<span class="badge">{text}</span>` and `widgets:button`
-/// is the widget `Button::create(label).dom()`: one function per component,
-/// callees first, the page calls them (the card passes its own `tag` on),
-/// nothing inlined.
+/// Emits one function per component (`user:badge`, `user:card`, and widget `Button`) in
+/// callee-first order without inlining component bodies.
 pub fn dom_components_module() -> azul_css::codegen::ir::Module {
     use azul_css::codegen::ir::{Expr, Ident, Item, ItemParam, Module};
     let s = Expr::str;

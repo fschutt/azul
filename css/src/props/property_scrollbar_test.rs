@@ -1,8 +1,5 @@
-//! `scrollbar-width` through the property parser: `auto`, `thin` and `none` are the three typed
-//! values of the property, not the CSS-wide keywords. `none` written as CSS text used to come back
-//! as the keyword `CssPropertyValue::None`, which reads back as "no value": the node kept the UA's
-//! scrollbar and a tab strip, a text field or a panel that said `scrollbar-width: none` still drew
-//! one while it scrolled.
+//! Tests that `scrollbar-width` (`auto`, `thin`, `none`) parses as typed `LayoutScrollbarWidth`
+//! values rather than treating `none` as the CSS-wide `CssPropertyValue::None` keyword.
 
 use super::*;
 use crate::props::style::scrollbar::LayoutScrollbarWidth;

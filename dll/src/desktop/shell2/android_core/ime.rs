@@ -1,15 +1,8 @@
-//! What the IME is told about the text it edits, in the units Android speaks.
+//! Android IME text bridge translating UTF-8 byte offsets to Java UTF-16 code units.
 //!
-//! `InputConnection` is a Java interface the IME calls on the UI thread, in UTF-16 code units
-//! (`getTextBeforeCursor(n)`: "n characters" of a Java `CharSequence`; `deleteSurroundingText(before,
-//! after)`: the same). The engine's text is UTF-8 and its caret a byte offset. The shell used to answer
-//! with `n` BYTES (an IME that asked for 10 characters of Japanese got 3, and the context its
-//! prediction works from shrank with every non-ASCII character), and to delete `before` GRAPHEMES for
-//! `before` UTF-16 units (an emoji is two units: one emoji and the character before it went).
-//!
-//! The answers come from a mirror the loop thread publishes ([`ImeMirror`]), never from the layout
-//! window itself: the UI thread asking the layout window while the loop thread rebuilds it was a data
-//! race.
+//! Android's `InputConnection` (`getTextBeforeCursor`, `deleteSurroundingText`, etc.) indexes in
+//! UTF-16 code units, while the engine stores UTF-8 and byte offsets. Reads from [`ImeMirror`]
+//! snapshots published by the loop thread so UI-thread IME queries never race with layout rebuilds.
 
 /// The focused editable's state, as the IME sees it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -22,7 +15,7 @@ pub struct ImeMirror {
     pub caret: usize,
     /// The selected text, when the selection is not empty.
     pub selected: Option<String>,
-    /// The selection's bounds in PHYSICAL pixels `(left, top, width, height)`, for the floating toolbar.
+    /// Selection bounds in physical pixels `(left, top, width, height)` for the floating toolbar.
     pub selection_rect: Option<(i32, i32, i32, i32)>,
     /// `purpose | (multiline << 8)` of the focused control (`NativeTextBridge.nativeGetInputHints`).
     pub hints: i32,
@@ -67,18 +60,14 @@ pub fn first_utf16_units(s: &str, n: usize) -> &str {
     &s[..end]
 }
 
-/// The `forward` argument of the engine's `LayoutWindow::delete_selection(node, forward)` for Backspace:
-/// the text BEFORE the caret goes (`CallbackChange::DeleteBackward` passes `false`, as every desktop shell
-/// does for Backspace). The shell passed `true` for `deleteSurroundingText`'s "before" and `false` for its
-/// "after": an IME's delete-before ate the character AFTER the caret.
+/// Direction passed to `LayoutWindow::delete_selection(node, forward)` for Backspace
+/// (`false`, matching `CallbackChange::DeleteBackward` and desktop shells to delete before the caret).
 pub const DELETE_BACKWARD: bool = false;
-/// See [`DELETE_BACKWARD`]: the Delete key's direction, the text AFTER the caret.
+/// See [`DELETE_BACKWARD`]: direction for the Delete key (deletes after the caret).
 pub const DELETE_FORWARD: bool = true;
 
-/// What `InputConnection.deleteSurroundingText(before, after)` asks of the engine, in the engine's terms:
-/// `(backward_chars, forward_chars)`, the whole chars that cover the UTF-16 units asked for on each side
-/// of the caret. Each backward char is one `delete_selection(node, DELETE_BACKWARD)`, each forward char
-/// one `delete_selection(node, DELETE_FORWARD)`.
+/// Converts `InputConnection.deleteSurroundingText(before, after)` UTF-16 counts into
+/// `(backward_chars, forward_chars)` whole-character deletion counts for `delete_selection`.
 #[must_use]
 pub fn surrounding_delete_plan(
     text_before_caret: &str,
@@ -93,9 +82,8 @@ pub fn surrounding_delete_plan(
     )
 }
 
-/// How many whole chars cover `units` UTF-16 units at the end of `s` (what `deleteSurroundingText`
-/// asks to delete before the caret): a surrogate pair is one char of two units, and a request that
-/// ends inside one deletes the whole char.
+/// Counts whole characters covering `units` UTF-16 code units at the end of `s`
+/// (splitting inside a surrogate pair expands to include the entire character).
 #[must_use]
 pub fn chars_covering_units_at_end(s: &str, units: usize) -> usize {
     let mut covered = 0;
@@ -146,17 +134,15 @@ impl ImeMirror {
         first_utf16_units(&self.text[caret..], usize::try_from(n).unwrap_or(0)).to_string()
     }
 
-    /// `getSelectedText`: `None` when nothing is selected (an IME reads an empty string as "a
-    /// selection that exists and is empty").
+    /// Returns `None` when the selection is empty (IME treats `Some("")` as an empty active selection).
     #[must_use]
     pub fn selected_text(&self) -> Option<String> {
         self.selected.clone().filter(|s| !s.is_empty())
     }
 }
 
-/// The selection bounds as the one `jlong` `NativeTextBridge.nativeGetSelectionRect` returns: four
-/// 16-bit fields `x | y | w | h`, each clamped to `0..=65535`, width and height at least 1; `0` means
-/// no selection. Java reads them back with `(packed >> 48) & 0xFFFF` and so on.
+/// Packs selection bounds into a `jlong` for `NativeTextBridge.nativeGetSelectionRect`:
+/// four 16-bit fields `x | y | w | h` clamped to `0..=65535` (width/height >= 1), or `0` if none.
 #[must_use]
 pub fn pack_rect(rect: Option<(i32, i32, i32, i32)>) -> i64 {
     let Some((x, y, w, h)) = rect else {

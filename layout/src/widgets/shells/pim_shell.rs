@@ -32,11 +32,7 @@ pub const LIST_ID: &str = "shell-list";
 /// The reading pane's DOM id.
 pub const READING_ID: &str = "shell-reading";
 
-/// S4: navigation | list | reading, with an optional To-Do bar.
-///
-/// The preset holds the panes; the chrome (title row, ribbon, backstage,
-/// status bar, the F6 / splitter hooks, the theme) is the [`OfficeShell`]'s:
-/// `PimShell::create(nav, list, reading).office_shell().with_ribbon(ribbon)`.
+/// Navigation, list, and reading pane layout preset (`S4`) with an optional To-Do bar, wrapped in `OfficeShell` for window chrome (`.office_shell().with_ribbon(ribbon)`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct PimShell {
@@ -58,7 +54,7 @@ pub struct PimShell {
 }
 
 impl PimShell {
-    /// A shell of the three panes, nothing else.
+    /// Creates a `PimShell` with the three core panes and no optional slots enabled.
     #[must_use]
     pub const fn create(navigation: Dom, list: Dom, reading: Dom) -> Self {
         Self {
@@ -77,7 +73,7 @@ impl PimShell {
         self.todo_bar = OptionDom::Some(todo_bar);
     }
 
-    /// [`Self::set_todo_bar`] for the builder chain.
+    /// Builder method for `set_todo_bar`.
     #[must_use]
     pub fn with_todo_bar(mut self, todo_bar: Dom) -> Self {
         self.set_todo_bar(todo_bar);
@@ -89,7 +85,7 @@ impl PimShell {
         self.list_label = label;
     }
 
-    /// [`Self::set_list_label`] for the builder chain.
+    /// Builder method for `set_list_label`.
     #[must_use]
     pub fn with_list_label(mut self, label: AzString) -> Self {
         self.set_list_label(label);
@@ -101,7 +97,7 @@ impl PimShell {
         self.navigation_ratio = ratio;
     }
 
-    /// [`Self::set_navigation_ratio`] for the builder chain.
+    /// Builder method for `set_navigation_ratio`.
     #[must_use]
     pub const fn with_navigation_ratio(mut self, ratio: f32) -> Self {
         self.set_navigation_ratio(ratio);
@@ -113,7 +109,7 @@ impl PimShell {
         self.list_ratio = ratio;
     }
 
-    /// [`Self::set_list_ratio`] for the builder chain.
+    /// Builder method for `set_list_ratio`.
     #[must_use]
     pub const fn with_list_ratio(mut self, ratio: f32) -> Self {
         self.set_list_ratio(ratio);
@@ -128,7 +124,7 @@ impl PimShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: navigation | list | reading, the
+    /// The `OfficeShell` this shell is: navigation | list | reading, the
     /// To-Do bar at the right.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

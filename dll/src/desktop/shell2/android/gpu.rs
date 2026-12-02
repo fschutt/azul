@@ -1,12 +1,9 @@
-//! The GPU path of the Android window: what the shell's events and its frame work call (`common::gles_gpu` is the
-//! executor of the lifecycle reducer; this file is only the seam between it and `AndroidWindow`). One `impl AndroidWindow`
-//! block, so that `mod.rs` changes by a few call sites.
+//! Android GPU rendering path bridging `AndroidWindow` and `common::gles_gpu`.
 //!
-//! A window that asks for the CPU renderer never creates the executor: the loop's paths are exactly what they were. A window that asks
-//! for the GPU (`AZ_BACKEND=gpu|auto`, `hw_accel`) takes the surface at `InitWindow` BEFORE any CPU frame is drawn on it (an
-//! `ANativeWindow` has one producer: once `ANativeWindow_lock` posted, EGL cannot connect), makes its frames with WebRender
-//! (`gpu_submit`), presents them when WebRender says a frame is built (`gpu_present`), and on any failure becomes a CPU window
-//! with one diagnostic line (`after_gpu`).
+//! Windows configured for CPU rendering skip `GlesGpu` initialization entirely.
+//! GPU-enabled windows (`AZ_BACKEND=gpu|auto`, `hw_accel`) acquire the `ANativeWindow`
+//! at `InitWindow` before any `ANativeWindow_lock` CPU draw (since `ANativeWindow` permits
+//! only one producer), submit frames via WebRender, and fall back to CPU on failure.
 
 use std::{ffi::c_void, path::PathBuf, sync::Arc};
 
@@ -30,8 +27,7 @@ use crate::{
 };
 
 impl AndroidWindow {
-    /// `AndroidWindow::new`: what the window asks of the renderer. A CPU request writes the contract line at once and changes nothing
-    /// else (the path is exactly today's); a GPU request builds the executor, which brings the path up at `InitWindow`.
+    /// Initializes the GPU executor if requested; CPU requests log the backend decision and return early.
     pub(super) fn init_gpu(&mut self, options: &WindowCreateOptions, text: TextAntialiasing) {
         let request = request_for(&self.common.app.settings().shell, options);
         if request == GpuRequest::Cpu {
@@ -79,9 +75,7 @@ impl AndroidWindow {
         self.backend = RenderBackend::Gpu;
     }
 
-    /// Where the compiled programs are kept between runs: the app's `cache` directory beside its private files directory (the system
-    /// empties it when storage runs low), else a directory of its own in `files`. Called by `android_main` with
-    /// `AndroidApp::internal_data_path()`.
+    /// Configures the shader cache directory (preferring the app's `cache` dir, falling back to `files`).
     pub(super) fn set_shader_cache_dir(&mut self, internal_data_path: Option<PathBuf>) {
         let Some(files) = internal_data_path else {
             return;
@@ -101,7 +95,7 @@ impl AndroidWindow {
         self.backend != RenderBackend::Gpu
     }
 
-    /// `InitWindow`, after `native_window` was set: the GPU path takes the new surface, BEFORE any CPU frame is drawn on it.
+    /// Attaches the GPU surface on `InitWindow` before any CPU frame is drawn onto `native_window`.
     #[cfg(feature = "ndk")]
     pub(super) fn gpu_surface_created(&mut self) {
         let Some(surface) = self.gpu_surface() else {
@@ -113,7 +107,7 @@ impl AndroidWindow {
         self.gpu_present_owed = true;
     }
 
-    /// `TerminateWindow`, BEFORE `native_window` is dropped: the EGL surface must be gone first.
+    /// Destroys the EGL surface on `TerminateWindow` before `native_window` is dropped.
     pub(super) fn gpu_surface_destroyed(&mut self) {
         let outcome = self.with_gpu(GlesGpu::surface_destroyed);
         self.after_gpu(outcome);
@@ -138,9 +132,8 @@ impl AndroidWindow {
         }
     }
 
-    /// Where `render_frame` posts a CPU frame: the display lists of the layout go to WebRender, as every desktop GL shell sends them. A
-    /// full frame after a layout (or a display list that changed without one, or a view that was re-invoked), else the lightweight
-    /// transaction (scroll offsets, property values, images) which asks for a frame only when something changed.
+    /// Submits either a full WebRender frame (after layout, display list changes, or virtual view updates)
+    /// or a lightweight transaction when only scroll, property, or image state changed.
     pub(super) fn gpu_submit(&mut self, regenerated: bool) {
         if self.gpu.is_none() {
             return;
@@ -167,15 +160,13 @@ impl AndroidWindow {
         let _ = gpu_renderer::submit_lightweight(&mut self.common, "Android");
     }
 
-    /// Every loop iteration: when WebRender has built a frame, or the system asked for the window's content again, render the
-    /// frame and swap it. Nothing on the CPU path (its present is `render_frame`).
+    /// Presents a built GPU frame or pending redraw; no-op when rendering on the CPU path.
     pub(super) fn gpu_present(&mut self) {
         if self.backend != RenderBackend::Gpu || self.gpu.is_none() {
             return;
         }
         let ready = self.gpu.as_ref().is_some_and(GlesGpu::take_frame_ready);
-        // The content again (a new surface, `RedrawNeeded`) is presented once the renderer has a frame to show: before that
-        // WebRender draws nothing and the swap would show an empty buffer.
+        // Present `RedrawNeeded` only once WebRender has a frame ready, avoiding an empty swap.
         let owed = self.gpu_present_owed && self.gpu.as_ref().is_some_and(GlesGpu::has_frame);
         if ready || owed {
             self.gpu_present_owed = false;
@@ -191,9 +182,7 @@ impl AndroidWindow {
         }
     }
 
-    /// A CPU frame was posted: noted with the engine's frame statistics, as the GPU path notes its own (`GlesGpu` does it at its swap).
-    /// The draw time is the raster since the last post plus the present that started at `present_started` (the lock, the copy and
-    /// the post).
+    /// Records frame timing statistics after posting a CPU frame (raster time plus lock/copy/present).
     #[cfg(all(feature = "ndk", feature = "cpurender"))]
     pub(super) fn note_posted_frame(&mut self, present_started: std::time::Instant) {
         let present_us = u64::try_from(present_started.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -256,8 +245,7 @@ impl AndroidWindow {
         Some(outcome)
     }
 
-    /// What a GPU call decided: when the path ended, the window is a CPU window from here on, and the CPU path takes the surface as a
-    /// new one (a whole frame) with a layout pass that paints it.
+    /// Handles a GPU fallback outcome by switching to the CPU backend and requesting a full repaint.
     fn after_gpu(&mut self, outcome: Option<Outcome>) {
         if let Some(Outcome::FellBack(_)) = outcome {
             self.backend = RenderBackend::Cpu;

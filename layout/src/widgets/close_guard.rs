@@ -106,6 +106,14 @@ pub struct CloseGuardEvent {
 
 impl CloseGuardEvent {
     /// An event of `kind`.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`CloseGuardEventKind`, passed as `CloseGuardEventKind`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CloseGuardEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: CloseGuardEventKind) -> Self {
         Self { kind }
@@ -113,6 +121,16 @@ impl CloseGuardEvent {
 }
 
 /// Callback invoked for every answer of the guard.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `CloseGuardEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type CloseGuardOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, CloseGuardEvent) -> Update;
 impl_widget_callback!(
@@ -141,7 +159,7 @@ azul_core::impl_managed_callback! {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum CloseGuardDocumentState {
-    /// Nothing unsaved: the window closes.
+    /// No unsaved changes remain; the window may close.
     #[default]
     Saved,
     /// Unsaved work: the close is held and the app hears `Ask`.
@@ -155,9 +173,16 @@ impl azul_core::host_invoker::HostOut for CloseGuardDocumentState {
     }
 }
 
-/// Callback the guard asks when a close is requested: is the document
-/// dirty NOW? (The `dirty` flag is what the app knew when it built the
-/// DOM; this is what it knows when the close arrives.)
+/// Callback invoked when a window close is requested to query whether the document currently has unsaved changes (evaluated at close time rather than DOM build time).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+///
+/// # Returns
+///
+/// `CloseGuardDocumentState` telling the guard whether unsaved changes remain (`CloseGuardDocumentState::Clean` or `Dirty`).
 pub type CloseGuardDirtyCheckCallbackType =
     extern "C" fn(RefAny, CallbackInfo) -> CloseGuardDocumentState;
 impl_widget_callback!(
@@ -204,8 +229,7 @@ pub struct CloseGuard {
     /// Asked when a close is requested: does the document have unsaved
     /// work now? Set, it decides instead of `dirty`.
     pub dirty_check: OptionCloseGuardDirtyCheck,
-    /// The widget theme the question is PINNED to, or `None` to follow the
-    /// app theme.
+    /// Widget theme override, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The document has unsaved work: a close request is held and asked.
     pub dirty: bool,
@@ -226,6 +250,15 @@ static CLOSE_GUARD_BASE: &[CssPropertyWithConditions] = &[
 impl CloseGuard {
     /// A guard around `content` whose work is the document `document`
     /// ("Report"): not dirty, not asking, the English question and buttons.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `document` - Document string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CloseGuard` instance ready for configuration or use.
     #[must_use]
     pub fn create(content: Dom, document: AzString) -> Self {
         Self {
@@ -246,22 +279,24 @@ impl CloseGuard {
 
     /// The document has unsaved work - as known when the DOM is built. For
     /// a document that can be saved and closed in one callback, use
-    /// [`Self::set_dirty_check`]: it is asked when the close arrives.
+    /// `set_dirty_check`: it is asked when the close arrives.
     pub const fn set_dirty(&mut self, dirty: bool) {
         self.dirty = dirty;
     }
 
-    /// [`Self::set_dirty`] for the builder chain.
+    /// Builder method for `set_dirty`.
     #[must_use]
     pub const fn with_dirty(mut self, dirty: bool) -> Self {
         self.set_dirty(dirty);
         self
     }
 
-    /// The callback asked when a close is requested: does the document have
-    /// unsaved work NOW? It decides instead of [`Self::set_dirty`], so an
-    /// app that saves and closes in one callback is not held by the state
-    /// its DOM was built with.
+    /// Sets a callback evaluated on window close to check dynamically whether unsaved changes exist (takes precedence over `set_dirty`).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CloseGuardDirtyCheckCallback` invoked by `CloseGuard::set_dirty_check` (`CloseGuardDirtyCheckCallback` callback wrapper).
     pub fn set_dirty_check<C: Into<CloseGuardDirtyCheckCallback>>(
         &mut self,
         data: RefAny,
@@ -274,7 +309,16 @@ impl CloseGuard {
         .into();
     }
 
-    /// [`Self::set_dirty_check`] for the builder chain.
+    /// Builder method for `set_dirty_check`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CloseGuardDirtyCheckCallback` invoked by `CloseGuard::with_dirty_check` (`CloseGuardDirtyCheckCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CloseGuard` with `dirty check` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_dirty_check<C: Into<CloseGuardDirtyCheckCallback>>(
         mut self,
@@ -290,7 +334,7 @@ impl CloseGuard {
         self.asking = asking;
     }
 
-    /// [`Self::set_asking`] for the builder chain.
+    /// Builder method for `set_asking`.
     #[must_use]
     pub const fn with_asking(mut self, asking: bool) -> Self {
         self.set_asking(asking);
@@ -302,7 +346,7 @@ impl CloseGuard {
         self.title = title;
     }
 
-    /// [`Self::set_title`] for the builder chain.
+    /// Builder method for `set_title`.
     #[must_use]
     pub fn with_title(mut self, title: AzString) -> Self {
         self.set_title(title);
@@ -315,7 +359,7 @@ impl CloseGuard {
         self.text = text;
     }
 
-    /// [`Self::set_question`] for the builder chain.
+    /// Builder method for `set_question`.
     #[must_use]
     pub fn with_question(mut self, question: AzString, text: AzString) -> Self {
         self.set_question(question, text);
@@ -329,7 +373,7 @@ impl CloseGuard {
         self.cancel_label = cancel;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(mut self, save: AzString, discard: AzString, cancel: AzString) -> Self {
         self.set_labels(save, discard, cancel);
@@ -337,6 +381,11 @@ impl CloseGuard {
     }
 
     /// The callback that hears every answer.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CloseGuardOnEventCallback` invoked by `CloseGuard::set_on_event` (`CloseGuardOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<CloseGuardOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = Some(CloseGuardOnEvent {
             refany: data,
@@ -345,7 +394,16 @@ impl CloseGuard {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CloseGuardOnEventCallback` invoked by `CloseGuard::with_on_event` (`CloseGuardOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CloseGuard` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<CloseGuardOnEventCallback>>(
         mut self,
@@ -362,7 +420,7 @@ impl CloseGuard {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -379,6 +437,10 @@ impl CloseGuard {
 
     /// The guard's DOM: the content in a column that holds the window's
     /// close requests, and the question while `asking`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `CloseGuard::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())

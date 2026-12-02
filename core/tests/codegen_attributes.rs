@@ -1,11 +1,5 @@
-//! The CODE GENERATION half of the one attribute table
-//! (`azul_core::xml::attributes`): an attribute that sets something on a node
-//! becomes the builder call that sets the same thing, in api.json vocabulary
-//! (`.with_tab_index(..)`, `.with_contenteditable(..)`,
-//! `.with_attribute(AttributeType::..)`, the `direction` in `with_css`). A
-//! value code cannot express yet says why in the item's doc. A round trip
-//! checks that the parser and the generated code set the same thing. Needs
-//! azul-core's `codegen` feature.
+//! Round-trip tests lowering HTML attributes (`azul_core::xml::attributes`) to `api.json`
+//! builder calls (requires the `codegen` feature).
 
 use azul_core::{
     codegen::{backend, dom::lower_xml_fragment},

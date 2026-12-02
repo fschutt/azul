@@ -1,6 +1,5 @@
-//! The decision about asking for speech recognition and the microphone: what the statuses allow
-//! (the bare binary a terminal started, which the old rule refused although the system would have
-//! allowed it), what a "no" says, and when asking is not safe.
+//! Tests for macOS speech recognition and microphone permission decisions, including terminal-launched
+//! binaries inheriting permissions, denial messages, and missing `Info.plist` usage key guards.
 
 use super::{
     app_name_from_path, decide, decide_microphone, declined, Access, Decision, Gate, Gates, Refusal,
@@ -35,9 +34,8 @@ fn refusal(decision: Decision) -> (Refusal, String) {
     }
 }
 
-/// The case the old rule got wrong: macOS 15.5 answered `Authorized` for both permissions to a
-/// binary without any Info.plist (Terminal held them), and recognition worked. No usage text is
-/// needed when nothing is asked.
+/// A bare binary inheriting `Authorized` status from its terminal starter works without `Info.plist`
+/// usage descriptions since no system prompt is triggered.
 #[test]
 fn a_bare_binary_whose_starter_holds_both_permissions_listens() {
     assert_eq!(decide(&bare(Access::Authorized, Access::Authorized)), Decision::Listen);
@@ -199,8 +197,8 @@ fn the_app_a_process_runs_from_is_named_by_its_bundle() {
     assert_eq!(app_name_from_path(""), None);
 }
 
-/// The built-in recognizer needs the microphone and nothing of the system's speech recognition:
-/// a Mac whose speech recognition is off still lets it listen.
+/// The built-in recognizer requires only microphone permission, even when system speech recognition
+/// is denied or disabled.
 #[test]
 fn the_microphone_alone_is_what_the_built_in_recognizer_needs() {
     // Speech recognition is denied, undecided or restricted: not its business.

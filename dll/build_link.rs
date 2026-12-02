@@ -1,25 +1,16 @@
-// dll/build_link.rs — how a consumer links the prebuilt libazul.
+// Shared link helper for the prebuilt libazul (`dll/build.rs` via `include!`,
+// and the pre-rendered `azul` crate's `build.rs` via `include_str!` in
+// `doc/src/dllgen/deploy.rs`). Only `std` items (`env`, `fs`, `Path`,
+// `PathBuf`, `Command`) may be used.
 //
-// SHARED SOURCE, two users:
-//   * dll/build.rs `include!`s this file (the in-repo `azul-dll` crate);
-//   * azul-doc `include_str!`s it into the build.rs of the pre-rendered
-//     `azul` crate it ships in every release (azul-rust-<ver>.tar.gz and the
-//     azul.rs/ui/cargo registry; doc/src/dllgen/deploy.rs).
-// One file so the documented AZ_LINK_PATH contract, the search order and the
-// static-vs-dynamic rule cannot drift between the two. Only `std` items may be
-// used (`env`, `fs`, `Path`, `PathBuf`, `Command` are `use`d by both includers).
-//
-// THE CONTRACT (AZ_LINK_PATH is the only knob):
-//   * AZ_LINK_PATH names a library FILE: that file is linked. A static archive
-//     (`libazul.macos.a`, `libazul.a`, `azul.lib`) links statically, a shared
-//     library (`libazul.x86_64.dylib`, `libazul.so`, `azul.dll`) dynamically.
-//     Any file name works, including the release's platform-suffixed ones.
-//   * AZ_LINK_PATH names DIRECTORIES (comma-separated), or is unset: those,
-//     then the caller's own candidate dirs, then the system library dirs are
-//     searched. A shared library found ANYWHERE wins; a static archive is
-//     linked only when no shared library exists in any of them.
+// `AZ_LINK_PATH` is the single override:
+// - If it names a library file (`libazul.macos.a`, `libazul.x86_64.dylib`,
+//   `libazul.so`, `azul.dll`, `azul.lib`), that file is linked directly.
+// - If it names directories (comma-separated) or is unset, those directories,
+//   `local_dirs`, and system library directories are searched in order; any
+//   shared library found takes precedence over a static archive.
 
-// ── Library file names ─────────────────────────────────────────────────
+// Library file names
 
 /// The canonical shared-library name: what `-lazul` and the dynamic loader
 /// look for, and the name a found library is copied to.
@@ -42,11 +33,10 @@ fn static_lib_filename(target: &str) -> &'static str {
     }
 }
 
-/// The platform part of the release's file names for `target`
-/// (doc/src/dllgen/deploy.rs): `libazul.x86_64.dylib` / `libazul.macos-x86_64.a`
-/// for Intel macOS, `libazul.linux-<arch>.{so,a}` for non-x86_64 Linux.
-/// `None` where the release uses the canonical name (arm64 macOS, x86_64 Linux,
-/// Windows) or ships nothing (iOS, Android, other targets).
+/// Platform suffix in release file names for `target` (`doc/src/dllgen/deploy.rs`):
+/// `libazul.x86_64.dylib` / `libazul.macos-x86_64.a` on Intel macOS, and
+/// `libazul.linux-<arch>.{so,a}` on non-x86_64 Linux. Returns `None` when the
+/// release uses the canonical name or omits the target (iOS, Android).
 fn release_suffix(target: &str) -> Option<&'static str> {
     let arch = target.split('-').next().unwrap_or("");
     if target.contains("apple-darwin") {
@@ -66,7 +56,7 @@ fn release_suffix(target: &str) -> Option<&'static str> {
     None
 }
 
-/// Every name a SHARED libazul for `target` may have, most specific first.
+/// Shared `libazul` file names for `target`, most specific first.
 fn shared_lib_names(target: &str) -> Vec<String> {
     let mut names = Vec::new();
     match release_suffix(target) {
@@ -78,7 +68,7 @@ fn shared_lib_names(target: &str) -> Vec<String> {
     names
 }
 
-/// Every name a STATIC libazul for `target` may have, most specific first.
+/// Static `libazul` file names for `target`, most specific first.
 fn static_lib_names(target: &str) -> Vec<String> {
     let mut names = Vec::new();
     if target.contains("apple-darwin") {
@@ -102,8 +92,8 @@ enum LibKind {
     Static,
 }
 
-/// What a library FILE named in AZ_LINK_PATH is, from its name. Import
-/// libraries (`azul.dll.lib`, `libazul.dll.a`) stand for the DLL next to them.
+/// Library kind inferred from a file name in `AZ_LINK_PATH`; import libraries
+/// (`azul.dll.lib`, `libazul.dll.a`) denote the adjacent DLL.
 fn classify_lib_file(path: &Path) -> Option<LibKind> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     if name.ends_with(".dll.lib") || name.ends_with(".dll.a") {
@@ -121,20 +111,17 @@ fn classify_lib_file(path: &Path) -> Option<LibKind> {
     }
 }
 
-// ── Linking ────────────────────────────────────────────────────────────
+// Linking
 
-/// Set up link search paths for the prebuilt libazul (see THE CONTRACT above).
+/// Configure link search paths for the prebuilt `libazul`.
 ///
-/// Search order when AZ_LINK_PATH names no file:
-/// 1. the AZ_LINK_PATH directories (comma-separated; relative entries resolve
-///    against `base_dir`)
-/// 2. `local_dirs`, in order — the caller's own candidates (the workspace's
-///    `target/release` + `target/debug` for the in-repo crate; the crate
-///    directory and its parent for the pre-rendered `azul` crate)
-/// 3. the system library directories (brew / apt / dnf installs)
+/// When `AZ_LINK_PATH` does not name a file, searches in order:
+/// 1. `AZ_LINK_PATH` directories (comma-separated; relative paths resolve against `base_dir`)
+/// 2. `local_dirs` (`target/release` and `target/debug` in-repo, or crate dir and parent)
+/// 3. System library directories (Homebrew, apt, dnf)
 ///
-/// A found shared library is copied into the output directory so the binary
-/// finds it at runtime without setting `DYLD_LIBRARY_PATH` / `LD_LIBRARY_PATH`.
+/// Copies any found shared library into `OUT_DIR` so binaries locate it without
+/// `DYLD_LIBRARY_PATH` / `LD_LIBRARY_PATH`.
 fn configure_dynamic_linking(target: &str, base_dir: &Path, local_dirs: &[PathBuf]) {
     println!("cargo:rerun-if-env-changed=AZ_LINK_PATH");
 
@@ -155,8 +142,8 @@ fn configure_dynamic_linking(target: &str, base_dir: &Path, local_dirs: &[PathBu
         println!("cargo:warning=link-dynamic on Android: place libazul.so in jniLibs/");
     }
 
-    // 1. AZ_LINK_PATH (comma-separated): the first entry that is a library
-    //    FILE is linked as-is; directories join the search.
+    // 1. `AZ_LINK_PATH` (comma-separated): link the first library file,
+    //    or add directories to search.
     let env_path = env::var("AZ_LINK_PATH").unwrap_or_default();
     let mut dirs: Vec<(PathBuf, bool)> = Vec::new();
     let mut named_file: Option<(PathBuf, LibKind)> = None;
@@ -243,7 +230,7 @@ fn configure_dynamic_linking(target: &str, base_dir: &Path, local_dirs: &[PathBu
         }
     }
 
-    // Nothing found
+    // No matching library found.
     let mut tried = shared_names;
     tried.extend(static_names);
     let searched: Vec<_> = dirs.iter().map(|(p, _)| p.display().to_string()).collect();
@@ -252,11 +239,9 @@ fn configure_dynamic_linking(target: &str, base_dir: &Path, local_dirs: &[PathBu
     println!("cargo:warning=Searched: {}", searched.join(", "));
 }
 
-/// Link a static archive. It is exposed to the linker from a directory of its
-/// own under OUT_DIR, under the name `-l static=azul` resolves to: that makes a
-/// platform-suffixed archive (`libazul.macos.a`) linkable, and keeps a shared
-/// library sitting next to it from being picked instead (ld64 prefers a
-/// `.dylib` over a `.a` in the same directory).
+/// Stage and link a static archive under `OUT_DIR/azul-static` as `-l static=azul`
+/// so platform-suffixed archives link cleanly and adjacent `.dylib` files do not
+/// shadow `.a` on ld64.
 fn link_static(target: &str, src: &Path, out_dir: &str) {
     let link_dir = Path::new(out_dir).join("azul-static");
     let _ = fs::create_dir_all(&link_dir);
@@ -292,12 +277,10 @@ fn link_shared(target: &str, src: &Path, is_system: bool, out_dir: &str, bin_dir
     };
     let dir = src.parent().unwrap_or(Path::new(".")).to_path_buf();
 
-    // MSVC resolves `-l dylib=NAME` as NAME.lib. The release ships the IMPORT
-    // library as azul.dll.lib (rustc's own name for it) next to azul.dll, and
-    // `azul.lib` is the multi-hundred-MB STATIC archive — so asking for
-    // `azul` there linked a downloaded dylib statically, or failed outright
-    // for a user who only had the DLL + import lib. `azul.dll` → azul.dll.lib.
-    // GNU ld searches libazul.dll.a / azul.dll itself, so `azul` stays.
+    // MSVC resolves `-l dylib=NAME` as `NAME.lib`. Releases ship the import library
+    // as `azul.dll.lib` alongside `azul.dll`, while `azul.lib` is the static archive,
+    // so linking `"azul"` would pick the static archive or fail when only the DLL is present.
+    // GNU ld searches `libazul.dll.a` and `azul.dll` directly with `"azul"`.
     let dylib_link_name = if target.contains("windows-msvc") {
         "azul.dll"
     } else {
@@ -358,15 +341,13 @@ fn link_shared(target: &str, src: &Path, is_system: bool, out_dir: &str, bin_dir
 
     refuse_to_overwrite_the_linked_library(&dir, out_dir, target);
 
-    // Local library: copy to OUT_DIR under the canonical name (so a
-    // platform-suffixed file like libazul.x86_64.dylib links as -lazul, and to
-    // avoid cdylib self-link), set rpath so the binary finds the dylib next to
-    // itself.
+    // Copy local libraries to `OUT_DIR` under the canonical name so platform-suffixed
+    // dylibs link as `-lazul` without cdylib self-linking.
     let link_dir = PathBuf::from(out_dir);
     let dst = link_dir.join(lib_filename(target));
     // A static archive staged by an earlier static build must not shadow it.
     let _ = fs::remove_dir_all(link_dir.join("azul-static"));
-    // MSVC links the import library, so it must sit next to the copied DLL.
+    // Copy the MSVC import library next to the copied DLL.
     if target.contains("windows-msvc") {
         let import_lib = dir.join("azul.dll.lib");
         if import_lib.exists() {
@@ -376,32 +357,15 @@ fn link_shared(target: &str, src: &Path, is_system: bool, out_dir: &str, bin_dir
     if src != dst && src.exists() {
         let _ = fs::copy(&src, &dst);
         if target.contains("apple") {
-            // Set the install name to THIS copy's absolute path, so the
-            // binary that links against it loads exactly this file.
-            //
-            // It used to be `@executable_path/libazul.dylib` ("next to
-            // the binary"), and that resolved to target/<profile>/deps/
-            // libazul.dylib for a test binary — where cargo ALSO writes
-            // the azul-dll crate's own cdylib output. Under link-dynamic
-            // that cdylib is an empty 16 KB stub (nothing is exported),
-            // it is written after the copy below, and dyld bound every
-            // Az* import to null: `cargo test -p AzWriter` died with
-            // SIGSEGV at address 0 in the first FFI call. OUT_DIR is
-            // cargo's, nothing overwrites it. Dev builds only — shipped
-            // apps use the pre-rendered `azul` crate (rlib, no stub) or
-            // link-static.
+            // Point the install name at this `OUT_DIR` copy so dev/test binaries load it
+            // instead of the empty stub cdylib that Cargo writes into `target/<profile>/deps/`.
             let _ = Command::new("install_name_tool")
                 .args(["-id", &dst.display().to_string()])
                 .arg(&dst)
                 .status();
         }
     }
-    // Re-run (and so re-copy) whenever the library itself changes: the copy's
-    // install name is what the binary loads, so a stale copy here silently
-    // ran an OLD libazul after every dylib rebuild unless DYLD_LIBRARY_PATH
-    // reached the app - and macOS SIP strips DYLD_* through /usr/bin/env
-    // (found 2026-10-03: a "fix that did nothing" was the old library).
-    // The static path above already does this.
+    // Rebuild and re-copy when the source dylib changes so the `OUT_DIR` copy never goes stale.
     if src.exists() {
         println!("cargo:rerun-if-changed={}", src.display());
     }
@@ -482,10 +446,8 @@ enum NativeLib {
     SearchPath(String),
 }
 
-/// Reads the text `rustc --print native-static-libs` prints for a staticlib
-/// (`note: native-static-libs: -framework Foundation -lSystem -lc++`; the text after the colon is
-/// what is given here) into the libraries a consumer links the archive with. Anything it does not
-/// know (a linker argument) is returned as the second list, never dropped silently.
+/// Parses the tail of `rustc --print native-static-libs` output into link directives,
+/// returning unrecognized linker arguments separately instead of dropping them.
 fn parse_native_static_libs(text: &str) -> (Vec<NativeLib>, Vec<String>) {
     let mut libs = Vec::new();
     let mut ignored = Vec::new();
@@ -509,10 +471,8 @@ fn parse_native_static_libs(text: &str) -> (Vec<NativeLib>, Vec<String>) {
     (libs, ignored)
 }
 
-/// The file next to a static archive that says what the archive needs: `<archive name>.native-libs`
-/// holds the text after `native-static-libs:` that rustc printed when it built the archive. The
-/// job that builds libazul for a target writes it, so a target whose list is not written down
-/// below (iOS, Android) never depends on somebody's guess of it.
+/// Sidecar `<archive>.native-libs` path holding `rustc --print native-static-libs` output
+/// written by release builds for targets without a built-in list below (such as iOS and Android).
 fn native_libs_file(archive: &Path) -> PathBuf {
     let mut name = archive.file_name().unwrap_or_default().to_os_string();
     name.push(".native-libs");
@@ -526,21 +486,10 @@ static WINDOWS_SYSTEM_LIBS: [&str; 15] = [
     "bcrypt", "winmm", "ws2_32", "userenv", "ntdll", "crypt32",
 ];
 
-/// System libraries a consumer must link ALONGSIDE the prebuilt `libazul.a`.
+/// Emit link flags for system libraries required by a prebuilt static archive.
 ///
-/// A static archive carries no link metadata. When azul is consumed as a Rust
-/// crate, cargo propagates every `#[link(kind = "framework")]` in its
-/// dependency graph to the final binary; when it is consumed as a prebuilt
-/// `.a` — which is exactly what the demo binaries do, via the static fallback
-/// above — none of that graph exists and the frameworks must be named here.
-///
-/// Skipping this is not a link error on every target, which is why it survived:
-/// a macOS **cdylib** resolves undefined symbols at load time, so
-/// `cargo build -p azul-dll` succeeds. An **executable** cannot, so all ten
-/// demos died with `Undefined symbols for architecture arm64` —
-/// `_AVCaptureDeviceTypeBuiltInWideAngleCamera`, `_AVMediaTypeVideo`,
-/// `_CFArrayCreate` … — while CI reported the job green and the release served
-/// binaries from 26 days earlier.
+/// Unlike Cargo crate dependencies, a prebuilt `.a` carries no `#[link]` metadata, so executables
+/// (unlike cdylibs, which resolve symbols at load time) fail to link without these dependencies.
 fn emit_static_system_deps(target: &str, archive: &Path) {
     // The archive's own list, when its builder wrote one (see `native_libs_file`): exact, and the
     // only list that exists for a target the built-in ones below do not cover.
@@ -588,34 +537,18 @@ fn emit_static_system_deps(target: &str, archive: &Path) {
         }
         println!("cargo:rustc-link-lib=dylib=objc");
     } else if target.contains("windows") {
-        // A prebuilt .a carries no #[link] metadata, so EVERY system DLL any
-        // code inside azul.lib touches must be named here — discovered one
-        // LNK2019 wave at a time:
-        //   advapi32: CredReadW/CredWriteW/... (keyring / azul-vault)
-        //   shcore:   GetDpiForMonitor (per-monitor DPI, desktop::display)
-        //   bcrypt:   BCryptGenRandom (getrandom — in azul's graph, not the
-        //             consumer's, so the consumer's std does not pull it)
-        //   crypt32:  CertOpenStore/CertGetCertificateChain/... (the Windows
-        //             verifier of rustls-platform-verifier under reqwest: the
-        //             first link of a demo against the prebuilt azul.lib, 2026-11-28,
-        //             left exactly these ten unresolved in all six apps)
-        // The rest are cheap universally-present DLLs listed preemptively so
-        // the next feature (audio timers, sockets, COM automation) does not
-        // repeat this cycle.
+        // Prebuilt `.lib` archives carry no `#[link]` metadata, so list all Windows system
+        // import libraries required by `azul.lib` (such as `advapi32` for keyring, `shcore`
+        // for per-monitor DPI, `bcrypt` for `getrandom`, `crypt32` for TLS verification)
+        // plus standard system DLLs so downstream apps link cleanly.
         for lib in WINDOWS_SYSTEM_LIBS.iter() {
             println!("cargo:rustc-link-lib=dylib={lib}");
         }
     } else if target.contains("linux") {
-        // The X11/Wayland/EGL entry points are dlopen'd at runtime, so only the
-        // libc-adjacent ones are needed at link time — plus the C++ runtime:
-        // the archive carries C++ objects (the Vulkan memory allocator wrapper
-        // behind the video path, compiled with exceptions), and their
-        // `__gxx_personality_v0` reference is satisfied by libstdc++. As a
-        // cargo dependency the `cc` crate emits that link for us; a prebuilt
-        // `.a` has no such metadata, so every Linux demo died in rust-lld with
-        // "undefined symbol: __gxx_personality_v0 ... wrapper.cpp" (PR 469 run
-        // 34152799415). libazul.so itself already NEEDs libstdc++, so this adds
-        // no new runtime requirement.
+        // X11/Wayland/EGL entry points are loaded with `dlopen` at runtime, so only
+        // libc-adjacent libraries and `libstdc++` (for C++ objects such as the Vulkan
+        // allocator wrapper compiled with exceptions, requiring `__gxx_personality_v0`) are
+        // needed at link time.
         for lib in ["dl", "pthread", "m", "stdc++"] {
             println!("cargo:rustc-link-lib=dylib={lib}");
         }

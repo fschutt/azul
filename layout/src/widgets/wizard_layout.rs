@@ -130,6 +130,16 @@ pub struct WizardEvent {
 }
 
 /// Callback invoked for a request from the wizard's chrome.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `WizardEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type WizardOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, WizardEvent) -> Update;
 impl_widget_callback!(
     WizardOnEvent,
@@ -174,7 +184,7 @@ pub enum WizardLayoutSize {
     /// The host's size (a window the app sized, a backstage page).
     #[default]
     Fill,
-    /// 500 x 380: the NSIS / Inno Setup installer.
+    /// Compact 500 x 380 installer layout.
     Compact,
     /// 640 x 480: the classic wizard.
     Classic,
@@ -242,8 +252,7 @@ pub struct WizardLayout {
     /// Why Next is held ("Accept the license agreement to continue."), or
     /// empty: a reason holds Next and the button row shows it.
     pub blocked_reason: AzString,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// How the page is framed: rail, banner or side panel.
     pub style: WizardLayoutStyle,
@@ -350,6 +359,15 @@ impl WizardLayout {
     /// A wizard titled `title` over `steps`, on the first step, with an
     /// empty page, "Back" / "Next" / "Finish" / "Cancel" buttons and Next
     /// enabled.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `steps` - Steps parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardLayout` instance ready for configuration or use.
     #[must_use]
     pub fn create(title: AzString, steps: StringVec) -> Self {
         Self {
@@ -378,7 +396,7 @@ impl WizardLayout {
         self.page = OptionDom::Some(page);
     }
 
-    /// [`Self::set_page`] for the builder chain.
+    /// Builder method for `set_page`.
     #[must_use]
     pub fn with_page(mut self, page: Dom) -> Self {
         self.set_page(page);
@@ -390,7 +408,7 @@ impl WizardLayout {
         self.current_step = step;
     }
 
-    /// [`Self::set_current_step`] for the builder chain.
+    /// Builder method for `set_current_step`.
     #[must_use]
     pub const fn with_current_step(mut self, step: usize) -> Self {
         self.set_current_step(step);
@@ -405,7 +423,7 @@ impl WizardLayout {
         self.cancel_label = cancel;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(
         mut self,
@@ -423,7 +441,7 @@ impl WizardLayout {
         self.can_go_next = can_go_next;
     }
 
-    /// [`Self::set_can_go_next`] for the builder chain.
+    /// Builder method for `set_can_go_next`.
     #[must_use]
     pub const fn with_can_go_next(mut self, can_go_next: bool) -> Self {
         self.set_can_go_next(can_go_next);
@@ -435,7 +453,7 @@ impl WizardLayout {
         self.can_go_back = can_go_back;
     }
 
-    /// [`Self::set_can_go_back`] for the builder chain.
+    /// Builder method for `set_can_go_back`.
     #[must_use]
     pub const fn with_can_go_back(mut self, can_go_back: bool) -> Self {
         self.set_can_go_back(can_go_back);
@@ -449,7 +467,7 @@ impl WizardLayout {
         self.blocked_reason = reason;
     }
 
-    /// [`Self::set_validation`] for the builder chain.
+    /// Builder method for `set_validation`.
     #[must_use]
     pub fn with_validation(mut self, reason: AzString) -> Self {
         self.set_validation(reason);
@@ -467,7 +485,7 @@ impl WizardLayout {
         self.subtitle = subtitle;
     }
 
-    /// [`Self::set_subtitle`] for the builder chain.
+    /// Builder method for `set_subtitle`.
     #[must_use]
     pub fn with_subtitle(mut self, subtitle: AzString) -> Self {
         self.set_subtitle(subtitle);
@@ -480,7 +498,7 @@ impl WizardLayout {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -492,7 +510,7 @@ impl WizardLayout {
         self.style = style;
     }
 
-    /// [`Self::set_style`] for the builder chain.
+    /// Builder method for `set_style`.
     #[must_use]
     pub const fn with_style(mut self, style: WizardLayoutStyle) -> Self {
         self.set_style(style);
@@ -504,7 +522,7 @@ impl WizardLayout {
         self.size = size;
     }
 
-    /// [`Self::set_size`] for the builder chain.
+    /// Builder method for `set_size`.
     #[must_use]
     pub const fn with_size(mut self, size: WizardLayoutSize) -> Self {
         self.set_size(size);
@@ -516,7 +534,7 @@ impl WizardLayout {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -524,6 +542,11 @@ impl WizardLayout {
     }
 
     /// The callback that hears every button and the rail.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `WizardOnEventCallback` invoked by `WizardLayout::set_on_event` (`WizardOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<WizardOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_event = Some(WizardOnEvent {
             refany: data,
@@ -532,7 +555,16 @@ impl WizardLayout {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `WizardOnEventCallback` invoked by `WizardLayout::with_on_event` (`WizardOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `WizardLayout` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<WizardOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_event(data, cb);
@@ -556,10 +588,11 @@ impl WizardLayout {
         s
     }
 
-    /// The layout's DOM. The look comes from the theme module
-    /// (`themes::flat::wizard_layout` / `themes::flora::wizard_layout`);
-    /// `None` carries both looks, each in its `@theme(<name>)` block, and
-    /// the app theme picks.
+    /// Builds the wizard layout DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `WizardLayout::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

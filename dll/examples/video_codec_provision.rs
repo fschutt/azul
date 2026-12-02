@@ -1,21 +1,11 @@
-//! Example: hardware video-decode capability + driver provisioning.
+//! Example: hardware video-decode capability probe and driver provisioning.
 //!
-//! Demonstrates the `video_codec::provision` API a downstream app uses for the
-//! "you don't seem to have hardware codecs installed, but drivers are available
-//! — want me to install them?" flow:
+//! Demonstrates `video_codec::provision`: probes H.264 hardware decode, prints
+//! the remediation commands, and runs them via `pkexec` only when `--install`
+//! or `AZ_PROVISION_INSTALL=1` is passed. Does not open a window or event loop.
 //!
-//!   1. probe whether this machine can hardware-decode H.264 right now;
-//!   2. if not, build the remediation plan and PRINT the exact commands that would run (consent
-//!      UI);
-//!   3. only with `--install` (or `AZ_PROVISION_INSTALL=1`) actually run them — pkexec pops a
-//!      graphical password prompt; we never touch the password.
-//!
-//! Run (probe + show plan, safe):
-//!     cargo run -p azul-dll --example video_codec_provision --features link-static
-//! Run and actually install:
-//!     cargo run -p azul-dll --example video_codec_provision --features link-static -- --install
-//!
-//! Does NOT open a window or run the event loop.
+//! Run dry-run: `cargo run -p azul-dll --example video_codec_provision --features link-static`
+//! Run install: `cargo run -p azul-dll --example video_codec_provision --features link-static -- --install`
 
 use azul::desktop::extra::video_codec::provision::{probe_hw_decode, ProvisionPlan};
 
@@ -27,9 +17,8 @@ fn main() {
     println!("  detail        : {}", probe.detail);
     println!("  can_remediate : {}", probe.can_remediate);
 
-    // Reboot-safety gate + autofix demo: would the kernel GRUB defaults to
-    // actually reach root? (The check that would have caught the nvidia
-    // incident, where a new kernel lacked the boot disk's controller driver.)
+    // Reboot-safety check: verify the default GRUB kernel can mount root
+    // (e.g., includes the boot disk controller driver).
     #[cfg(target_os = "linux")]
     if let Some(kver) = azul::desktop::extra::video_codec::provision::newest_installed_kernel() {
         use azul::desktop::extra::video_codec::provision::{
@@ -41,8 +30,7 @@ fn main() {
         println!("  safe   : {}", s.safe);
         println!("  detail : {}", s.detail);
         if !s.safe {
-            // if broken { fix_it(plan) } — detect a borked install and offer/run
-            // the autofix (install modules-extra + rebuild initramfs).
+            // Offer/run kernel autofix (install modules-extra + rebuild initramfs).
             let repair = repair_kernel_plan(&kver);
             if repair.possible {
                 println!("  -> this kernel is NOT bootable; autofix plan:");

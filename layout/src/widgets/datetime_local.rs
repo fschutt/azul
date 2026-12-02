@@ -62,7 +62,17 @@ pub(crate) fn base_row() -> Vec<azul_css::dynamic_selector::CssPropertyWithCondi
 }
 
 /// Callback type invoked when the date part or the time part changes; it is
-/// handed the COMBINED state.
+/// handed the combined state.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `DateTimeLocalPickerState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type DateTimeLocalPickerOnChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, DateTimeLocalPickerState) -> Update;
 impl_widget_callback!(
@@ -86,12 +96,14 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: DateTimeLocalPickerState ],
 }
 
-/// The combined value of a [`DateTimeLocalPicker`]: its date part and its
+/// The combined value of a `DateTimeLocalPicker`: its date part and its
 /// time part.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DateTimeLocalPickerState {
+    /// Selected calendar date component.
     pub date: DatePickerState,
+    /// Selected local time-of-day component.
     pub time: TimePickerState,
 }
 
@@ -111,32 +123,32 @@ impl DateTimeLocalPickerState {
     }
 }
 
-/// [`DateTimeLocalPickerState`] with the app's change callback. This is the
+/// `DateTimeLocalPickerState` with the app's change callback. This is the
 /// state both part handlers share, and the row's dataset (how a `Form` reads
 /// the value).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DateTimeLocalPickerStateWrapper {
+    /// Current inner widget state struct passed to `DateTimeLocalPickerState` callbacks.
     pub inner: DateTimeLocalPickerState,
+    /// Optional callback invoked when either the date or time component changes.
     pub on_change: OptionDateTimeLocalPickerOnChange,
 }
 
-/// `<input type=datetime-local>`: a [`DatePicker`] and a [`TimePicker`] in
+/// `<input type=datetime-local>`: a `DatePicker` and a `TimePicker` in
 /// one row, reporting one combined value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DateTimeLocalPicker {
+    /// Wrapped combined date+time state and change callback.
     pub state: DateTimeLocalPickerStateWrapper,
     /// Style for the row, or `None` for the theme's.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
+    /// Accessible label announced by assistive technology.
     pub accessibility_name: OptionString,
     /// The HTML `name` the value is submitted under in a form.
     pub name: OptionString,
-    /// The widget theme this row and its parts are PINNED to
-    /// (`with_theme`), or `None` to follow the app theme
-    /// (`AppConfig::with_theme`, `CallbackInfo::set_theme`; flat unless the
-    /// app chose another).
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -149,6 +161,18 @@ impl Default for DateTimeLocalPicker {
 impl DateTimeLocalPicker {
     /// A picker showing `year-month-day` at `hour:minute` (24-hour), each
     /// clamped the way the date and time parts clamp them.
+    ///
+    /// # Arguments
+    ///
+    /// * `year` - Year value as `u32` (for example `0` or `1`).
+    /// * `month` - Month value as `u32` (for example `0` or `1`).
+    /// * `day` - Day value as `u32` (for example `0` or `1`).
+    /// * `hour` - Hour value as `u32` (for example `0` or `1`).
+    /// * `minute` - Minute value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DateTimeLocalPicker` instance ready for configuration or use.
     #[must_use]
     pub fn create(year: u32, month: u32, day: u32, hour: u32, minute: u32) -> Self {
         // The parts' own constructors do the clamping, so the combined state
@@ -167,7 +191,7 @@ impl DateTimeLocalPicker {
         }
     }
 
-    /// Show the time part in 12-hour form (AM/PM); the value stays 24-hour.
+    /// Configures 24-hour (`true`) or 12-hour AM/PM (`false`) time display without altering the underlying 24-hour value.
     #[must_use]
     pub fn with_24h(mut self, is_24h: bool) -> Self {
         let mut time = TimePicker::create(0, 0);
@@ -178,6 +202,11 @@ impl DateTimeLocalPicker {
     }
 
     /// Sets the callback invoked when either part changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DateTimeLocalPickerOnChangeCallback` invoked by `DateTimeLocalPicker::set_on_change` (`DateTimeLocalPickerOnChangeCallback` callback wrapper).
     pub fn set_on_change<C: Into<DateTimeLocalPickerOnChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -190,7 +219,16 @@ impl DateTimeLocalPicker {
         .into();
     }
 
-    /// Builder variant of [`Self::set_on_change`].
+    /// Builder variant of `set_on_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DateTimeLocalPickerOnChangeCallback` invoked by `DateTimeLocalPicker::with_on_change` (`DateTimeLocalPickerOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DateTimeLocalPicker` with `on change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_change<C: Into<DateTimeLocalPickerOnChangeCallback>>(
         mut self,
@@ -213,7 +251,7 @@ impl DateTimeLocalPicker {
         self.name = Some(name).into();
     }
 
-    /// [`Self::set_name`] for the builder chain.
+    /// Builder method for `set_name`.
     #[must_use]
     pub fn with_name(mut self, name: AzString) -> Self {
         self.set_name(name);
@@ -226,7 +264,7 @@ impl DateTimeLocalPicker {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -243,6 +281,10 @@ impl DateTimeLocalPicker {
 
     /// Renders the row: the date part, then the time part, each the existing
     /// widget, each reporting into the one shared state.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `DateTimeLocalPicker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())

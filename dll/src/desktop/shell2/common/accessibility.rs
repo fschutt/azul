@@ -1,27 +1,14 @@
 //! Cross-platform accessibility action ingress.
 //!
-//! The four desktop backends each own an `accesskit` adapter that decodes an
-//! assistive-technology request into `(DomId, NodeId, AccessibilityAction)` and
-//! parks it until the frame loop polls it (see `windows/accessibility.rs`,
-//! `macos/accessibility.rs`, `linux/x11/accessibility.rs`). Headless, iOS and
-//! Android have no `accesskit` adapter — accesskit ships no UIKit or Android
-//! backend — but they still need the SAME thing: a place for an out-of-band
-//! action to land, drained by the frame loop on the thread that owns the
-//! `LayoutWindow`.
+//! Desktop backends (`windows`, `macos`, `linux/x11`) use an `accesskit` adapter polled by the
+//! frame loop. Headless, iOS, and Android lack an `accesskit` backend and instead push decoded
+//! actions into [`A11yActionQueue`], which mirrors `poll_action()` so
+//! [`super::event::PlatformWindow::dispatch_accessibility_actions`] drives all seven backends
+//! uniformly.
 //!
-//! [`A11yActionQueue`] is that place. It is deliberately the same shape as the
-//! desktop adapters' `poll_action()` so [`super::event::PlatformWindow::
-//! dispatch_accessibility_actions`] can drive all seven backends identically.
-//!
-//! The queue is `Arc<Mutex<..>>` because the producer is NOT always the loop
-//! thread:
-//!
-//! * Android — `AccessibilityNodeProvider::performAction` runs on the Java UI thread while
-//!   `android_main` runs on its own native thread.
-//! * iOS — UIKit calls `accessibilityActivate` on the main thread, which is also the
-//!   `CADisplayLink` thread, so it would be safe unsynchronised; it shares the type anyway rather
-//!   than growing a second one.
-//! * headless — a test/host may inject from any thread.
+//! Backed by `Arc<Mutex<...>>` because producers may run off the frame-loop thread (Android
+//! `AccessibilityNodeProvider::performAction` on the Java UI thread; headless host injection from
+//! any thread; iOS runs on the main thread and shares the type for uniformity).
 
 use std::{
     collections::VecDeque,
@@ -53,7 +40,7 @@ impl A11yActionQueue {
     /// Queue one action. Never blocks the producer for long: the only other
     /// holder of the lock is the frame loop's `drain()`, which is O(n) memcpy.
     ///
-    /// A poisoned mutex is ignored rather than panicking — an assistive
+    /// A poisoned mutex is ignored rather than panicking -- an assistive
     /// technology's request must never take the app down.
     pub fn push(&self, dom_id: DomId, node_id: NodeId, action: AccessibilityAction) {
         if let Ok(mut q) = self.inner.lock() {
@@ -91,15 +78,11 @@ const AWAITING_TREE: u8 = 1;
 #[cfg(feature = "a11y")]
 const ACTIVE: u8 = 2;
 
-/// Decides what an `accesskit` adapter may be handed.
+/// Tracks `accesskit` adapter activation state and maintains a complete tree snapshot.
 ///
-/// An adapter that activated without a tree (its `request_initial_tree` returned `None`) sits in a
-/// placeholder state, and the next update it gets must carry the whole tree: an incremental one
-/// panics inside `accesskit_consumer`, on Windows from within the window procedure, where the
-/// panic aborts the process. The feed keeps the complete current tree, merging incremental updates
-/// the way the consumer does, and hands that tree over whenever the adapter still needs one.
-///
-/// Shared between the shell and the adapter's activation handler, which can run on another thread.
+/// An adapter activated before a tree exists (`request_initial_tree` returned `None`) requires a
+/// full tree on its next update; passing an incremental update panics in `accesskit_consumer` (which
+/// aborts inside the Windows window procedure). Shared between the shell and the activation handler.
 #[cfg(feature = "a11y")]
 #[derive(Debug, Default)]
 pub struct A11yTreeFeed {
@@ -107,14 +90,10 @@ pub struct A11yTreeFeed {
     phase: std::sync::atomic::AtomicU8,
 }
 
-/// The complete tree an adapter holds once it took every update: the nodes by id, the tree's
-/// info and the focus.
+/// Complete accessibility tree state (nodes by ID, tree metadata, and focus).
 ///
-/// Kept as a map, not as one big `TreeUpdate`: the layout side publishes a PATCH per frame (only
-/// what changed, nothing when nothing did), and merging a patch into a list cost a scan of the
-/// whole tree per node plus a reachability walk over all of it - per frame, even with no screen
-/// reader running. A patch now costs what it carries and what it removes; the whole tree is
-/// assembled only when an adapter needs one.
+/// Stored as a map so per-frame incremental patches apply in O(patch + removed) time without
+/// scanning or walking reachability over the full tree; full updates are assembled on demand.
 #[cfg(feature = "a11y")]
 #[derive(Debug, Clone)]
 struct CompleteTree {
@@ -194,20 +173,16 @@ impl A11yTreeFeed {
         }
     }
 
-    /// The adapter did NOT take the update [`Self::next_update`] handed out (its lock was busy, or
-    /// it panicked): it holds an older tree than the feed. With full trees every frame the next one
-    /// healed that; with patches the next patch would be applied to a tree that misses this one -
-    /// so the next update it gets is the complete tree.
+    /// Marks the adapter out of sync after a missed or failed update so the next handoff sends
+    /// a full tree rather than an incremental patch.
     pub fn missed(&self) {
         if self.phase() == ACTIVE {
             self.set_phase(AWAITING_TREE);
         }
     }
 
-    /// Built on demand (A3-core-10 / A10-19): the adapter holds no tree (it is not active yet,
-    /// was just activated, or missed an update), so the next update it takes has to be the whole
-    /// tree. On that path `next_update` / `initial_tree` are not called and the feed keeps no
-    /// copy of the tree (nothing is built to keep), only the phase.
+    /// Returns `true` when the adapter requires a full tree next (inactive, newly activated, or
+    /// missed update), letting callers build it on demand without caching a copy in the feed.
     #[must_use]
     pub fn wants_full_tree(&self) -> bool {
         self.phase() != ACTIVE
@@ -260,7 +235,7 @@ fn merge_into(tree: &mut Option<CompleteTree>, update: &accesskit::TreeUpdate) {
         .iter()
         .flat_map(|(_, node)| node.children().iter().copied())
         .collect();
-    // The children the updated nodes drop, read from their OLD versions.
+    // Collect children dropped by updated nodes from their prior entries.
     let mut dropped: Vec<accesskit::NodeId> = update
         .nodes
         .iter()

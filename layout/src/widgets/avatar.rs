@@ -68,13 +68,13 @@ static AVATAR_BG_ITEMS: &[StyleBackgroundContent] =
 const AVATAR_BG: StyleBackgroundContentVec =
     StyleBackgroundContentVec::from_const_slice(AVATAR_BG_ITEMS);
 
-/// Diameter (and font) size variant of an [`Avatar`].
+/// Diameter (and font) size variant of an `Avatar`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum AvatarSize {
     /// 24px diameter.
     Small,
-    /// 40px diameter — the default.
+    /// 40px diameter - the default.
     #[default]
     Medium,
     /// 64px diameter.
@@ -127,6 +127,7 @@ pub struct Avatar {
     pub size: AvatarSize,
     /// The computed inline style for the circular container.
     pub theme: OptionUiTheme,
+    /// Optional custom CSS properties overriding the circular avatar frame.
     pub avatar_style: OptionCssPropertyWithConditionsVec,
 }
 
@@ -221,6 +222,14 @@ impl Avatar {
     }
 
     /// Creates a medium initials avatar with the given text.
+    ///
+    /// # Arguments
+    ///
+    /// * `initials` - Initials string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Avatar` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub fn create(initials: AzString) -> Self {
@@ -234,6 +243,14 @@ impl Avatar {
     }
 
     /// Creates a medium image avatar (with empty fallback initials).
+    ///
+    /// # Arguments
+    ///
+    /// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Avatar` instance initialized via `create_with_image` (for example `Avatar::create_with_image(...)`).
     #[inline]
     #[must_use]
     pub fn create_with_image(image: ImageRef) -> Self {
@@ -267,12 +284,14 @@ impl Avatar {
         self.theme = OptionUiTheme::Some(theme);
     }
 
+    /// Sets a visual `UiTheme` override on this `Avatar` and returns the updated widget.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
+    /// Sets the size variant, recomputing the style.
     #[inline]
     pub const fn set_size(&mut self, size: AvatarSize) {
         self.size = size;
@@ -296,6 +315,10 @@ impl Avatar {
     }
 
     /// Converts this avatar into a DOM subtree with the `__azul-native-avatar` class.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Avatar::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

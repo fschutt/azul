@@ -1,9 +1,6 @@
-//! The numbers the Android keyring and biometric helpers (Java) and their Rust backends agree on, pinned in source.
-//!
-//! The Rust mappings (`keyring/android.rs`: `result_of`, `need_of`, `support_of`; `biometric/android.rs`: `map_result`, `map_kind`)
-//! are compiled for Android only, so their own tests (`android_test.rs`) do not run on a host; a phone cannot run where the tests run.
-//! A number that drifts between the two files turns a locked-out Keystore into a stored secret without a compiler noticing, so each
-//! table is written out here once, the Java file must declare it as written, and the Rust function must map it as written.
+//! Contract test pinning Android Java constant tables (`AzulKeyring.java`, `AzulBiometric.java`)
+//! against the Android-only Rust enum mappings (`keyring/android.rs`, `biometric/android.rs`),
+//! which cannot compile on non-Android test hosts.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_keyring_codes_contract.rs -o /tmp/t && /tmp/t
 
@@ -122,11 +119,7 @@ fn pin(java: &str, first: &str, table: Table, rust: &str, function: &str, enum_n
     }
 }
 
-/// `AzulKeyring.java` answers a store, a read, a delete and an unlock with one of these numbers (`nativeOnKeyringResult`, and the
-/// first element of `quiet`'s array); `keyring/android.rs::result_of` makes the model's `KeyringResult` of it. The model has more
-/// results than the old backend (`LockedOut`, `NotEnrolled`, `Invalidated`, `WouldPrompt`): each has its number on both sides.
-///
-/// Mutation: two numbers swapped on the Rust side (a lockout answered as a denial).
+/// Verifies `AzulKeyring.java` result codes match `keyring/android.rs::result_of`.
 #[test]
 fn the_keyring_results_are_the_same_numbers_in_java_and_rust() {
     let java = java_code("scripts/android/AzulKeyring.java");
@@ -159,9 +152,7 @@ fn the_keyring_results_are_the_same_numbers_in_java_and_rust() {
     assert!(result_of.contains("2=>matchsecret{Some(secret)=>KeyringResult::Retrieved(secret.into()),None=>KeyringResult::Error,}"));
 }
 
-/// `needsPrompt` says what a read of an item would need; `need_of` makes the model's `KeyringNeed` of it.
-///
-/// Mutation: `UserPresence` and `Biometric` swapped on one side (a person asked for a finger where a passcode would do).
+/// Verifies `AzulKeyring.java` prompt-need codes match `keyring/android.rs::need_of`.
 #[test]
 fn the_keyring_needs_are_the_same_numbers_in_java_and_rust() {
     let java = java_code("scripts/android/AzulKeyring.java");
@@ -186,8 +177,8 @@ fn the_keyring_needs_are_the_same_numbers_in_java_and_rust() {
     );
 }
 
-/// `support` says whether the secure hardware guards the keys (`Hardware`), the library does (`Library`), the device cannot meet the
-/// level for want of an enrolled biometric (`NotEnrolled`), or nothing can (`Unavailable`).
+/// Verifies `AzulKeyring.java` support levels (`Hardware`, `Library`, `NotEnrolled`, `Unavailable`)
+/// match `keyring/android.rs::support_of`.
 #[test]
 fn the_keyring_support_levels_are_the_same_numbers_in_java_and_rust() {
     let java = java_code("scripts/android/AzulKeyring.java");
@@ -232,10 +223,7 @@ fn the_protection_levels_are_the_same_numbers_in_java_and_the_model() {
     );
 }
 
-/// `AzulBiometric` answers a prompt with one of these numbers (`nativeOnBiometricResult`); `biometric/android.rs::map_result` makes the
-/// model's `BiometricResult` of it. `LockedOut` and `NotEnrolled` are results of their own since the model; a lockout is no failed match.
-///
-/// Mutation: `LockedOut` mapped to `Failed` (the person keeps trying a sensor that is locked for 30 seconds).
+/// Verifies `AzulBiometric.java` result codes match `biometric/android.rs::map_result`.
 #[test]
 fn the_biometric_results_are_the_same_numbers_in_java_and_rust() {
     let java = java_code("scripts/android/AzulBiometric.java");

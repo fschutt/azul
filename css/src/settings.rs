@@ -1,39 +1,56 @@
-//! The settings of azul-css that come from the environment, and the one place of the crate that
-//! names their variables.
+//! Environment-backed configuration for `azul-css` (`AZ_RICING`, `AZ_THEME`, `AZ_MODE`).
 //!
-//! Nothing here reads the process: every constructor takes a `&dyn EnvSource`
-//! ([`crate::env`]). The dll builds them once at the start from its process reader and installs
-//! what the library asks for without a context ([`CssSettings::install`]); a library user who
-//! never does gets [`CssSettings::default`], which is the behaviour of an EMPTY environment.
+//! Constructors read from `&dyn EnvSource` ([`crate::env`]); `CssSettings::install` publishes
+//! the theme environment globally, falling back to `CssSettings::default` when uninstalled.
 
 use alloc::{string::String, vec::Vec};
 
-use crate::{env::EnvSource, system::RicingMode, theme_chain::ThemeEnv};
+use crate::{
+    accessibility::AccessibilityPreferences, env::EnvSource, system::RicingMode,
+    theme_chain::ThemeEnv,
+};
 
-/// `AZ_RICING`, `AZ_THEME` and `AZ_MODE`: what the environment asks of the user's rice and of the
-/// theme chain.
+/// `AZ_RICING`, `AZ_THEME`, `AZ_MODE` and `AZ_A11Y_*`: what the environment asks of the user's rice,
+/// of the theme chain and of the accessibility preferences.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CssSettings {
     /// `AZ_RICING`: off, default, force or watch ([`RicingMode`]).
     pub ricing: RicingMode,
     /// `AZ_THEME` and `AZ_MODE`: the pins of the theme and of the light / dark mode.
     pub theme: ThemeEnv,
+    /// `AZ_A11Y_<FIELD>`: the accessibility preferences the environment pins, whatever the
+    /// system reports ([`AccessibilityPreferences::from_lookup`]); empty pins nothing.
+    pub accessibility: AccessibilityPreferences,
+    /// What was wrong with an `AZ_A11Y_*` variable (a word that means nothing, a number out of
+    /// range): the app start logs each.
+    pub accessibility_notes: Vec<String>,
+}
+
+/// The variable that pins the accessibility option `field` of
+/// [`crate::accessibility::PREFERENCE_FIELDS`]: `AZ_A11Y_<FIELD>` (`AZ_A11Y_TEXT_SCALE`,
+/// `AZ_A11Y_BOLD_TEXT`). Here, with the other names of this crate's variables.
+#[must_use]
+pub(crate) fn accessibility_pin_variable(field: &str) -> String {
+    let mut variable = String::from("AZ_A11Y_");
+    variable.push_str(&field.to_ascii_uppercase());
+    variable
 }
 
 impl CssSettings {
-    /// What the environment `env` asks for; an empty one asks for nothing.
+    /// Reads `azul-css` settings from `env`, defaulting when variables are unset.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
+        let (accessibility, accessibility_notes) = AccessibilityPreferences::from_lookup(env);
         Self {
             ricing: RicingMode::from_lookup(env),
             theme: ThemeEnv::from_lookup(env),
+            accessibility,
+            accessibility_notes,
         }
     }
 
-    /// Puts the theme and mode pins where style resolution finds them.
-    ///
-    /// That is [`crate::theme_chain::install_env`]; the first install of a process wins. The
-    /// rice is installed apart ([`crate::rice::install`]), because it also needs the user's home.
+    /// Installs the theme and mode pins globally via [`crate::theme_chain::install_env`]
+    /// (first install wins; ricing is installed separately via [`crate::rice::install`]).
     pub fn install(&self) {
         crate::theme_chain::install_env(self.theme.clone());
     }

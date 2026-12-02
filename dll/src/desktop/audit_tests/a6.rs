@@ -61,10 +61,8 @@ mod window_listeners {
             .collect()
     }
 
-    /// The list names the nodes the walk finds, and as many of them at 4 n nodes as at n: a
-    /// window event looks at its listeners, not at the DOM.
-    /// Mutation: `nodes_listening_to_window_events` answering every node (the walk) fails the
-    /// count; answering an unsorted or doubled list fails the comparison.
+    /// Verifies `nodes_listening_to_window_events` inspects only registered window listeners
+    /// (constant count regardless of total DOM size, matching a full tree walk).
     #[test]
     fn a_window_event_looks_at_the_window_listeners_only() {
         let mut visited = Vec::new();
@@ -90,13 +88,8 @@ mod window_listeners {
         assert_eq!(listeners.len(), 3);
     }
 
-    /// A rebuild that keeps the DOM carries the fresh handlers onto it
-    /// (`diff::carry_fresh_values`): it does so only for a DOM whose nodes have the handler
-    /// EVENTS they had (`NodeField::Callbacks` is compared), and then the list still names the
-    /// listeners. A DOM where another node listens to the window does not compare alike, so it is
-    /// never carried onto the old list.
-    /// Mutation: the events of the handlers taken out of the comparison (`reads_alike`)
-    /// fails the second half - and would make the list miss a listener.
+    /// Verifies `diff::carry_fresh_values` preserves window listeners on matching DOMs and
+    /// `NodeField::Callbacks` rejects DOMs whose window listeners changed.
     #[test]
     fn a_kept_dom_has_the_listeners_it_had() {
         use azul_core::layout_inputs::NodeField;
@@ -121,21 +114,15 @@ mod window_listeners {
     }
 }
 
-/// A6-15: a pointer position a window system reports in device pixels becomes the logical
-/// position the frame draws on that pixel: divided by the frame's factor (`dpi / 96`:
-/// `present_geometry::frame_dpi_factor`, A10-17 - ONE function for the frame and the pointer
-/// since the merge), not by the three-decimal `WindowSize::get_hidpi_factor()`.
+/// A6-15: pointer device coordinates divide by `present_geometry::frame_dpi_factor` (`dpi / 96`)
+/// rather than the truncated three-decimal `WindowSize::get_hidpi_factor()`.
 mod pointer_positions {
     use azul_layout::window::present_geometry::frame_dpi_factor as pointer_scale;
 
     const WINDOWS_RS: &str = include_str!("../shell2/windows/mod.rs");
 
-    /// DPI 128 (a custom scale of 133 %, factor 4/3): device pixel (3000, 1500) is the logical
-    /// position (2250, 1125), which the frame draws on pixel (3000, 1500). With the factor cut
-    /// to 1.333 it was (2250.56, 1125.28), drawn on pixel (3000.75, 1500.38).
-    /// Mutation: `pointer_scale` answering the cut factor (`trunc(dpi / 96 * 1000) / 1000`)
-    /// fails the first comparison and the sweep (6,292 of its 40,970 pixels land on another
-    /// pixel, the worst 2.98 px away).
+    /// At 128 DPI (4/3 scale), device `(3000, 1500)` maps to logical `(2250, 1125)`, matching the
+    /// rendered pixel; a truncated `1.333` factor shifts 6,292 of 40,970 pixels (up to 2.98 px).
     #[test]
     fn a_pointer_is_at_the_logical_position_its_pixel_is_drawn_at() {
         let scale = pointer_scale(128);
@@ -188,12 +175,8 @@ mod pointer_positions {
 mod press_edge {
     const EVENT_RS: &str = include_str!("../shell2/common/event.rs");
 
-    /// The hit nodes are collected, and their ancestors and children walked, only when the
-    /// left button went down in this pass: a guard on the source, because the analysis sits
-    /// in the middle of the event pass (`process_window_events_inner`) and its only reader is
-    /// the `if left_down && !lw.prev_left_down` arm below it.
-    /// Mutation: `press_edge &&` or `.filter(|_| press_edge)` taken out (the analysis on every
-    /// pointer move again) fails this.
+    /// Verifies press-edge hit-node collection in `process_window_events_inner` runs only on the
+    /// left-button press edge (`press_edge`), not on every pointer move.
     #[test]
     fn the_press_analysis_runs_at_the_press_edge_only() {
         let from = EVENT_RS
@@ -218,10 +201,8 @@ mod press_edge {
 mod macos_cursor {
     const MACOS_RS: &str = include_str!("../shell2/macos/mod.rs");
 
-    /// A guard on the source (the call needs a window server): in `set_cursor`, AppKit's
-    /// current cursor is compared and the function left before `set`, and the switch that
-    /// brings the old behaviour back is there.
-    /// Mutation: the comparison taken out (a `set` per pointer move again) fails this.
+    /// Verifies `set_cursor` compares AppKit's current cursor before calling `cursor.set()`,
+    /// unless overridden by `AZ_CURSOR_SET_ALWAYS`.
     #[test]
     fn the_cursor_is_set_only_when_appkit_has_another_one() {
         let from = MACOS_RS
@@ -244,11 +225,8 @@ mod one_hit_tester {
     const EVENT_RS: &str = include_str!("../shell2/common/event.rs");
     const MACOS_RS: &str = include_str!("../shell2/macos/mod.rs");
 
-    /// Guards on the source: the shared hit test asks the layout-based tester and never
-    /// resolves WebRender's, and the macOS window is created without the blocking request
-    /// (behind `AZ_WR_HIT_TESTER`).
-    /// Mutation: a `hit_tester.resolve()` or `.hit_test(` on WebRender's tester in
-    /// `perform_hit_test`, or the unconditional request back in the macOS shell, fails this.
+    /// Verifies `perform_hit_test` queries only the layout-based hit tester (never WebRender's)
+    /// and that macOS windows skip requesting WebRender's hit tester unless enabled.
     #[test]
     fn no_hit_test_is_answered_by_webrender() {
         let from = EVENT_RS.find("pub fn perform_hit_test(").expect("perform_hit_test");

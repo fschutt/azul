@@ -141,6 +141,16 @@ impl StandardDialogEvent {
 }
 
 /// Callback invoked for a request from a standard dialog.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `StandardDialogEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type StandardDialogOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, StandardDialogEvent) -> Update;
 impl_widget_callback!(
@@ -185,7 +195,7 @@ macro_rules! dialog_theme_and_dom {
                 self.theme = OptionUiTheme::Some(theme);
             }
 
-            /// [`Self::set_theme`] for the builder chain.
+            /// Builder method for `set_theme`.
             #[must_use]
             pub const fn with_theme(mut self, theme: UiTheme) -> Self {
                 self.set_theme(theme);
@@ -201,7 +211,7 @@ macro_rules! dialog_theme_and_dom {
                 self.on_event = on_event_of(data, callback);
             }
 
-            /// [`Self::set_on_event`] for the builder chain.
+            /// Builder method for `set_on_event`.
             #[must_use]
             pub fn with_on_event<C: Into<StandardDialogOnEventCallback>>(
                 mut self,
@@ -474,9 +484,7 @@ impl MessageBoxKind {
     }
 }
 
-/// A message box: a glyph, a title, the text, the steps of what it
-/// confirms, a detail line, the buttons (one of them may be destructive)
-/// and an optional "Don't ask again".
+/// Confirmation or alert message box with glyph, title, body text, numbered action steps, detail line, buttons (optionally destructive), and an optional "Don't ask again" checkbox.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct MessageBox {
@@ -494,7 +502,7 @@ pub struct MessageBox {
     /// The "Don't ask again" label, or empty for no checkbox.
     pub dont_ask_label: AzString,
     /// What the destructive button tells assistive technology, or empty
-    /// for [`DESTRUCTIVE_REASON`].
+    /// for `DESTRUCTIVE_REASON`.
     pub destructive_warning: AzString,
     /// Hears `Button(index)` and `DontAskAgain`.
     pub on_event: OptionStandardDialogOnEvent,
@@ -505,7 +513,7 @@ pub struct MessageBox {
     pub default_button: usize,
     /// What it tells (the glyph).
     pub kind: MessageBoxKind,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether "Don't ask again" is ticked.
     pub dont_ask: bool,
@@ -514,6 +522,16 @@ pub struct MessageBox {
 impl MessageBox {
     /// A message box of `kind` titled `title` saying `text`, with one OK
     /// button.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`MessageBoxKind`, passed as `MessageBoxKind`).
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MessageBox` instance ready for configuration or use.
     #[must_use]
     pub fn create(kind: MessageBoxKind, title: AzString, text: AzString) -> Self {
         Self {
@@ -533,32 +551,25 @@ impl MessageBox {
         }
     }
 
-    /// What the confirmed action is about to do, one step each ("Order 3 x
-    /// SX65-2 at Hetzner, EUR 104.00 a month each", "Restart the token
-    /// server"): numbered under the text, a list for assistive technology
-    /// and part of what the box says when it opens. Empty: no list.
+    /// Sets an optional numbered list of action steps shown and announced to assistive technologies.
     pub fn set_steps(&mut self, steps: StringVec) {
         self.steps = steps;
     }
 
-    /// [`Self::set_steps`] for the builder chain.
+    /// Builder method for `set_steps`.
     #[must_use]
     pub fn with_steps(mut self, steps: StringVec) -> Self {
         self.set_steps(steps);
         self
     }
 
-    /// Marks button `index` destructive - it deletes, overwrites or costs
-    /// money: it wears the theme's danger face (red; flora's clay) instead
-    /// of the plain or the primary one, and assistive technology hears
-    /// `warning` as its description ("Deletes 3 files for good."; empty:
-    /// "This cannot be undone."), since the colour tells it nothing.
+    /// Styles button `index` as destructive and assigns assistive `warning` description text (defaults to `"This cannot be undone."` if empty).
     pub fn set_destructive_button(&mut self, index: usize, warning: AzString) {
         self.destructive_button = OptionUsize::Some(index);
         self.destructive_warning = warning;
     }
 
-    /// [`Self::set_destructive_button`] for the builder chain.
+    /// Builder method for `set_destructive_button`.
     #[must_use]
     pub fn with_destructive_button(mut self, index: usize, warning: AzString) -> Self {
         self.set_destructive_button(index, warning);
@@ -571,7 +582,7 @@ impl MessageBox {
         self.default_button = default_button;
     }
 
-    /// [`Self::set_buttons`] for the builder chain.
+    /// Builder method for `set_buttons`.
     #[must_use]
     pub fn with_buttons(mut self, buttons: StringVec, default_button: usize) -> Self {
         self.set_buttons(buttons, default_button);
@@ -583,7 +594,7 @@ impl MessageBox {
         self.detail = detail;
     }
 
-    /// [`Self::set_detail`] for the builder chain.
+    /// Builder method for `set_detail`.
     #[must_use]
     pub fn with_detail(mut self, detail: AzString) -> Self {
         self.set_detail(detail);
@@ -596,7 +607,7 @@ impl MessageBox {
         self.dont_ask = checked;
     }
 
-    /// [`Self::set_dont_ask`] for the builder chain.
+    /// Builder method for `set_dont_ask`.
     #[must_use]
     pub fn with_dont_ask(mut self, label: AzString, checked: bool) -> Self {
         self.set_dont_ask(label, checked);
@@ -768,9 +779,7 @@ fn described(mut boxed: Dom, description: AzString) -> Dom {
 // AboutDialog
 // ---------------------------------------------------------------------------
 
-/// The About box: the icon, the name, the version, a line about the app,
-/// the copyright, and the credits (the libraries it is built on and their
-/// licenses).
+/// About dialog displaying the app icon, name, version, description, copyright, and third-party library credits.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct AboutDialog {
@@ -792,12 +801,21 @@ pub struct AboutDialog {
     pub credits: StringPairVec,
     /// Hears `Button(0)` (the close button).
     pub on_event: OptionStandardDialogOnEvent,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
 }
 
 impl AboutDialog {
     /// The About box of `name` at `version`.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `version` - Version string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AboutDialog` instance ready for configuration or use.
     #[must_use]
     pub fn create(name: AzString, version: AzString) -> Self {
         Self {
@@ -819,7 +837,7 @@ impl AboutDialog {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -831,7 +849,7 @@ impl AboutDialog {
         self.description = description;
     }
 
-    /// [`Self::set_description`] for the builder chain.
+    /// Builder method for `set_description`.
     #[must_use]
     pub fn with_description(mut self, description: AzString) -> Self {
         self.set_description(description);
@@ -843,7 +861,7 @@ impl AboutDialog {
         self.copyright = copyright;
     }
 
-    /// [`Self::set_copyright`] for the builder chain.
+    /// Builder method for `set_copyright`.
     #[must_use]
     pub fn with_copyright(mut self, copyright: AzString) -> Self {
         self.set_copyright(copyright);
@@ -860,7 +878,7 @@ impl AboutDialog {
         self.credits = StringPairVec::from_vec(v);
     }
 
-    /// [`Self::add_credit`] for the builder chain.
+    /// Builder method for `add_credit`.
     #[must_use]
     pub fn with_credit(mut self, component: AzString, license: AzString) -> Self {
         self.add_credit(component, license);
@@ -873,7 +891,7 @@ impl AboutDialog {
         self.close_label = close_label;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(mut self, credits_label: AzString, close_label: AzString) -> Self {
         self.set_labels(credits_label, close_label);
@@ -1077,7 +1095,7 @@ pub struct ProgressDialog {
     pub on_event: OptionStandardDialogOnEvent,
     /// How far along, 0 to 100 (unused while `indeterminate`).
     pub percent: f32,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether the end is unknown (a spinner in the bar's place).
     pub indeterminate: bool,
@@ -1087,6 +1105,15 @@ pub struct ProgressDialog {
 
 impl ProgressDialog {
     /// A progress dialog titled `title` at `percent`, cancellable.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `percent` - Percent value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ProgressDialog` instance ready for configuration or use.
     #[must_use]
     pub fn create(title: AzString, percent: f32) -> Self {
         Self {
@@ -1107,7 +1134,7 @@ impl ProgressDialog {
         self.text = text;
     }
 
-    /// [`Self::set_text`] for the builder chain.
+    /// Builder method for `set_text`.
     #[must_use]
     pub fn with_text(mut self, text: AzString) -> Self {
         self.set_text(text);
@@ -1119,7 +1146,7 @@ impl ProgressDialog {
         self.detail = detail;
     }
 
-    /// [`Self::set_detail`] for the builder chain.
+    /// Builder method for `set_detail`.
     #[must_use]
     pub fn with_detail(mut self, detail: AzString) -> Self {
         self.set_detail(detail);
@@ -1131,7 +1158,7 @@ impl ProgressDialog {
         self.percent = percent;
     }
 
-    /// [`Self::set_percent`] for the builder chain.
+    /// Builder method for `set_percent`.
     #[must_use]
     pub const fn with_percent(mut self, percent: f32) -> Self {
         self.set_percent(percent);
@@ -1143,7 +1170,7 @@ impl ProgressDialog {
         self.indeterminate = indeterminate;
     }
 
-    /// [`Self::set_indeterminate`] for the builder chain.
+    /// Builder method for `set_indeterminate`.
     #[must_use]
     pub const fn with_indeterminate(mut self, indeterminate: bool) -> Self {
         self.set_indeterminate(indeterminate);
@@ -1156,7 +1183,7 @@ impl ProgressDialog {
         self.can_cancel = can_cancel;
     }
 
-    /// [`Self::set_cancel`] for the builder chain.
+    /// Builder method for `set_cancel`.
     #[must_use]
     pub fn with_cancel(mut self, label: AzString, can_cancel: bool) -> Self {
         self.set_cancel(label, can_cancel);
@@ -1234,11 +1261,9 @@ fn build_progress_dialog(p: ProgressDialog, look: &DialogKitLook) -> Dom {
 // LoginDialog
 // ---------------------------------------------------------------------------
 
-/// A login dialog: a message, the user name and password, "Remember me",
-/// an error line, Sign in / Cancel. It STORES nothing: the app keeps the
-/// two texts from the `FieldChanged` reports, hands them on at `Submit`
-/// (to the server, to the OS keyring when "Remember me" is ticked) and
-/// clears the password.
+/// Login dialog with message, username, password, "Remember me", error line, and Sign in / Cancel buttons.
+///
+/// - Stateless: the application tracks inputs from `FieldChanged`, handles credentials on `Submit` (including OS keyring storage when selected), and clears the password.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct LoginDialog {
@@ -1265,7 +1290,7 @@ pub struct LoginDialog {
     /// Hears `FieldChanged` (0 user, 1 password), `OptionToggled` (0
     /// remember), `Submit` and `Cancel`.
     pub on_event: OptionStandardDialogOnEvent,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether "Remember me" is ticked.
     pub remember: bool,
@@ -1273,6 +1298,14 @@ pub struct LoginDialog {
 
 impl LoginDialog {
     /// A login dialog titled `title`, empty.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `LoginDialog` instance ready for configuration or use.
     #[must_use]
     pub fn create(title: AzString) -> Self {
         Self {
@@ -1297,7 +1330,7 @@ impl LoginDialog {
         self.message = message;
     }
 
-    /// [`Self::set_message`] for the builder chain.
+    /// Builder method for `set_message`.
     #[must_use]
     pub fn with_message(mut self, message: AzString) -> Self {
         self.set_message(message);
@@ -1310,20 +1343,20 @@ impl LoginDialog {
         self.password = password;
     }
 
-    /// [`Self::set_credentials`] for the builder chain.
+    /// Builder method for `set_credentials`.
     #[must_use]
     pub fn with_credentials(mut self, user: AzString, password: AzString) -> Self {
         self.set_credentials(user, password);
         self
     }
 
-    /// "Remember me": its label (empty: none) and whether it is ticked.
+    /// Configures the optional "Remember me" checkbox label (empty hides it) and initial checked state.
     pub fn set_remember(&mut self, label: AzString, checked: bool) {
         self.remember_label = label;
         self.remember = checked;
     }
 
-    /// [`Self::set_remember`] for the builder chain.
+    /// Builder method for `set_remember`.
     #[must_use]
     pub fn with_remember(mut self, label: AzString, checked: bool) -> Self {
         self.set_remember(label, checked);
@@ -1335,7 +1368,7 @@ impl LoginDialog {
         self.error = error;
     }
 
-    /// [`Self::set_error`] for the builder chain.
+    /// Builder method for `set_error`.
     #[must_use]
     pub fn with_error(mut self, error: AzString) -> Self {
         self.set_error(error);
@@ -1356,7 +1389,7 @@ impl LoginDialog {
         self.cancel_label = cancel_label;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(
         mut self,
@@ -1494,11 +1527,9 @@ pub struct FindReplaceDialog {
     pub replace_all_label: AzString,
     /// "Close".
     pub close_label: AzString,
-    /// Hears `FieldChanged` (0 find, 1 replace), `OptionToggled` (0 match
-    /// case, 1 whole word), `FindNext`, `FindPrevious`, `Replace`,
-    /// `ReplaceAll` and `Cancel`.
+    /// Event callback receiving `FieldChanged` (0: find, 1: replace), `OptionToggled` (0: match case, 1: whole word), `FindNext`, `FindPrevious`, `Replace`, `ReplaceAll`, and `Cancel`.
     pub on_event: OptionStandardDialogOnEvent,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether the replace field and buttons show.
     pub show_replace: bool,
@@ -1510,6 +1541,14 @@ pub struct FindReplaceDialog {
 
 impl FindReplaceDialog {
     /// A find dialog for `find` (replace hidden).
+    ///
+    /// # Arguments
+    ///
+    /// * `find` - Find string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FindReplaceDialog` instance ready for configuration or use.
     #[must_use]
     pub fn create(find: AzString) -> Self {
         Self {
@@ -1539,7 +1578,7 @@ impl FindReplaceDialog {
         self.show_replace = true;
     }
 
-    /// [`Self::set_replace`] for the builder chain.
+    /// Builder method for `set_replace`.
     #[must_use]
     pub fn with_replace(mut self, replace: AzString) -> Self {
         self.set_replace(replace);
@@ -1551,7 +1590,7 @@ impl FindReplaceDialog {
         self.status = status;
     }
 
-    /// [`Self::set_status`] for the builder chain.
+    /// Builder method for `set_status`.
     #[must_use]
     pub fn with_status(mut self, status: AzString) -> Self {
         self.set_status(status);
@@ -1564,7 +1603,7 @@ impl FindReplaceDialog {
         self.whole_word = whole_word;
     }
 
-    /// [`Self::set_options`] for the builder chain.
+    /// Builder method for `set_options`.
     #[must_use]
     pub const fn with_options(mut self, match_case: bool, whole_word: bool) -> Self {
         self.set_options(match_case, whole_word);
