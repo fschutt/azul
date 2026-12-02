@@ -1,35 +1,9 @@
-//! Does a mounted DOM actually reach a framebuffer?
+//! Regression test verifying that a mounted DOM produces a non-uniform framebuffer on the headless CPU path.
 //!
-//! NOTHING in this repo's test suite exercised a real present path on any
-//! backend, and that absence is why seven redraw bugs accumulated unnoticed and
-//! were all found in a single evening by reading code rather than by running it:
-//!
-//!   * an occluded Wayland window blocked FOREVER inside eglSwapBuffers, because Mesa's own
-//!     throttle waits on a frame callback the compositor is entitled to withhold (b94eeb146);
-//!   * azul's own frame-callback latch had no watchdog and was armed even on frames that committed
-//!     no buffer (dc4ab4ebb, 4b98281e4);
-//!   * a Mount/AfterMount callback returning Update::RefreshDom was ignored on ALL SEVEN backends
-//!     (bdc595c62);
-//!   * a redraw request raised DURING a render was erased by the clear that followed it
-//!     (fac29bb28);
-//!   * macOS cleared the regeneration flag after an async setNeedsDisplay that performed no layout,
-//!     so drawRect: blitted a STALE frame — in the DEFAULT configuration (1e0998b48);
-//!   * an X11 window that had just been mapped stayed BLANK (d12847735);
-//!   * a Wayland popup painted once and could never repaint (9ba9745d0).
-//!
-//! Every one of those ends in the same user-visible symptom — the screen does
-//! not show what the DOM says — and not one could turn a test red.
-//!
-//! headless is the only backend that can be driven in CI, and it has a real CPU
-//! present path (`cpu_backend.render_frame` -> `cpu_backend.last_frame`). So
-//! these assert the weakest thing that is still worth something: after mounting a
-//! DOM with visible content, PIXELS EXIST and they are not uniformly the
-//! background colour.
-//!
-//! This does not cover the GPU paths, or Wayland/X11/Windows/macOS presentation,
-//! which is where most of the bugs above actually lived. It is a floor, not a
-//! ceiling — the real fix is a per-backend present harness. Treat a failure here
-//! as "the compositor-independent half is broken too".
+//! Guards the compositor-independent present pipeline (`cpu_backend.render_frame` ->
+//! `cpu_backend.last_frame`) against silent blank-frame regressions (e.g., dropped redraw requests,
+//! stale regeneration flags, or ignored `Update::RefreshDom`), though it does not cover GPU or
+//! native window-system presentation.
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -87,12 +61,8 @@ fn a_mounted_dom_reaches_the_framebuffer() {
     );
 }
 
-/// ...and that framebuffer must not be uniformly one colour.
-///
-/// This is the assertion that separates "rendered" from "cleared". Every blank-
-/// window bug in the list at the top of this file produced a framebuffer; what
-/// they failed to produce was CONTENT. A test that only checked `is_some()`
-/// would have gone green through all of them.
+/// Verifies that the rendered framebuffer is not uniformly one color (separating actual DOM
+/// rendering from a cleared buffer).
 #[test]
 fn the_framebuffer_is_not_uniformly_blank() {
     let mut window = make_window(layout_solid_block);
@@ -112,9 +82,7 @@ fn the_framebuffer_is_not_uniformly_blank() {
         "the framebuffer has zero bytes, so the window rendered at a degenerate size",
     );
 
-    // Compare whole pixels, not bytes: a uniform colour is uniform per 4-byte
-    // group, and a byte-wise scan would call a red-on-white image "varied"
-    // simply because R differs from G within one pixel.
+    // Compare whole RGBA pixels rather than raw bytes so a solid color is recognized uniformly.
     let first = data.chunks_exact(4).next().unwrap_or(&[0, 0, 0, 0]);
     let varied = data.chunks_exact(4).any(|px| px != first);
 

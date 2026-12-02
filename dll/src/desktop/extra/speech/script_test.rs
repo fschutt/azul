@@ -1,5 +1,4 @@
-//! The script of a scripted run: every kind of step, the plain text of the old hook, and what is
-//! refused loudly (a misspelt member in a test script must not pass for a recognizer that is quiet).
+//! Tests for scripted speech recognition parsing, plain-text step expansion, and strict schema validation.
 
 use super::{heard_every_time, parse};
 use super::{

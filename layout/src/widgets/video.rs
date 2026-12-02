@@ -176,23 +176,29 @@ pub struct VideoWidget {
     /// Optional per-frame user hook (effects / save / send - azul-meet).
     pub on_frame: OptionOnVideoFrame,
     /// Optional pre-decoded frames to replay (a `RefAny` holding a
-    /// `Vec<VideoFrame>`); set via [`with_frames`](Self::with_frames). When
+    /// `Vec<VideoFrame>`); set via `with_frames`. When
     /// present the widget cycles these instead of the test pattern.
     pub frames: OptionRefAny,
     /// Optional hook fired when the widget is mounted, returning the
-    /// [`VideoSetup`] its decode worker runs on.
+    /// `VideoSetup` its decode worker runs on.
     pub on_mount: OptionVideoMount,
-    /// Optional hook fired with every [`VideoStatus`] the decoder reports.
+    /// Optional hook fired with every `VideoStatus` the decoder reports.
     pub on_status: OptionOnVideoStatus,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). The
-    /// picture is the source's own; the theme draws the widget's chrome - the
-    /// "no signal" poster shown until the first frame. A DOM-level choice:
-    /// switching it rebuilds the widget.
+    /// Widget theme used for chrome such as the "no signal" poster, or `None` to follow the
+    /// application theme (`AppConfig::with_theme`); switching rebuilds the widget.
     pub theme: OptionUiTheme,
 }
 
 impl VideoWidget {
     /// Create a video widget for the given config.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`VideoConfig`, passed as `VideoConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `VideoWidget` instance ready for configuration or use.
     #[must_use]
     pub const fn create(config: VideoConfig) -> Self {
         Self {
@@ -205,14 +211,14 @@ impl VideoWidget {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the widget follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the widget renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -220,11 +226,12 @@ impl VideoWidget {
         self
     }
 
-    /// Set a hook fired whenever the video's pipeline reports a
-    /// [`VideoStatus`]: loading, the first frame on screen (held as a poster
-    /// or playing), the position about four times a second while it plays,
-    /// the end, or a failure with a message for the user. This is where an
-    /// app drives its play button, its time display and its error text.
+    /// Sets a callback invoked on `VideoStatus` changes (loading, playback position, end of stream, or error).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `OnVideoStatusCallback` invoked by `VideoWidget::set_on_status` (`OnVideoStatusCallback` callback wrapper).
     pub fn set_on_status<C: Into<OnVideoStatusCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_status = Some(OnVideoStatus {
             refany: data,
@@ -233,7 +240,16 @@ impl VideoWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_status`](Self::set_on_status).
+    /// Builder form of `set_on_status`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `OnVideoStatusCallback` invoked by `VideoWidget::with_on_status` (`OnVideoStatusCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `VideoWidget` with `on status` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_status<C: Into<OnVideoStatusCallback>>(
         mut self,
@@ -244,13 +260,12 @@ impl VideoWidget {
         self
     }
 
-    /// Set a hook fired when the widget is mounted. It receives the widget's
-    /// current [`VideoSetup`] and returns the one to use: this is where an app
-    /// hands the decoder a shared `HttpClient` or `ThreadPool`. Without a hook
-    /// the decoder downloads over its own connection on its own thread.
+    /// Sets a callback invoked when mounted to customize its `VideoSetup` (for example, to supply a shared `HttpClient` or `ThreadPool`).
     ///
-    /// The decoder runs for as long as the video plays, so a pool keeps one
-    /// worker busy per playing video.
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `VideoMountCallback` invoked by `VideoWidget::set_on_mount` (`VideoMountCallback` callback wrapper).
     pub fn set_on_mount<C: Into<VideoMountCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_mount = Some(VideoMount {
             refany: data,
@@ -259,16 +274,28 @@ impl VideoWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_mount`](Self::set_on_mount).
+    /// Builder form of `set_on_mount`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `VideoMountCallback` invoked by `VideoWidget::with_on_mount` (`VideoMountCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `VideoWidget` with `on mount` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_mount<C: Into<VideoMountCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_mount(data, callback);
         self
     }
 
-    /// Set a hook invoked with every decoded frame - for live effects, saving
-    /// frames into your data model, or sending them over the network
-    /// (azul-meet).
+    /// Sets a callback invoked with each decoded video frame.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_frame` - Callback of type `OnVideoFrameCallback` invoked by `VideoWidget::set_on_frame` (`OnVideoFrameCallback` callback wrapper).
     pub fn set_on_frame<C: Into<OnVideoFrameCallback>>(&mut self, data: RefAny, on_frame: C) {
         self.on_frame = Some(OnVideoFrame {
             refany: data,
@@ -277,7 +304,16 @@ impl VideoWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_frame`](Self::set_on_frame).
+    /// Builder form of `set_on_frame`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_frame` - Callback of type `OnVideoFrameCallback` invoked by `VideoWidget::with_on_frame` (`OnVideoFrameCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `VideoWidget` with `on frame` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_frame<C: Into<OnVideoFrameCallback>>(
         mut self,
@@ -288,31 +324,18 @@ impl VideoWidget {
         self
     }
 
-    /// Replay a list of already-decoded frames instead of the built-in test
-    /// pattern: `frames` is a [`RefAny`] holding a `Vec<VideoFrame>`. The
-    /// background worker cycles them through the shared GL presenter (the same
-    /// `present_frame` path the camera/screencap widgets use), so callers that
-    /// decode a clip up front (e.g. `decode_mp4_h264_bytes`) get real pixels on
-    /// screen. The `RefAny` must carry a `Vec<VideoFrame>`, else playback is
-    /// skipped and the test pattern shows instead.
+    /// Plays pre-decoded frames (`RefAny` wrapping `Vec<VideoFrame>`) instead of streaming from a source (falls back to test pattern on type mismatch).
     #[must_use]
     pub fn with_frames(mut self, frames: RefAny) -> Self {
         self.frames = Some(frames).into();
         self
     }
 
-    /// Build the widget's DOM: an `<img>` a background thread keeps fed.
+    /// Builds the video widget DOM rendering either `with_frames` or decoded `config.source` frames.
     ///
-    /// Replays pre-decoded [`with_frames`](Self::with_frames) if given. Otherwise
-    /// the widget streams `config.source` through the decode worker the runtime
-    /// registered ([`register_video_decoder`]), installed when the widget mounts;
-    /// without one it shows the built-in test pattern. Pools for the decoder come
-    /// from the `on_mount` hook, never from here: building the `Dom` only
-    /// describes the UI.
+    /// # Returns
     ///
-    /// Rendering goes through the theme modules (as `Button::dom` does).
-    /// Unpinned (`theme: None`), the widget follows the APP theme: built in
-    /// the look of the theme its DOM is built for.
+    /// Resulting `Dom` value from `VideoWidget::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
@@ -466,11 +489,7 @@ extern "C" fn video_widget_render(
 
 // --- User hook: on_mount (backreference DI, FFI-exposed) ---
 
-/// What a video's decode worker runs on. Handed to the `on_mount` hook, which
-/// returns the setup the widget uses from then on.
-///
-/// The default shares nothing: the worker downloads over its own connection on
-/// its own thread, which is also what a widget without an `on_mount` hook does.
+/// Resource configuration passed to `VideoWidget::set_on_mount` (by default each widget creates its own HTTP connection and decode thread).
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct VideoSetup {
@@ -494,7 +513,11 @@ impl azul_core::host_invoker::HostOut for VideoSetup {
 }
 
 impl VideoSetup {
-    /// A setup that shares nothing
+    /// Creates a `VideoSetup` with no shared HTTP client or thread pool.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `VideoSetup` instance ready for configuration or use.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -519,7 +542,17 @@ impl VideoSetup {
 }
 
 /// User hook fired when the video widget is mounted: receives the widget's
-/// current [`VideoSetup`] and returns the one its decode worker should use.
+/// current `VideoSetup` and returns the one its decode worker should use.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Initial configuration `VideoSetup` proposed when mounting the widget.
+///
+/// # Returns
+///
+/// Adjusted `VideoSetup` (source URL, loop/autoplay flags, or target size) applied to the video decoder.
 pub type VideoMountCallbackType = extern "C" fn(RefAny, CallbackInfo, VideoSetup) -> VideoSetup;
 impl_widget_callback!(
     VideoMount,
@@ -543,9 +576,19 @@ azul_core::impl_managed_callback! {
 
 // --- User hook: on_status (backreference DI, FFI-exposed) ---
 
-/// User hook fired with every [`VideoStatus`] the video's decoder reports.
+/// User hook fired with every `VideoStatus` the video's decoder reports.
 /// Returns `Update` like any callback: `RefreshDom` to redraw the app's
 /// controls from the new status.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Callback input argument of type `VideoStatus` (passed as `VideoStatus`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type OnVideoStatusCallbackType = extern "C" fn(RefAny, CallbackInfo, VideoStatus) -> Update;
 impl_widget_callback!(
     OnVideoStatus,

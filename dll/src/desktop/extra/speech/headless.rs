@@ -1,6 +1,6 @@
-//! The speech of a headless or E2E run: nothing is said aloud and nothing is heard. Every
-//! utterance is printed (`AZ_SPEECH <language> <text>`), appended to the file `AZ_SPEECH_LOG`
-//! names, and kept for the process' own tests; hearing answers `AZ_SPEECH_HEARD`.
+//! Headless and E2E speech backend with no audio I/O: logs utterances
+//! (`AZ_SPEECH <language> <text>`), appends to `AZ_SPEECH_LOG`, records them for
+//! tests, and reads recognition results from `AZ_SPEECH_HEARD`.
 
 use std::{
     io::Write,
@@ -56,7 +56,7 @@ pub(crate) fn spoken() -> Vec<Utterance> {
     SPOKEN.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// What a headless run hears: the test's answer, else `AZ_SPEECH_HEARD`, else nothing.
+/// Recognition result for headless runs: test override, `AZ_SPEECH_HEARD`, or none.
 pub(super) fn heard() -> SpeechHeard {
     #[cfg(test)]
     let scripted = HEARD.lock().unwrap_or_else(PoisonError::into_inner).clone();

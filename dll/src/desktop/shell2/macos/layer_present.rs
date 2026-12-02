@@ -1,47 +1,13 @@
-//! The layer-backed present of the CPU view (A10-06; `AZ_CPU_PRESENT=layer`, default off).
+//! Core Animation layer-backed presentation for promoted CPU frames (`AZ_CPU_PRESENT=layer`).
 //!
-//! With the switch on, the CPU backend leaves the picture of ONE reference frame (a map
-//! view's) out of the window's frame and reports it as a layer
-//! (`azul_layout::cpurender::present_layer::PresentLayer`): a surface, where it lands, what
-//! clips it. The view shows it with two Core Animation layers of its own, as sublayers of
-//! the view's layer, which goes on showing the window's frame as before (`drawRect:`):
+//! When enabled, a promoted `PresentLayer` surface is hosted in two unflipped sublayers under the
+//! view's layer (`clip` with `masksToBounds`, containing `picture` holding an sRGB `CGImage` over
+//! an owned copy of the surface freed in [`release_layer_pixels`]), while `drawRect:` continues
+//! drawing the rest of the window.
 //!
-//! ```text
-//! the view's layer            the window's frame, drawn by drawRect: (unchanged)
-//!   +- clip layer             masksToBounds; its frame is the layer's clip
-//!        +- picture layer     contents: an sRGB CGImage over a COPY of the surface;
-//!                             its frame is where the surface lands (contents stretched)
-//! ```
-//!
-//! A pan or a zoom step of the picture is then ONE property: the picture layer's frame. The
-//! window server moves or scales the pixels; the view presents nothing.
-//!
-//! # Spaces
-//!
-//! The renderer's rects are device px of the frame, origin top left, y down. A layer's frame
-//! is in its superlayer's coordinates, which for the sublayers of a view that is not flipped
-//! (the CPU view is not) are points with the origin at the BOTTOM left, y up; the same holds
-//! inside a plain `CALayer`. So every rect is flipped once, against the height of what it
-//! is in (the frame for the clip, the clip for the picture), and divided by the backing
-//! scale: [`layer_geometry`]. No layer here is geometry-flipped and none has a transform.
-//!
-//! # Who owns the pixels handed to Core Animation
-//!
-//! The picture layer's contents are a `CGImage` whose data provider owns a `Vec<u8>`: a copy
-//! of the surface made while the renderer's surface is borrowed
-//! (`CpuBackend::with_present_layer_surface`). Core Animation reads an image's bytes when
-//! the transaction commits and may read them again later; they are the provider's own until
-//! Core Graphics releases the provider, which frees them ([`release_layer_pixels`]). Nothing
-//! points into the renderer's surface (which the renderer repaints and replaces between
-//! frames), nor into the view's framebuffer (which a resize moves), after the call returns.
-//! The image is tagged sRGB when it is made, as the window and the framebuffer's image are.
-//!
-//! # What is tested and what is not
-//!
-//! The geometry ([`layer_geometry`]) and what one frame changes ([`layer_transaction`]) are
-//! pure and tested (`audit_tests/a10/layer.rs`). [`LayerHost`]'s methods call AppKit and
-//! Core Animation and cannot run without a window: each is a few lines, one call per line,
-//! every selector checked against `objc2-quartz-core` 0.3.2's bindings.
+//! Pans and zooms update only the `picture` layer frame (`layer_geometry` converts top-left
+//! device pixels to bottom-left point coordinates without layer transforms). Pure geometry and
+//! transaction logic are tested in `audit_tests/a10/layer.rs`.
 
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::NSView;
@@ -82,25 +48,11 @@ pub(crate) struct LayerGeometry {
     pub picture: PtRect,
 }
 
-/// The frames of the clip layer and of the picture layer for `layer`, in a frame `frame_h`
-/// device px high at `scale` backing px per point.
+/// Computes the `clip` frame (in the view) and `picture` frame (in `clip`) in bottom-left point
+/// coordinates from a top-left device-pixel `layer`, frame height `frame_h`, and backing `scale`.
 ///
-/// The clip `(x0, y0) .. (x1, y1)` (y down) in the view (y up, points):
-/// `(x0 / s, (H - y1) / s, (x1 - x0) / s, (y1 - y0) / s)`.
-/// The surface lands on the device rect with the left edge `tx`, the top edge `ty`, the
-/// width `sw kx` and the height `sh ky`. In the clip layer (origin at the clip's bottom
-/// left, the device point `(x0, y1)`, y up): `((tx - x0) / s, (y1 - (ty + sh ky)) / s,
-/// sw kx / s, sh ky / s)`.
-///
-/// The handover's example, scale 2, frame 2940 x 1912 px: clip (100, 76) .. (2940, 1876),
-/// a 3964 x 2936 surface scaled by 1.5 and landing at (-300, -200). Clip layer:
-/// (50, (1912 - 1876) / 2, 1420, 900) = (50, 18, 1420, 900). Picture: 3964 x 1.5 = 5946 px
-/// wide and 2936 x 1.5 = 4404 px high, so its bottom edge is at -200 + 4404 = 4204 px:
-/// ((-300 - 100) / 2, (1876 - 4204) / 2, 5946 / 2, 4404 / 2) = (-200, -1164, 2973, 2202).
-/// (Its top edge is 2202 - 1164 = 1038 pt above the clip's bottom, 138 pt above the clip's
-/// top: (-200 - 76) / 2 = -138 in the frame's y-down terms.)
-/// At scale 1 the same window is 1470 x 956 px, the clip (50, 38) .. (1470, 938), the
-/// surface 1982 x 1468 landing at (-150, -100): the same two rects in points.
+/// - `clip`: `(x0 / s, (H - y1) / s, (x1 - x0) / s, (y1 - y0) / s)`
+/// - `picture`: `((tx - x0) / s, (y1 - (ty + sh * ky)) / s, (sw * kx) / s, (sh * ky) / s)`
 pub(crate) fn layer_geometry(layer: &LayerInput, frame_h: u32, scale: f64) -> LayerGeometry {
     let s = if scale > 0.0 { scale } else { 1.0 };
     let (x0, y0, x1, y1) = (
@@ -158,18 +110,11 @@ pub(crate) enum LayerOp {
     Hide,
 }
 
-/// What one frame changes of the layers, and what they show afterwards: `layer` is the
-/// frame's layer (`None`: nothing is promoted), `frame_h` the frame's height in device px,
-/// `scale` the backing scale.
+/// Computes the minimal Core Animation operations and next [`Shown`] state for one frame.
 ///
-/// - No layer: the layers are hidden if they are shown (the window's frame holds the whole
-///   picture then: the renderer repainted the clip in the same frame).
-/// - A layer: the layers are made once; each of the two frames is set when it is another;
-///   the contents are set when the picture has none of this surface and stamp; the layers
-///   are shown if they are hidden.
-///
-/// So a pan or a zoom step of a picture whose pixels did not change is exactly
-/// `[SetPicture]`: no byte is handed to AppKit.
+/// Hides attached layers if `layer` is `None`; otherwise attaches layers once, updates changed
+/// frames, uploads pixel contents only when `(surface_id, generation)` changes (so pan/zoom emits
+/// only `[SetPicture]`), and shows the layers if hidden.
 pub(crate) fn layer_transaction(
     shown: &Shown,
     layer: Option<&LayerInput>,
@@ -229,10 +174,8 @@ pub(crate) fn contents_bytes(ops: &[LayerOp]) -> usize {
         .sum()
 }
 
-/// Whether the layer present may be used for a frame of `frame` px by a view whose
-/// framebuffer is `view` px (`(0, 0)` before its first `drawRect:`): only while the two
-/// agree. A frame of another size than the view is shown rescaled (a resize or a change of
-/// scale in flight), and a layer placed by the frame's pixels would not lie on it.
+/// Returns `true` when `frame` dimensions match the view's backing framebuffer `view` (or `view`
+/// is `(0, 0)` before the first `drawRect:`), avoiding misaligned overlays during resize/scale transitions.
 pub(crate) fn layer_present_fits(frame: (usize, usize), view: (usize, usize)) -> bool {
     frame.0 > 0 && frame.1 > 0 && (view == (0, 0) || view == frame)
 }
@@ -251,9 +194,8 @@ fn ns_rect(r: PtRect) -> NSRect {
     NSRect::new(NSPoint::new(r.x, r.y), NSSize::new(r.w, r.h))
 }
 
-/// The release callback of a layer image's data provider: frees the copy of the surface the
-/// provider was made over. `info` is the `Box<Vec<u8>>` leaked in [`surface_image`]; Core
-/// Graphics calls this once, on any thread, when the last reference to the provider goes.
+/// Core Graphics data-provider release callback freeing the leaked `Box<Vec<u8>>` pixel buffer
+/// passed from [`surface_image`].
 extern "C" fn release_layer_pixels(
     info: *mut std::ffi::c_void,
     _data: *const std::ffi::c_void,
@@ -268,12 +210,11 @@ extern "C" fn release_layer_pixels(
     }
 }
 
-/// An sRGB `CGImage` (+1, the caller releases it) over `pixels`, which it owns from now on:
-/// `width` x `height` px of RGBA8, premultiplied, top row first, tight rows. Null when the
-/// buffer is not that size or Core Graphics makes no image (the pixels are freed then, too).
+/// Creates an owned sRGB premultiplied RGBA8 `CGImage` (`+1` retain) backed by `pixels`, returning
+/// null on size mismatch or CG allocation failure (releasing `pixels` in both cases).
 ///
 /// # Safety
-/// Calls Core Graphics; any thread.
+/// Calls Core Graphics APIs; safe from any thread.
 unsafe fn surface_image(pixels: Vec<u8>, width: usize, height: usize) -> *mut std::ffi::c_void {
     use std::ffi::c_void;
 
@@ -315,20 +256,18 @@ unsafe fn surface_image(pixels: Vec<u8>, width: usize, height: usize) -> *mut st
         true,
         cg_present::INTENT_DEFAULT,
     );
-    // The image holds the provider and the colour space; the provider frees the pixels when
-    // it goes (now, if no image was made).
+    // Image retains provider and color space; releasing here lets the provider free `pixels` on failure.
     cg_present::CGDataProviderRelease(provider);
     cg_present::CGColorSpaceRelease(space);
     image
 }
 
 impl LayerHost {
-    /// Make the clip layer and the picture layer and put them into `view`'s layer, under the
-    /// layers of its subviews and over its own drawing. `false` when the view has no layer
-    /// or a layer could not be made.
+    /// Creates the `clip` and `picture` sublayers under `view`'s layer (below subviews, above
+    /// `drawRect:`), returning `false` if layer creation fails.
     ///
     /// # Safety
-    /// Main thread.
+    /// Must be called on the main thread.
     unsafe fn attach(&mut self, view: &NSView) -> bool {
         let host = match view.layer() {
             Some(layer) => layer,
@@ -410,16 +349,11 @@ impl LayerHost {
         }
     }
 
-    /// Apply one frame's changes in ONE transaction with implicit animations off (a layer
-    /// property set outside one would be animated over a quarter of a second), in the run
-    /// loop turn in which the view's dirty rects are drawn: Core Animation commits both
-    /// together. `surface` yields the pixels for a `SetContents` (a copy, and its size).
-    ///
-    /// Returns what the layers show afterwards; on a failure (no layer, no image) the layers
-    /// are taken out, [`Self::failed`] is set, and the caller presents without them.
+    /// Applies `ops` in a single `CATransaction` with implicit animations disabled, updating
+    /// `self.shown` on success or detaching layers and setting `self.failed` on failure.
     ///
     /// # Safety
-    /// Main thread.
+    /// Must be called on the main thread.
     pub(crate) unsafe fn apply(
         &mut self,
         view: &NSView,
@@ -488,16 +422,8 @@ mod tests {
         PtRect { x, y, w, h }
     }
 
-    /// A10-06, where the two layers go. The example of [`layer_geometry`]'s doc, at a scale
-    /// of 2 and of 1: the same rects in points. And the picture at rest: scale 1, the
-    /// surface's (512, 512) at the clip's corner, so it lands at (100 - 512, 76 - 512) =
-    /// (-412, -436) px: ((-412 - 100) / 2, (1876 - (-436 + 2936)) / 2, 3964 / 2, 2936 / 2) =
-    /// (-256, -312, 1982, 1468): 256 pt of overscan left of the clip, and 1468 - 312 - 900 =
-    /// 256 pt above it.
-    /// Mutations: `h - y1` -> `y0` in the clip's y puts the clip 38 pt from the BOTTOM
-    /// (the map shifted down by 20 pt against the UI); `y1 - (ty + height)` -> `ty - y0`
-    /// puts the picture's TOP where its bottom belongs (the map upside down in place: its
-    /// overscan below instead of above); a missing `/ s` doubles everything at Retina.
+    /// Verifies top-left device rects convert to bottom-left point geometry identically across
+    /// Retina (2x) and 1x backing scales.
     #[test]
     fn the_layers_are_placed_flipped_and_in_points() {
         let zoomed = layer_geometry(&layer(1.5, (-300.0, -200.0), 1), 1912, 2.0);
@@ -518,14 +444,8 @@ mod tests {
         assert_eq!(rest.clip.h - (rest.picture.y + rest.picture.h), (-436.0 - 76.0) / 2.0);
     }
 
-    /// A10-06, the count: a pan and a zoom step of a picture whose pixels did not change are
-    /// ONE layer property, and no byte is handed to AppKit. (Without the layer the view
-    /// presents the clip: 2840 x 1800 px = 20,448,000 bytes through AppKit per pan frame.)
-    /// The first frame makes the layers and hands over the whole surface once, 3964 x 2936 x
-    /// 4 = 46,553,216 bytes; so does a frame that painted a strip of the surface.
-    /// Mutations: contents set on every frame hands 46.6 MB to AppKit per pan frame; a
-    /// `SetClip` on every frame is harmless and shows here; contents keyed by the surface's
-    /// id alone miss the strip (the map keeps its old edge after a pan).
+    /// Verifies pan and zoom emit only `SetPicture` (zero surface pixel copies), while new surface
+    /// generations emit `SetContents` and clip changes emit `SetClip`.
     #[test]
     fn a_pan_or_a_zoom_step_is_one_layer_property_and_no_byte() {
         let rest = layer(1.0, (-412.0, -436.0), 3);
@@ -543,7 +463,7 @@ mod tests {
         assert_eq!(contents_bytes(&first), 3964 * 2936 * 4);
         assert!(shown.attached && shown.visible && shown.contents == Some((7, 3)));
 
-        // The same frame again: nothing.
+        // Unchanged frame emits no ops.
         let (again, same) = layer_transaction(&shown, Some(&rest), 1912, 2.0);
         assert!(again.is_empty() && same == shown);
 
@@ -568,12 +488,8 @@ mod tests {
         assert_eq!(resized, vec![LayerOp::SetClip(pt(50.0, 18.0, 1220.0, 900.0))]);
     }
 
-    /// A10-06, the fallback: a frame that reports no layer hides the layers and lets go of
-    /// the copy of the surface; the next layer is shown with its pixels handed over again;
-    /// hidden layers stay as they are.
-    /// Mutation: a `Hide` that keeps `contents` shows the pixels of before the resize when
-    /// the layer comes back with another surface of the same id and stamp... which cannot
-    /// be; but it would keep 46.6 MB alive under a hidden layer.
+    /// Verifies omitting the promoted layer hides active layers and clears cached contents, and
+    /// re-promoting uploads pixels again.
     #[test]
     fn a_frame_without_a_layer_hides_the_layers_and_lets_go_of_the_pixels() {
         let rest = layer(1.0, (-412.0, -436.0), 3);
@@ -583,7 +499,7 @@ mod tests {
         assert!(hidden.attached && !hidden.visible && hidden.contents.is_none());
         let (nothing, still) = layer_transaction(&hidden, None, 1912, 2.0);
         assert!(nothing.is_empty() && still == hidden);
-        // Never shown: nothing to hide, and no layer is made for it.
+        // Hidden/unattached layers emit no ops when omitted.
         assert!(layer_transaction(&Shown::default(), None, 0, 0.0).0.is_empty());
         // The same layer again: its frames are still right, its pixels are handed over.
         let (back, _) = layer_transaction(&hidden, Some(&rest), 1912, 2.0);
@@ -602,12 +518,7 @@ mod tests {
         assert!(!layer_present_fits((0, 0), (0, 0)));
     }
 
-    /// A10-06, who owns the pixels handed to Core Animation: the image's data provider, which
-    /// frees them when the image goes. Core Graphics alone (no window, no layer): an image is
-    /// made over a copy and released, and the copy is freed exactly then; a buffer of the
-    /// wrong size makes no image and is freed at once.
-    /// Mutation: a provider made over the caller's buffer without the release callback
-    /// leaves the image pointing at freed memory (and frees nothing here).
+    /// Verifies `CGImage` pixel copies stay alive until `CGImageRelease` and invalid sizes free immediately.
     #[test]
     fn the_pixels_of_a_layer_image_are_freed_with_the_image() {
         use std::sync::atomic::Ordering;

@@ -48,14 +48,10 @@ pub struct Wayland {
         unsafe extern "C" fn(display: *mut wl_display, queue: *mut wl_event_queue) -> i32,
     pub wl_display_read_events: unsafe extern "C" fn(display: *mut wl_display) -> i32,
     pub wl_display_cancel_read: unsafe extern "C" fn(display: *mut wl_display),
-    /// Non-zero once the connection is unusable (compositor gone, protocol
-    /// error, socket hangup). Every later libwayland call on this display
-    /// fails; without checking it the event loop spins forever on a window
-    /// that no longer exists.
+    /// Non-zero once the connection is unusable (compositor gone, protocol error, or hangup);
+    /// callers must check this so the event loop does not spin on a dead display.
     pub wl_display_get_error: unsafe extern "C" fn(display: *mut wl_display) -> i32,
-    /// `wl_display_get_protocol_error(display, &interface, &id) -> code`.
-    /// Only meaningful once `wl_display_get_error` reports EPROTO; names the
-    /// object that killed the connection.
+    /// Returns protocol error details when `wl_display_get_error` reports `EPROTO`.
     pub wl_display_get_protocol_error: unsafe extern "C" fn(
         display: *mut wl_display,
         interface: *mut *const wl_interface,
@@ -73,17 +69,12 @@ pub struct Wayland {
         unsafe extern "C" fn(*mut wl_proxy, *const c_void, *mut c_void) -> i32,
     pub wl_proxy_destroy: unsafe extern "C" fn(proxy: *mut wl_proxy),
     pub wl_proxy_set_queue: unsafe extern "C" fn(proxy: *mut wl_proxy, queue: *mut wl_event_queue),
-    // Re-point a proxy's listener user-data after construction. All listeners are
-    // registered in WaylandWindow::new() against the stack-local `&mut window`, which is
-    // then MOVED to a heap Box by the run loop — leaving every listener pointing at a dead
-    // stack frame. We rebind to the stable boxed `self` on the first poll. (Verified:
-    // registration addr 0x7ffe… vs live boxed addr 0x5bcb….)
+    // Used on first poll to rebind proxy listener user-data from the stack-local window in
+    // `WaylandWindow::new()` to the final heap-boxed `self`.
     pub wl_proxy_set_user_data: unsafe extern "C" fn(proxy: *mut wl_proxy, user_data: *mut c_void),
 
-    // Protocol interfaces (needed for wl_registry_bind)
-    // F3: wl_registry_interface is the return-interface for wl_display.get_registry,
-    // which (like the other request wrappers) is a C inline function, NOT an
-    // exported symbol — so we marshal it ourselves (see wl_display_get_registry_impl).
+    // Protocol interfaces for `wl_registry_bind` and hand-marshalled inline requests
+    // (e.g. `wl_display_get_registry_impl` for `wl_display.get_registry`).
     pub wl_registry_interface: wl_interface,
     pub wl_compositor_interface: wl_interface,
     pub wl_subcompositor_interface: wl_interface,
@@ -125,8 +116,7 @@ pub struct Wayland {
     pub wl_surface_damage: unsafe extern "C" fn(surface: *mut wl_surface, i32, i32, i32, i32),
     /// wl_surface.set_buffer_scale (opcode 8, requires surface version >= 3)
     pub wl_surface_set_buffer_scale: unsafe extern "C" fn(surface: *mut wl_surface, i32),
-    /// wl_surface.damage_buffer (opcode 9, requires surface version >= 4):
-    /// damage in BUFFER (physical) coordinates.
+    /// `wl_surface.damage_buffer` (opcode 9, surface version >= 4): damage in physical buffer coordinates.
     pub wl_surface_damage_buffer:
         unsafe extern "C" fn(surface: *mut wl_surface, i32, i32, i32, i32),
     pub wl_buffer_add_listener:
@@ -151,8 +141,7 @@ pub struct Wayland {
     pub xdg_toplevel_set_min_size: unsafe extern "C" fn(*mut xdg_toplevel, i32, i32),
     pub xdg_toplevel_set_max_size: unsafe extern "C" fn(*mut xdg_toplevel, i32, i32),
     pub xdg_toplevel_move: unsafe extern "C" fn(*mut xdg_toplevel, *mut wl_seat, u32),
-    /// MWA-B11: xdg_toplevel.resize(seat, serial, edges) — compositor-managed
-    /// interactive resize for CSD windows.
+    /// `xdg_toplevel.resize(seat, serial, edges)` -- compositor-managed interactive resize for CSD windows.
     pub xdg_toplevel_resize: unsafe extern "C" fn(*mut xdg_toplevel, *mut wl_seat, u32, u32),
     pub xdg_wm_base_add_listener:
         unsafe extern "C" fn(*mut xdg_wm_base, *const xdg_wm_base_listener, *mut c_void) -> i32,
@@ -321,8 +310,7 @@ pub struct Wayland {
     pub wl_region_destroy: unsafe extern "C" fn(*mut wl_region),
     pub wl_region_add: unsafe extern "C" fn(*mut wl_region, i32, i32, i32, i32),
     pub wl_surface_set_opaque_region: unsafe extern "C" fn(*mut wl_surface, *mut wl_region),
-    /// The region that receives input (`WindowFlags::shape_from_alpha`);
-    /// NULL = the whole surface. Double-buffered: applied on commit.
+    /// Input region (`WindowFlags::shape_from_alpha`); null covers the whole surface (double-buffered).
     pub wl_surface_set_input_region: unsafe extern "C" fn(*mut wl_surface, *mut wl_region),
 
     // wayland-egl functions
@@ -372,11 +360,8 @@ impl Wayland {
         let lib_client = load_first_available::<Library>(&["libwayland-client.so.0"])?;
         let lib_egl = load_first_available::<Library>(&["libwayland-egl.so.1"])?;
 
-        // Wayland uses a proxy-based system where most functions are actually `wl_proxy_marshal`.
-        // The type-safe wrappers are often macros in C, so we load the core marshalling function
-        // and then cast function pointers to the specific signatures we need.
-        // Note: These are variadic C functions. Rust doesn't support variadic fn pointers,
-        // so we load them as raw pointers and transmute when calling.
+        // Wayland protocol requests are C inline wrappers around variadic `wl_proxy_marshal*`;
+        // load the raw symbols as pointers and transmute to concrete signatures per call.
         let wl_proxy_marshal_constructor_ptr =
             unsafe { lib_client.get_symbol::<*const c_void>("wl_proxy_marshal_constructor")? };
 
@@ -417,9 +402,8 @@ impl Wayland {
         let wl = Rc::new(Self {
             wl_display_connect: load_symbol!(lib_client, _, "wl_display_connect"),
             wl_display_disconnect: load_symbol!(lib_client, _, "wl_display_disconnect"),
-            // F3: wl_display_get_registry is a C inline wrapper, NOT exported by
-            // libwayland-client — dlsym'ing it always failed (SymbolNotFound),
-            // which aborted Wayland init. Marshal it ourselves like the others.
+            // wl_display_get_registry is a C inline wrapper, not exported by
+            // libwayland-client (dlsym fails with SymbolNotFound); marshal manually.
             wl_display_get_registry: wl_display_get_registry_impl,
             wl_display_roundtrip: load_symbol!(lib_client, _, "wl_display_roundtrip"),
             wl_display_roundtrip_queue: load_symbol!(lib_client, _, "wl_display_roundtrip_queue"),
@@ -683,12 +667,8 @@ impl Wayland {
     }
 }
 
-// ===== Wayland request marshalling (fixes the broken transmute-wrappers) =====
-// libwayland's request wrappers are inline in C; we reimplement them via the
-// real exported wl_proxy_marshal* with the correct opcode + interface (the old
-// fields dropped both -> the backend was dead at startup). A global ctx holds
-// the marshaller + interface pointers (valid for the app-lifetime Wayland Rc,
-// which owns _lib_client)..
+// Wayland request marshalling via exported `wl_proxy_marshal*` (libwayland C wrappers are inline).
+// `WL_CTX` caches the marshaller and interface pointers for the process lifetime.
 struct WlMarshalCtx {
     marshal: *const c_void,
     /// `wl_proxy_destroy`. Required by every `*_destroy_impl` below: a destroy
@@ -745,10 +725,7 @@ fn init_marshal_ctx(w: &Wayland) {
     });
 }
 
-// F3: wl_display.get_registry is request opcode 1 on wl_display, returning a new
-// wl_registry. Like create_surface it is a constructor request with no extra args
-// (just the NULL new_id placeholder + the return interface). Marshalling it here
-// replaces the bogus dlsym of the inline wrapper that aborted Wayland startup.
+// `wl_display.get_registry` (opcode 1): constructor returning a new `wl_registry` (null `new_id` placeholder).
 unsafe extern "C" fn wl_display_get_registry_impl(display: *mut wl_display) -> *mut wl_registry {
     let c = ctx();
     let f: unsafe extern "C" fn(
@@ -764,7 +741,7 @@ unsafe extern "C" fn wl_display_get_registry_impl(display: *mut wl_display) -> *
         std::ptr::null_mut(),
     ) as *mut wl_registry
 }
-// Constructor requests: marshal_constructor(proxy, opcode, ret_interface, NULL new_id, ...args).
+// Constructor requests: marshal_constructor(proxy, opcode, ret_interface, null new_id, ...args).
 unsafe extern "C" fn wl_registry_bind_impl(
     registry: *mut wl_registry,
     name: u32,
@@ -772,11 +749,8 @@ unsafe extern "C" fn wl_registry_bind_impl(
     version: u32,
 ) -> *mut c_void {
     let c = ctx();
-    // wl_registry.bind (op 0), signature "usun": name, interface->name, version, new_id.
-    // Modern libwayland (>=1.20) routes bind through wl_proxy_marshal_flags; the
-    // legacy wl_proxy_marshal_constructor_versioned rejects the NULL new-id
-    // placeholder on newer libwayland ("null value passed for arg 3"). Prefer
-    // marshal_flags when present (flags=0), fall back to the versioned ctor.
+    // `wl_registry.bind` (opcode 0, signature "usun"): prefer `wl_proxy_marshal_flags` on
+    // libwayland >= 1.20 (which rejects a null `new_id` in `marshal_constructor_versioned`).
     if !c.marshal_flags.is_null() {
         let f: unsafe extern "C" fn(
             *mut wl_proxy,
@@ -856,8 +830,7 @@ unsafe extern "C" fn wl_surface_commit_impl(surface: *mut wl_surface) {
     f(surface as *mut wl_proxy, 6);
 }
 
-// --- remaining constructor requests (marshal_constructor: op, ret-interface, NULL new_id, args)
-// ---
+// Remaining constructor requests (marshal_constructor: op, ret-interface, null new_id, args)
 unsafe extern "C" fn wl_compositor_create_region_impl(comp: *mut wl_compositor) -> *mut wl_region {
     let c = ctx();
     let f: unsafe extern "C" fn(
@@ -996,9 +969,7 @@ unsafe extern "C" fn wl_seat_get_touch_impl(seat: *mut wl_seat) -> *mut wl_touch
     ) -> *mut wl_proxy = std::mem::transmute(c.marshal_constructor);
     f(seat as *mut wl_proxy, 2, c.wl_touch, std::ptr::null_mut()) as *mut wl_touch
 }
-/// `get_swipe_gesture` (op 0), `get_pinch_gesture` (op 1), `get_hold_gesture`
-/// (op 3). All three take the `wl_pointer` and return a new gesture object, so
-/// they share one shape; only the opcode and the returned interface differ.
+/// Macro for `wl_pointer` gesture constructors (`swipe` op 0, `pinch` op 1, `hold` op 3).
 macro_rules! pointer_gesture_ctor {
     ($name:ident, $op:expr, $iface:path, $ret:ty) => {
         unsafe extern "C" fn $name(
@@ -1043,7 +1014,7 @@ pointer_gesture_ctor!(
     zwp_pointer_gesture_hold_v1
 );
 
-// ===== pointer lock: relative-pointer + pointer-constraints =====
+// Pointer lock (relative-pointer and pointer-constraints)
 
 unsafe extern "C" fn zwp_relative_pointer_manager_v1_get_relative_pointer_impl(
     mgr: *mut zwp_relative_pointer_manager_v1,
@@ -1066,11 +1037,7 @@ unsafe extern "C" fn zwp_relative_pointer_manager_v1_get_relative_pointer_impl(
     ) as *mut zwp_relative_pointer_v1
 }
 
-/// `lock_pointer(id, surface, pointer, region, lifetime)`.
-///
-/// Five arguments rather than the usual one, so the gesture ctor macro does
-/// not fit. `region` is NULLABLE and is passed null here: a null region means
-/// "the whole surface", which is what a pointer lock wants.
+/// `lock_pointer(id, surface, pointer, region, lifetime)` (`region` is null to lock the whole surface).
 unsafe extern "C" fn zwp_pointer_constraints_v1_lock_pointer_impl(
     constraints: *mut zwp_pointer_constraints_v1,
     surface: *mut wl_surface,
@@ -1225,28 +1192,9 @@ unsafe extern "C" fn wl_subsurface_set_desync_impl(p: *mut wl_subsurface) {
     let f: unsafe extern "C" fn(*mut wl_proxy, u32) = std::mem::transmute(ctx().marshal);
     f(p as *mut wl_proxy, 5);
 }
-/// Free the local proxy after its destroy REQUEST has been marshalled.
-///
-/// A Wayland destructor is TWO operations and libwayland's own generated
-/// `wl_*_destroy` inlines do both: marshal the request (tells the compositor to
-/// drop its resource) and `wl_proxy_destroy` (frees the client-side proxy and
-/// releases the object id). azul cannot call those inlines — they are
-/// `static inline` in `wayland-client-protocol.h` and are NOT exported symbols,
-/// which is why every one is hand-rolled here — and the hand-rolled versions
-/// all did only the first half.
-///
-/// Measured consequence, 2026-08-07: a five-second mouse drag-resize created
-/// 374 `wl_shm_pool`s, ran `CpuFallbackState::drop` 374 times, and left ~370 of
-/// them "still attached" at teardown with object ids climbing monotonically to
-/// 1047 and never recycled. Recycling is the tell: libwayland reuses an id only
-/// after the proxy is destroyed AND the server acknowledges with `delete_id`,
-/// so a monotonically climbing id space is proof the first half never happened.
-///
-/// This is the same defect, and the same fix, as `destroy_data_offer_raw` in
-/// `events.rs` — whose doc comment already spells out that skipping
-/// `wl_proxy_destroy` "leaves the id in the CLIENT's object map". That one was
-/// found via a protocol error; these seven were not, because leaking a proxy is
-/// silent until something counts them.
+/// Free the client-side proxy (`wl_proxy_destroy`) after marshalling a destroy request.
+/// Both steps are needed (matching libwayland's inline `wl_*_destroy`) so the object ID is
+/// released and recycled upon server `delete_id`.
 unsafe fn destroy_proxy_after_request(p: *mut wl_proxy) {
     (ctx().proxy_destroy)(p);
 }
@@ -1366,7 +1314,7 @@ unsafe extern "C" fn xdg_toplevel_resize_impl(
     serial: u32,
     edges: u32,
 ) {
-    // xdg_toplevel.resize: opcode 6, signature "ouu" (MWA-B11).
+    // xdg_toplevel.resize: opcode 6, signature "ouu".
     let f: unsafe extern "C" fn(*mut wl_proxy, u32, *mut wl_seat, u32, u32) =
         std::mem::transmute(ctx().marshal);
     f(t as *mut wl_proxy, 6, seat, serial, edges);

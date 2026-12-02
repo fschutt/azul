@@ -1,22 +1,10 @@
-//! The keyring's stand-in: in a debug build, and in a headless / E2E run of a build with the cargo
-//! feature `test-hooks` (`AZ_BACKEND=headless`, `AZ_E2E_TEST`), one map
-//! for the process - what a callback's request and a worker thread's blocking call both reach -
-//! and, in a build with the hooks where `AZ_KEYRING_FILE` names a file (a test stack's windows
-//! too), that file
-//! (JSON: each namespace's entries under its service name, those of the service every app shared
-//! before namespaces flat at the top), read, changed and written in place under its own OS lock
-//! for every op, so the keyring outlives the run (a test that restarts an app) and the processes of
-//! one test share it. Plaintext: a test's keyring only - such a run never touches the real one -,
-//! and the file is the owner's alone (0600 on Unix, made so also when it exists with broader modes).
-//! Entries live per namespace (keyring service), as in the real keyrings.
+//! In-memory / file-backed stand-in keyring for debug builds and `test-hooks` headless/E2E runs
+//! (`AZ_BACKEND=headless`, `AZ_E2E_TEST`).
 //!
-//! The stand-in has the SAME semantics as the platform backends (the model of
-//! `azul_core::keyring`): an item has a protection level and keeps it; a `Get` of a protected
-//! item answers `WouldPrompt`, an `Unlock` shows the pretend sheet - the scripted user
-//! (`StandInUser`: what is enrolled, what they do at each sheet) decides: `Retrieved`,
-//! `Cancelled`, `Failed`, `LockedOut`, `NotEnrolled` - and a `Biometric` item stored under an
-//! enrolled set that has changed since answers `Invalidated`. So a flow of a protected secret runs
-//! the same on every host, an e2e scenario of it too.
+//! When `AZ_KEYRING_FILE` is set under `test-hooks`, entries are persisted as `0600` JSON under an
+//! OS file lock so multi-process and restart tests share state without touching the real keyring.
+//! Preserves `azul_core::keyring` protection semantics (`WouldPrompt`, `StandInUser` unlock
+//! outcomes, and `Invalidated` on biometric epoch mismatch).
 
 use std::{
     collections::BTreeMap,
@@ -124,8 +112,8 @@ fn answer_in(
             ..
         } => {
             if protection.needs_user() {
-                // A protected item is made behind the user's action only, and never weaker than
-                // asked: a device that cannot meet the level stores nothing.
+                // Protected entries require user interaction and never downgrade when enrolled
+                // hardware/credentials cannot satisfy the requested protection level.
                 if !interaction.user_check() {
                     return KeyringResult::WouldPrompt;
                 }
@@ -207,10 +195,8 @@ pub(super) fn need_in_file(
     read().unwrap_or(KeyringNeed::Error)
 }
 
-/// The file's namespaces. A text value at the top is an entry of the service every app shared
-/// before namespaces (what the test stacks seed); an object is one namespace's entries: each a
-/// text (an unprotected secret) or an object with the `secret`, its `protection` (0, 1, 2 as
-/// `KeyringProtection::code`) and the `epoch` it was stored under.
+/// Parses keyring JSON into per-service maps: top-level strings map to `LEGACY_SERVICE`
+/// unprotected secrets; objects hold per-entry secrets or `{secret, protection, epoch}` records.
 fn parse_file(text: &str) -> io::Result<Services> {
     if text.trim().is_empty() {
         return Ok(BTreeMap::new());
@@ -280,13 +266,13 @@ fn entry_value(entry: &Entry) -> serde_json::Value {
     }
 }
 
-/// The file's text: the old service's entries flat at the top (as they were read), every other
-/// namespace as an object; empty namespaces are left out.
+/// Serializes `services` to JSON, writing `LEGACY_SERVICE` entries flat at the top level and
+/// omitting empty namespaces.
 fn file_text(services: &Services) -> io::Result<String> {
     let mut top = serde_json::Map::new();
     for (service, entries) in services {
         if service == KeyringNamespace::LEGACY_SERVICE {
-            // The old shared service never held a protected item: its entries are texts.
+            // `LEGACY_SERVICE` only stores unprotected plain string entries.
             for (key, entry) in entries {
                 top.insert(key.clone(), serde_json::Value::String(entry.secret.clone()));
             }
@@ -323,8 +309,7 @@ fn in_file(
     interaction: Interaction,
     user: &StandInUser,
 ) -> io::Result<KeyringResult> {
-    // The old shared service keeps texts only (its entries sit flat at the top of the file): a
-    // protected item has no place in it, and is not kept there as a weaker one.
+    // Reject protected entries in `LEGACY_SERVICE` rather than downgrading them to plain text.
     if service == KeyringNamespace::LEGACY_SERVICE
         && matches!(req, KeyringRequest::Store { protection, .. } if protection.needs_user())
     {
@@ -341,7 +326,7 @@ fn in_file(
         user,
     );
     if !matches!(req, KeyringRequest::Get { .. } | KeyringRequest::Unlock { .. }) {
-        // In place, never through a rename: a process waiting for the lock holds THIS file open.
+        // Update in place rather than renaming so concurrent processes waiting on `file.lock()` hold this fd.
         let text = file_text(&services)?;
         file.set_len(0)?;
         file.seek(SeekFrom::Start(0))?;

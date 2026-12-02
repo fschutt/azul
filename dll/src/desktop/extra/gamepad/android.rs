@@ -1,50 +1,19 @@
-//! Android gamepad backend — `InputDevice` / `InputManager` via JNI.
+//! Android gamepad backend (`InputDevice` / `InputManager` via JNI).
 //!
-//! Push-based, unlike the desktop gilrs path: Android delivers controller
-//! input as ordinary `KeyEvent` and `MotionEvent` through the activity's input
-//! queue, so there is nothing to poll — the dispatcher's `poll()` is a no-op
-//! here and the Java side calls down whenever a gamepad-source event arrives.
+//! Push-based: Java owns `InputManager.InputDeviceListener` and source filtering (`SOURCE_GAMEPAD` /
+//! `SOURCE_JOYSTICK`) and invokes the JNI callbacks below, so `poll()` is a no-op.
 //!
-//! The Rust/Java split follows `AzulSensors`: Java owns the
-//! `InputManager.InputDeviceListener` and the source filtering, because
-//! `InputDevice.getSources()` and the `SOURCE_GAMEPAD` / `SOURCE_JOYSTICK`
-//! constants are Java-side API with no NDK equivalent, and calls the entry
-//! points below.
+//! Because `GamepadManager::set_state` replaces slots outright, [`PADS`] accumulates partial button,
+//! axis, sensor, and touchpad updates per device ID and publishes complete [`GamepadState`] snapshots.
 //!
-//! # Every entry point publishes the WHOLE pad, and that is a fix
-//!
-//! `GamepadManager::set_state` REPLACES the slot outright, so an entry point
-//! that filled its own fields and left the rest at `Default` erased everything
-//! the other entry points had just published: pressing a button zeroed the
-//! sticks, and moving a stick released every held button. Android is the only
-//! backend where this could happen, because it is the only push-driven one -
-//! the polled backends build a complete snapshot every frame by construction.
-//!
-//! So the per-device state is accumulated HERE, in [`PADS`], and each entry
-//! point updates its own fields and republishes the full snapshot.
-//!
-//! # The pad's own IMU (8f-i-a)
-//!
-//! `InputDevice.getSensorManager()` (API 31) hands back a `SensorManager`
-//! SCOPED TO THAT CONTROLLER, so a DualSense's gyro arrives separately from
-//! the phone's own. That distinction is the whole point of
-//! `GamepadState::gyro_*`: a game that aims with the pad must not read the
-//! phone. Both Android units already match azul-core's (m/s^2 and rad/s).
-//!
-//! The touch surface is filled ONLY under pointer capture (8f-i-a-ii):
-//! uncaptured, the platform turns a DualShock touchpad into an on-screen
-//! mouse pointer and exposes nothing; while `CallbackInfo::set_pointer_lock`
-//! holds `View.requestPointerCapture`, the surface arrives as a
-//! `SOURCE_TOUCHPAD` captured-pointer event with absolute positions, which
-//! `AzulGamepad.onCapturedPointer` normalises and forwards to
-//! `nativeOnTouchpad`. Without a capture `touchpad_active` stays false.
+//! - API 31 `InputDevice.getSensorManager()` provides controller-scoped IMU readings (`m/s^2`, `rad/s`).
+//! - Touchpad coordinates arrive only during pointer capture (`View.requestPointerCapture`,
+//!   `SOURCE_TOUCHPAD`), normalized by `AzulGamepad.onCapturedPointer`.
 
 use azul_core::gamepad::{GamepadButton, GamepadId, GamepadState};
 use super::{apply_axial_deadzone, apply_radial_deadzone};
 
-/// Park a pad's state in the app's `GamepadStates` queue. The input callbacks are JNI entry
-/// points the Java listener calls (`nativeOnButton`, ...), which carry no context pointer: the
-/// App's services are read where `App::run` put them (`process_app`).
+/// Enqueues `state` into the app's `GamepadStates` via `process_app::services()` (JNI callbacks carry no context pointer).
 fn push_gamepad_state(state: GamepadState) {
     if let Some(services) = crate::desktop::process_app::services() {
         services.gamepad.push(state);
@@ -56,13 +25,10 @@ fn push_gamepad_state(state: GamepadState) {
 /// `start()` has the same shape on every platform.
 pub fn start() {}
 
-/// Map an Android `KeyEvent` keycode to a `GamepadButton`.
+/// Maps an Android `KEYCODE_BUTTON_*` constant to a [`GamepadButton`].
 ///
-/// The `KEYCODE_BUTTON_*` values, which are stable Android API constants.
-/// A and B are SWAPPED relative to the Xbox labels on purpose: Android names
-/// them by POSITION (A is the bottom face button) and so does
-/// `GamepadButton::South`, so the mapping is positional on both sides and a
-/// Nintendo-layout pad does not come out mirrored.
+/// Uses positional mapping (`KEYCODE_BUTTON_A` -> `South`, `KEYCODE_BUTTON_B` -> `East`) so
+/// Nintendo-layout pads match physical face button positions.
 fn keycode_to_button(keycode: i32) -> Option<GamepadButton> {
     Some(match keycode {
         96 => GamepadButton::South,         // KEYCODE_BUTTON_A
@@ -86,15 +52,10 @@ fn keycode_to_button(keycode: i32) -> Option<GamepadButton> {
     })
 }
 
-/// Per-pad ACCUMULATED state, keyed by Android device id.
-///
-/// The accumulator itself lives in the shared `mod.rs` so its behaviour can be
-/// TESTED - this file is `cfg`-gated to a target this machine never runs tests
-/// on, and the accumulation is exactly the part that goes wrong silently.
+/// Per-pad accumulated state keyed by Android device ID (shared `PadAccumulator` is unit-tested in `mod.rs`).
 static PADS: std::sync::Mutex<Option<super::PadAccumulator>> = std::sync::Mutex::new(None);
 
-/// Update one pad's accumulated state and hand back the FULL snapshot to
-/// publish. `None` only if the lock is poisoned.
+/// Updates one pad's accumulated state and returns the full snapshot, or `None` if the mutex is poisoned.
 fn with_pad(device_id: i32, f: impl FnOnce(&mut GamepadState)) -> Option<GamepadState> {
     let mut guard = PADS.lock().ok()?;
     Some(
@@ -136,9 +97,7 @@ pub unsafe extern "system" fn Java_com_azul_gamepad_AzulGamepad_nativeOnButton(
     push_gamepad_state(state);
 }
 
-/// The pad's touch surface under pointer capture (8f-i-a-ii): two fingers
-/// (8f-i-a-ii-a), normalised 0..1, y up (the Java side flipped it).
-/// `active == 0` is the lift-off of that slot.
+/// Touchpad contact update under pointer capture: two fingers normalized to `0..=1` (y-up); `active == 0` marks lift-off.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_gamepad_AzulGamepad_nativeOnTouchpad(
     _env: *mut core::ffi::c_void,
@@ -169,17 +128,9 @@ pub unsafe extern "system" fn Java_com_azul_gamepad_AzulGamepad_nativeOnTouchpad
     push_gamepad_state(state);
 }
 
-/// A gamepad's axes moved.
+/// Handles gamepad axis motion (`AXIS_X`/`AXIS_Y` left stick, `AXIS_Z`/`AXIS_RZ` right stick per Android convention).
 ///
-/// Android names them `AXIS_X`/`AXIS_Y` for the left stick and
-/// `AXIS_Z`/`AXIS_RZ` for the right — NOT `AXIS_RX`/`AXIS_RY`, which is the
-/// mapping most controllers actually report and the one every Android gamepad
-/// sample uses. Getting that wrong swaps the right stick for two dead axes.
-///
-/// The hat is a pair of axes, not buttons: `AXIS_HAT_X`/`AXIS_HAT_Y` each
-/// report -1, 0 or +1, so a d-pad on a gamepad-source device arrives here and
-/// a d-pad on a dpad-source device arrives as key events. Both are folded
-/// into the same four buttons.
+/// Folds `AXIS_HAT_X`/`AXIS_HAT_Y` (`-1`, `0`, `+1`) into the same D-pad bits as key events.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_gamepad_AzulGamepad_nativeOnAxes(
     _env: *mut core::ffi::c_void,
@@ -235,18 +186,9 @@ pub unsafe extern "system" fn Java_com_azul_gamepad_AzulGamepad_nativeOnAxes(
     push_gamepad_state(state);
 }
 
-/// A reading from the CONTROLLER's own accelerometer or gyroscope.
+/// Handles a controller-scoped accelerometer or gyroscope reading (`InputDevice.getSensorManager()`).
 ///
-/// `InputDevice.getSensorManager()` (API 31) scopes a `SensorManager` to one
-/// input device, which is what makes this the PAD's motion and not the
-/// phone's - the distinction `GamepadState::gyro_*` exists for.
-///
-/// `kind` is Android's own `Sensor.getType()`, passed through unchanged: any
-/// other type is ignored rather than mapped, so a device that also reports a
-/// magnetometer or a step counter cannot land in the gyro fields.
-///
-/// Units need no conversion - Android reports m/s^2 and rad/s, which are
-/// already `GamepadState`'s.
+/// `kind` is Android's `Sensor.getType()` in `m/s^2` / `rad/s`; unrecognized sensor types are ignored.
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_gamepad_AzulGamepad_nativeOnMotionSensor(
     _env: *mut core::ffi::c_void,
@@ -284,8 +226,7 @@ pub unsafe extern "system" fn Java_com_azul_gamepad_AzulGamepad_nativeOnDeviceCh
     connected: i32,
 ) {
     if connected == 0 {
-        // Drop the accumulated state, or a pad reconnecting on the same device
-        // id would come back with its old buttons held and its old gyro.
+        // Clear accumulated state so a reconnected pad on the same ID starts fresh.
         if let Ok(mut guard) = PADS.lock() {
             if let Some(acc) = guard.as_mut() {
                 acc.forget(device_id as u32);

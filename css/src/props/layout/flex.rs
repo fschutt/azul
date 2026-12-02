@@ -18,12 +18,11 @@ use crate::{
 
 // --- flex-grow ---
 
-/// Represents a `flex-grow` attribute, which dictates what proportion of the
-/// remaining space in the flex container should be assigned to the item.
-/// Default: 0
+/// Represents a `flex-grow` attribute, which dictates what proportion of the remaining space in the flex container should be assigned to the item. Default: 0
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutFlexGrow {
+    /// Wrapped inner value for `LayoutFlexGrow`.
     pub inner: FloatValue,
 }
 
@@ -85,11 +84,14 @@ impl_display! { FlexGrowParseError<'a>, {
     NegativeValue(s) => format!("Invalid flex-grow value: \"{}\". Flex-grow cannot be negative", s),
 }}
 
+/// Owned parse error returned when parsing a `flex grow` CSS value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum FlexGrowParseErrorOwned {
+    /// Numeric value could not be parsed as a valid float.
     ParseFloat(ParseFloatErrorWithInput),
+    /// Value cannot be negative for this CSS property.
     NegativeValue(AzString),
 }
 
@@ -143,12 +145,11 @@ pub fn parse_layout_flex_grow(input: &str) -> Result<LayoutFlexGrow, FlexGrowPar
 
 // --- flex-shrink ---
 
-/// Represents a `flex-shrink` attribute, which dictates what proportion of
-/// the negative space in the flex container should be removed from the item.
-/// Default: 1
+/// Represents a `flex-shrink` attribute, which dictates what proportion of the negative space in the flex container should be removed from the item. Default: 1
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutFlexShrink {
+    /// Wrapped inner value for `LayoutFlexShrink`.
     pub inner: FloatValue,
 }
 
@@ -196,11 +197,14 @@ impl_display! { FlexShrinkParseError<'a>, {
     NegativeValue(s) => format!("Invalid flex-shrink value: \"{}\". Flex-shrink cannot be negative", s),
 }}
 
+/// Owned parse error returned when parsing a `flex shrink` CSS value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum FlexShrinkParseErrorOwned {
+    /// Numeric value could not be parsed as a valid float.
     ParseFloat(ParseFloatErrorWithInput),
+    /// Value cannot be negative for this CSS property.
     NegativeValue(AzString),
 }
 
@@ -254,17 +258,19 @@ pub fn parse_layout_flex_shrink(input: &str) -> Result<LayoutFlexShrink, FlexShr
 
 // --- flex-direction ---
 
-/// Represents a `flex-direction` attribute, which establishes the main-axis,
-/// thus defining the direction flex items are placed in the flex container.
-/// Default: `Row`
+/// Represents a `flex-direction` attribute, which establishes the main-axis, thus defining the direction flex items are placed in the flex container. Default: `Row`
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutFlexDirection {
+    /// CSS `flex-direction: row`.
     #[default]
     Row,
+    /// CSS `flex-direction: row-reverse`.
     RowReverse,
+    /// CSS `flex-direction: column`.
     Column,
+    /// CSS `flex-direction: column-reverse`.
     ColumnReverse,
 }
 
@@ -272,11 +278,14 @@ pub enum LayoutFlexDirection {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum LayoutAxis {
+    /// Horizontal inline layout axis.
     Horizontal,
+    /// Vertical block layout axis.
     Vertical,
 }
 
 impl LayoutFlexDirection {
+    /// Returns the `LayoutAxis` (Horizontal or Vertical) that this flex-direction lays items along.
     #[must_use]
     pub const fn get_axis(&self) -> LayoutAxis {
         match self {
@@ -285,6 +294,7 @@ impl LayoutFlexDirection {
         }
     }
 
+    /// Returns `true` if this flex-direction is a reversed variant (`RowReverse` or `ColumnReverse`).
     #[must_use]
     pub const fn is_reverse(&self) -> bool {
         matches!(self, Self::RowReverse | Self::ColumnReverse)
@@ -315,10 +325,12 @@ impl_display! { FlexDirectionParseError<'a>, {
     InvalidValue(s) => format!("Invalid flex-direction value: \"{}\"", s),
 }}
 
+/// Owned parse error returned when parsing a CSS `flex direction` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum FlexDirectionParseErrorOwned {
+    /// Invalid or unrecognized `flex direction` token.
     InvalidValue(AzString),
 }
 
@@ -362,16 +374,17 @@ pub fn parse_layout_flex_direction(
 
 // --- flex-wrap ---
 
-/// Represents a `flex-wrap` attribute, which determines whether flex items
-/// are forced onto one line or can wrap onto multiple lines.
-/// Default: `NoWrap`
+/// Represents a `flex-wrap` attribute, which determines whether flex items are forced onto one line or can wrap onto multiple lines. Default: `NoWrap`
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutFlexWrap {
+    /// CSS `flex-wrap: wrap`.
     Wrap,
+    /// CSS `flex-wrap: no-wrap`.
     #[default]
     NoWrap,
+    /// CSS `flex-wrap: wrap-reverse`.
     WrapReverse,
 }
 
@@ -398,10 +411,12 @@ impl_display! { FlexWrapParseError<'a>, {
     InvalidValue(s) => format!("Invalid flex-wrap value: \"{}\"", s),
 }}
 
+/// Owned parse error returned when parsing a `flex wrap` CSS value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum FlexWrapParseErrorOwned {
+    /// Unrecognized or invalid `flex wrap` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -440,21 +455,27 @@ pub fn parse_layout_flex_wrap(input: &str) -> Result<LayoutFlexWrap, FlexWrapPar
 
 // --- justify-content ---
 
-/// Represents a `justify-content` attribute, which defines the alignment
-/// along the main axis.
-/// Default: `Start` (flex-start)
+/// Represents a `justify-content` attribute, which defines the alignment along the main axis. Default: `Start` (flex-start)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutJustifyContent {
+    /// CSS `justify-content: flex-start` main-axis distribution.
     FlexStart,
+    /// CSS `justify-content: flex-end` main-axis distribution.
     FlexEnd,
+    /// CSS `justify-content: start` main-axis distribution.
     #[default]
     Start,
+    /// CSS `justify-content: end` main-axis distribution.
     End,
+    /// CSS `justify-content: center` main-axis distribution.
     Center,
+    /// CSS `justify-content: space-between` main-axis distribution.
     SpaceBetween,
+    /// CSS `justify-content: space-around` main-axis distribution.
     SpaceAround,
+    /// CSS `justify-content: space-evenly` main-axis distribution.
     SpaceEvenly,
 }
 
@@ -486,10 +507,12 @@ impl_display! { JustifyContentParseError<'a>, {
     InvalidValue(s) => format!("Invalid justify-content value: \"{}\"", s),
 }}
 
+/// Owned parse error returned when parsing a CSS `justify content` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum JustifyContentParseErrorOwned {
+    /// Invalid or unrecognized `justify content` token.
     InvalidValue(AzString),
 }
 
@@ -537,18 +560,21 @@ pub fn parse_layout_justify_content(
 
 // --- align-items ---
 
-/// Represents an `align-items` attribute, which defines the default behavior for
-/// how flex items are laid out along the cross axis on the current line.
-/// Default: `Stretch`
+/// Represents an `align-items` attribute, which defines the default behavior for how flex items are laid out along the cross axis on the current line. Default: `Stretch`
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutAlignItems {
+    /// CSS `align-items: stretch` container cross-axis alignment.
     #[default]
     Stretch,
+    /// CSS `align-items: center` container cross-axis alignment.
     Center,
+    /// CSS `align-items: start` container cross-axis alignment.
     Start,
+    /// CSS `align-items: end` container cross-axis alignment.
     End,
+    /// CSS `align-items: baseline` container cross-axis alignment.
     Baseline,
 }
 
@@ -577,10 +603,12 @@ impl_display! { AlignItemsParseError<'a>, {
     InvalidValue(s) => format!("Invalid align-items value: \"{}\"", s),
 }}
 
+/// Owned parse error returned when parsing a CSS `align items` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum AlignItemsParseErrorOwned {
+    /// Invalid or unrecognized `align items` token.
     InvalidValue(AzString),
 }
 
@@ -623,19 +651,23 @@ pub fn parse_layout_align_items(input: &str) -> Result<LayoutAlignItems, AlignIt
 
 // --- align-content ---
 
-/// Represents an `align-content` attribute, which aligns a flex container's lines
-/// within it when there is extra space in the cross-axis.
-/// Default: `Stretch`
+/// Represents an `align-content` attribute, which aligns a flex container's lines within it when there is extra space in the cross-axis. Default: `Stretch`
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutAlignContent {
+    /// CSS `align-content: stretch` multi-line cross-axis distribution.
     #[default]
     Stretch,
+    /// CSS `align-content: center` multi-line cross-axis distribution.
     Center,
+    /// CSS `align-content: start` multi-line cross-axis distribution.
     Start,
+    /// CSS `align-content: end` multi-line cross-axis distribution.
     End,
+    /// CSS `align-content: space-between` multi-line cross-axis distribution.
     SpaceBetween,
+    /// CSS `align-content: space-around` multi-line cross-axis distribution.
     SpaceAround,
 }
 
@@ -665,10 +697,12 @@ impl_display! { AlignContentParseError<'a>, {
     InvalidValue(s) => format!("Invalid align-content value: \"{}\"", s),
 }}
 
+/// Owned parse error returned when parsing a CSS `align content` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum AlignContentParseErrorOwned {
+    /// Invalid or unrecognized `align content` token.
     InvalidValue(AzString),
 }
 
@@ -714,19 +748,23 @@ pub fn parse_layout_align_content(
 
 // --- align-self ---
 
-/// Represents an `align-self` attribute, which allows the default alignment
-/// (or the one specified by align-items) to be overridden for individual flex items.
-/// Default: `Auto`
+/// CSS `align-self` property overriding `align-items` for an individual flex item (defaults to `Auto`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutAlignSelf {
+    /// CSS `align-self: auto` item cross-axis alignment.
     #[default]
     Auto,
+    /// CSS `align-self: stretch` item cross-axis alignment.
     Stretch,
+    /// CSS `align-self: center` item cross-axis alignment.
     Center,
+    /// CSS `align-self: start` item cross-axis alignment.
     Start,
+    /// CSS `align-self: end` item cross-axis alignment.
     End,
+    /// CSS `align-self: baseline` item cross-axis alignment.
     Baseline,
 }
 
@@ -773,10 +811,12 @@ impl_display! { AlignSelfParseError<'a>, {
     InvalidValue(s) => format!("Invalid align-self value: \"{}\"", s),
 }}
 
+/// Owned parse error returned when parsing a CSS `align self` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum AlignSelfParseErrorOwned {
+    /// Invalid or unrecognized `align self` token.
     InvalidValue(AzString),
 }
 
@@ -877,10 +917,12 @@ impl_display! { FlexBasisParseError<'a>, {
     InvalidValue(e) => format!("Invalid flex-basis value: \"{}\"", e),
 }}
 
+/// Owned parse error returned when parsing a `flex basis` CSS value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum FlexBasisParseErrorOwned {
+    /// Unrecognized or invalid `flex basis` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -1175,10 +1217,7 @@ mod autotest_generated {
         assert!(min.inner.get() < 0.0);
     }
 
-    /// `const_new()` stores `value * 1000` in an `isize`, so the largest safe
-    /// input is `isize::MAX / 1000`. Anything above that overflows the
-    /// multiplication (debug-panic / release-wrap) — this pins the documented
-    /// safe boundary. See the report note on `const_new` overflow.
+    /// `const_new()` scales by 1000 in `isize`, so inputs above `isize::MAX / 1000` overflow.
     #[test]
     fn flex_grow_const_new_at_safe_encoding_boundary() {
         let hi = isize::MAX / 1000;
@@ -1394,9 +1433,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // Parser-gated tests
-    // =====================================================================
 
     // --- flex-grow / flex-shrink (numeric parsers) -----------------------
 
@@ -1466,7 +1503,7 @@ mod autotest_generated {
         assert_eq!(parse_layout_flex_grow("+2.5").unwrap().inner.get(), 2.5);
         assert_eq!(parse_layout_flex_grow(".5").unwrap().inner.get(), 0.5);
 
-        // Signed zero is accepted and normalised to +0.
+        // Signed zero is accepted and normalized to +0.
         let neg_zero = parse_layout_flex_grow("-0").unwrap();
         assert_eq!(neg_zero.inner.get(), 0.0);
         assert_eq!(neg_zero.inner.number(), 0);
@@ -1485,8 +1522,8 @@ mod autotest_generated {
             Err(FlexGrowParseError::NegativeValue(_))
         ));
 
-        // Sub-quantum negatives (|v| < 0.001) truncate to 0 and are ACCEPTED —
-        // the negative check runs after the fixed-point quantisation.
+        // Sub-quantum negatives (|v| < 0.001) truncate to 0 and are accepted because
+        // the negative check runs after fixed-point quantization.
         let tiny_neg = parse_layout_flex_grow("-0.0001").unwrap();
         assert_eq!(tiny_neg.inner.get(), 0.0);
         assert_eq!(parse_layout_flex_grow("-1e-30").unwrap().inner.get(), 0.0);
@@ -1502,7 +1539,7 @@ mod autotest_generated {
             assert!(parsed.inner.get() >= 0.0);
         }
 
-        // Denormal-scale positives quantise to 0 rather than erroring.
+        // Denormal-scale positives quantize to 0 rather than erroring.
         assert_eq!(parse_layout_flex_grow("1e-40").unwrap().inner.get(), 0.0);
 
         // "NaN" is a valid Rust float literal, so it reaches the fixed-point
@@ -1547,7 +1584,7 @@ mod autotest_generated {
     }
 
     /// The error must carry the *original* (untrimmed) input, not the trimmed
-    /// slice — callers rely on it to point back into the source CSS.
+    /// slice -- callers rely on it to point back into the source CSS.
     #[cfg(feature = "parser")]
     #[test]
     fn flex_grow_error_preserves_untrimmed_input() {
@@ -1671,7 +1708,7 @@ mod autotest_generated {
             "inf",
             "9223372036854775807",
             "\u{1F600}",
-            "row\u{200B}", // zero-width space is NOT css whitespace
+            "row\u{200B}", // zero-width space is not CSS whitespace
             "row\u{0}",    // embedded NUL
             "row row",
             "row;",
@@ -1691,8 +1728,7 @@ mod autotest_generated {
         }
     }
 
-    /// CSS keywords are ASCII case-insensitive, but these parsers match
-    /// case-sensitively. Pinned as current behaviour (see report).
+    /// CSS keywords are ASCII case-insensitive, but these parsers match case-sensitively.
     #[cfg(feature = "parser")]
     #[test]
     fn keyword_parsers_are_case_sensitive() {
@@ -1867,12 +1903,12 @@ mod autotest_generated {
             parse_layout_flex_basis("-0").unwrap(),
             LayoutFlexBasis::Exact(PixelValue::px(0.0))
         );
-        // Negative lengths are accepted even though CSS forbids them (see report).
+        // Pin current behavior: negative lengths are accepted even though CSS forbids them.
         assert_eq!(
             parse_layout_flex_basis("-5px").unwrap(),
             LayoutFlexBasis::Exact(PixelValue::px(-5.0))
         );
-        // Whitespace *inside* the token is tolerated (see report).
+        // Pin current behavior: whitespace inside the token is tolerated.
         assert_eq!(
             parse_layout_flex_basis("5 px").unwrap(),
             LayoutFlexBasis::Exact(PixelValue::px(5.0))

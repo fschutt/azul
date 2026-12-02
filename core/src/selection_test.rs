@@ -28,8 +28,8 @@ mod audit_tests {
     #[test]
     fn primary_tracked_by_id_not_vec_position() {
         let mut mc = state(100);
-        // Add a cursor at an EARLIER position; after merge_overlapping's sort it
-        // becomes the vector's FIRST element, but it is the primary (last added).
+        // Add a cursor at an earlier position; after merge_overlapping's sort it
+        // becomes the vector's first element, while remaining the primary (last added).
         let b = mc.add_cursor(cursor(0));
         assert_eq!(mc.len(), 2);
         // The primary must be the just-added cursor at byte 0, not the
@@ -64,9 +64,7 @@ mod audit_tests {
 mod autotest_generated {
     use super::*;
 
-    // ---------------------------------------------------------------------
     // Fixtures
-    // ---------------------------------------------------------------------
 
     /// Cursor in run 0 at `byte`, Leading affinity.
     fn c(byte: u32) -> TextCursor {
@@ -101,8 +99,7 @@ mod autotest_generated {
         MultiCursorState::new_with_cursor(c(byte), test_block(0), 0)
     }
 
-    /// A `MultiCursorState` with zero selections — "should not normally happen",
-    /// so every getter must survive it.
+    /// Empty `MultiCursorState` used to verify getters handle zero selections safely.
     fn empty_state() -> MultiCursorState {
         MultiCursorState {
             selections: Vec::new(),
@@ -120,9 +117,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // Invariant checkers (documented in `MultiCursorState`'s `## Invariants`)
-    // ---------------------------------------------------------------------
+    // Invariant checkers
 
     /// `selections` is sorted by position and non-overlapping.
     fn assert_sorted_nonoverlapping(mc: &MultiCursorState) {
@@ -168,9 +163,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // SelectionId::new  (constructor)
-    // =====================================================================
+    // SelectionId::new
 
     #[test]
     fn selection_id_new_is_unique_and_strictly_increasing() {
@@ -200,9 +193,7 @@ mod autotest_generated {
         assert!(a.inner > 0 && b.inner > 0);
     }
 
-    // =====================================================================
     // SelectionState::add
-    // =====================================================================
 
     #[test]
     fn selection_state_add_dedups_identical_cursors() {
@@ -278,9 +269,7 @@ mod autotest_generated {
         assert_eq!(st.selections.as_ref()[0], Selection::Cursor(c(5)));
     }
 
-    // =====================================================================
-    // MultiCursorState::new_with_cursor  (constructor)
-    // =====================================================================
+    // MultiCursorState::new_with_cursor
 
     #[test]
     fn new_with_cursor_invariants_hold() {
@@ -320,9 +309,7 @@ mod autotest_generated {
         assert_ne!(a.primary_id, b.primary_id);
     }
 
-    // =====================================================================
     // add_cursor / add_selection
-    // =====================================================================
 
     #[test]
     fn add_cursor_at_same_position_merges_to_one() {
@@ -456,9 +443,7 @@ mod autotest_generated {
         assert_primary_resolves(&mc);
     }
 
-    // =====================================================================
     // remove_selection
-    // =====================================================================
 
     #[test]
     fn remove_selection_unknown_id_returns_false_and_changes_nothing() {
@@ -508,9 +493,7 @@ mod autotest_generated {
         assert_primary_resolves(&mc);
     }
 
-    // =====================================================================
     // get_primary / get_primary_mut / get_primary_cursor / to_selections / len
-    // =====================================================================
 
     #[test]
     fn empty_state_getters_return_none_without_panicking() {
@@ -530,7 +513,7 @@ mod autotest_generated {
     fn get_primary_falls_back_to_last_when_primary_id_is_dangling() {
         let mut mc = state(0);
         let _ = mc.add_cursor(c(10));
-        mc.primary_id = SelectionId::new(); // dangling: names nothing in the vec
+        mc.primary_id = SelectionId::new(); // dangling ID not present in the vec
         let p = mc.get_primary().expect("must fall back, not return None");
         assert_eq!(p.id, mc.selections.last().unwrap().id);
         assert_eq!(mc.get_primary_cursor(), Some(c(10)));
@@ -631,9 +614,7 @@ mod autotest_generated {
         assert!(!mc.is_empty());
     }
 
-    // =====================================================================
     // update_from_edit_result
-    // =====================================================================
 
     #[test]
     fn update_from_edit_result_with_empty_slice_clears_everything() {
@@ -703,9 +684,7 @@ mod autotest_generated {
         assert_eq!(mc.to_selections(), big);
     }
 
-    // =====================================================================
     // set_single_cursor / set_single_range
-    // =====================================================================
 
     #[test]
     fn set_single_cursor_collapses_all_selections() {
@@ -763,9 +742,7 @@ mod autotest_generated {
         assert_eq!(mc, first, "re-setting the same cursor must reuse the id");
     }
 
-    // =====================================================================
     // merge_overlapping
-    // =====================================================================
 
     #[test]
     fn merge_overlapping_on_empty_and_single_is_a_noop() {
@@ -936,13 +913,9 @@ mod autotest_generated {
 
     #[test]
     fn merge_overlapping_primary_should_follow_its_merge_chain() {
-        // Same setup as above. `merge_overlapping` records `new_primary = sel.id`
-        // when the chain's head is the primary, but the head's id is then
-        // overwritten by the *next* merge, so `new_primary` points at an id that
-        // no longer exists. ensure_primary_valid() then silently adopts the
-        // vector's LAST element — the unrelated cursor at byte 100.
-        //
-        // Expected: the primary follows the merged selection it was part of (byte 0).
+        // When `merge_overlapping` collapses a multi-step chain whose head was primary,
+        // `primary_id` must follow the resulting merged selection (byte 0) rather than
+        // falling back to the last cursor (byte 100).
         let mut mc = empty_state();
         let ids: Vec<SelectionId> = (0..4).map(|_| SelectionId::new()).collect();
         mc.selections = vec![
@@ -960,9 +933,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // move_all_cursors
-    // =====================================================================
 
     #[test]
     fn move_all_cursors_identity_leaves_positions_unchanged() {
@@ -1002,7 +973,7 @@ mod autotest_generated {
         mc.set_single_range(rng(3, 9));
         mc.move_all_cursors(false, |cur| c(cur.cluster_id.start_byte_in_run + 1));
         assert_eq!(mc.len(), 1);
-        // Collapses to the boundary WITHOUT stepping past it (not byte 10).
+        // Collapses to the boundary without stepping past it (not byte 10).
         assert_eq!(mc.selections[0].selection, Selection::Cursor(c(9)));
     }
 
@@ -1139,9 +1110,7 @@ mod autotest_generated {
         assert!(mc.len() <= 7);
     }
 
-    // =====================================================================
     // remap_node_ids
-    // =====================================================================
 
     #[test]
     fn remap_node_ids_for_a_different_dom_is_a_noop() {
@@ -1229,9 +1198,7 @@ mod autotest_generated {
         assert_eq!(mc.len(), 1);
     }
 
-    // =====================================================================
-    // selection_start_pos / selection_end_pos  (private helpers)
-    // =====================================================================
+    // selection_start_pos / selection_end_pos
 
     #[test]
     fn selection_pos_helpers_normalize_reversed_ranges() {
@@ -1300,9 +1267,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // TextSelection
-    // =====================================================================
 
     #[test]
     fn new_collapsed_invariants_hold() {
@@ -1361,9 +1326,7 @@ mod autotest_generated {
 
     #[test]
     fn ranges_for_block_returns_every_range_the_block_carries() {
-        // A Ctrl+D session puts all of its occurrences in ONE block, so the
-        // carrier has to be a list — the map used to hold a single range and
-        // every occurrence but one was unexpressible.
+        // Multi-occurrence selection (e.g. Ctrl+D) requires multiple ranges per block.
         let block = test_block(3);
         let mut sel = TextSelection::new_collapsed(block, c(0));
         let first = SelectionRange {
@@ -1441,9 +1404,7 @@ mod owner_tests {
         MultiCursorState::new_with_cursor(cursor(0), block(), 0)
     }
 
-    // ------------------------------------------------------------------
-    // U3: a selection is `(owner, id)`; the engine acts on LOCAL only
-    // ------------------------------------------------------------------
+    // Owner-scoped selections (`(owner, id)`): engine edits apply to local selections only
 
     fn with_peer(mut mc: MultiCursorState, peer: SelectionOwner, at: u32) -> MultiCursorState {
         assert!(mc.set_owner_selections(peer, &[Selection::Cursor(cursor(at))]));
@@ -1452,10 +1413,8 @@ mod owner_tests {
 
     #[test]
     fn typing_never_lands_on_a_peers_caret() {
-        // THE DEFECT: `to_selections` handed every owner's caret to
-        // `edit_text`, which inserts at each one - so a local keystroke was
-        // typed at the peer's caret too. And `update_from_edit_result` then
-        // rebuilt the list as LOCAL, absorbing the peer after one keystroke.
+        // `to_selections` / `update_from_edit_result` must operate only on local selections
+        // without mutating or absorbing peer selections.
         let bob = SelectionOwner::new(2, 2);
         let mut mc = with_peer(state(), bob, 7);
         let edit_set = mc.to_selections();
@@ -1558,10 +1517,7 @@ mod owner_tests {
         assert_eq!(mc.owners(), vec![SelectionOwner::LOCAL]);
     }
 
-    /// THE POINT OF THE WHOLE FIELD. Two participants' cursors at the same
-    /// place must stay two cursors: merging them would silently delete someone
-    /// from the session - their caret absorbed into another person's and
-    /// repainted in that person's colour.
+    /// Coincident cursors belonging to different owners must not merge into one selection.
     #[test]
     fn two_owners_at_the_same_position_do_not_merge() {
         let mut mc = state();
@@ -1600,8 +1556,7 @@ mod owner_tests {
         assert_eq!(alice_count, 1, "one owner's overlaps must still collapse");
     }
 
-    /// A remote participant's state is a SNAPSHOT: replacing is what stops a
-    /// missed message leaving a stale caret behind forever.
+    /// Setting a remote owner's selections replaces that owner's snapshot without affecting others.
     #[test]
     fn injecting_replaces_that_owner_and_leaves_the_others_alone() {
         let mut mc = state();
@@ -1638,10 +1593,7 @@ mod owner_tests {
         assert!(mc.selections.iter().any(|s| s.owner.is_local()));
     }
 
-    /// THE LOCAL CARET IS THE ENGINE'S. Letting an app overwrite or delete it
-    /// through the remote door would make every text-editing invariant the
-    /// engine maintains someone else's problem - and removing it would leave
-    /// the document with no caret at all.
+    /// Remote owner mutation APIs must reject attempts to overwrite or remove the local owner.
     #[test]
     fn the_local_owner_cannot_be_injected_or_removed() {
         let mut mc = state();
@@ -1652,7 +1604,7 @@ mod owner_tests {
     }
 }
 
-/// U3-a: a peer's caret moves with the text it is anchored in.
+/// Peer caret shifting across text edits.
 #[cfg(test)]
 mod peer_shift_tests {
     use super::*;
@@ -1710,9 +1662,7 @@ mod peer_shift_tests {
         assert_eq!(RunTextChange::between(0, "gone", ""), Some(change(0, 4, 0)));
     }
 
-    /// Inserting a repeated character: the prefix wins, the change lands
-    /// AFTER the existing copy, and the arithmetic stays consistent (no
-    /// overlap between prefix and suffix).
+    /// Inserting a repeated character places the edit after the existing prefix without overlap.
     #[test]
     fn a_repeated_character_is_placed_after_its_twin() {
         assert_eq!(
@@ -1736,8 +1686,7 @@ mod peer_shift_tests {
         );
     }
 
-    /// U3-a-i: a merge of two runs, a split of one, and a delete spanning
-    /// runs all move a peer caret to the same text it was at.
+    /// Run remaps preserve peer caret positions across run merges, splits, and spanning deletes.
     #[test]
     fn a_run_remap_carries_carets_across_merges_splits_and_spanning_deletes() {
         use crate::selection::{RunRemap, RunTextDiff};
@@ -1831,8 +1780,7 @@ mod peer_shift_tests {
         assert_eq!(peer(&mc, bob), Selection::Cursor(cursor(7)));
     }
 
-    /// A caret AT a pure insert's position is attached to the character that
-    /// follows, so it moves with it.
+    /// A peer caret at a pure insertion point shifts past the inserted text.
     #[test]
     fn an_insert_at_the_caret_pushes_it_after_the_new_text() {
         let (mut mc, bob) = with_peer_at(Selection::Cursor(cursor(4)));
@@ -1881,7 +1829,7 @@ mod peer_shift_tests {
         assert_eq!(mc.get_primary_cursor(), Some(cursor(0)));
     }
 
-    /// U3-b: a change the app's generation brought moves the LOCAL caret too.
+    /// App-driven text edits shift the local caret alongside peer carets.
     #[test]
     fn shift_all_moves_the_local_caret_as_well() {
         let (mut mc, bob) = with_peer_at(Selection::Cursor(cursor(6)));
@@ -1891,7 +1839,7 @@ mod peer_shift_tests {
         assert_eq!(peer(&mc, bob), Selection::Cursor(cursor(8)));
     }
 
-    /// A change on ANOTHER run leaves a caret alone.
+    /// Edits on an unrelated run leave the caret unchanged.
     #[test]
     fn only_the_changed_run_is_affected() {
         let (mut mc, bob) = with_peer_at(Selection::Cursor(cursor(6)));

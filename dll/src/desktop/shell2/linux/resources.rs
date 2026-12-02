@@ -1,7 +1,4 @@
-//! Shared resources for Linux windows
-//!
-//! This module provides a structure that holds resources shared across
-//! all windows in an application: font cache, app data, and system styling.
+//! Shared per-application resources (font cache, app data, system styling) for Linux windows.
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -15,13 +12,7 @@ use super::super::common::{
 use super::linux_settings::LinuxSettings;
 use crate::{desktop::platform_settings::PlatformEnv, log_debug};
 
-/// Shared resources for all windows in a Linux application
-///
-/// This is Arc<>'d and passed to each window on creation, allowing:
-/// - Font cache sharing (expensive to build)
-/// - App data sharing (user's global state)
-/// - System styling sharing (detected once at startup)
-/// - Icon provider sharing (icon packs with fallbacks)
+/// Shared resources (`Arc`) passed to each Linux window for font cache, app data, system style, and icons.
 #[derive(Clone)]
 pub struct AppResources {
     /// Application configuration
@@ -33,12 +24,8 @@ pub struct AppResources {
     /// Async font registry for background font scanning
     pub font_registry: Option<Arc<FcFontRegistry>>,
 
-    /// THE app-level font manager, shared by every window on this connection.
-    ///
-    /// Without it each window built its own via `LayoutWindow::new(fc_cache)`,
-    /// giving every window a private `embedded_fonts` pool - so a face
-    /// registered while laying out one window was invisible to the next. See
-    /// `layout_window_sharing_fonts`.
+    /// App-level font manager shared across all windows on this connection so embedded fonts
+    /// registered in one window remain visible to others.
     pub font_manager: Option<
         std::sync::Arc<azul_layout::font_traits::FontManager<azul_css::props::basic::FontRef>>,
     >,
@@ -51,9 +38,8 @@ pub struct AppResources {
     /// placeholder created in `new()` is overwritten there.
     pub undo_manager: SharedUndoManager,
 
-    /// What the app chose and configured, shared by every window of it: its mode and language
-    /// (a window opened after a switch starts in them), the natural-scrolling preference the
-    /// compositor reports, the two config flags. The App's own, like `undo_manager`.
+    /// Shared app configuration and compositor preferences (mode, language, natural scrolling)
+    /// across all windows, matching `undo_manager`.
     pub app_shared: Arc<AppShared>,
 
     /// System styling detected at startup (theme, colors, fonts, etc.)

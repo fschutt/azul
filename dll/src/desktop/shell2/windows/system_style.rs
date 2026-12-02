@@ -1,13 +1,7 @@
-//! Native Windows system style discovery via LoadLibrary + GetProcAddress.
+//! Native Windows system style discovery via `LoadLibraryA` / `GetProcAddress` and direct
+//! registry/locale Win32 calls (`RegGetValueW`, `GetUserDefaultLocaleName`, no child processes).
 //!
-//! This module loads `User32.dll` at runtime (the accent, the dark mode, the build number and the
-//! accessibility flags come from the registry through `RegGetValueW`, the language from
-//! `GetUserDefaultLocaleName`: no process is started, see `native_reg_query`),
-//! queries system metrics, colours, and input timing, then immediately frees
-//! the library handles.
-//!
-//! No external crates are required — all calls go through `kernel32` functions
-//! which are always available on Windows.
+//! Queries `User32.dll` for system metrics, colors, and input timing, then frees loaded handles.
 
 #![allow(non_snake_case)]
 
@@ -24,7 +18,7 @@ use azul_css::{
     },
 };
 
-// ── kernel32 functions (always linked on Windows) ────────────────────────
+// kernel32 functions (always linked on Windows)
 
 extern "system" {
     fn LoadLibraryA(name: *const u8) -> *mut c_void;
@@ -32,7 +26,7 @@ extern "system" {
     fn FreeLibrary(module: *mut c_void) -> i32;
 }
 
-// ── Win32 constants ──────────────────────────────────────────────────────
+// Win32 constants
 
 const SM_CXDOUBLECLK: i32 = 36;
 const SM_CYDOUBLECLK: i32 = 37;
@@ -56,7 +50,7 @@ const SPI_GETCARETWIDTH: u32 = 0x2006;
 const FE_FONTSMOOTHINGSTANDARD: u32 = 1;
 const FE_FONTSMOOTHINGCLEARTYPE: u32 = 2;
 
-// ── Function pointer types ───────────────────────────────────────────────
+// Function pointer types
 
 type FnGetSystemMetrics = unsafe extern "system" fn(i32) -> i32;
 type FnGetDoubleClickTime = unsafe extern "system" fn() -> u32;
@@ -64,7 +58,7 @@ type FnGetCaretBlinkTime = unsafe extern "system" fn() -> u32;
 type FnSystemParametersInfoW = unsafe extern "system" fn(u32, u32, *mut c_void, u32) -> i32;
 type FnGetSysColor = unsafe extern "system" fn(i32) -> u32;
 
-// ── Library wrapper ──────────────────────────────────────────────────────
+// Library wrapper
 
 struct User32 {
     GetSystemMetrics: FnGetSystemMetrics,
@@ -114,7 +108,7 @@ impl Drop for User32 {
     }
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────
+// Helpers
 
 fn color_from_sys(u32: &FnGetSysColor, index: i32) -> ColorU {
     let c = unsafe { u32(index) };
@@ -125,7 +119,7 @@ fn color_from_sys(u32: &FnGetSysColor, index: i32) -> ColorU {
     ColorU::new_rgb(r, g, b)
 }
 
-// ── Public entry point ───────────────────────────────────────────────────
+// Public entry point
 
 /// Discover Windows system style via LoadLibrary.
 ///
@@ -154,7 +148,7 @@ pub(crate) fn discover_timed(
     let mut raw = RawWindows::default();
 
     unsafe {
-        // ── Input metrics ────────────────────────────────────────────
+        // Input metrics
         style.input = InputMetrics {
             double_click_time_ms: (u32_lib.GetDoubleClickTime)(),
             double_click_distance_px: (u32_lib.GetSystemMetrics)(SM_CXDOUBLECLK) as f32,
@@ -192,10 +186,8 @@ pub(crate) fn discover_timed(
             },
         };
 
-        // ── System colours (classic GetSysColor) ─────────────────────
-        // COLOR_WINDOW = 5, COLOR_WINDOWTEXT = 8, COLOR_HIGHLIGHT = 13,
-        // COLOR_HIGHLIGHTTEXT = 14, COLOR_BTNFACE = 15, COLOR_BTNTEXT = 18,
-        // COLOR_GRAYTEXT = 17
+        // System colors (classic GetSysColor: COLOR_WINDOW=5, WINDOWTEXT=8, HIGHLIGHT=13,
+        // HIGHLIGHTTEXT=14, BTNFACE=15, BTNTEXT=18, GRAYTEXT=17)
         style.colors.window_background =
             OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 5));
         style.colors.text = OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 8));
@@ -205,13 +197,8 @@ pub(crate) fn discover_timed(
         style.colors.button_face = OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 15));
         style.colors.button_text = OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 18));
         style.colors.disabled_text = OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 17));
-        // The rest of the semantic slots that have a classic counterpart.
-        // Outside high contrast `adopt_theme_palette` below replaces the
-        // palette wholesale (GetSysColor stays light in dark mode); under
-        // high contrast these ARE the user's colours.
-        // COLOR_WINDOW = 5 (edit fields), COLOR_HIGHLIGHT = 13,
-        // COLOR_HIGHLIGHTTEXT = 14, COLOR_BTNSHADOW = 16, COLOR_GRAYTEXT = 17,
-        // COLOR_HOTLIGHT = 26 (hyperlinks)
+        // Remaining semantic slots (kept under high contrast; otherwise replaced by `adopt_theme_palette`):
+        // COLOR_WINDOW=5, HIGHLIGHT=13, HIGHLIGHTTEXT=14, BTNSHADOW=16, GRAYTEXT=17, HOTLIGHT=26.
         style.colors.control_background =
             OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 5));
         style.colors.placeholder_text =
@@ -222,7 +209,7 @@ pub(crate) fn discover_timed(
         style.colors.separator = OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 16));
         style.colors.link = OptionColorU::Some(color_from_sys(&u32_lib.GetSysColor, 26));
 
-        // ── Text rendering hints ─────────────────────────────────────
+        // Text rendering hints
         {
             let mut smoothing: i32 = 0;
             (u32_lib.SystemParametersInfoW)(
@@ -250,15 +237,11 @@ pub(crate) fn discover_timed(
             };
         }
 
-        // The accent is NOT read here: `DwmGetColorizationColor` is the
-        // window-FRAME colourisation (0xAARRGGBB with a translucent alpha),
-        // not the UI accent. `discover_windows_cli_extras` reads the real one.
+        // `DwmGetColorizationColor` reports window-frame colorization, not UI accent;
+        // `discover_windows_cli_extras` reads the UI accent from the registry.
 
-        // ── Dark mode detection (registry-based, same as old `io` path)
-        // We keep this simple: check HKCU\...\Personalize\AppsUseLightTheme
-        // via the already-loaded SystemParametersInfoW path is not possible,
-        // so we rely on the GetSysColor heuristic: if window background
-        // luminance < 128, assume dark.
+        // Fallback dark-mode heuristic from `GetSysColor` luminance (< 128);
+        // `discover_windows_cli_extras` checks `AppsUseLightTheme` directly.
         if let Some(ref bg) = style.colors.window_background.as_option() {
             let luma = (bg.r as u16 + bg.g as u16 + bg.b as u16) / 3;
             if luma < 128 {
@@ -266,7 +249,7 @@ pub(crate) fn discover_timed(
             }
         }
 
-        // ── Animation metrics ────────────────────────────────────────
+        // Animation metrics
         {
             // What `SystemParametersInfo` says of the user's accessibility settings; an option
             // whose call failed is one nobody answered, and the style keeps its default.
@@ -284,7 +267,7 @@ pub(crate) fn discover_timed(
             };
         }
 
-        // ── Audio metrics ────────────────────────────────────────────
+        // Audio metrics
         {
             let mut beep: i32 = 1;
             (u32_lib.SystemParametersInfoW)(
@@ -303,7 +286,7 @@ pub(crate) fn discover_timed(
     style.platform = Platform::Windows;
     startup.mark("style:metrics_and_colors_read");
 
-    // ── Registry and locale, read natively ───────────────────────────
+    // Registry and locale, read natively
     discover_windows_cli_extras(&mut style);
     startup.mark("style:theme_and_accent_read");
     style.os_version = detect_windows_version();
@@ -335,16 +318,11 @@ pub(crate) fn discover_timed(
         );
     }
 
-    // The user's stylesheets (`%USERPROFILE%\.azul\css\<theme>\`, and the
-    // legacy `%APPDATA%\azul\styles\<exe>.css`) are not a system style: the
-    // rice loader (`azul_css::rice`) reads them for every window.
+    // Load user stylesheets (`%USERPROFILE%\.azul\css\<theme>\` and legacy `%APPDATA%\azul\styles\<exe>.css`).
 
     discover_windows_riced_style(&mut style);
 
-    // `AZ_MODE=light|dark` overrides the lot — see
-    // `azul_css::system::apply_env_mode_pin`. Applied last so it outranks
-    // every probe above, and reaching the SYSTEM style (not just the cascade)
-    // is what keeps a pinned capture's BACKGROUND in the theme it asked for.
+    // `AZ_MODE=light|dark` overrides discovered mode and theme palette at the system-style level.
     azul_css::system::apply_env_mode_pin(
         &mut style,
         defaults::windows_11_light,
@@ -354,15 +332,8 @@ pub(crate) fn discover_timed(
     style
 }
 
-// ── CLI fallback helpers ────────────────────────────────────────────────
-
-// ── The registry and the locale, read natively ───────────────────────────
-//
-// This discovery used to run `reg.exe` for every registry value (seven processes) and PowerShell for the
-// language: each a process started on the window's thread before the first frame (30 to 100 ms for `reg`,
-// several hundred for PowerShell). The values are read with `RegGetValueW` and `GetUserDefaultLocaleName` now, and
-// handed, as the text `reg query` printed, to the same parsers
-// (`style_discovery::reg_value_text`, `azul_css::system::windows_accent`).
+// Native registry and locale queries (`RegGetValueW` and `GetUserDefaultLocaleName`),
+// formatted for `style_discovery::reg_value_text` and `azul_css::system::windows_accent`.
 
 type FnRegGetValueW =
     unsafe extern "system" fn(isize, *const u16, *const u16, u32, *mut u32, *mut c_void, *mut u32) -> i32;
@@ -467,10 +438,9 @@ fn user_locale_name() -> Option<String> {
     name
 }
 
-/// Enhance an existing `SystemStyle` with registry-based dark-mode and
-/// accent-colour information obtained via the `reg` CLI.
+/// Enhances `style` with registry-based dark-mode and accent-color settings.
 fn discover_windows_cli_extras(style: &mut azul_css::system::SystemStyle) {
-    // ── Dark mode detection via registry ────────────────────────────
+    // Dark mode detection via registry
     if let Ok(output) = native_reg_query(
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
         &["AppsUseLightTheme"],
@@ -482,14 +452,8 @@ fn discover_windows_cli_extras(style: &mut azul_css::system::SystemStyle) {
         }
     }
 
-    // ── UI accent colour ────────────────────────────────────────────
-    // The accent Windows draws its UI with (what
-    // `UISettings.GetColorValue(UIColorType::Accent)` returns) is
-    // `AccentColorMenu` under Explorer\Accent, next to the `AccentPalette`
-    // shades; DWM's `AccentColor` mirrors it. The parsing lives in
-    // `azul_css::system::windows_accent` so it is tested on every platform.
-    // The selection colours keep their own values: the accent is NOT
-    // copied into `selection_background` any more.
+    // UI accent color (`Explorer\Accent\AccentColorMenu` / `AccentPalette`, falling back to `DWM\AccentColor`).
+    // Selection colors keep their own `GetSysColor` values.
     let accent = native_reg_query(
         windows_accent::EXPLORER_ACCENT_KEY,
         &["AccentColorMenu", "AccentPalette"],
@@ -675,9 +639,7 @@ fn detect_windows_high_contrast() -> BoolCondition {
     BoolCondition::False
 }
 
-/// Detect the Windows display language: the user's locale name from the system
-/// (`GetUserDefaultLocaleName`, what PowerShell's `(Get-Culture).Name` answers, without
-/// starting PowerShell), then the registry `LocaleName` value.
+/// Detects the Windows display language via `GetUserDefaultLocaleName`, falling back to registry `LocaleName`.
 fn detect_language_windows() -> AzString {
     if let Some(lang) = user_locale_name() {
         if !lang.is_empty() {
@@ -698,15 +660,11 @@ fn detect_language_windows() -> AzString {
     AzString::from_const_str("en-US")
 }
 
-/// Check for "riced" style overrides from popular Windows customisation tools.
-///
-/// Currently inspects:
-/// - Windows Terminal `settings.json` for color scheme colours
-/// - pywal `colors.json` (available on Windows via WSL or native install)
+/// Applies style overrides from Windows customization tools (Windows Terminal `settings.json` and pywal `colors.json`).
 fn discover_windows_riced_style(style: &mut azul_css::system::SystemStyle) {
     use std::{env, path::PathBuf};
 
-    // ── Windows Terminal colour scheme ──────────────────────────────
+    // Windows Terminal color scheme
     if let Ok(localappdata) = env::var("LOCALAPPDATA") {
         let mut wt_path = PathBuf::from(&localappdata);
         wt_path.push("Packages");
@@ -720,7 +678,7 @@ fn discover_windows_riced_style(style: &mut azul_css::system::SystemStyle) {
         }
     }
 
-    // ── pywal colours (native Windows or WSL) ───────────────────────
+    // pywal colors (native Windows or WSL)
     if let Ok(home) = env::var("USERPROFILE") {
         let mut pywal_path = PathBuf::from(&home);
         pywal_path.push(".cache");
@@ -756,8 +714,7 @@ fn parse_pywal_colors(text: &str, style: &mut azul_css::system::SystemStyle) {
     }
 }
 
-/// Extract a `"key": "#rrggbb"` colour value from a JSON-like string
-/// without pulling in a JSON parser.
+/// Extracts a `"key": "#rrggbb"` color value from a JSON-like string without a full JSON parser.
 fn extract_json_color(text: &str, key: &str) -> Option<ColorU> {
     let needle = format!("\"{}\"", key);
     let idx = text.find(&needle)?;

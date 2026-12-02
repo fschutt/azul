@@ -1,31 +1,9 @@
-//! What the display of a phone has built in and what the system draws over a window, in WINDOW
-//! coordinates: the cutouts (a punch-hole camera, a notch, the Dynamic Island), the rounded
-//! corners, the system bars, the fingerprint sensor under the glass.
+//! Hardware display features and system UI bounds in window coordinates (cutouts, rounded corners,
+//! system bars, and under-display fingerprint sensors).
 //!
-//! The safe-area insets (`azul_css::system::SafeAreaInsets`) say how much of each edge an app
-//! must keep clear. They are one number per side and MERGE the status bar, the navigation bar and
-//! the cutout: a punch hole in the middle of the top edge and the clock on its left are one
-//! `top`. This module has the SHAPES the insets are made of, so an app can draw into the gaps:
-//! a tab strip that takes the status bar's place and slides around the camera, a fingerprint
-//! symbol exactly over the sensor.
-//!
-//! Every coordinate is in logical px of the window (origin top left, as everywhere in azul), as
-//! the platform shell reports it after each rotation or change of the window. The shells write
-//! [`DisplayFeatures`] next to the insets; an app reads it from `CallbackInfo::get_display_features`
-//! or, while it builds the DOM, from `LayoutCallbackInfo::get_display_features`.
-//!
-//! Where the platform has no honest answer the type says so instead of guessing: a cutout the
-//! system did not measure is flagged `approximate`, a fingerprint sensor whose place the system
-//! does not tell has no `spot`, and a desktop window has none of it at all ([`DisplayFeatures::none`]).
-//!
-//! # The test hook
-//!
-//! `WindowFlags::display_preset` ([`DisplayPreset`]) makes ANY window - a desktop window, a headless
-//! window, a phone - behave as if it sat on the display of a Pixel 8 or of an iPhone: the insets
-//! and the features come from [`DisplayPreset::safe_area`] and [`DisplayFeatures::simulate`] for
-//! the window's current size, so a rotation or a resize of the window moves the simulated hole with
-//! it. Host tests and screenshots of a desktop window use it; `Off` (the default) leaves what the
-//! shell reports.
+//! Coordinates are in logical window pixels (origin top-left) and complement
+//! `azul_css::system::SafeAreaInsets`. `WindowFlags::display_preset` ([`DisplayPreset`]) simulates
+//! preset device geometries (e.g. Pixel or iPhone) for desktop and headless testing.
 
 use alloc::vec::Vec;
 
@@ -64,9 +42,7 @@ pub struct DisplayCutout {
     pub rect: LogicalRect,
     /// What the cutout looks like inside its rect.
     pub shape: CutoutShape,
-    /// `true` when the rect is not measured by the system: it comes from a table of the model or
-    /// from a simulation and may be off by a few px. An app that must not draw under the cutout
-    /// keeps a margin around an approximate one.
+    /// `true` when the cutout rectangle is estimated from a device table or simulation (within a few px) rather than measured by the OS, signaling apps to add a safety margin.
     pub approximate: bool,
 }
 
@@ -107,8 +83,7 @@ pub struct CornerRadii {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct SystemBar {
-    /// Where the bar is WHEN SHOWN. A bar the app or the system has hidden keeps its rect, so an
-    /// app that takes the bar's place (a tab strip in the status bar's band) knows the band.
+    /// System bar bounds when visible; retained even when hidden so layouts replacing the bar (such as a tab strip in the status bar band) know the reserved geometry.
     pub rect: LogicalRect,
     /// Whether the bar is on screen at the moment.
     pub visible: bool,
@@ -183,18 +158,14 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq]
 );
 
-/// The fingerprint sensor of the device.
+/// Device fingerprint sensor descriptor.
 ///
-/// Android gives the kind where the platform's public API knows it and never the place of an
-/// under-display sensor (the call that returns it is hidden): `spot` is `None` then, and an
-/// app that wants a symbol puts it above the bottom edge or lets the system prompt draw it.
-/// iOS has none (Face ID has no place, Touch ID is a button).
+/// - Android reports sensor kind when available via public API, with `spot` set to `None` for under-display sensors whose coordinates are restricted.
+/// - iOS reports no sensor entry.
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct FingerprintSensor {
-    /// Where it is on the display. `None` where the sensor is not under the display, or the
-    /// system does not tell. (First: the larger alignment goes first in a `repr(C)` struct, so
-    /// that no padding sits between the fields.)
+    /// On-display sensor location, or `None` if not under-display or not exposed by the OS.
     pub spot: OptionFingerprintSpot,
     /// What kind of sensor it is.
     pub kind: FingerprintKind,
@@ -206,11 +177,9 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq]
 );
 
-/// Everything the display has built in and the system draws over the window: the cutouts, the
-/// rounded corners, the system bars, the fingerprint sensor. See the module docs.
+/// Hardware display features and system overlays (cutouts, rounded corners, system bars, and fingerprint sensor), updated by the shell on rotation and window changes.
 ///
-/// The shell writes it after each rotation and each change of the window; `none()` (and the
-/// default) is a window that has none of it.
+/// `DisplayFeatures::none()` and `Default::default()` represent a display with no reported features.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct DisplayFeatures {
@@ -234,7 +203,7 @@ impl Default for DisplayFeatures {
 /// the cap is a broken report and is ignored.
 pub const MAX_CUTOUTS: usize = 16;
 
-/// A lane narrower than this many logical px is no lane (nothing fits in it).
+/// Minimum lane width in logical pixels; narrower gaps cannot fit content.
 pub const MIN_LANE_WIDTH: f32 = 1.0;
 
 impl DisplayFeatures {
@@ -254,15 +223,14 @@ impl DisplayFeatures {
         }
     }
 
-    /// Whether there is nothing at all.
+    /// Returns `true` if no display cutouts, corners, system bars, or sensor spots are present.
     #[must_use]
     pub fn is_none(&self) -> bool {
         *self == Self::none()
     }
 
-    /// The cutouts that stand in the horizontal band `top..bottom` (window coordinates): the ones
-    /// a row of content in that band has to go around. A report that is not a number is
-    /// skipped, and so is anything past [`MAX_CUTOUTS`].
+    /// Returns all cutouts intersecting the vertical band `top..bottom` (window coordinates),
+    /// skipping non-finite entries and capping at [`MAX_CUTOUTS`].
     #[must_use]
     pub fn cutouts_in_band(&self, top: f32, bottom: f32) -> Vec<DisplayCutout> {
         self.cutouts
@@ -286,11 +254,8 @@ impl DisplayFeatures {
             .collect()
     }
 
-    /// The free stretches of the band `top..bottom` between `left` and `right`: the band
-    /// minus every cutout in it, each cutout widened by `margin` on both sides. A row that
-    /// must not be drawn under the camera lays its content out in these lanes. Left to right,
-    /// disjoint, each at least [`MIN_LANE_WIDTH`] wide; one lane the whole band wide where no
-    /// cutout is in it.
+    /// Returns disjoint horizontal spans within `left..right` across `top..bottom` that avoid
+    /// cutouts widened by `margin`, sorted left-to-right and filtered to at least [`MIN_LANE_WIDTH`].
     #[must_use]
     pub fn free_lanes(
         &self,
@@ -346,7 +311,7 @@ const fn lane(x: f32, y: f32, width: f32, height: f32) -> LogicalRect {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum DisplayPreset {
-    /// No simulation: the window has what the shell reports (nothing, on a desktop).
+    /// No simulated preset; uses only the features reported by the platform shell (empty on desktop).
     #[default]
     Off,
     /// A Pixel 8: one punch hole in the middle of the top edge, a 48 dp status bar, a gesture
@@ -466,9 +431,8 @@ impl DisplayPreset {
         !matches!(self, Self::Off)
     }
 
-    /// The safe-area insets of the simulated device for a window of `size`: what its shell would
-    /// report. A window wider than tall is the device turned on its side. `Off` has none (the
-    /// shell's own are used then). The keyboard inset is never part of a simulation.
+    /// Returns simulated [`SafeAreaInsets`] for a window of `size` (landscape when `width > height`),
+    /// excluding the keyboard inset; `Off` returns zero insets.
     #[must_use]
     pub fn safe_area(self, size: LogicalSize) -> SafeAreaInsets {
         let landscape = size.width > size.height;
@@ -492,9 +456,8 @@ impl DisplayPreset {
 }
 
 impl DisplayFeatures {
-    /// The features of the device `preset` names, for a window of `size` (logical px). A window
-    /// wider than tall is the device on its side: the hole moves to the left edge, as Android
-    /// and iOS turn it. Every cutout is flagged `approximate`. `Off` is [`Self::none`].
+    /// Returns simulated [`DisplayFeatures`] for `preset` and `size` (landscape moves cutouts to the
+    /// left edge); all simulated cutouts have `approximate: true`, and `Off` returns [`Self::none`].
     #[must_use]
     pub fn simulate(preset: DisplayPreset, size: LogicalSize) -> Self {
         match preset {
@@ -633,7 +596,7 @@ fn double_hole(size: LogicalSize) -> DisplayFeatures {
     with_cutouts(features, holes)
 }
 
-/// How the app wants a system bar shown ([`SystemBarsOptions`]).
+/// How the app wants a system bar shown (`SystemBarsOptions`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum SystemBarMode {
@@ -643,9 +606,7 @@ pub enum SystemBarMode {
     /// Hidden. A swipe from the edge of the screen shows the bar for a moment and it hides again
     /// by itself (Android `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`).
     HiddenTransient,
-    /// Hidden. A swipe from the edge shows the bar and it stays until the app or the user hides
-    /// it again (Android `BEHAVIOR_DEFAULT` after `hide()`). iOS has no such mode and treats it
-    /// as `HiddenTransient`.
+    /// Hidden bar that reappears on edge swipe and remains visible until hidden again (Android `BEHAVIOR_DEFAULT` after `hide()`; treated as `HiddenTransient` on iOS).
     HiddenSticky,
 }
 
@@ -662,11 +623,7 @@ pub enum SystemBarIcons {
     Dark,
 }
 
-/// What the app asks of the system bars and the cutout area (`WindowFlags::system_bars`).
-///
-/// A tab strip that takes the place of the clock and the battery icons asks for
-/// `status: HiddenTransient` and `draw_into_cutout: true` (and `extend_into_safe_area`, so that
-/// the layout starts at the top edge of the window).
+/// Application preferences for system bar visibility and cutout intrusion (`WindowFlags::system_bars`); placing tabs in the status bar band typically sets `status: HiddenTransient`, `draw_into_cutout: true`, and `extend_into_safe_area`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct SystemBarsOptions {
@@ -676,9 +633,7 @@ pub struct SystemBarsOptions {
     pub navigation: SystemBarMode,
     /// The colour of the icons in the bars.
     pub icons: SystemBarIcons,
-    /// Let the window draw into the area of the cutouts: Android
-    /// `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` (`SHORT_EDGES` before Android 11), edge to edge.
-    /// `false`: the system's default for the window (the area stays black in landscape).
+    /// Allows the window to render edge-to-edge into display cutout areas (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`, or `SHORT_EDGES` prior to Android 11); `false` leaves cutout bands unextended.
     pub draw_into_cutout: bool,
 }
 

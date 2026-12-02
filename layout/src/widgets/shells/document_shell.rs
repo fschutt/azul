@@ -33,12 +33,9 @@ pub const DOCUMENT_ID: &str = "shell-document";
 /// The side pane's DOM id.
 pub const SIDE_ID: &str = "shell-side";
 
-/// S1: the document window - title row, ribbon (or backstage), an optional
-/// navigation pane, the document, an optional side pane, a status bar.
+/// Document window shell preset (`S1`) arranging a title row, ribbon or backstage, optional navigation pane, document surface, optional side pane, and status bar.
 ///
-/// The preset holds the panes; the chrome (title row, ribbon, backstage,
-/// status bar, the F6 / splitter hooks, the theme) is the [`OfficeShell`]'s:
-/// `DocumentShell::create(doc).office_shell().with_ribbon(ribbon)`.
+/// Holds the layout panes while `OfficeShell` provides window chrome (`DocumentShell::create(doc).office_shell().with_ribbon(ribbon)`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DocumentShell {
@@ -56,7 +53,7 @@ pub struct DocumentShell {
 }
 
 impl DocumentShell {
-    /// A shell around `document`, nothing else.
+    /// Creates a `DocumentShell` around `document` with optional panes unset.
     #[must_use]
     pub const fn create(document: Dom) -> Self {
         Self {
@@ -73,7 +70,7 @@ impl DocumentShell {
         self.navigation = OptionDom::Some(navigation);
     }
 
-    /// [`Self::set_navigation`] for the builder chain.
+    /// Builder method for `set_navigation`.
     #[must_use]
     pub fn with_navigation(mut self, navigation: Dom) -> Self {
         self.set_navigation(navigation);
@@ -85,7 +82,7 @@ impl DocumentShell {
         self.side_pane = OptionDom::Some(side_pane);
     }
 
-    /// [`Self::set_side_pane`] for the builder chain.
+    /// Builder method for `set_side_pane`.
     #[must_use]
     pub fn with_side_pane(mut self, side_pane: Dom) -> Self {
         self.set_side_pane(side_pane);
@@ -97,7 +94,7 @@ impl DocumentShell {
         self.navigation_ratio = ratio;
     }
 
-    /// [`Self::set_navigation_ratio`] for the builder chain.
+    /// Builder method for `set_navigation_ratio`.
     #[must_use]
     pub const fn with_navigation_ratio(mut self, ratio: f32) -> Self {
         self.set_navigation_ratio(ratio);
@@ -109,7 +106,7 @@ impl DocumentShell {
         self.document_ratio = ratio;
     }
 
-    /// [`Self::set_document_ratio`] for the builder chain.
+    /// Builder method for `set_document_ratio`.
     #[must_use]
     pub const fn with_document_ratio(mut self, ratio: f32) -> Self {
         self.set_document_ratio(ratio);
@@ -124,7 +121,7 @@ impl DocumentShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: navigation | document | side pane.
+    /// The `OfficeShell` this shell is: navigation | document | side pane.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {
         let Self {

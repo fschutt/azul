@@ -1,16 +1,8 @@
-//! The app shell runs the animation engine's REBUILD half.
+//! Tests that shell `regenerate_layout` drives rebuild animations and transitions.
 //!
-//! Enter animations (`-azul-animation-in`), exit animations
-//! (`-azul-animation-out`, a departing node kept as a zombie) and CSS
-//! transitions a rebuild captures were implemented in
-//! `LayoutWindow::begin_reconciliation` / `finish_reconciliation` - and only
-//! the E2E runner called those. Every desktop shell goes through
-//! `regenerate_layout` (the headless window here is the same code), which
-//! hand-rolled its own reconcile with the FLIP moves only: in the real app a
-//! spinner never spun, a panel never slid in or out, and a rebuilt width never
-//! tweened. And even the runner started enter tracks only for the ROOT of a
-//! mounted subtree, never on the first frame - so a spinner that is in the
-//! first DOM, or inside a card that mounts, stood still everywhere.
+//! Verifies `-azul-animation-in` (including on initial mount and nested subtrees),
+//! `-azul-animation-out` zombie retention, and CSS property transitions alongside FLIP moves
+//! via `LayoutWindow::begin_reconciliation` / `finish_reconciliation`.
 
 use std::{cell::RefCell, sync::Arc};
 

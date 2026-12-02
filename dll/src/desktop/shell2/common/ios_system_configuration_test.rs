@@ -1,7 +1,7 @@
 use super::*;
 
-/// The violations of `scripts/ci/ios_symbol_gate.py` for AzMeet and AzCompanion (QA run 46089359452, `AzMeet.ios-sim.symbols.json`),
-/// every one "not available on iOS at all", with the leading underscore of the Mach-O spelling.
+/// Mach-O names (`_` prefix) of `SystemConfiguration` symbols absent on iOS and enforced by
+/// `scripts/ci/ios_symbol_gate.py`.
 const GATE_LISTED: [&str; 23] = [
     "_SCDynamicStoreCopyValue",
     "_SCDynamicStoreCreate",
@@ -75,9 +75,8 @@ fn constants_are_the_names_that_start_with_k_and_functions_the_ones_that_do_not(
     assert_eq!(SHIMMED.len() - names_of(ShimKind::Constant).len(), 15);
 }
 
-/// The Rust bindings of the dependencies (`objc2-system-configuration` 0.3) `expect` an object from these three and panic on NULL
-/// ("function was marked as returning non-null, but actually returned NULL"): the interface list and the two key builders.
-/// Every other function is declared `Option<..>` there and answers NULL.
+/// `objc2-system-configuration` 0.3 marks these three as non-null (`expect`ing an object) while
+/// declaring the remaining functions as `Option<..>`.
 #[test]
 fn the_functions_whose_bindings_expect_an_object_answer_with_one() {
     assert_eq!(names_of(ShimKind::EmptyArray), ["SCNetworkInterfaceCopyAll"]);

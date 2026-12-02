@@ -1,31 +1,15 @@
 //! Streaming H.264 decode worker for [`VideoWidget`](azul_layout::widgets::video::VideoWidget).
 //!
-//! Runs the decode on a background framework `Thread` (OFF the main thread),
-//! exactly like the map widget's `tile_fetch_worker`. Frames are decoded
-//! incrementally — there is NO up-front decode — and presented by a media
-//! clock ([`VideoPlayback`](azul_layout::widgets::video::VideoPlayback)), so
-//! late frames are dropped and the window opens immediately while playback
-//! speed stays independent of decode/render speed.
-//! [`ensure_video_decoder`] registers [`video_decode_worker`]; a `VideoWidget`
-//! picks it up when it mounts.
+//! Runs incremental decoding on a background `Thread` paced by a media clock
+//! ([`VideoPlayback`](azul_layout::widgets::video::VideoPlayback)), dropping late frames so the
+//! window stays responsive. Reads from [`ByteSource`](crate::desktop::extra::byte_source::ByteSource)
+//! (HTTP range requests ahead of the decoder, local files, or memory) using header-parsed
+//! [`H264Index`](super::demux::H264Index) metadata without buffering the whole file, buffering via
+//! `Loading` when bytes are unavailable.
 //!
-//! Nor is the FILE read up front: the source is a
-//! [`ByteSource`](crate::desktop::extra::byte_source::ByteSource) - a URL
-//! downloaded by range requests a window ahead of the decoder, a file read
-//! where it is - and the track an [`H264Index`](super::demux::H264Index) read
-//! from the container's header, so a video at a URL plays before its download
-//! ends and a movie is never held in memory. An access unit whose bytes have
-//! not arrived waits; the media clock holds meanwhile and, once that lasts,
-//! the app hears `Loading` (buffering).
-//!
-//! The worker runs wherever the MP4 demuxer is compiled (`video-native`): the
-//! decode itself goes through [`VideoDecoder`](super::VideoDecoder), which
-//! picks the platform's engine — Vulkan Video on x86_64 Linux/Windows,
-//! `VideoToolbox` on Apple. Whatever stops a video (no engine in this build, a
-//! failed download, a file that is no H.264 MP4, a decoder that yields no
-//! frame) is reported to the widget as a [`VideoStatus`] with
-//! [`VideoPhase::Failed`](azul_core::video::VideoPhase::Failed) and a message,
-//! never as silence.
+//! Requires `video-native` and selects the platform [`VideoDecoder`](super::VideoDecoder) (Vulkan
+//! Video or `VideoToolbox`), reporting failures via [`VideoStatus`] with
+//! [`VideoPhase::Failed`](azul_core::video::VideoPhase::Failed).
 
 use azul_core::{refany::RefAny, task::ThreadReceiver, video::VideoStatus};
 use azul_layout::{
@@ -37,22 +21,15 @@ use azul_layout::{
 #[cfg(feature = "video-native")]
 use azul_layout::widgets::video::{video_writeback, VideoPlayback};
 
-/// FFI entry point the `VideoWidget::dom()` shim calls, mirroring
-/// `map_widget_dom`: makes sure the streaming decode worker is registered, then
-/// builds the widget, which installs the worker when it mounts. The worker lives
-/// here in `azul-dll` (it pulls the gpu-video / mp4 dep tree kept out of
-/// `azul-layout`). The decode itself is `video-native`-gated inside the worker;
-/// this wrapper (and the worker fn) are always present so the `unified` path
-/// resolves in every `cabi_internal` build.
+/// FFI entry point for `VideoWidget::dom()`, ensuring [`video_decode_worker`] is registered
+/// (always compiled so `unified` paths resolve in `cabi_internal` builds even without `video-native`).
 pub fn video_widget_dom(widget: azul_layout::widgets::video::VideoWidget) -> azul_core::dom::Dom {
     ensure_video_decoder();
     widget.dom()
 }
 
-/// Install [`video_decode_worker`] as the decode worker every `VideoWidget`
-/// picks up when it mounts, once. Called from the shared per-frame layout pass
-/// (like the map's tile fetcher) and again defensively from
-/// [`video_widget_dom`].
+/// Registers [`video_decode_worker`] once with `azul-layout` (called per frame and from
+/// [`video_widget_dom`]).
 pub fn ensure_video_decoder() {
     static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     DONE.get_or_init(|| {
@@ -73,16 +50,9 @@ fn send_status(sender: &mut ThreadSender, status: VideoStatus) -> bool {
     )))
 }
 
-/// Background decode worker. `init` is a `RefAny` holding a
-/// [`VideoDecodeInit`](azul_layout::widgets::video::VideoDecodeInit): the
-/// `VideoConfig` whose source is a URL (read by HTTP **range requests**, a
-/// window ahead of the decoder, through the init's `HttpClient` when the
-/// widget has one), a file (read where it is), or raw MP4 bytes.
-///
-/// It decodes the clip incrementally on this thread and streams frames to the
-/// widget's `<img>` via `WriteBack` → `video_writeback`, paced by a media clock
-/// with frame dropping, and reports every change of state via `WriteBack` →
-/// `video_status_writeback`.
+/// Background decode worker accepting a [`VideoDecodeInit`](azul_layout::widgets::video::VideoDecodeInit)
+/// `RefAny`. Streams frames via `WriteBack` -> `video_writeback` paced by a media clock and
+/// reports state changes via `WriteBack` -> `video_status_writeback`.
 pub extern "C" fn video_decode_worker(init: RefAny, sender: ThreadSender, recv: ThreadReceiver) {
     #[cfg(feature = "video-native")]
     decode_stream(init, sender, recv);
@@ -106,20 +76,13 @@ pub extern "C" fn video_decode_worker(init: RefAny, sender: ThreadSender, recv: 
     }
 }
 
-/// `VideoToolbox` decodes synchronously and hands each access unit's frame back
-/// at once, in DECODE order; gpu-video reorders to DISPLAY order itself. The
-/// worker places each frame by presentation time either way (see
-/// [`VideoPlayback::push_frame`]), but only a decode-order decoder lets it
-/// read that time off the access unit the frame came from.
+/// `true` when the platform decoder emits frames immediately in decode order (`VideoToolbox`)
+/// rather than reordering to display order (`gpu-video`).
 #[cfg(feature = "video-native")]
 const DECODER_EMITS_DECODE_ORDER: bool = cfg!(any(target_os = "macos", target_os = "ios"));
 
-/// The decoder of one `<video>` session, on the worker's own thread (off the
-/// UI thread already: each chunk's pictures come back from `decode` at once,
-/// which the media clock places by the chunk's presentation time), handing
-/// frames out in the widget config's `output_format`: BGRA8 by default, as
-/// VideoToolbox renders them (no swizzle either way), NV12 for the GPU's YUV
-/// path.
+/// Opens the per-session [`VideoDecoder`] configured for `output_format` (`BGRA8` by default, or
+/// `NV12` for YUV GPU upload).
 #[cfg_attr(not(feature = "video-native"), allow(dead_code))]
 fn open_session_decoder(output_format: azul_core::resources::RawImageFormat) -> super::VideoDecoder {
     let decoder = super::VideoDecoder::open_on_this_thread(false /* h264 */);
@@ -130,7 +93,7 @@ fn open_session_decoder(output_format: azul_core::resources::RawImageFormat) -> 
 /// One control message from the widget, decoded.
 #[cfg(feature = "video-native")]
 enum Control {
-    /// Nothing is waiting.
+    /// No control message queued.
     Idle,
     /// The widget is gone: stop.
     Terminate,
@@ -219,19 +182,15 @@ fn wait_for_retry(recv: &mut ThreadReceiver, requested: &mut Requested) -> Optio
     }
 }
 
-/// A video's source, opened: its bytes - a URL downloaded by range requests a
-/// window ahead of the decoder, a file read where it is, bytes in memory -
-/// and the index of its H.264 track, read from the container's header alone.
+/// Opened video stream pairing a [`ByteSource`] with its header-parsed [`H264Index`].
 #[cfg(feature = "video-native")]
 struct Stream {
     bytes: std::sync::Arc<dyn crate::desktop::extra::byte_source::ByteSource>,
     index: super::demux::H264Index,
 }
 
-/// Opens `source` and indexes its H.264 track - never reading its media data
-/// (a 2 GB movie is not read into memory, a URL plays before its download
-/// ends). Waits for the header's bytes (a download's first answers). `Err` is
-/// a message for the user.
+/// Opens `source` and indexes its H.264 track from the container header without loading media
+/// bytes up front.
 #[cfg(feature = "video-native")]
 fn open_stream(
     source: &azul_core::video::VideoSource,
@@ -293,10 +252,7 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
     use azul_css::{AzString, U8Vec};
     use azul_layout::widgets::video::{VideoDecodeInit, VideoTransport};
 
-    // 1. The thread-init is the `VideoConfig`; match its typed source → MP4 bytes (URL via range
-    //    request / local file / in-memory bytes). No RefAny downcast ambiguity — the source is
-    //    strongly typed. `log` is the video frame trace the widget decided when it built the job
-    //    (`VideoDecodeInit::framelog`).
+    // 1. Extract VideoConfig, HttpClient, and framelog trace flag from VideoDecodeInit.
     let (config, client, log) = match init.downcast_ref::<VideoDecodeInit>() {
         Some(i) => (i.config.clone(), i.client.clone(), i.framelog),
         None => {
@@ -345,9 +301,7 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
             30.0
         };
         let frame_s = 1.0 / fps;
-        // Presentation times in seconds, from the first frame SHOWN (a B-frame
-        // stream's first frame is shown a little after 0; its edit list, which
-        // the demuxer does not read, is what moves it there).
+        // Presentation times in seconds relative to the first shown frame.
         let first_ms = samples
             .iter()
             .map(|s| s.pts_ms)
@@ -382,10 +336,8 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
             VideoPlayback::new(requested.start_s, requested.paused, requested.looping);
         playback.set_duration(duration);
         playback.set_frame_interval(frame_s);
-        // An app that holds a video it means to play (`autoplay` with
-        // `paused`: a player starting it in step with its sound) gets a lead
-        // decoded past the poster, so its resume plays at once. A poster
-        // (`autoplay: false`) keeps only its frame.
+        // Pre-roll past the poster frame when autoplay is paired with paused startup so resume
+        // starts immediately.
         if config.autoplay && requested.paused {
             playback.set_preroll(azul_layout::widgets::video::RESUME_LEAD_S);
         }
@@ -394,10 +346,7 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
         let mut emitted = 0usize;
         // Pictures the decoder handed back in this session, whatever the start.
         let mut pictures = 0usize;
-        // A start inside the video (a player resuming where it was left)
-        // decodes from the keyframe at or before it - not every frame from the
-        // first (half an hour into a movie, that was minutes of decoding, and
-        // for a URL the download of everything before it).
+        // Seek to the keyframe at or before start_s so mid-video starts avoid decoding from 0.
         if requested.start_s > 0.0 {
             chunk_idx = keyframe_at_or_before(samples, &chunk_pts, requested.start_s, frame_s);
             emitted = display_pts.partition_point(|p| *p < chunk_pts[chunk_idx]);
@@ -464,7 +413,7 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
             match playback.restart_wanted(now(), decoded_until) {
                 Some(target) if restart_target.is_none() => {
                     let k = keyframe_at_or_before(samples, &chunk_pts, target, frame_s);
-                    // What the decoder still holds is the old run's.
+                    // Flush frames queued from the previous decode segment.
                     let mut f = decoder.flush();
                     while let OptionVideoFrame::Some(_) = f {
                         f = decoder.next_frame();
@@ -485,12 +434,8 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
                 None => restart_target = None,
             }
 
-            // Decode one access unit per pass while the schedule wants one
-            // (the poster while held, a lookahead while playing - never the
-            // whole clip), draining every frame it yields, and flushing the
-            // reorder buffer after the final chunk. An access unit whose bytes
-            // have not arrived (a download behind the decoder) waits: the
-            // schedule holds the clock (and says `Loading` once that lasts).
+            // Decode one access unit per pass while the clock wants lookahead, flushing on EOF;
+            // if bytes are still downloading, hold the clock (transitions to `Loading`).
             let wanted = chunk_idx < total && playback.wants_frame(now(), decoded_until);
             let unit = if wanted {
                 match stream.index.chunk(
@@ -613,10 +558,7 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
             // The frames the clock has passed go (the one on screen stays).
             let _ = playback.trim(now());
 
-            // Pace when there is nothing to decode (the gate is shut, or the
-            // clip is in): slower while held, when only a control message can
-            // change anything. While decoding, loop fast - the decode itself
-            // is the work - to stay ahead of the clock.
+            // Sleep briefly when idle (longer while paused); loop without sleeping while decoding.
             if !decoding {
                 let idle_ms = if requested.paused { 30 } else { 8 };
                 std::thread::sleep(Duration::from_millis(idle_ms));
@@ -641,10 +583,8 @@ fn keyframe_at_or_before(
         .unwrap_or(0)
 }
 
-/// Resize a decoded `VideoFrame` to `tw`×`th`, on the decode thread, so the
-/// UI renderer doesn't have to interpolate (the `<img>` shows it 1:1). The
-/// one frame scaler (`image_scale::resample_frame`): the frame keeps its
-/// format, and a downscale area-averages instead of skipping pixels.
+/// Resizes a decoded `VideoFrame` to `tw` x `th` on the decode thread via
+/// `image_scale::resample_frame`, preserving pixel format and area-averaging downscales.
 #[cfg(feature = "video-native")]
 fn scale_frame_bilinear(
     src: &azul_core::video::VideoFrame,
@@ -717,12 +657,7 @@ mod stream_tests {
         OptionThreadSendMsg::Some(ThreadSendMsg::TerminateThread)
     }
 
-    /// A video that cannot play says why. Four bytes are no MP4: whichever
-    /// way this build fails - no decoder compiled in, or a demux error - the
-    /// widget must hear a `Failed` status with a message for the user, not
-    /// silence. Silence was all it got: the worker returned without a word,
-    /// and on macOS it was compiled out entirely, so the AzWidgets video card
-    /// could only ever show a grey tile.
+    /// Verifies that unplayable inputs emit a non-empty `VideoPhase::Failed` status message.
     #[test]
     fn a_video_that_cannot_play_says_why() {
         let (tx, _rx) = channel::<ThreadReceiveMsg>();
@@ -763,11 +698,8 @@ mod stream_tests {
         );
     }
 
-    /// A `<video>` hands its frames out in the widget config's
-    /// `output_format`: BGRA8 by default (what VideoToolbox renders - no
-    /// swizzle to RGBA and back), an NV12 format for the GPU's YUV path. The
-    /// worker opened its decoder at the RGBA8 default, so every frame was
-    /// swizzled BGRA -> RGBA in the decoder and back in the image upload.
+    /// Verifies that `open_session_decoder` emits frames in the requested `output_format`
+    /// (`BGRA8` and `NV12Rec709Video`).
     #[test]
     fn a_video_decoder_hands_frames_out_in_the_configs_output_format() {
         use azul_core::{
@@ -804,7 +736,7 @@ mod stream_tests {
         }
     }
 
-    // ---- a video at a URL ----
+    // URL video tests
 
     /// What the URL worker test heard, and whether its poster arrived (a send
     /// callback is a plain C fn pointer: statics of its own, apart from the
@@ -843,13 +775,9 @@ mod stream_tests {
         }
     }
 
-    /// Big Buck Bunny "did not play": a video at a URL was downloaded WHOLE
-    /// (`Range: bytes=0-`, one body capped at 100 MB and 30 s) before its
-    /// first frame. Now it is read by closed range requests, a window at a
-    /// time: the worker shows the first frame (held, the poster) and its
-    /// length from the first parts of the file. Needs this machine's encoder
-    /// and decoder (VideoToolbox) to make and play the clip; skips without
-    /// them.
+    /// Verifies that URL video sources fetch closed HTTP byte ranges on demand and emit the
+    /// `Paused` poster frame with duration from the container index (skipped if no encoder/decoder
+    /// is available).
     #[cfg(all(feature = "http", feature = "video-native"))]
     #[test]
     fn a_video_at_a_url_is_read_by_parts_and_shows_its_poster() {

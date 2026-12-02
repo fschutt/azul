@@ -1,7 +1,5 @@
-//! The libraries an X11 window loads before it exists. libEGL is optional on every host: a machine without it (a
-//! container, a VNC desktop, a minimal install; the first runner of the startup measurement) opens its windows on
-//! the CPU, and a window that asks for the CPU renderer does not load the library at all. A window cannot be made in
-//! a unit test (it needs an X server), so the source says it.
+//! Source-level contract tests verifying that X11 windows load `libEGL` optionally and choose CPU
+//! rendering before calling `Egl::new()`.
 
 const X11: &str = include_str!("x11/mod.rs");
 

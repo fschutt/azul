@@ -1,16 +1,11 @@
-//! Local-network discovery of the iroh engine: an endpoint finds a peer on the same network by the
-//! peer's endpoint id alone, with no saved address and no relay, and it announces itself there.
+//! Local-network peer discovery and multicast announcement for the iroh engine.
 //!
-//! What is announced, to the local link only (multicast, never routed): the endpoint id, a public
-//! key, and the network addresses of this endpoint that another computer on the link can use
-//! ([`announced_on_the_link`]); the relay is not announced. What is believed: an announcement is
-//! anybody's, so every address it names passes [`usable_peer_addr`] and the lookup hands the dial at
-//! most [`MAX_ADDRESSES_PER_PEER`] of them ([`LocalLookup`]); the relay a neighbour names is never
-//! used. Whatever address a neighbour names, the connection is authenticated by the key of the
-//! endpoint id that was dialled, so a forged announcement can waste a dial, not take over a peer.
+//! Announces only the endpoint ID, public key, and link-usable addresses
+//! ([`announced_on_the_link`]), never relay URLs. Received addresses are filtered by
+//! [`usable_peer_addr`] and capped at [`MAX_ADDRESSES_PER_PEER`] ([`LocalLookup`]);
+//! peer-supplied relays are ignored, and connections remain authenticated by endpoint ID.
 //!
-//! The engine asks for it through [`LocalDiscovery`]: mDNS (`mdns.rs`) everywhere but iOS, where the
-//! system's Bonjour answers (`bonjour.rs`), and a test gives its own.
+//! Uses mDNS (`mdns.rs`) everywhere except iOS (`bonjour.rs`).
 
 use std::{
     borrow::Cow,
@@ -42,7 +37,7 @@ pub(super) type Held = Box<dyn std::any::Any + Send + Sync>;
 /// What a config asks local discovery to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wanted {
-    /// Nothing: switched off, or `relay_only` (no UDP socket, so nothing to find or to announce).
+    /// Disabled, or running in `relay_only` mode without a UDP socket.
     Off,
     /// Look for peers, do not announce: an endpoint that accepts nobody is a client.
     Look,
@@ -110,11 +105,8 @@ pub(super) trait LocalDiscovery: Send + Sync {
         true
     }
 
-    /// Starts it for `endpoint`, inside the engine's runtime. `announce`: whether this endpoint
-    /// announces itself too; `ignored` counts the announced addresses that were not used;
-    /// `nearby` is told of every endpoint that announces itself on the network and of every one
-    /// that stops. `Err(reason)`: the network or the OS refused it; the engine keeps the
-    /// endpoint without it.
+    /// Starts discovery for `endpoint` inside the engine runtime, notifying `nearby` of peer
+    /// changes and counting rejected addresses in `ignored`. Errors leave the endpoint running without it.
     fn start(
         &self,
         endpoint: &Endpoint,
@@ -137,10 +129,8 @@ pub(super) fn platform() -> Box<dyn LocalDiscovery> {
     }
 }
 
-/// Whether `addr`, taken from an announcement, can be dialled: a port, and an address that is not
-/// this computer itself (unspecified, loopback), not a group (multicast, broadcast) and not an
-/// IPv6 link-local one (it needs the interface it was heard on, which the announcement does not
-/// carry).
+/// Returns whether an announced `addr` is directly dialable (non-zero port, routable on the
+/// host, excluding unspecified, loopback, multicast, broadcast, and IPv6 link-local addresses).
 pub(super) fn usable_peer_addr(addr: &SocketAddr) -> bool {
     if addr.port() == 0 {
         return false;
@@ -163,9 +153,8 @@ fn is_link_local_v6(ip: &Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xffc0) == 0xfe80
 }
 
-/// Whether this endpoint tells the local link about `addr`: an address that another computer on
-/// the link can use. A public IPv4 address (what a STUN-like probe reported for the router) is
-/// not one; the relay never is.
+/// Returns whether `addr` is appropriate to announce on the local link (excluding public STUN
+/// server-reflexive IPv4 addresses and relay addresses).
 pub(super) fn announced_on_the_link(addr: &TransportAddr) -> bool {
     match addr {
         TransportAddr::Ip(socket) => {
@@ -192,9 +181,8 @@ pub(super) fn announce_filter() -> AddrFilter {
     })
 }
 
-/// What a dial gets of an announcement: the endpoint id, and its direct addresses that
-/// [`usable_peer_addr`] accepts, at most [`MAX_ADDRESSES_PER_PEER`] of them. No relay (a neighbour
-/// does not choose the relay of a dial) and no user data. `ignored` counts the addresses left out.
+/// Filters an announcement down to at most [`MAX_ADDRESSES_PER_PEER`] usable direct addresses,
+/// stripping relays and user data and adding excluded counts to `ignored`.
 pub(super) fn sanitised(item: Item, ignored: &AtomicU64) -> Item {
     let id = item.endpoint_id();
     let provenance = item.provenance();

@@ -1,6 +1,5 @@
-//! The HVIF reader against real icons: "New Mail File" from Haiku's icon set
-//! (MIT, Haiku, Inc.; hvif-store.art id 237), checked against the SVG the
-//! store renders of it.
+//! Tests for the HVIF reader against Haiku icons ("New Mail File",
+//! hvif-store.art id 237, MIT, Haiku, Inc.), verified against the store's SVG output.
 
 use super::*;
 

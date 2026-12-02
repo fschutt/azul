@@ -1,8 +1,5 @@
-//! A small JSON reader (the speech module is built in every feature set, `serde_json` is not),
-//! bounded in depth and size so a broken text is an error and never a stack overflow. It reads
-//! the built-in engine's answer, `{"text":"...","language":"de","words":[{"word":"Bitte",
-//! "start":0.08,"end":0.32,"probability":0.996},...],"ttft_ms":54.7,"decode_tps":250.4}`
-//! ([`transcript`]), and the scripts of a scripted run ([`super::script`]). std only.
+//! Minimal std-only JSON parser for built-in speech transcription responses ([`transcript`])
+//! and scripted test inputs ([`super::script`]), bounded by size and nesting depth.
 
 // The items are `pub` for the tests and for the parts of the module that are re-exported.
 #![allow(unreachable_pub)]
@@ -65,11 +62,11 @@ struct Reader<'a> {
     at: usize,
 }
 
-/// Reads one JSON value (and nothing after it but white space).
+/// Parses one JSON value, rejecting non-whitespace trailing input.
 ///
 /// # Errors
 ///
-/// A message naming what is wrong and where.
+/// Returns an error describing the syntax or limit violation and byte offset.
 pub fn parse(text: &str) -> Result<Value, String> {
     if text.len() > MAX_JSON_BYTES {
         return Err(format!("the answer is {} bytes long, more than the {MAX_JSON_BYTES} read", text.len()));
@@ -269,7 +266,7 @@ impl Reader<'_> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transcript {
     pub text: String,
-    /// The language the engine recognised (`en`, `de`, ...); empty when it heard nothing.
+    /// Recognized language tag (for example `en` or `de`), or empty if undetected.
     pub language: String,
     pub words: Vec<Word>,
 }
@@ -287,12 +284,11 @@ fn millis(seconds: f64) -> u32 {
     }
 }
 
-/// Reads the engine's answer to a transcription.
+/// Parses a speech engine JSON response into a [`Transcript`], skipping malformed word entries.
 ///
 /// # Errors
 ///
-/// A message when the text is not JSON or is not an object. Members the engine leaves out are
-/// empty; a word that is not an object with a text is skipped.
+/// Returns an error if the input is not valid JSON or is not a JSON object.
 pub fn transcript(text: &str) -> Result<Transcript, String> {
     let value = parse(text)?;
     if !matches!(value, Value::Object(_)) {

@@ -162,7 +162,7 @@ fn test_inherited_property_has_correct_origin() {
     let (_styled_dom, cache) = setup_styled_dom!(dom);
 
     // P (node 1) should have font-size (either inherited or from UA CSS)
-    // The important thing is the VALUE is correct (20px from parent)
+    // with a value of 20px from its parent.
     let p_id = azul_core::dom::NodeId::new(1);
     let computed = cache
         .computed_values
@@ -511,7 +511,7 @@ fn test_empty_css_produces_only_ua_styles() {
     let (styled_dom, _cache) = setup_styled_dom!(dom);
 
     // P should have UA CSS applied. Compact cache encodes Block as 0
-    // (default when bits unset), so we check the POPULATED bit + margin.
+    // (default when bits unset), so check the populated bit and margin.
     let cc = styled_dom
         .css_property_cache
         .ptr
@@ -549,7 +549,7 @@ fn test_text_node_inherits_from_parent() {
         .expect("text should have computed values");
 
     if let Some(font_size_prop) = find_prop(&computed, &CssPropertyType::FontSize) {
-        // Check the VALUE is correct (18px from parent)
+        // Check the font-size value is 18px from parent.
         if let CssProperty::FontSize(val) = &font_size_prop.property {
             if let Some(size) = val.get_property() {
                 assert!(
@@ -602,9 +602,8 @@ fn test_ua_css_p_tag_properties() {
         }
     }
 
-    // NOTE: <p> does NOT have width: 100% in standard UA CSS
-    // Block elements have width: auto by default, which means "fill available width"
-    // but it's not the same as width: 100%. The difference is critical for flexbox.
+    // `<p>` defaults to `width: auto` in standard UA CSS (not `width: 100%`), which fills
+    // available width differently from `100%` in flexbox layout.
     let width = cache.get_width(&node_data, &node_id, &node_state);
     // Width should be None because <p> should use auto width (no explicit width property)
     assert!(
@@ -633,8 +632,7 @@ fn test_ua_css_body_tag_properties() {
     let node_id = NodeId::new(0);
     let node_state = StyledNodeState::default();
 
-    // NOTE: <body> does NOT have width: 100% in standard UA CSS
-    // It inherits from the Initial Containing Block (ICB) and has width: auto
+    // `<body>` defaults to `width: auto` in standard UA CSS (inherited from the ICB), not `100%`.
     let width = cache.get_width(&node_data, &node_id, &node_state);
     // Width should be None because <body> should use auto width (no explicit width property)
     assert!(
@@ -658,14 +656,9 @@ fn test_ua_css_body_tag_properties() {
     );
 }
 
-// =========================================================================
-// Regression tests for bugs found during performance optimization
-// =========================================================================
+// Regression tests for memory and pruning optimizations
 
-/// Bug #1/#2: FlatVecVec::sort_each_and_flatten must free build Vecs
-/// and shrink data to fit. Previously build Vecs were retained after
-/// flatten (leaking ~1 MiB on a 1000-node DOM) and data capacity
-/// wasn't shrunk after dedup.
+/// `FlatVecVec::sort_each_and_flatten` frees build vecs and shrinks data capacity after dedup.
 #[test]
 fn flatvecvec_flatten_frees_build_and_shrinks() {
     use azul_core::prop_cache::FlatVecVec;
@@ -699,8 +692,7 @@ fn flatvecvec_flatten_frees_build_and_shrinks() {
     assert_eq!(fvv.get_slice(50), &[50, 51]);
 }
 
-/// Bug #3: FlatVecVec::retain must shrink_to_fit after filtering.
-/// Previously capacity stayed at the pre-retain size.
+/// `FlatVecVec::retain` shrinks data capacity to fit after filtering.
 #[test]
 fn flatvecvec_retain_shrinks_capacity() {
     use azul_core::prop_cache::FlatVecVec;
@@ -732,9 +724,7 @@ fn flatvecvec_retain_shrinks_capacity() {
     }
 }
 
-/// Bug #4: prune_compact_normal_props must handle cascaded_props in
-/// build phase (not yet flattened). Previously it would silently skip
-/// the prune because retain() early-returns when offsets is empty.
+/// `prune_compact_normal_props` handles unflattened `cascaded_props` in the build phase.
 #[test]
 fn prune_handles_unflattened_cascaded_props() {
     use azul_core::prop_cache::{CssPropertyCache, StatefulCssProperty};
@@ -777,8 +767,7 @@ fn prune_handles_unflattened_cascaded_props() {
     assert_eq!(total, 0, "all Normal+compact entries should be pruned");
 }
 
-/// Bug #6: has_compact_encoding must return true for all properties
-/// that apply_css_property_to_compact handles.
+/// `has_compact_encoding` returns true for every property handled by `apply_css_property_to_compact`.
 #[test]
 fn has_compact_encoding_covers_all_compact_properties() {
     use azul_css::props::property::CssPropertyType::*;
@@ -899,14 +888,8 @@ fn has_compact_encoding_covers_all_compact_properties() {
     }
 }
 
-/// `values_for_opt` must distinguish "no such node" from "this node resolved
-/// nothing".
-///
-/// It used to answer `None` for both, because it keyed off the returned vec
-/// being empty. That was invisible while every node carried at least one
-/// inherited value; once the store began keeping only properties a reader can
-/// reach, an ordinary `<div>` legitimately has none, and two tests here started
-/// reading "the node is missing" from what was really "the node is plain".
+/// `values_for_opt` returns `Some(empty)` for an existing node with no resolved properties and
+/// `None` only when the node index is absent.
 #[test]
 fn values_for_opt_separates_an_empty_node_from_a_missing_one() {
     let dom = Dom::create_div().with_child(Dom::create_node(NodeType::P).with_child(

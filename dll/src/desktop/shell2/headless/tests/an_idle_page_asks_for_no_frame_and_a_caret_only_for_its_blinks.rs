@@ -1,11 +1,7 @@
-//! An idle window asks for no frame, and a window with a caret only for the frames of its blinks.
+//! Idle redraw and caret-blink frame-request tests over 10 seconds of frozen test clock.
 //!
-//! The user's flicker and jitter audit (2026-11-28) looks for frames nobody asked for: a page nothing changes in
-//! must not be redrawn at all, and a page with a caret in it redraws exactly where the caret blinks, once per
-//! half period of its blink, not at the refresh rate. This is the same law as `idle_cpu.rs`, over ten seconds
-//! of the window's own clock (a frame asked for by a timer that never ends adds up over that, one more than a
-//! hundred milliseconds do), on the desktop host: what a window asks for through `process_timers_and_threads`
-//! is what its shell turns into a redraw.
+//! Static pages must request zero frames (`process_timers_and_threads`), and pages with a
+//! blinking caret must request one frame per blink half-period rather than every 16 ms tick.
 
 use super::*;
 
@@ -70,11 +66,9 @@ fn frames_asked_for_over(window: &mut HeadlessWindow, periods: usize) -> usize {
         .count()
 }
 
-/// A window with a page nothing changes in, past its first two layouts: ten seconds of driver periods ask for
-/// no frame and register no timer.
+/// An unchanged page past initial layout registers no timers and requests zero frames over 10 seconds.
 ///
-/// Mutation: any timer left running after the first frames (a driver that never ends, a tween that is never
-/// told it is done): the frames it asks for show here, one per period.
+/// Mutation: any driver or tween timer left running after initial frames fires per tick.
 #[test]
 fn a_static_page_asks_for_no_frame_in_ten_seconds() {
     azul_core::task::reset_test_clock();
@@ -108,11 +102,9 @@ fn a_static_page_asks_for_no_frame_in_ten_seconds() {
     );
 }
 
-/// A window with a caret in it, past its first two layouts: the frames it asks for in ten seconds are the
-/// caret's blinks, one per half period, and no others (not one per period of the driver, which would be 625).
+/// A page with a blinking caret requests one frame per blink half-period over 10 seconds (not 625).
 ///
-/// Mutation: a blink timer that asks for a frame on every tick, or a caret tween that keeps ticking after the
-/// caret is at rest: far more than the blinks.
+/// Mutation: a blink or caret tween timer requesting frames on every driver tick.
 #[test]
 fn a_page_with_a_blinking_caret_asks_for_one_frame_per_blink_and_no_other() {
     azul_core::task::reset_test_clock();

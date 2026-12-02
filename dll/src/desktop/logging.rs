@@ -35,14 +35,8 @@ const DIALOG_MAX_LINES: usize = 30;
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 const DIALOG_MAX_LINE_CHARS: usize = 160;
 
-/// Bound the fatal-error report to a dialog that fits on the screen.
-///
-/// The message box has no scrolling and grows with its text. A long panic
-/// message (an `AZ_PATCH_VERIFY` mismatch dump: a dozen lines of several
-/// hundred characters each, wrapped) plus a full backtrace pushed the
-/// dialog's button below the bottom of a 1080p screen, so it could not be
-/// dismissed. The complete report still goes to the log; the dialog keeps
-/// the head of it, cuts each line, and says how much it left out.
+/// Truncates a fatal-error report so the non-scrolling error dialog fits on screen
+/// (the full report is still written to the log).
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 fn bounded_dialog_text(report: &str) -> String {
     let lines: Vec<&str> = report.lines().collect();
@@ -110,10 +104,8 @@ pub fn set_up_logging(log_level: LevelFilter) {
     }
 }
 
-/// In the (rare) case of a panic, print it to the stdout, log it to the file and
-/// prompt the user with a message box (not in an unattended run, `ShellSettings::unattended`: a
-/// script drives it or no window exists, nobody would dismiss the box and the app would hang
-/// in its panic instead of ending with the message).
+/// Installs the panic hook to print to stdout, log to file, and show an error dialog
+/// unless running `unattended` (where a modal dialog would hang).
 pub(super) fn set_up_panic_hooks(unattended: bool) {
     use std::panic::{self, PanicInfo};
 
@@ -154,10 +146,7 @@ pub(super) fn set_up_panic_hooks(unattended: bool) {
             backtrace_str
         );
 
-        // A panic the caller catches (`recoverable_panic::catch`) is not fatal, and a panic raised
-        // while this hook already runs must not reach the modal below a second time: that modal
-        // pumps the message queue, so it re-enters the callback the panic came from, and a second
-        // panic inside the first aborts the process.
+        // Skip recoverable panics and re-entrant panics (the modal pumps the message loop and could re-enter).
         let recovered = crate::desktop::recoverable_panic::in_progress();
         let nested = HOOK_RUNNING.swap(true, Ordering::SeqCst);
         let _reset = ResetOnDrop;
@@ -178,19 +167,12 @@ pub(super) fn set_up_panic_hooks(unattended: bool) {
 
         // TODO: invoke external app crash handler with the location to the log file
         log::error!("{}", error_str);
-        // An iOS app's stderr goes nowhere unless a debugger or `simctl launch --console` is
-        // attached, so the message is also written where a crash is read from: the system log
-        // (`simctl spawn <device> log stream`, Console.app, a device's syslog). The app that
-        // "launched and exited" on the simulator had its cause on a stderr nobody saw.
+        // Mirror to iOS system log because stderr is hidden outside attached debuggers / `simctl launch --console`.
         #[cfg(target_os = "ios")]
         crate::desktop::shell2::ios::system_log(&error_str);
 
-        // The modal is the "report this error" surface — it runs BEFORE the
-        // `panic = "abort"` runtime kills the process, which is the only
-        // reason a release build shows anything at all. It yields when
-        // telemetry owns the crash (auto-reported to an endpoint, or handed
-        // to the opt-in reporter dialog) — one crash surface, not two — and
-        // headless / e2e runs must not block on a dialog nobody can dismiss.
+        // Show the error dialog before `panic = "abort"` terminates the process, unless
+        // telemetry owns crash reporting or the run is unattended.
         #[cfg(feature = "telemetry")]
         let telemetry_owns_crash = azul_layout::telemetry::crash_reporting_owned_by_telemetry();
         #[cfg(not(feature = "telemetry"))]
@@ -296,36 +278,17 @@ pub(super) fn set_up_panic_hooks(unattended: bool) {
     panic::set_hook(Box::new(move |panic_info| panic_fn(panic_info, unattended)));
 }
 
-// ============================================================================
-// Built-in default logger (dependency-free; works in the lean `build-dll` DLL).
+// Built-in default stderr logger (dependency-free for lean `build-dll` builds without `fern_logger`).
 //
-// The fern logger above is gated behind `fern_logger`, which the shipped
-// `build-dll` library does NOT enable — so the released `.deb`/`.dylib`/`.dll`
-// installs no logger and every `plog_*!` / `log_*!` / `log::*!` call is silently
-// discarded. That is why a misbehaving app "just exits with no error".
-//
-// This installs a minimal `log::Log` that writes to stderr, controlled by the
-// `AZ_LOG` environment variable. A run that asked for nothing still gets its
-// ERRORS (nothing may ever quit silently), and no more: it printed every Debug
-// record until 2026-11-20, 3.4 million lines in two minutes of an editor.
-//
-//   AZ_LOG and the other variables that ask for logs unset -> ON at Error (the default)
-//   AZ_LOG set to 1 / true / on / yes / empty                -> ON at Debug
-//   AZ_LOG = trace|debug|info|warn|error                     -> ON at that level
-//   AZ_LOG = 0 / off / false / none / no                     -> OFF (no logger installed)
-//
-// It never clobbers a logger the host already installed (pyo3-log under Python,
-// android_logger on Android, env_logger in azul-self-test, a user's own logger).
-// ============================================================================
+// Controlled by `AZ_LOG` (defaulting to Error when unset so errors are never silent):
+// - unset                                        -> Error
+// - `1` / `true` / `on` / `yes` / empty          -> Debug
+// - `trace` | `debug` | `info` | `warn` | `error` -> that level
+// - `0` / `off` / `false` / `none` / `no`        -> disabled
+// Preserves any logger already installed by the host (e.g., pyo3-log, android_logger, env_logger).
 
-/// The built-in logger's maximum level from the environment. `None` means
-/// "logging disabled".
-///
-/// The SAME reading the shell's gate uses (`azul_core::log_filter::configured_level`):
-/// the two used to parse `AZ_LOG` separately and disagreed (unset was Debug for
-/// the gate and Error here; `AZ_LOG=1` the other way round), so a process could
-/// not say what its level was. Unset (no variable that asks for logs set) is
-/// Error; `AZ_LOG=trace` prints everything, including the per-frame firehose.
+/// Returns the built-in logger's maximum level from `azul_core::log_filter::configured_level`
+/// (`None` when disabled), matching the shell log gate.
 pub(super) fn az_log_level() -> Option<LevelFilter> {
     use azul_core::log_filter::Level;
     azul_core::log_filter::configured_level().map(|level| match level {
@@ -337,37 +300,21 @@ pub(super) fn az_log_level() -> Option<LevelFilter> {
     })
 }
 
-// Zero-field unit logger: `log` is built with default-features off, so the
-// `std`-only `set_boxed_logger` is unavailable — we must hand `set_logger` a
-// `&'static dyn Log`. State that the install computes (color, start time) lives
-// in module statics; the level filter is `log::max_level()` (set via
-// `set_max_level`), which the `log` macros also consult to skip work early.
+// Zero-field static logger (`log` builds with default-features off, so `set_boxed_logger` is unavailable).
+// Configuration lives in statics and `log::max_level()` handles filtering.
 static LOG_COLOR: AtomicBool = AtomicBool::new(false);
 static LOG_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-/// True once [`StderrLogger`] is THE installed `log` sink for this process.
+/// True once [`StderrLogger`] is the active `log` sink for this process.
 ///
-/// This is the second half of the duplicate-logging fix: azul has two stderr
-/// writers, `log_gate::emit_at`'s own `eprintln!` and — in the lean build —
-/// `debug_server::stub::log` forwarding to the `log` facade, which lands right
-/// back here. When both fired, every record printed TWICE, with two different
-/// clocks:
-///
-/// ```text
-/// [   127424410us][Debug][Input] [Event] Focus check: focus_changed=false, ...
-/// [ 127485511us] [DEBUG] [azul::input] [Event] Focus check: ...  (stub.rs:125)
-/// ```
-///
-/// A HOST logger (android_logger, pyo3-log, env_logger) is a DIFFERENT sink and
-/// must keep receiving records, which is why this tracks specifically "is the
-/// installed logger ours" rather than "is any logger installed".
+/// Tracks specifically whether our own logger is installed (rather than any host logger like
+/// `android_logger` or `pyo3-log`) so `log_gate::emit_at` does not duplicate lines to stderr.
 static BUILTIN_LOGGER_INSTALLED: AtomicBool =
     AtomicBool::new(false);
 
 struct StderrLogger;
 static STDERR_LOGGER: StderrLogger = StderrLogger;
 
-/// One record of the `log` facade as its finished line: the colour codes, the
-/// clock, level, target and message, where it was logged, and the newline.
+/// Formats a `log::Record` into a log line with optional ANSI color codes, timestamp, target, and location.
 fn format_record(record: &log::Record<'_>) -> String {
     let us = LOG_START
         .get()
@@ -407,11 +354,8 @@ fn format_record(record: &log::Record<'_>) -> String {
     )
 }
 
-/// Write one record to stderr: the line is formatted FIRST and written with ONE
-/// `write_all` under the stderr lock (`log_gate::write_stderr_line`), so
-/// concurrent threads do not interleave and the unbuffered stderr makes one
-/// `write(2)` per record instead of one per piece of the format string (19 us a
-/// record into a file, 1.5 us this way).
+/// Formats and writes one log record in a single `write_all` call under `log_gate::write_stderr_line`
+/// to avoid interleaving and per-fragment `write(2)` syscalls (1.5 us vs. 19 us unbuffered).
 fn write_record(record: &log::Record<'_>) {
     crate::desktop::shell2::common::log_gate::write_stderr_line(&format_record(record));
 }
@@ -434,10 +378,8 @@ impl log::Log for StderrLogger {
     }
 }
 
-/// Install azul's built-in stderr logger unless `AZ_LOG` disables it (default
-/// ON). Idempotent and safe to call from every `App::create`: if a logger is
-/// already installed (by the host or a previous call) this is a no-op. `no_color`: `NO_COLOR`
-/// is set (`ShellSettings::no_color`).
+/// Installs the built-in stderr logger unless disabled via `AZ_LOG` (idempotent; skips if a
+/// host logger is already installed). Disables ANSI colors when `no_color` (`NO_COLOR`) is set.
 pub(super) fn init_default_logger(no_color: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     // Only attempt the install once per process.
@@ -459,7 +401,7 @@ pub(super) fn init_default_logger(no_color: bool) {
     LOG_COLOR.store(color, core::sync::atomic::Ordering::Relaxed);
     // `set_logger` (not the std-only `set_boxed_logger`) takes a &'static dyn Log
     // and works with `log`'s default-features-off build. It fails if the host
-    // already installed a logger — that's fine, theirs wins.
+    // already installed a logger -- that's fine, theirs wins.
     if log::set_logger(&STDERR_LOGGER).is_ok() {
         BUILTIN_LOGGER_INSTALLED.store(true, core::sync::atomic::Ordering::SeqCst);
         log::set_max_level(level);
@@ -471,13 +413,9 @@ pub(super) fn init_default_logger(no_color: bool) {
     }
 }
 
-/// Whether a record at `level` handed to the `log` facade would be printed to
-/// stderr by azul's OWN built-in logger.
-///
-/// `log_gate::emit_at` asks this before running its `eprintln!`, so exactly one
-/// of the two writers prints each record. False when the host installed their
-/// own logger (their sink is not this stderr), when `AZ_LOG=off` kept any
-/// logger from being installed, or when the level is below `log::max_level()`.
+/// Returns true if [`StderrLogger`] will print records at `level` to stderr, allowing
+/// `log_gate::emit_at` to avoid duplicate output when our logger is installed (false for host
+/// loggers, `AZ_LOG=off`, or filtered levels).
 #[must_use]
 pub(super) fn builtin_stderr_logger_prints(level: log::Level) -> bool {
     BUILTIN_LOGGER_INSTALLED.load(Ordering::SeqCst) && level <= log::max_level()
@@ -491,9 +429,7 @@ mod tests {
     };
     use crate::desktop::shell2::common::log_gate::stderr_capture::Capture;
 
-    /// REGRESSION (2026-11-20): the facade's logger wrote a record with a
-    /// `write(2)` per piece of its format string (`writeln!` on the unbuffered
-    /// stderr): ONE line, handed to stderr ONCE, complete.
+    /// Verifies each log record is emitted to stderr as a single `write(2)` call.
     #[test]
     fn a_facade_record_is_written_as_one_line_with_one_write() {
         let capture = Capture::start();

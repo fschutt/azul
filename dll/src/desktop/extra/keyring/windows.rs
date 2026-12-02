@@ -1,27 +1,10 @@
-//! Windows keyring backend — Credential Manager (generic credentials) via the dlopen'd advapi32
-//! `Cred*` functions, and Windows Hello for the protected items.
+//! Windows keyring backend using Credential Manager (`advapi32` `Cred*` via `dlopen`) and Windows Hello.
 //!
-//! An UNPROTECTED item is a generic credential under target `"<service>:<key>"`
-//! (`CRED_TYPE_GENERIC`, the secret as the credential blob in UTF-8, `CRED_PERSIST_LOCAL_MACHINE`),
-//! protected by DPAPI per logon.
-//!
-//! A PROTECTED item (`UserPresence`) is the same credential whose blob is the secret SEALED with
-//! DPAPI, with the Windows Hello signature of a fixed challenge as the optional entropy, and whose
-//! comment records the level ([`super::record`]). The signature is made by a per-item Hello key
-//! (`KeyCredentialManager`, TPM-backed where the device has a TPM, named after the item) and
-//! only exists after the user's Hello gesture (PIN or biometric): so the secret opens again only
-//! after the gesture, and a process that reads the credential finds ciphertext. Reading the
-//! record needs no gesture: [`need`] tells an app what a read needs before the sheet comes.
-//!
-//! Limits, said in `support()`: Windows Hello cannot require a biometric over the PIN, so
-//! `Biometric` is `Unavailable` here (the app asks for `UserPresence`); the key is TPM-backed
-//! only on a device with a TPM. A Hello key that is gone (Hello was reset) or signs differently
-//! makes the item `Invalidated`.
-//!
-//! Written to Microsoft's documented API (`Windows.Security.Credentials.KeyCredentialManager`,
-//! `CryptProtectData` with optional entropy); a CI runner has no Hello, so what it can run is
-//! the pure part ([`super::record`]) and the plain credential path. The Hello sheet is parented
-//! by the system to the foreground window.
+//! Unprotected items store UTF-8 secrets as generic credentials (`CRED_PERSIST_LOCAL_MACHINE`),
+//! protected per logon by DPAPI. `UserPresence` items seal the secret via DPAPI using entropy
+//! from a per-item Windows Hello `KeyCredentialManager` signature; `Biometric` is `Unavailable`
+//! because Hello allows PIN fallback. If the Hello key is missing or rotated, the item becomes
+//! `Invalidated`.
 
 use std::{future::IntoFuture, io, ptr};
 
@@ -179,8 +162,7 @@ pub(super) fn needs_prompt(service: &str, key: &str) -> KeyringNeed {
     }
 }
 
-/// What Windows does for `protection`: the Credential Manager for the plain level; Hello for
-/// `UserPresence`; nothing for `Biometric` (Hello takes a PIN as readily as a finger).
+/// Reports Windows keyring support (`Unavailable` for `Biometric` since Hello allows PIN fallback).
 pub(super) fn support(protection: KeyringProtection) -> KeyringSupport {
     match protection {
         KeyringProtection::DeviceUnlocked => {
@@ -298,7 +280,7 @@ fn delete(service: &str, key: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-// ───────── Windows Hello ────────────────────────────────────────────────
+// Windows Hello
 
 /// Why a Hello step did not give a signature.
 #[derive(Debug)]
@@ -369,12 +351,11 @@ enum HelloKey {
     Present,
     /// Windows says there is no key of that name (Hello was reset, or the key was removed).
     Missing,
-    /// Windows did not say (a failed call, a locked security device): nothing is known.
+    /// Status query failed or security device is locked.
     Unknown,
 }
 
-/// Whether the Hello key `account` exists (opening it shows nothing). Only a `NotFound` answer
-/// says it is gone; a failed call is `Unknown`.
+/// Checks whether the Hello key `account` exists without prompting; returns `Unknown` on query error.
 fn hello_key(account: &str) -> HelloKey {
     let account = HSTRING::from(account);
     on_mta_thread(move || {
@@ -402,9 +383,8 @@ fn hello_delete(account: &str) {
     });
 }
 
-/// The signature of the fixed challenge by the Hello key `account`: made new (`create`: the
-/// user's gesture creates the key and signs) or the existing one (the gesture signs). The bytes
-/// are the entropy a secret is sealed with.
+/// Signs the fixed challenge with Hello key `account` (creating it on demand when `create` is true)
+/// to derive DPAPI entropy.
 fn hello_signature(account: &str, create: bool) -> Result<Vec<u8>, HelloFailure> {
     let account = HSTRING::from(account);
     on_mta_thread(move || -> Result<Vec<u8>, HelloFailure> {
@@ -412,9 +392,7 @@ fn hello_signature(account: &str, create: bool) -> Result<Vec<u8>, HelloFailure>
             return Err(HelloFailure::NotSet);
         }
         let retrieval: KeyCredentialRetrievalResult = if create {
-            // Storing again keeps the item's Hello key: replacing it first would leave the item
-            // that is there unreadable when the user cancels the sheet that follows. A key is
-            // made only when there is none.
+            // Reuse an existing Hello key on overwrite so cancelling the prompt does not invalidate the prior entry.
             let existing: KeyCredentialRetrievalResult =
                 pollster::block_on(KeyCredentialManager::OpenAsync(&account)?.into_future())?;
             if hello_status(existing.Status()?.0) == HelloStatus::Success {
@@ -486,7 +464,7 @@ fn unlock_protected(service: &str, key: &str, sealed: &[u8]) -> KeyringResult {
     }
 }
 
-// ───────── DPAPI ────────────────────────────────────────────────────────
+// DPAPI
 
 fn blob_of(bytes: &[u8]) -> DATA_BLOB {
     DATA_BLOB {

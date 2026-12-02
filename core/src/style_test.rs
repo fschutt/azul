@@ -14,9 +14,7 @@ mod autotest_generated {
         id::Node,
     };
 
-    // ---------------------------------------------------------------------
-    // helpers
-    // ---------------------------------------------------------------------
+    // Helpers
 
     fn node(
         parent: Option<usize>,
@@ -75,17 +73,16 @@ mod autotest_generated {
         }
     }
 
-    /// The shared fixture DOM. Note node 2 is a **text node** sitting between
-    /// two element siblings — the whole point is to exercise the "text nodes
-    /// are not counted as element siblings" rule (CSS Selectors L4 §13).
+    /// Shared fixture DOM where node 2 is a text node between element siblings
+    /// to test element-only sibling rules (CSS Selectors Level 4 s13).
     ///
     /// ```text
     /// 0 body
-    /// ├── 1 div#first.a
-    /// ├── 2 "hello"          (text)
-    /// ├── 3 div.b
-    /// │   └── 4 p.inner
-    /// └── 5 div.c
+    /// +-- 1 div#first.a
+    /// +-- 2 "hello"          (text)
+    /// +-- 3 div.b
+    /// |   \-- 4 p.inner
+    /// \-- 5 div.c
     /// ```
     fn sample_hierarchy() -> Vec<Node> {
         vec![
@@ -191,9 +188,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
-    // CascadeInfoVec::as_container  (getter)
-    // ---------------------------------------------------------------------
+    // CascadeInfoVec::as_container
 
     #[test]
     fn cascade_info_vec_as_container_preserves_every_entry() {
@@ -226,9 +221,7 @@ mod autotest_generated {
         assert!(c[NodeId::new(0)].is_last_child);
     }
 
-    // ---------------------------------------------------------------------
     // CssGroupIterator
-    // ---------------------------------------------------------------------
 
     #[test]
     fn css_group_iterator_new_records_the_path_and_yields_nothing_when_empty() {
@@ -265,7 +258,7 @@ mod autotest_generated {
         let groups: Vec<_> = CssGroupIterator::new(&path).collect();
         assert_eq!(groups.len(), 3);
 
-        // Group 0 is the RIGHTMOST group (the subject of the selector).
+        // Group 0 is the rightmost group (the selector subject).
         assert_eq!(groups[0].0, &path[5..6]);
         assert_eq!(groups[0].1, CssGroupSplitReason::Children);
 
@@ -281,7 +274,7 @@ mod autotest_generated {
 
     #[test]
     fn css_group_iterator_yields_an_empty_group_for_a_trailing_combinator() {
-        // Malformed path `.foo >` (a combinator with nothing to its right).
+        // Malformed path `.foo >` (trailing combinator with no right-hand selector).
         let path = vec![
             CssPathSelector::Class("foo".into()),
             CssPathSelector::DirectChildren,
@@ -358,9 +351,7 @@ mod autotest_generated {
             .all(|(_, r)| *r == CssGroupSplitReason::Children));
     }
 
-    // ---------------------------------------------------------------------
     // rule_ends_with
-    // ---------------------------------------------------------------------
 
     #[test]
     fn rule_ends_with_empty_path_is_always_false() {
@@ -429,7 +420,7 @@ mod autotest_generated {
         let plain = CssPath::new(vec![CssPathSelector::Class("a".into())]);
         assert!(!rule_ends_with(&plain, Some(CssPathPseudoSelector::Hover)));
 
-        // Documented limitation: only the VERY LAST selector is inspected, so
+        // Documented limitation: only the final selector is inspected, so
         // `.a:hover:first` does not count as ending with `:hover`.
         let compound = CssPath::new(vec![
             CssPathSelector::Class("a".into()),
@@ -490,9 +481,7 @@ mod autotest_generated {
         ));
     }
 
-    // ---------------------------------------------------------------------
     // match_first_child / match_last_child
-    // ---------------------------------------------------------------------
 
     #[test]
     fn match_first_and_last_child_read_only_their_own_field() {
@@ -505,9 +494,7 @@ mod autotest_generated {
         assert!(match_last_child(info(u32::MAX, true)));
     }
 
-    // ---------------------------------------------------------------------
-    // match_nth_child  (numeric: 1-indexing, saturation, div-by-zero, overflow)
-    // ---------------------------------------------------------------------
+    // match_nth_child (1-indexing, saturation, div-by-zero, overflow)
 
     #[test]
     fn match_nth_child_is_one_indexed() {
@@ -584,7 +571,7 @@ mod autotest_generated {
 
     #[test]
     fn match_nth_child_zero_repeat_never_divides_by_zero() {
-        // `0n+3` matches only the 3rd child; `0n+0` matches nothing (1-based).
+        // `0n+3` matches only the 3rd child; `0n+0` matches no children (1-based).
         let only_third = CssNthChildSelector::Pattern(CssNthChildPattern {
             pattern_repeat: 0,
             offset: 3,
@@ -605,7 +592,7 @@ mod autotest_generated {
 
     #[test]
     fn match_nth_child_pattern_below_the_offset_does_not_underflow() {
-        // `2n+5`: nothing below the 5th child may match, and the `index - offset`
+        // `2n+5`: no child before the 5th may match, and the `index - offset`
         // subtraction must never be reached for those.
         let pat = CssNthChildSelector::Pattern(CssNthChildPattern {
             pattern_repeat: 2,
@@ -635,8 +622,8 @@ mod autotest_generated {
         assert!(match_nth_child(info(u32::MAX - 1, false), &pat));
     }
 
-    /// BOUNDARY: `match_nth_child` computes `index_in_parent + 1` unchecked.
-    /// `index_in_parent == u32::MAX` is reachable — `construct_html_cascade_tree`
+    /// Boundary: `match_nth_child` computes `index_in_parent + 1` unchecked.
+    /// `index_in_parent == u32::MAX` is reachable -- `construct_html_cascade_tree`
     /// itself saturates to `u32::MAX` (`unwrap_or(u32::MAX)`), and `CascadeInfo`
     /// is a `#[repr(C)]` struct with public fields. Debug builds therefore panic
     /// on overflow, release builds wrap the index to 0. Assert that the wrap can
@@ -668,9 +655,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // match_interactive_pseudo / match_pseudo_selector
-    // ---------------------------------------------------------------------
 
     #[test]
     fn match_interactive_pseudo_needs_both_the_last_group_and_the_expected_ending() {
@@ -781,9 +766,7 @@ mod autotest_generated {
         ));
     }
 
-    // ---------------------------------------------------------------------
     // match_attribute_selector
-    // ---------------------------------------------------------------------
 
     #[test]
     fn match_attribute_selector_on_a_node_without_attributes_is_always_false() {
@@ -1009,9 +992,7 @@ mod autotest_generated {
         ));
     }
 
-    // ---------------------------------------------------------------------
     // match_single_selector / selector_group_matches
-    // ---------------------------------------------------------------------
 
     #[test]
     fn match_single_selector_global_matches_elements_but_never_text_nodes() {
@@ -1026,7 +1007,7 @@ mod autotest_generated {
             true,
             false
         ));
-        // Per CSS, `*` matches ELEMENTS only. Text nodes take styling by
+        // Per CSS, `*` matches elements only. Text nodes take styling by
         // inheritance; a universal rule hitting them directly overwrote
         // freshly inherited values (`* { color }` vs `p { color }`).
         assert!(!match_single_selector(
@@ -1042,10 +1023,8 @@ mod autotest_generated {
 
     #[test]
     fn global_matches_a_text_node_only_when_the_rule_is_scoped_to_exactly_it() {
-        // Inline-style semantics (miniword ENGINE-ISSUE 4):
-        // `create_text_do_not_use_without_block_level_wrapper("x").with_css("color: white")`
-        // produces `[Root(n..=n), Global]` — the author addressed THIS node, so the
-        // universal selector must match despite it being a text node.
+        // Inline styles (`[Root(n..=n), Global]`) target this node directly,
+        // so the universal selector matches even on a text node.
         let text = NodeData::create_text_do_not_use_without_block_level_wrapper("hello");
         let nid = NodeId::new(7);
         let self_scope = CssPathSelector::Root(CssScopeRange { start: 7, end: 7 });
@@ -1057,16 +1036,15 @@ mod autotest_generated {
             "a node-only-scoped bare-decl rule must style its own text node"
         );
 
-        // Negative control 1: the SAME group on a DIFFERENT text node (the
+        // Negative control 1: the same group on a different text node (the
         // scope range excludes it) must not match.
         assert!(
             !selector_group_matches(&group, info(0, true), &text, NodeId::new(8), None, true),
             "node-only scope must not leak to other text nodes"
         );
 
-        // Negative control 2: a SUBTREE-scoped `* { }` (stylesheet semantics,
-        // start != end) keeps refusing text nodes — the historical
-        // `* { color: #666 }` inheritance-overwrite bug must stay fixed.
+        // Negative control 2: subtree-scoped `* { }` (`start != end`) must reject
+        // text nodes so inherited colors are not overwritten.
         let subtree_scope = CssPathSelector::Root(CssScopeRange { start: 0, end: 20 });
         let group2: Vec<CssPathSelector> = vec![subtree_scope.clone(), global.clone()];
         assert!(
@@ -1074,7 +1052,7 @@ mod autotest_generated {
             "subtree-scoped universal selectors must never match text nodes"
         );
 
-        // Negative control 3: an UNSCOPED bare `*` refuses text nodes too.
+        // Negative control 3: an unscoped bare `*` also rejects text nodes.
         let group3: Vec<CssPathSelector> = vec![global.clone()];
         assert!(!selector_group_matches(
             &group3,
@@ -1142,7 +1120,7 @@ mod autotest_generated {
     fn match_single_selector_root_scope_with_an_inverted_or_full_range() {
         let div = NodeData::create_div();
 
-        // Inverted range (start > end) matches nothing, and must not panic.
+        // Inverted range (`start > end`) matches no nodes and must not panic.
         let inverted = CssPathSelector::Root(CssScopeRange { start: 9, end: 2 });
         for id in [0usize, 2, 9, usize::MAX] {
             assert!(!match_single_selector(
@@ -1243,17 +1221,15 @@ mod autotest_generated {
         ));
     }
 
-    // ---------------------------------------------------------------------
     // find_non_anonymous_parent / find_non_anonymous_prev_sibling
-    // ---------------------------------------------------------------------
 
     /// ```text
     /// 0 body
-    /// ├── 1 <anonymous>
-    /// │   └── 2 <anonymous>
-    /// │       └── 3 div        <- parent chain must skip 1 and 2
-    /// ├── 4 <anonymous>
-    /// └── 5 div                <- prev-sibling chain must skip 4 and 1
+    /// +-- 1 <anonymous>
+    /// |   \-- 2 <anonymous>
+    /// |       \-- 3 div        <- parent chain must skip 1 and 2
+    /// +-- 4 <anonymous>
+    /// \-- 5 div                <- prev-sibling chain must skip 4 and 1
     /// ```
     fn anonymous_fixture() -> (Vec<Node>, Vec<NodeData>) {
         let hierarchy = vec![
@@ -1351,7 +1327,7 @@ mod autotest_generated {
         let h = NodeDataContainerRef::from_slice(&hier_items);
         let d = NodeDataContainerRef::from_slice(&data);
 
-        // The text node (2) between div.a (1) and div.b (3) is SKIPPED — sibling
+        // The text node (2) between div.a (1) and div.b (3) is skipped -- sibling
         // combinators target elements only — so the previous element sibling of node 3
         // is div.a (1), not the text node. See
         // `matches_html_element_adjacent_sibling_skips_text_nodes`.
@@ -1365,9 +1341,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // construct_html_cascade_tree
-    // ---------------------------------------------------------------------
 
     #[test]
     fn construct_html_cascade_tree_on_an_empty_hierarchy_is_empty() {
@@ -1384,8 +1358,8 @@ mod autotest_generated {
 
     #[test]
     fn construct_html_cascade_tree_with_no_parents_defaults_every_node() {
-        // A single childless root is a LEAF, so `get_parents_sorted_by_depth`
-        // returns nothing and every entry keeps the zeroed default.
+        // A single childless root is a leaf, so `get_parents_sorted_by_depth`
+        // returns no child links and every entry keeps the zeroed default.
         let hierarchy = vec![node(None, None, None, None)];
         let data = vec![NodeData::create_body()];
         let hierarchy_ref = NodeHierarchyRef::from_slice(&hierarchy);
@@ -1439,7 +1413,7 @@ mod autotest_generated {
 
     #[test]
     fn construct_html_cascade_tree_ignores_trailing_text_nodes_for_is_last_child() {
-        // 0 body -> [1 div, 2 "text", 3 "text"]  => div is still the LAST element child.
+        // 0 body -> [1 div, 2 "text", 3 "text"]  => div is still the last element child.
         let hierarchy = vec![
             node(None, None, None, Some(3)),
             node(Some(0), None, Some(2), None),
@@ -1523,9 +1497,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // matches_html_element
-    // ---------------------------------------------------------------------
 
     #[test]
     fn matches_html_element_empty_path_never_matches() {
@@ -1573,7 +1545,7 @@ mod autotest_generated {
         let depths = hierarchy_ref.get_parents_sorted_by_depth();
         let cascade = construct_html_cascade_tree(&hierarchy_ref, &depths, &data_ref);
 
-        // `*` matches everything EXCEPT the anonymous boxes (1, 2, 4).
+        // `*` matches all nodes except the anonymous boxes (1, 2, 4).
         for id in [1usize, 2, 4] {
             assert!(
                 !matches_html_element(
@@ -1657,7 +1629,7 @@ mod autotest_generated {
         ];
         assert!(matches(general, 5, None));
 
-        // The subject must come AFTER the sibling: `div.c ~ div.a` must not match.
+        // The subject must follow the sibling: `div.c ~ div.a` must not match.
         let backwards = vec![
             CssPathSelector::Class("c".into()),
             CssPathSelector::GeneralSibling,
@@ -1685,12 +1657,8 @@ mod autotest_generated {
         assert!(!matches(not_adjacent, 5, None));
     }
 
-    /// EXPECTED-RED (genuine bug, see report): `find_non_anonymous_prev_sibling`
-    /// only skips *anonymous* nodes, not *non-element* (text) nodes. CSS
-    /// Selectors L4 §15.2 defines `E + F` over element siblings only — and
-    /// `construct_html_cascade_tree` already excludes text nodes from sibling
-    /// indexing (L4 §13) — so `div.a + div.b` must still match across the
-    /// intervening text node. Today it returns `false`.
+    /// Verifies that `E + F` adjacent-sibling matching skips intervening text nodes
+    /// per CSS Selectors Level 4 s15.2.
     #[test]
     fn matches_html_element_adjacent_sibling_skips_text_nodes() {
         // `div.a + div.b`, with the text node 2 sitting between them.
@@ -1728,17 +1696,11 @@ mod autotest_generated {
         assert!(!matches(hover, 3, Some(CssPathPseudoSelector::Hover)));
     }
 
-    /// EXPECTED-RED (genuine bug, see report): `matches_html_element` passes
-    /// `is_last_content_group = groups.len() == 1` for the SUBJECT group (the
-    /// rightmost one, which the iterator yields first), so an interactive pseudo
-    /// on the subject of any multi-group selector — `.container .btn:hover`,
-    /// `body > .btn:hover`, … — can never match. `prop_cache` reaches
-    /// `matches_html_element` with exactly this shape (`rule_ends_with(path,
-    /// Some(Hover))` → `matches_html_element(..., Some(Hover))`), so every
-    /// descendant/child `:hover` / `:active` / `:focus` rule is silently dropped.
+    /// Verifies that interactive pseudo-classes on the subject of a multi-group selector
+    /// (for example `.container .btn:hover` or `body > .btn:hover`) match.
     #[test]
     fn matches_html_element_hover_on_a_descendant_path_still_matches() {
-        // `body .a:hover` — the hover applies to the SUBJECT (node 1).
+        // `body .a:hover` -- hover applies to the subject (node 1).
         let hover_descendant = vec![
             CssPathSelector::Type(NodeTypeTag::Body),
             CssPathSelector::Children,
@@ -1825,7 +1787,7 @@ mod autotest_generated {
             CssPathSelector::DirectChildren,
         ];
         assert!(!matches(dangling.clone(), 4, None));
-        // ... but div.a IS the parent of nothing, so no node matches it.
+        // ... but div.a has no children, so no node matches it.
         for id in 0..6 {
             let _ = matches(dangling.clone(), id, None);
         }
@@ -1845,7 +1807,7 @@ mod autotest_generated {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A3-core (`audit/A3-core.md`).
+/// Performance and regression guards for CSS selector matching and cascade tree construction.
 #[cfg(all(test, feature = "std"))]
 mod audit_a3_core_tests {
     use super::*;
@@ -1920,10 +1882,7 @@ mod audit_a3_core_tests {
         convert_dom_into_compact_dom(Dom::create_body().with_child(layer))
     }
 
-    /// A3-core-02: a node with k children that have children of their own
-    /// was walked k^2 / 2 times (each such child counted its earlier
-    /// siblings by walking back). The sibling links followed grow with the
-    /// tree now.
+    /// Verifies linear-time sibling link traversal when child elements have subtrees.
     #[test]
     fn a_parent_of_many_parents_is_walked_once() {
         let (_, small) = cascade_tree_of(&flat_labels(500));
@@ -1935,9 +1894,8 @@ mod audit_a3_core_tests {
         );
     }
 
-    /// A3-core-02: the positions are the ones the walk back from every
-    /// parent found - text between elements, text first and last, nested
-    /// parents, a lone child, many labels under one node.
+    /// Verifies cascade tree positions against a parent-walk oracle across mixed text,
+    /// nested elements, single-child, and many-sibling DOMs.
     #[test]
     fn the_cascade_tree_is_the_one_the_walk_back_built() {
         let text = |t: &str| Dom::create_text_do_not_use_without_block_level_wrapper(t);

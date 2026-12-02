@@ -173,7 +173,7 @@ fn a_changed_argument_is_laid_out_after_the_next_rebuild() {
     assert!(has(&texts, "one new email"), "got {texts:?}");
 }
 
-// ---- `CallbackInfo::set_locale` (the guide's "Changing Locale") ----
+// CallbackInfo::set_locale
 
 #[test]
 fn set_locale_relocalizes_the_laid_out_text_without_rebuilding_the_dom() {
@@ -256,7 +256,7 @@ fn a_layout_that_read_is_rtl_is_rebuilt_when_the_locale_turns_rtl() {
     );
 }
 
-// ---- the window's localizer, for the words a layout callback says as plain text ----
+// Window localizer handed to layout callbacks
 
 /// What the layout callback took of its window's localization.
 #[derive(Clone, Default)]
@@ -273,10 +273,8 @@ extern "C" fn taking_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     Dom::create_body()
 }
 
-/// Android runs the app's `start()` on the thread that loads the library and the loop on another
-/// one, so whatever the app kept for its plain-text words on the first is not on the second: the
-/// layout pass has to hand the callback the window's own localizer, and that one speaks on any
-/// thread (the apps' `t()` / `label()` said the key until it did).
+/// Layout callbacks receive the window's localizer so plain-text translation works
+/// on any thread (e.g. Android runs app startup and the event loop on different threads).
 #[test]
 fn the_layout_callback_gets_the_windows_localizer_and_it_speaks_on_another_thread() {
     let taken = Taken::default();

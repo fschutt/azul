@@ -1,20 +1,12 @@
-//! Opus through Apple's **AudioToolbox** `AudioConverter` (macOS / iOS): the engine behind
-//! `AudioEncoder` / `AudioDecoder` (`codec.rs`).
+//! Opus encoding and decoding via Apple's AudioToolbox `AudioConverter` (macOS / iOS).
 //!
-//! Every symbol is `dlopen`ed at runtime (the VideoToolbox backend's rule: no build-time
-//! framework link, the dylib loads on any macOS version, and a missing symbol leaves the handles
-//! closed instead of failing to load).
+//! Symbols are resolved at runtime with `dlopen` so binaries do not require a build-time
+//! framework link and degrade gracefully when unavailable. Converters run synchronously on the
+//! caller's thread between interleaved `f32` PCM and 48 kHz Opus (`OPUS_FRAME_MS` packets).
 //!
-//! An encoder is one converter from interleaved `f32` PCM at the app's rate to Opus at 48 kHz,
-//! [`super::codec::OPUS_FRAME_MS`] per packet (the converter resamples when the rates differ); a
-//! decoder is the converter the other way. Both run synchronously on the caller's thread: an Opus
-//! packet of 20 ms takes a fraction of a millisecond.
-//!
-//! The converter pulls its input through a callback. The callback hands out everything queued in
-//! one buffer the engine keeps alive until the callback runs again (the converter may still read
-//! the rest of it at the start of the next call), and answers [`NO_DATA_YET`] when nothing is
-//! queued - a non-zero status ends the current call without ending the stream (zero packets with
-//! status 0 would mean end of stream, after which a converter needs a reset).
+//! The input callback hands out queued input in a single buffer kept alive until the next call
+//! and returns `NO_DATA_YET` when the queue is empty; a non-zero status ends the current call
+//! without signaling end-of-stream (status `0` with zero packets would require a converter reset).
 
 use core::ffi::c_void;
 use std::sync::OnceLock;
@@ -30,8 +22,8 @@ const FLAGS_FLOAT_PACKED: u32 = (1 << 0) | (1 << 3);
 const PROPERTY_ENCODE_BIT_RATE: u32 = 0x6272_6174;
 /// `kAudioConverterPropertyMaximumOutputPacketSize` ('xops'): UInt32 bytes.
 const PROPERTY_MAX_OUTPUT_PACKET_SIZE: u32 = 0x786F_7073;
-/// What the input callback answers when nothing is queued ('nodt'): any non-zero status ends the
-/// current `AudioConverterFillComplexBuffer` call and keeps the stream going.
+/// Input callback return status (`'nodt'`) when the queue is empty; ends the current
+/// `AudioConverterFillComplexBuffer` call without ending the stream.
 const NO_DATA_YET: i32 = 0x6E6F_6474;
 /// Opus's largest packet (RFC 6716: 1275 bytes per frame, up to 48 frames of 2.5 ms in a
 /// packet - far more than 20 ms ever needs).
@@ -448,10 +440,8 @@ impl OpusDecoderEngine {
                      OSStatus {status})"
                 )
             })?;
-            // No magic cookie: the converter decodes raw Opus packets from the description alone
-            // (checked on macOS 15 with and without the cookie of an encoder of the same format:
-            // the same samples).
-            // Room for the longest Opus packet, resampled to the output rate.
+            // AudioToolbox decodes raw Opus packets from the stream description without a magic cookie.
+            // Allocate room for the longest Opus packet resampled to the output rate.
             let frames = MAX_PACKET_FRAMES_48K * sample_rate.max(1) as usize
                 / super::codec::OPUS_SAMPLE_RATE as usize
                 + 64;

@@ -27,7 +27,7 @@ use azul_css::{props::basic::ColorU, AzString};
 pub const TEXT_RASTER_MAX_SIZE_PX: f32 = 4096.0;
 pub const TEXT_RASTER_MAX_SIDE_PX: u32 = 16384;
 
-/// Where a set text's lines sit in their box ([`TextRasterStyle::with_align`]).
+/// Where a set text's lines sit in their box (`TextRasterStyle::with_align`).
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 pub enum TextRasterAlign {
@@ -46,7 +46,7 @@ pub enum TextRasterAlign {
 }
 
 /// The base direction of a set text's paragraphs
-/// ([`TextRasterStyle::with_direction`]).
+/// (`TextRasterStyle::with_direction`).
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 pub enum TextRasterDirection {
@@ -60,17 +60,13 @@ pub enum TextRasterDirection {
     Rtl,
 }
 
-/// How [`text_image`] / [`draw_text`] set a text: the font, its size, the
+/// How `text_image` / `draw_text` set a text: the font, its size, the
 /// line spacing and the colour, the box it wraps in, where its lines sit
 /// and its direction.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextRasterStyle {
-    /// A family name, or a CSS list of them: `sans-serif`, `serif`,
-    /// `monospace` or an installed family. The text is set in the face its
-    /// first letter is drawn in, as the DOM's text resolves the family: a
-    /// family that is not there, or has not the letter, falls back to one
-    /// that has it.
+    /// Font family name or CSS fallback list (`sans-serif`, `serif`, `monospace`, or installed family), resolved like DOM text from the first character's glyph coverage.
     pub font_family: AzString,
     /// The em size in image pixels.
     pub size_px: f32,
@@ -83,10 +79,9 @@ pub struct TextRasterStyle {
     pub bold: bool,
     /// The italic face of the family (the regular one where it has none).
     pub italic: bool,
-    /// The width the lines wrap in, in image pixels: they break at spaces
-    /// (a word wider than it between its letters), and the image is this
-    /// wide. 0 (or not a finite positive number): no wrapping, the image is
-    /// as wide as the widest line.
+    /// Maximum line width in image pixels for word wrapping (`0` or non-positive/non-finite disables wrapping and sizes the image to the widest line).
+    ///
+    /// - Breaks at spaces, splitting words wider than `max_width` mid-word.
     pub max_width: f32,
     /// Where each line sits in the box (or in the widest line).
     pub align: TextRasterAlign,
@@ -96,6 +91,16 @@ pub struct TextRasterStyle {
 
 impl TextRasterStyle {
     /// `font_family` at `size_px`, in `color`, the font's own line height.
+    ///
+    /// # Arguments
+    ///
+    /// * `font_family` - Font family string (for example `"Hello"`).
+    /// * `size_px` - Size px value as `f32` (for example `1.0`).
+    /// * `color` - RGBA color value (for example `ColorU::rgb(52, 120, 246)`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TextRasterStyle` instance ready for configuration or use.
     #[must_use]
     pub const fn create(font_family: AzString, size_px: f32, color: ColorU) -> Self {
         Self {
@@ -111,7 +116,15 @@ impl TextRasterStyle {
         }
     }
 
-    /// Wraps the lines in `max_width` image pixels ([`Self::max_width`]).
+    /// Wraps the lines in `max_width` image pixels (`max_width`).
+    ///
+    /// # Arguments
+    ///
+    /// * `max_width` - Max width value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextRasterStyle` with `max width` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_max_width(mut self, max_width: f32) -> Self {
         self.max_width = max_width;
@@ -119,6 +132,14 @@ impl TextRasterStyle {
     }
 
     /// Sets each line `align` in its box.
+    ///
+    /// # Arguments
+    ///
+    /// * `align` - Align parameter (`TextRasterAlign`, passed as `TextRasterAlign`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextRasterStyle` with `align` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_align(mut self, align: TextRasterAlign) -> Self {
         self.align = align;
@@ -126,6 +147,14 @@ impl TextRasterStyle {
     }
 
     /// Sets the paragraphs' base direction.
+    ///
+    /// # Arguments
+    ///
+    /// * `direction` - Direction parameter (`TextRasterDirection`, passed as `TextRasterDirection`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextRasterStyle` with `direction` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_direction(mut self, direction: TextRasterDirection) -> Self {
         self.direction = direction;
@@ -137,12 +166,30 @@ impl TextRasterStyle {
         (self.max_width.is_finite() && self.max_width > 0.0).then_some(self.max_width)
     }
 
+    /// Sets the simulated bold flag and returns the updated `TextRasterStyle`.
+    ///
+    /// # Arguments
+    ///
+    /// * `bold` - Boolean flag controlling `bold` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextRasterStyle` with `bold` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_bold(mut self, bold: bool) -> Self {
         self.bold = bold;
         self
     }
 
+    /// Sets the simulated italic slant flag and returns the updated `TextRasterStyle`.
+    ///
+    /// # Arguments
+    ///
+    /// * `italic` - Boolean flag controlling `italic` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextRasterStyle` with `italic` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_italic(mut self, italic: bool) -> Self {
         self.italic = italic;
@@ -150,6 +197,14 @@ impl TextRasterStyle {
     }
 
     /// Baselines `line_height` times the font's line height apart.
+    ///
+    /// # Arguments
+    ///
+    /// * `line_height` - Line height value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextRasterStyle` with `line height` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
@@ -1035,7 +1090,7 @@ pub fn text_image(text: AzString, style: TextRasterStyle) -> OptionRawImage {
     }
 }
 
-/// [`draw_text_with`] with the system fonts (`RawImage::draw_text`).
+/// Draws `text` in `style` onto `image` at top-left coordinates `(x, y)` using system fonts; returns `false` if no glyphs could be rendered.
 pub fn draw_text(
     image: &mut RawImage,
     text: AzString,

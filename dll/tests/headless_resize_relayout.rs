@@ -1,15 +1,6 @@
-//! End-to-end check that a window resize re-invokes the user's
-//! `layout()` callback and that `LayoutCallbackInfo::relayout_reason()`
-//! correctly reports `Initial` on the first call and `Resize` after
-//! `simulate_resize()`.
-//!
-//! This is the headless analogue of dragging the window edge across a
-//! CSS breakpoint. The user's layout callback may emit a structurally
-//! different DOM in narrow vs wide layouts (hamburger nav vs sidebar);
-//! the framework must re-run `layout()` so the new shape can take
-//! effect, and the callback must be able to tell *why* it was called
-//! (a Resize relayout can skip work that doesn't depend on the window
-//! size, like analytics fetches).
+//! Verifies that window resizes re-invoke `layout()` and that
+//! `LayoutCallbackInfo::relayout_reason()` reports `Initial` first, then `Resize` after
+//! `simulate_resize()`, and `RefreshDom` on subsequent untagged relayouts.
 
 use std::{cell::RefCell, sync::Arc};
 
@@ -24,10 +15,7 @@ use azul_core::{
 use azul_layout::window_state::WindowCreateOptions;
 use rust_fontconfig::FcFontCache;
 
-/// What each `layout()` invocation observed: the relayout reason and the
-/// window size at call time. The recording callback writes into a Vec
-/// owned by the app's RefAny so each test sees its own observations and
-/// no global mutex can leak panic poisoning across tests.
+/// Recorded relayout reason and window dimensions per `layout()` call (stored in `RefAny` for test isolation).
 #[derive(Debug, Clone, PartialEq)]
 struct LayoutObservation {
     reason: RelayoutReason,
@@ -144,18 +132,15 @@ fn resize_re_invokes_layout_with_resize_reason_and_new_size() {
 
 #[test]
 fn untagged_relayout_after_resize_reports_refresh_dom() {
-    // After a resize-tagged relayout consumes the reason, the next
-    // untagged regen (e.g. RefAny mutation -> Update::RefreshDom) must
-    // see RelayoutReason::RefreshDom — the implicit reason for an
-    // app-state-driven re-render.
+    // After a resize-tagged relayout consumes the reason, the next untagged regen
+    // (e.g., RefAny mutation -> Update::RefreshDom) must report RelayoutReason::RefreshDom.
     let mut window = make_window();
     window.regenerate_layout().expect("initial");
 
     window.simulate_resize(320.0, 600.0);
     window.regenerate_layout().expect("resize");
 
-    // No simulate_resize call this time: nothing tagged the upcoming
-    // regen. The reason must reset to RefreshDom.
+    // Without simulate_resize, the pending reason resets to RefreshDom.
     assert_eq!(window.pending_relayout_reason(), RelayoutReason::RefreshDom);
 
     window.regenerate_layout().expect("untagged");

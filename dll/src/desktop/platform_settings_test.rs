@@ -71,7 +71,7 @@ fn every_variable_is_read_into_a_field_and_answered_back() {
         );
         assert!(snapshot.is_set(name), "{name}");
     }
-    // ... so reading it again changes nothing
+    // ... so re-reading the snapshot produces an identical value
     assert_eq!(PlatformEnv::from_lookup(&snapshot), snapshot);
 }
 

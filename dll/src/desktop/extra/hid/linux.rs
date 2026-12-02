@@ -1,35 +1,13 @@
 //! Linux generic-HID backend via `/dev/hidraw*`.
 //!
-//! # Why hidraw and not libudev
+//! Uses direct `open`/`read`/`ioctl` calls without linking or loading `libudev`
+//! (re-enumeration is cheap). Inaccessible nodes (`EACCES` due to missing udev rules)
+//! are skipped silently so unprivileged devices are simply omitted from the list.
 //!
-//! hidraw needs no library at all - it is `open`/`read`/`ioctl` on a character
-//! device - so there is nothing to dlopen and nothing to link. libudev would
-//! only add hotplug notification, and the enumeration below is cheap enough to
-//! repeat.
-//!
-//! # Permissions are the real constraint
-//!
-//! `/dev/hidraw*` is root-only on a default install. Desktop distributions ship
-//! udev rules for the devices they care about (game controllers, some HID
-//! sensors) and nothing else, so an `EACCES` here is the NORMAL case for an
-//! arbitrary device rather than a failure worth reporting loudly. Devices that
-//! cannot be opened are skipped silently; the app sees a shorter list, which is
-//! exactly what a user without the udev rule should see.
-//!
-//! # The ioctls
-//!
-//! Values are computed from the kernel's own `_IOC` encoding rather than
-//! hardcoded, and the struct sizes they embed are from
-//! `include/uapi/linux/hidraw.h`:
-//!
-//! ```c
-//! struct hidraw_devinfo { __u32 bustype; __s16 vendor; __s16 product; };  // 8
-//! struct hidraw_report_descriptor { __u32 size; __u8 value[4096]; };      // 4100
-//! ```
-//!
-//! A wrong request number here does not fail loudly - `ioctl` returns EINVAL
-//! and the device silently reports vendor 0 - so the encoding is spelled out
-//! and unit-tested against the known-good constant for `HIDIOCGRAWINFO`.
+//! Ioctl request numbers are derived from the kernel `_IOC` macro and
+//! `include/uapi/linux/hidraw.h` struct sizes (`hidraw_devinfo` = 8 bytes,
+//! `hidraw_report_descriptor` = 4100 bytes), and verified by unit tests against
+//! `HIDIOCGRAWINFO` because wrong ioctl numbers silently return `EINVAL`.
 
 use azul_core::hid::{HidDevice, HidReport};
 
@@ -78,12 +56,8 @@ struct HidrawReportDescriptor {
     value: [u8; HID_MAX_DESCRIPTOR_SIZE],
 }
 
-/// The top-level usage page and usage, from the head of a report descriptor.
-///
-/// A full descriptor parse is a large job and is not needed: the FIRST Usage
-/// Page (0x05) and Usage (0x09) items in the collection describe what the
-/// device claims to be, which is the pair `HidDevice` carries and the pair an
-/// app matches on ("any joystick" = page 0x01 usage 0x04).
+/// Extracts the first Usage Page (0x05) and Usage (0x09) from a report descriptor
+/// for matching on `HidDevice` (e.g., joystick = page 0x01, usage 0x04).
 fn top_level_usage(desc: &[u8]) -> (u16, u16) {
     let mut page = 0u16;
     let mut usage = 0u16;
@@ -98,7 +72,7 @@ fn top_level_usage(desc: &[u8]) -> (u16, u16) {
             i += 3 + desc[i + 1] as usize;
             continue;
         }
-        // Short item: bSize is the low 2 bits, where 3 MEANS 4 bytes.
+        // Short item: bSize is the low 2 bits, where 3 means 4 bytes.
         let size = match prefix & 0x03 {
             3 => 4,
             n => n as usize,
@@ -135,7 +109,7 @@ fn top_level_usage(desc: &[u8]) -> (u16, u16) {
     (page, usage)
 }
 
-// ─── The device ───────────────────────────────────────────────────────
+// Device access
 
 /// One opened `/dev/hidrawN`.
 struct OpenDevice {
@@ -151,14 +125,8 @@ impl Drop for OpenDevice {
     }
 }
 
-/// Open one hidraw node and read its identity.
-///
-/// `None` on any failure, which includes the COMMON case of `EACCES` on a
-/// device the running user has no udev rule for.
-/// `HIDIOCGRAWUNIQ` = `_IOR('H', 0x08, len)`: the device's unique id - the
-/// USB serial, a Bluetooth address - as a string. Kernel 5.13+; on an older
-/// kernel the ioctl fails and the serial stays empty, which the instance id
-/// falls back from.
+/// `HIDIOCGRAWUNIQ` = `_IOR('H', 0x08, len)`: unique device ID (USB serial or
+/// Bluetooth address) on Linux 5.13+; returns an empty string on older kernels.
 const fn hidiocgrawuniq(len: u32) -> u32 {
     ioc(IOC_READ, HID_TYPE, 0x08, len)
 }
@@ -168,8 +136,8 @@ const fn hidiocgfeature(len: u32) -> u32 {
     ioc(IOC_WRITE | IOC_READ, HID_TYPE, 0x07, len)
 }
 
-/// A feature report of the open device with identity `instance`
-/// (8f-i-a-i-b-i). hidraw does not need the fd writable for a GET.
+/// Reads a feature report from the open device matching `instance`
+/// (hidraw does not require write access for feature report reads).
 #[must_use]
 pub fn feature_report(instance: u64, report_id: u8, len: usize) -> Option<Vec<u8>> {
     if len == 0 || len > 0x3fff {
@@ -202,9 +170,7 @@ fn open_device(path: &std::path::Path) -> Option<OpenDevice> {
     c_path.extend_from_slice(path.as_os_str().as_bytes());
     c_path.push(0);
 
-    // NONBLOCK is essential: a blocking read on a device that is not reporting
-    // would park the polling thread forever, and the poll below is a sweep
-    // across every device rather than a per-device thread.
+    // `O_NONBLOCK` prevents an idle device from stalling the shared sweep in `poll`.
     let fd = unsafe { libc::open(c_path.as_ptr().cast(), libc::O_RDONLY | libc::O_NONBLOCK) };
     if fd < 0 {
         return None;
@@ -254,9 +220,7 @@ fn open_device(path: &std::path::Path) -> Option<OpenDevice> {
     // not fatal - the vid/pid still identify the model.
     let (usage_page, usage) = read_top_level_usage(fd).unwrap_or((0, 0));
 
-    // The serial (8f-i-a-i): what tells two identical pads apart. Kernel
-    // 5.13+ answers `HIDIOCGRAWUNIQ`; an older one fails the ioctl and the
-    // instance id falls back to the hidraw path.
+    // Serial from `HIDIOCGRAWUNIQ` (Linux 5.13+); older kernels fall back to the hidraw path.
     let mut uniq_buf = [0u8; NAME_BUF];
     let serial = if unsafe {
         libc::ioctl(
@@ -271,10 +235,8 @@ fn open_device(path: &std::path::Path) -> Option<OpenDevice> {
     } else {
         String::new()
     };
-    // The kernel types these as SIGNED 16-bit, but a USB id is an
-    // unsigned 16-bit number: a vendor above 0x7FFF (Logitech's 0xC000
-    // range, say) arrives negative and would print as a huge u16 if
-    // widened rather than reinterpreted.
+    // Kernel fields are signed 16-bit, so reinterpret as `u16` rather than widening
+    // (USB IDs >= 0x8000 arrive negative).
     let vendor_id = devinfo.vendor as u16;
     let product_id = devinfo.product as u16;
     let instance =
@@ -326,16 +288,13 @@ fn read_top_level_usage(fd: i32) -> Option<(u16, u16)> {
     Some(top_level_usage(&desc.value[..len]))
 }
 
-// ─── Enumeration + polling ────────────────────────────────────────────
+// Enumeration and polling
 
 thread_local! {
     static OPEN: std::cell::RefCell<Vec<OpenDevice>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Re-enumerate `/dev/hidraw*` and publish the device list.
-///
-/// Called on start and on demand; hidraw offers no hotplug signal without
-/// libudev, so re-enumeration is how a newly plugged device is noticed.
+/// Re-enumerates `/dev/hidraw*` on startup and demand (hidraw has no hotplug without `libudev`).
 pub fn enumerate(channel: &azul_layout::managers::hid::HidChannel) {
     let mut devices = Vec::new();
     let mut open = Vec::new();
@@ -357,12 +316,7 @@ pub fn enumerate(channel: &azul_layout::managers::hid::HidChannel) {
     channel.set_devices(devices);
 }
 
-/// Read whatever every open device has queued, without blocking.
-///
-/// Called once per capability-pump pass. Every device is swept rather than
-/// given a thread: HID reports are small and infrequent relative to a frame,
-/// and a thread per device would be dozens of threads on a machine with a
-/// keyboard, mouse, headset and controller attached.
+/// Sweeps all open devices once per capability pump without blocking (avoids one thread per HID node).
 pub fn poll(channel: &azul_layout::managers::hid::HidChannel) {
     OPEN.with(|slot| {
         let devices = slot.borrow();
@@ -374,19 +328,14 @@ pub fn poll(channel: &azul_layout::managers::hid::HidChannel) {
                 let mut buf = [0u8; 64];
                 let n = unsafe { libc::read(dev.fd, buf.as_mut_ptr().cast(), buf.len()) };
                 if n <= 0 {
-                    // EAGAIN on a non-blocking fd = nothing queued, which is
-                    // the usual answer and not an error.
+                    // `EAGAIN` on a non-blocking fd means the queue is empty, not an error.
                     break;
                 }
                 let n = n as usize;
                 channel.push_report(HidReport {
                     device: dev.info.clone(),
-                    // hidraw prepends the report id ONLY on devices whose
-                    // descriptor uses ids; the kernel does not tell us which,
-                    // so the id is reported as 0 and the bytes are handed over
-                    // exactly as they arrived. That matches the documented
-                    // contract on `HidReport::bytes` ("bytes exactly as the
-                    // device sent them") and is what WebHID does too.
+                    // hidraw only prepends a report ID when the descriptor defines IDs;
+                    // report `0` and forward raw bytes as received (matching WebHID and `HidReport::bytes`).
                     report_id: 0,
                     bytes: buf[..n].to_vec().into(),
                 });
@@ -399,9 +348,8 @@ pub fn poll(channel: &azul_layout::managers::hid::HidChannel) {
 mod tests {
     use super::*;
 
-    /// A wrong ioctl request number does NOT fail loudly - `ioctl` returns
-    /// EINVAL and the device silently reports vendor 0 - so the encoding is
-    /// pinned against the value the kernel headers produce.
+    /// Verifies ioctl encoding against kernel header constants (wrong request numbers fail
+    /// silently with `EINVAL` and zero vendor IDs).
     #[test]
     fn the_ioctl_encoding_matches_the_kernel() {
         // _IOR('H', 0x03, struct hidraw_devinfo /* 8 bytes */)

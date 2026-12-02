@@ -2,21 +2,17 @@
 
 use super::*;
 
-/// The window the constructor laid out: its first frame builds the display list from that layout
-/// and asks for none. The rule before 2026-11-26 asked whenever the display list was not
-/// initialised yet, which on macOS ran the user's layout callback a second time before the first
-/// present.
+/// A window laid out during construction builds its first display list without re-running `layout()`.
 ///
-/// Mutation: the old rule (`!display_list_initialized` alone); the layout flag ignored.
+/// Mutation: checking `!display_list_initialized` alone.
 #[test]
 fn a_window_that_was_laid_out_at_creation_asks_for_no_second_layout() {
     assert!(!first_frame_owes_layout(false, true));
 }
 
-/// A window that never laid out (the constructor's layout failed) still owes the layout its first
-/// frame needs: there is nothing to build a display list from.
+/// A window whose initial layout failed still requires a layout pass for its first frame.
 ///
-/// Mutation: a rule that never asks.
+/// Mutation: never requesting a first-frame layout.
 #[test]
 fn a_window_without_any_layout_asks_for_one() {
     assert!(first_frame_owes_layout(false, false));

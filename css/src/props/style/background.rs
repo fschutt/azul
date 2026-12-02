@@ -51,36 +51,29 @@ use crate::{
     },
 };
 
-// --- TYPE DEFINITIONS ---
+// Type definitions
 
 /// Whether a `gradient` should be repeated or clamped to the edges.
 #[derive(Debug, Copy, Clone, PartialEq, Ord, PartialOrd, Eq, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum ExtendMode {
+    /// Clamp edge gradient stops beyond `[0, 1]`.
     #[default]
     Clamp,
+    /// Repeat gradient color stops periodically (`repeating-*`).
     Repeat,
 }
 
 // -- Main Background Content Type --
 
-/// The image id a `builtin(<name>)` layer names (`azul-builtin:<name>`): a
-/// texture compiled into the library.
-///
-/// Every window has it registered under that id from the start
-/// (`azul_layout::texture`), so it composes like any `url(..)` image - a layer
-/// of a `background` list, repeated, positioned, over a colour.
+/// Image id prefix (`azul-builtin:<name>`) for compiled-in textures registered on every window.
 pub const BUILTIN_IMAGE_PREFIX: &str = "azul-builtin:";
 
-/// The textures `builtin(<name>)` draws; any other name is transparent.
+/// Built-in textures accepted by `builtin(<name>)` (unknown names render transparent).
 ///
-/// `vellum` is black-and-white parchment grain, opaque; `vellum-overlay` is the
-/// same grain as black ink at a low alpha, to lay over any colour. `leather`,
-/// `bluejeans`, `aluminium` and `vellum-leaf` are materials, lit per device
-/// pixel by the app's light for the rect they fill (their bevel, pillow and
-/// tint set by `--azul-*` custom properties). They need azul-layout's
-/// `materials` feature and are transparent without it.
+/// Includes parchment grain (`vellum`, `vellum-overlay`) and lit materials (`leather`,
+/// `bluejeans`, `aluminium`, `vellum-leaf`, requiring azul-layout's `materials` feature).
 pub static BUILTIN_IMAGES: &[&str] = &[
     "vellum",
     "vellum-overlay",
@@ -94,14 +87,17 @@ pub static BUILTIN_IMAGES: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum StyleBackgroundContent {
+    /// Linear gradient color progression.
     LinearGradient(LinearGradient),
+    /// Radial gradient radiating from a center point.
     RadialGradient(RadialGradient),
+    /// Conic gradient sweeping around a center point.
     ConicGradient(ConicGradient),
+    /// CSS `url(...)` image asset key.
     Image(AzString),
+    /// Solid color or `system:` color token fill.
     Color(ColorU),
-    /// A theme-aware system color (e.g. `background: system:accent`), kept unresolved
-    /// and resolved at render time. Mirrors the `ColorOrSystem::System` value that
-    /// gradient color stops already accept.
+    /// Theme-aware system color reference (e.g., `background: system:accent`) kept unresolved until render time, matching `ColorOrSystem::System` in gradient color stops.
     SystemColor(SystemColorRef),
 }
 
@@ -237,8 +233,11 @@ impl PrintAsCssValue for StyleBackgroundContentVec {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LinearGradient {
+    /// Linear gradient sweep direction or angle.
     pub direction: Direction,
+    /// Clamp vs. repeat behavior outside `0%..100%`.
     pub extend_mode: ExtendMode,
+    /// Ordered color stops along the gradient line.
     pub stops: NormalizedLinearColorStopVec,
 }
 impl Default for LinearGradient {
@@ -281,31 +280,18 @@ pub struct ResolvedLinearGradient {
     pub stops: Vec<(f32, ColorOrSystem)>,
 }
 
-/// The most layers a tweened face may paint. A cross-fade lays the new face
-/// over the old one, and a fade reversed half way lays the next face over
-/// both; past this many a face takes the half-way switch instead of growing.
+/// Maximum layers allowed in a tweened background before falling back to a midpoint switch.
 const MAX_TWEENED_LAYERS: usize = 32;
 
-/// A face - a list of background layers, painted first to last - on its way
-/// from `from` to `to` at `t` (the eased progress, `0..=1`): what every frame
-/// of a `background` transition paints.
+/// Interpolates two background layer lists at eased progress `t` (`0..=1`).
 ///
-/// - Two lists of one length pair up layer by layer ([`interpolate_background_layer`]): a colour
-///   with a colour, a gradient with a gradient of its kind and number of stops (every stop's
-///   colour AND position tween, as do a linear gradient's angle and a radial or conic gradient's
-///   centre - CSS Images 4), and a colour with a gradient as that gradient in the one colour. A
-///   pair with nothing in between cross-fades in its place ([`cross_fade_layers`]).
-/// - A list that is the other one plus layers on top fades just those layers in or out: a face
-///   that adds a glow under the pointer, a background that comes from `none` or goes to it.
-/// - Any other two lists cross-fade as a whole: the new face comes in over the old one.
+/// - Equal-length lists pair layer-by-layer (colors, matching gradients, or color-to-gradient),
+///   cross-fading unmatched pairs via [`cross_fade_layers`].
+/// - Prefix-matching lists fade only the added or removed top layers.
+/// - All other pairs cross-fade as a whole.
 ///
-/// `None` when a layer that must fade cannot - an image, an unresolved system colour, a gradient
-/// without stops - or the face would grow past [`MAX_TWEENED_LAYERS`]: the caller keeps its
-/// half-way switch, as for a discrete property.
-///
-/// flora's blue stone is six layers, three of them radial, and its streak moves its stops under
-/// the pointer: while only colours and linear gradients with their stops in place paired up, the
-/// stone held its face and jumped half way through its fade.
+/// Returns `None` if an uninterpolable layer (image, unresolved system color, empty gradient)
+/// must fade or the result exceeds [`MAX_TWEENED_LAYERS`].
 #[must_use]
 pub(crate) fn interpolate_background_layers(
     from: &[StyleBackgroundContent],
@@ -369,8 +355,7 @@ fn interpolate_background_layer(
         (B::ConicGradient(a), B::ConicGradient(b)) => {
             interpolate_conic_gradient(a, b, t).map(B::ConicGradient)
         }
-        // A colour is any gradient in that one colour: laid out as the
-        // gradient on the other side, it tweens with it stop by stop.
+        // A color matches any gradient as a solid-color gradient with the same stops.
         (B::Color(c), gradient) => {
             interpolate_background_layer(&in_one_colour(gradient, *c)?, gradient, t)
         }
@@ -447,9 +432,8 @@ fn interpolate_conic_gradient(
     })
 }
 
-/// Two stop lists of one length at `t`: each stop's colour and its position
-/// (both of its parts) tween. `None` for lists of two lengths, an empty one
-/// or a stop whose colour is still a system colour.
+/// Interpolates equal-length gradient stop lists at `t`; returns `None` for empty,
+/// mismatched-length, or unresolved system-color stops.
 fn interpolate_stops(
     from: &[NormalizedLinearColorStop],
     to: &[NormalizedLinearColorStop],
@@ -482,8 +466,7 @@ fn interpolate_stops(
     Some(NormalizedLinearColorStopVec::from_vec(stops))
 }
 
-/// A stop's colour at `t`; `None` while either end is a system colour (the
-/// transition resolves both ends before it starts).
+/// Interpolates a stop color at `t`, returning `None` if either end is an unresolved system color.
 fn interpolate_stop_colour(
     from: ColorOrSystem,
     to: ColorOrSystem,
@@ -497,10 +480,7 @@ fn interpolate_stop_colour(
     }
 }
 
-/// A gradient's direction at `t`. Angles tween; `to top`, `to right`, ...
-/// are angles whatever the box (0, 90, 180, 270 degrees). A corner's angle
-/// depends on the box's sides, which a value does not know: `None`, unless
-/// both ends are the same direction.
+/// Interpolates gradient direction at `t`, returning `None` when box-dependent corner directions differ.
 fn interpolate_direction(from: Direction, to: Direction, t: f32) -> Option<Direction> {
     if from == to {
         return Some(from);
@@ -575,9 +555,7 @@ fn interpolate_position(
     })
 }
 
-/// The gradient `shape` with every stop in `colour`: what a solid colour is,
-/// laid out as `shape`, so the two tween stop by stop. `None` for a layer
-/// that is no gradient and for a gradient without stops.
+/// Builds a gradient matching `shape`'s stops with every stop set to `colour`, or `None` if not a populated gradient.
 fn in_one_colour(shape: &StyleBackgroundContent, colour: ColorU) -> Option<StyleBackgroundContent> {
     use StyleBackgroundContent as B;
     let linear = |stops: &[NormalizedLinearColorStop]| {
@@ -624,14 +602,9 @@ fn in_one_colour(shape: &StyleBackgroundContent, colour: ColorU) -> Option<Style
     }
 }
 
-/// `from` and `to` cross-faded at `t`, pushed onto `out`: the new layers come
-/// in over the old ones at `t` of their strength.
+/// Cross-fades `from` and `to` layers at `t` into `out` (returns `None` if [`fade_layer`] fails).
 ///
-/// Under an opaque new face the old one stays whole - the new face covers it
-/// by the end - so the blend is the true mix of the two faces. Under a
-/// translucent one the old face goes as the new one comes, or it would show
-/// through the new face at the end and vanish in one frame when the tween is
-/// over. `None` when a layer that must fade cannot ([`fade_layer`]).
+/// Keeps `from` at full strength when `to` contains an opaque layer; otherwise fades `from` by `1 - t`.
 fn cross_fade_layers(
     from: &[StyleBackgroundContent],
     to: &[StyleBackgroundContent],
@@ -651,8 +624,7 @@ fn cross_fade_layers(
     Some(())
 }
 
-/// Whether `layer` hides what lies under it: an opaque colour, or a gradient
-/// none of whose stops lets anything through. An image may have holes.
+/// Returns `true` if `layer` is a fully opaque color or gradient with all opaque stops.
 fn is_opaque(layer: &StyleBackgroundContent) -> bool {
     use StyleBackgroundContent as B;
     let opaque = |c: &ColorOrSystem| matches!(c, ColorOrSystem::Color(c) if c.a == 255);
@@ -671,9 +643,7 @@ fn is_opaque(layer: &StyleBackgroundContent) -> bool {
     }
 }
 
-/// `layer` at `strength` (`0..=1`) of its own opacity: how a layer comes in
-/// or goes in a cross-fade. `None` for a layer with no colour to fade - an
-/// image, an unresolved system colour, a gradient without stops.
+/// Scales `layer` opacity by `strength` (`0..=1`); returns `None` for images, system colors, or empty gradients.
 fn fade_layer(layer: &StyleBackgroundContent, strength: f32) -> Option<StyleBackgroundContent> {
     use StyleBackgroundContent as B;
     let colour = |c: ColorOrSystem| match c {
@@ -752,16 +722,11 @@ fn faded(c: ColorU, strength: f32) -> ColorU {
 }
 
 impl LinearGradient {
-    /// This gradient laid into a `width` x `height` box (CSS Images 3,
-    /// sections 3.1 and 3.4): the one place every renderer takes its
-    /// gradient line and stop offsets from.
+    /// Resolves this gradient in a `width` x `height` box (CSS Images 3, sections 3.1 and 3.4).
     ///
-    /// - The line is [`Direction::gradient_line`]: `90deg` runs like
-    ///   `to right`.
-    /// - A stop sits at `offset` of the line plus `offset_px` pixels (in the
-    ///   box's units), divided by the line's length.
-    /// - A stop placed before the one ahead of it moves up to it.
-    /// - Two stops at one position stay two stops: a hard color change.
+    /// - Gradient line comes from [`Direction::gradient_line`] (`90deg` matches `to right`).
+    /// - Each stop offset combines normalized `offset` and `offset_px / line_length`, clamped monotonically.
+    /// - Coincident stops are preserved as hard color transitions.
     #[must_use]
     pub fn resolve_in_box(&self, width: f32, height: f32) -> ResolvedLinearGradient {
         let (start, end) = self.direction.gradient_line(width, height);
@@ -877,10 +842,15 @@ pub fn color_stops_on_the_line<C: Copy>(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct RadialGradient {
+    /// Gradient shape (`Circle` or `Ellipse`).
     pub shape: Shape,
+    /// Extent sizing rule (`closest-side`, `farthest-corner`, etc.).
     pub size: RadialGradientSize,
+    /// Origin center point of the radial gradient.
     pub position: StyleBackgroundPosition,
+    /// Clamp vs. repeat behavior outside the ending shape.
     pub extend_mode: ExtendMode,
+    /// Ordered radial color stops.
     pub stops: NormalizedLinearColorStopVec,
 }
 impl Default for RadialGradient {
@@ -916,9 +886,13 @@ impl PrintAsCssValue for RadialGradient {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ConicGradient {
+    /// Clamp vs. repeat behavior for repeating conic gradients.
     pub extend_mode: ExtendMode,
+    /// Center point from which angular rays sweep.
     pub center: StyleBackgroundPosition,
+    /// Starting rotation angle (`from <angle>`).
     pub angle: AngleValue,
+    /// Ordered angular color stops.
     pub stops: NormalizedRadialColorStopVec,
 }
 impl Default for ConicGradient {
@@ -961,8 +935,10 @@ impl PrintAsCssValue for ConicGradient {
 #[repr(C)]
 #[derive(Default)]
 pub enum Shape {
+    /// Elliptical radial gradient shape.
     #[default]
     Ellipse,
+    /// Circular radial gradient shape.
     Circle,
 }
 impl fmt::Display for Shape {
@@ -983,9 +959,13 @@ impl fmt::Display for Shape {
 #[repr(C)]
 #[derive(Default)]
 pub enum RadialGradientSize {
+    /// Extend gradient ending shape to closest side.
     ClosestSide,
+    /// Extend gradient ending shape to closest corner.
     ClosestCorner,
+    /// Extend gradient ending shape to farthest side.
     FarthestSide,
+    /// Extend gradient ending shape to farthest corner.
     #[default]
     FarthestCorner,
 }
@@ -1004,13 +984,9 @@ impl fmt::Display for RadialGradientSize {
     }
 }
 
-/// A color stop of a linear (or radial) gradient, at its position on the
-/// gradient line: `offset` of the line's length plus `offset_px` pixels.
+/// Resolved gradient color stop positioned along the gradient line at `offset` fraction of line length plus `offset_px` pixels.
 ///
-/// CSS Images 3 lets a stop sit at a percentage (`red 50%`) or a length
-/// (`red 3px`); a stop without a position that falls between one of each
-/// sits at a mix of both, which is why the position has two parts. The
-/// renderers place a stop with [`LinearGradient::resolve_in_box`].
+/// Supports mixed percentage (`red 50%`) and pixel (`red 3px`) interpolation for unspecified intermediate stops; positioned during rendering via `LinearGradient::resolve_in_box`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NormalizedLinearColorStop {
@@ -1083,9 +1059,11 @@ impl PrintAsCssValue for NormalizedLinearColorStop {
     }
 }
 
+/// Radial/conic gradient stop resolved to an angle and concrete or system color.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NormalizedRadialColorStop {
+    /// Resolved gradient stop angle.
     pub angle: AngleValue,
     /// Color for this gradient stop. Can be a concrete color or a system color reference.
     pub color: ColorOrSystem,
@@ -1191,7 +1169,9 @@ pub struct RadialColorStop {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleBackgroundPosition {
+    /// Horizontal background alignment offset.
     pub horizontal: BackgroundPositionHorizontal,
+    /// Vertical background alignment offset.
     pub vertical: BackgroundPositionVertical,
 }
 
@@ -1272,9 +1252,13 @@ impl crate::codegen::format::FormatAsRustCode for StyleBackgroundPositionVec {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum BackgroundPositionHorizontal {
+    /// Align to left edge (`0%`).
     Left,
+    /// Center horizontally (`50%`).
     Center,
+    /// Align to right edge (`100%`).
     Right,
+    /// Explicit length or percentage horizontal offset.
     Exact(PixelValue),
 }
 
@@ -1303,9 +1287,13 @@ impl PrintAsCssValue for BackgroundPositionHorizontal {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum BackgroundPositionVertical {
+    /// Align to top edge (`0%`).
     Top,
+    /// Center vertically (`50%`).
     Center,
+    /// Align to bottom edge (`100%`).
     Bottom,
+    /// Explicit length or percentage vertical offset.
     Exact(PixelValue),
 }
 
@@ -1330,17 +1318,16 @@ impl PrintAsCssValue for BackgroundPositionVertical {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// The `background-size` property (CSS Backgrounds 3 s3.9).
-///
-/// `contain`, `cover`, a width and a height, or `auto` on one axis or both -
-/// where `auto` follows the image's own proportions from the other axis, or
-/// is its own size.
+/// CSS `background-size` property (CSS Backgrounds 3 s3.9): `contain`, `cover`, explicit width/height, or `auto` preserving intrinsic aspect ratio on one or both axes.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum StyleBackgroundSize {
+    /// Explicit width and height background size.
     ExactSize(PixelValueSize),
+    /// Scale uniformly to fit entirely inside background positioning area.
     Contain,
+    /// Scale uniformly to completely cover background positioning area.
     Cover,
     /// `auto` (`auto auto`), the initial value: the image's own size, the
     /// positioning area's for an image without one (a gradient).
@@ -1360,12 +1347,14 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// Two-dimensional size in `PixelValue` units (width, height)
+/// Two-dimensional size in PixelValue units (width, height)
 /// Used for background-size and similar properties
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PixelValueSize {
+    /// Horizontal `PixelValue` dimension.
     pub width: PixelValue,
+    /// Vertical `PixelValue` dimension.
     pub height: PixelValue,
 }
 
@@ -1436,10 +1425,14 @@ impl PrintAsCssValue for StyleBackgroundSizeVec {
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleBackgroundRepeat {
+    /// Do not tile the background image.
     NoRepeat,
+    /// Tile both horizontally and vertically (`repeat`).
     #[default]
     PatternRepeat,
+    /// Tile horizontally only (`repeat-x`).
     RepeatX,
+    /// Tile vertically only (`repeat-y`).
     RepeatY,
 }
 
@@ -1488,20 +1481,19 @@ impl PrintAsCssValue for StyleBackgroundRepeatVec {
     }
 }
 
-/// One layer's `background-clip` (CSS Backgrounds 3 s3.7): the box the layer is
-/// painted within.
+/// Per-layer `background-clip` box (`border-box` initial, `padding-box`, or `content-box`; CSS Backgrounds 3 s3.7).
 ///
-/// The border box (the initial value), the padding box or the content box. The
-/// property is a list, one box per layer ([`StyleBackgroundClipVec`]): a
-/// gradient on the border box under a face on the padding box shows only
-/// through a transparent border, which is how a metal edge is cut.
+/// Stored per layer in `StyleBackgroundClipVec` so layered backgrounds can clip differently (for example, clipping a fill to `padding-box` over a `border-box` gradient behind a transparent border).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleBackgroundClip {
+    /// Clip background to outer border edge.
     #[default]
     BorderBox,
+    /// Clip background to outer padding edge.
     PaddingBox,
+    /// Clip background to inner content box.
     ContentBox,
 }
 
@@ -1573,16 +1565,16 @@ impl crate::codegen::format::FormatAsRustCode for StyleBackgroundClipVec {
     }
 }
 
-/// One layer's `background-origin`: the box its image is positioned and sized in.
-///
-/// CSS Backgrounds 3 s3.8; the padding box by default. A list, one
-/// box per layer ([`StyleBackgroundOriginVec`]), like `background-clip`.
+/// Per-layer `background-origin` positioning and sizing box (`padding-box` by default; CSS Backgrounds 3 s3.8), stored per layer in `StyleBackgroundOriginVec`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleBackgroundOrigin {
+    /// Position background relative to border box.
     BorderBox,
+    /// Position background relative to padding box.
     #[default]
     PaddingBox,
+    /// Position background relative to content box.
     ContentBox,
 }
 
@@ -1663,7 +1655,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBackgroundOriginVec {
     }
 }
 
-// --- ERROR DEFINITIONS ---
+// Error definitions
 
 #[derive(Clone, PartialEq)]
 pub enum CssBackgroundParseError<'a> {
@@ -1731,19 +1723,31 @@ impl_from!(
     CssBackgroundParseError::ConicGradient
 );
 
+/// Owned parse error returned when parsing a CSS `css background` value fails.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssBackgroundParseErrorOwned {
+    /// Invalid or unrecognized `css background` token.
     Error(AzString),
+    /// Parse error `invalid background` while parsing `css background`.
     InvalidBackground(ParenthesisParseErrorOwned),
+    /// Parse error `unclosed gradient` while parsing `css background`.
     UnclosedGradient(AzString),
+    /// Parse error `no direction` while parsing `css background`.
     NoDirection(AzString),
+    /// Parse error `too few gradient stops` while parsing `css background`.
     TooFewGradientStops(AzString),
+    /// Parse error `direction parse error` while parsing `css background`.
     DirectionParseError(CssDirectionParseErrorOwned),
+    /// Parse error `gradient parse error` while parsing `css background`.
     GradientParseError(CssGradientStopParseErrorOwned),
+    /// Parse error `conic gradient` while parsing `css background`.
     ConicGradient(CssConicGradientParseErrorOwned),
+    /// Parse error `shape parse error` while parsing `css background`.
     ShapeParseError(CssShapeParseErrorOwned),
+    /// Parse error `image parse error` while parsing `css background`.
     ImageParseError(CssImageParseErrorOwned),
+    /// Parse error `color parse error` while parsing `css background`.
     ColorParseError(CssColorParseErrorOwned),
 }
 
@@ -1828,12 +1832,17 @@ impl_from!(
     CssGradientStopParseError::ColorParseError
 );
 
+/// Owned parse error returned when parsing a CSS `css gradient stop` value fails.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssGradientStopParseErrorOwned {
+    /// Invalid or unrecognized `css gradient stop` token.
     Error(AzString),
+    /// Parse error `percentage` while parsing `css gradient stop`.
     Percentage(PercentageParseErrorOwned),
+    /// Parse error `angle` while parsing `css gradient stop`.
     Angle(CssAngleValueParseErrorOwned),
+    /// Parse error `color parse error` while parsing `css gradient stop`.
     ColorParseError(CssColorParseErrorOwned),
 }
 
@@ -1886,11 +1895,15 @@ impl_from!(
     CssConicGradientParseError::Position
 );
 
+/// Owned parse error returned when parsing a CSS `css conic gradient` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssConicGradientParseErrorOwned {
+    /// Parse error `position` while parsing `css conic gradient`.
     Position(CssBackgroundPositionParseErrorOwned),
+    /// Parse error `angle` while parsing `css conic gradient`.
     Angle(CssAngleValueParseErrorOwned),
+    /// Parse error `no angle` while parsing `css conic gradient`.
     NoAngle(AzString),
 }
 impl CssConicGradientParseError<'_> {
@@ -1921,9 +1934,11 @@ pub enum CssShapeParseError<'a> {
 impl_display! {CssShapeParseError<'a>, {
     ShapeErr(e) => format!("\"{}\"", e.0),
 }}
+/// Owned parse error returned when parsing a CSS `css shape` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssShapeParseErrorOwned {
+    /// Parse error `shape err` while parsing `css shape`.
     ShapeErr(InvalidValueErrOwned),
 }
 impl CssShapeParseError<'_> {
@@ -1957,12 +1972,17 @@ impl_display! {CssBackgroundPositionParseError<'a>, {
     FirstComponentWrong(e) => format!("Failed to parse first component: \"{}\"", e),
     SecondComponentWrong(e) => format!("Failed to parse second component: \"{}\"", e),
 }}
+/// Owned parse error returned when parsing a CSS `css background position` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssBackgroundPositionParseErrorOwned {
+    /// Parse error `no position` while parsing `css background position`.
     NoPosition(AzString),
+    /// Parse error `too many components` while parsing `css background position`.
     TooManyComponents(AzString),
+    /// Parse error `first component wrong` while parsing `css background position`.
     FirstComponentWrong(CssPixelValueParseErrorOwned),
+    /// Parse error `second component wrong` while parsing `css background position`.
     SecondComponentWrong(CssPixelValueParseErrorOwned),
 }
 impl CssBackgroundPositionParseError<'_> {
@@ -2000,7 +2020,7 @@ impl CssBackgroundPositionParseErrorOwned {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 pub mod parser {
@@ -2036,16 +2056,8 @@ pub mod parser {
 
     // -- Top-level Parsers for background-* properties --
 
-    /// Parses multiple backgrounds, such as "linear-gradient(red, green), url(image.png)",
-    /// into PAINT order.
+    /// Parses comma-separated backgrounds into bottom-to-top paint order (CSS lists top layer first).
     ///
-    /// CSS lists the layers from the top down: "the first image in the list is
-    /// the layer closest to the user" (CSS Backgrounds 3 s2.2). A
-    /// [`StyleBackgroundContentVec`] holds them in the order they are painted -
-    /// the bottom layer first, the way the display list paints them and every
-    /// theme builds them - so the comma list is read back to front. Every
-    /// per-layer list (`background-clip`, `-position`, `-size`, `-repeat`) is
-    /// stored the same way, and printed back in CSS order.
     /// # Errors
     ///
     /// Returns an error if `input` is not a valid CSS `background-content-multiple` value.
@@ -2067,8 +2079,7 @@ pub mod parser {
     pub fn parse_style_background_content(
         input: &str,
     ) -> Result<StyleBackgroundContent, CssBackgroundParseError<'_>> {
-        // `none`: a layer with no image, which paints nothing (`background:
-        // none` resets a background; it used to fail and leave it standing).
+        // `none` represents an empty transparent layer (`background: none` clears the background).
         if input.trim().eq_ignore_ascii_case("none") {
             return Ok(StyleBackgroundContent::Color(ColorU::TRANSPARENT));
         }
@@ -2097,10 +2108,7 @@ pub mod parser {
                     "image" | "url" => {
                         return Ok(StyleBackgroundContent::Image(parse_image(brace_contents)?))
                     }
-                    // `builtin(vellum)`: a texture compiled into the library,
-                    // by its reserved image id. An unknown name is a layer
-                    // no window has an image for: transparent, like a
-                    // `url(..)` that names nothing.
+                    // `builtin(vellum)` maps to a compiled-in texture; unknown names yield a transparent placeholder.
                     "builtin" => {
                         let name = parse_image(brace_contents.trim())?;
                         let name = name.as_str().trim().to_ascii_lowercase();
@@ -2287,8 +2295,7 @@ pub mod parser {
         }
     }
 
-    /// Parses ONE layer's `background-clip`: `border-box`, `padding-box` or
-    /// `content-box`.
+    /// Parses a single layer's `background-clip`: `border-box`, `padding-box`, or `content-box`.
     /// # Errors
     ///
     /// Returns an error if `input` is not one of the three boxes.
@@ -2341,27 +2348,16 @@ pub mod parser {
         }
     }
 
-    /// Parses the `background` shorthand's layer list into its layers and, when
-    /// any layer names a box, the `background-origin` and `background-clip`
-    /// lists that go with them.
+    /// Parses the `background` shorthand into paint-ordered layers plus optional `background-origin`,
+    /// `background-clip`, position, size, and repeat lists (and final-layer color).
     ///
-    /// A layer that names none takes the initial values (`padding-box`,
-    /// `border-box`). A layer is an
-    /// image, a gradient or (the last one) a colour, with an optional
-    /// `<visual-box>`. Both lists are in paint order, the bottom layer first
-    /// (see [`parse_style_background_content_multiple`]).
-    ///
-    /// `var(--fl-gem-sunken) padding-box, var(--fl-rolled-tab) border-box` -
-    /// a face on the padding box over a gradient on the border box - is how
-    /// flora.css shows a gradient through a transparent border.
     /// # Errors
     ///
-    /// Returns an error if a layer is not a valid background layer.
+    /// Returns an error if any layer is invalid.
     pub fn parse_style_background_layers(
         input: &str,
     ) -> Result<BackgroundLayers, CssBackgroundParseError<'_>> {
-        // Every list in CSS order (the top layer first), one entry per
-        // layer. The final layer's colour is `background-color`, not a layer.
+        // Lists are collected in CSS order (top layer first); final-layer color goes to `background-color`.
         let mut layers = Vec::new();
         let mut colour = None;
         let mut clips = Vec::new();
@@ -2413,8 +2409,7 @@ pub mod parser {
                 .iter()
                 .map(|word| parse_style_background_content(word))
                 .collect::<Result<Vec<_>, _>>()?;
-            // The final layer's colour (before or after its image) is the
-            // background colour; a layer that names no image paints none.
+            // The final layer's color (before or after its image) sets `background-color`.
             let (image, layer_colour) = match parsed.as_slice() {
                 [] => (None, None),
                 [one] if index == final_layer && is_colour(one) => (None, Some(one.clone())),
@@ -2461,12 +2456,8 @@ pub mod parser {
         })
     }
 
-    /// The words of one `background` layer sorted into what they set (CSS
-    /// Backgrounds 3 s3.10): `<bg-image> || <bg-position> [ / <bg-size> ]? ||
-    /// <repeat-style> || <attachment> || <visual-box> || <visual-box>`, and
-    /// in the final layer a `<color>`, in any order. `None` when the words
-    /// do not make a layer (a size without a position, a second repeat, a
-    /// third box).
+    /// Classifies tokens of a single `background` layer per CSS Backgrounds 3 s3.10,
+    /// returning `None` on invalid ordering or duplicate components.
     fn layer_parts(layer: &str) -> Option<LayerParts<'_>> {
         let is_position = |w: &str| {
             matches!(w, "left" | "right" | "top" | "bottom" | "center")
@@ -2539,7 +2530,7 @@ pub mod parser {
     /// One `background` layer's words by what they set ([`layer_parts`]).
     #[derive(Default)]
     struct LayerParts<'a> {
-        /// The image, and in the final layer the colour (either order).
+        /// Layer image (and color in the final layer, in either order).
         images: Vec<&'a str>,
         position: Vec<&'a str>,
         size: Vec<&'a str>,
@@ -2548,16 +2539,12 @@ pub mod parser {
         boxes: Vec<StyleBackgroundClip>,
     }
 
-    /// What the `background` shorthand sets ([`parse_style_background_layers`]).
-    ///
-    /// Its layers, and the per-layer lists the layers name - each list only
-    /// when a layer names it, a layer that does not taking the initial value.
-    /// Every list is in paint order, like the layers.
+    /// Parsed `background` shorthand output in bottom-to-top paint order ([`parse_style_background_layers`]).
     #[derive(Debug)]
     pub struct BackgroundLayers {
-        /// One per layer; a layer without an image is a transparent colour.
+        /// One entry per layer (transparent when no image is specified).
         pub contents: StyleBackgroundContentVec,
-        /// The final layer's colour (`background-color`), when it names one.
+        /// Final layer's color (`background-color`), if specified.
         pub colour: Option<StyleBackgroundContent>,
         /// `background-origin` and `background-clip`.
         pub boxes: Option<(StyleBackgroundOriginVec, StyleBackgroundClipVec)>,
@@ -2727,12 +2714,10 @@ pub mod parser {
         })
     }
 
-    /// One linear color stop position, `<length-percentage>` (CSS Images 3
-    /// section 3.4): a percentage of the gradient line, or a length along it
-    /// as `0%` plus that many px. A bare `0` is a length. Only absolute
-    /// lengths (`px`, `pt`, `in`, `cm`, `mm`) resolve here - an `em` or a
-    /// viewport unit needs a font size or a viewport the stop list does not
-    /// have, so it is refused rather than guessed.
+    /// Parses a linear gradient stop position (`<length-percentage>`, CSS Images 3 s3.4).
+    ///
+    /// Supports percentages, bare `0`, and absolute lengths (`px`, `pt`, `in`, `cm`, `mm`);
+    /// relative units (`em`, viewport units) are rejected.
     fn parse_linear_stop_position(
         s: &str,
     ) -> Result<(PercentageValue, FloatValue), CssGradientStopParseError<'_>> {
@@ -2919,9 +2904,7 @@ pub mod parser {
                 if expanded.is_empty() {
                     return Vec::new();
                 }
-                // CSS Images 4 s3.4: a single stop is valid and paints its
-                // colour everywhere - as a second stop of the same colour at
-                // the end of the line (every renderer needs two).
+                // CSS Images 4 s3.4: duplicate a single stop so renderers receive two stops.
                 if expanded.len() == 1 {
                     let only = expanded[0].0;
                     expanded.push((only, None));
@@ -2996,16 +2979,8 @@ pub mod parser {
         };
     }
 
-    /// Linear (and radial) stops with every position filled in (CSS Images 3
-    /// section 3.4.3): two positions become two stops, a missing first / last
-    /// position is 0% / 100%, a stop before the one ahead of it moves up to
-    /// it, and a run without positions is spread evenly between its
-    /// neighbours.
-    ///
-    /// A position is a percentage plus a length (`NormalizedLinearColorStop`),
-    /// so a run between `10px` and `90%` is spread exactly. A stop can only be
-    /// moved up here while every position is in one unit; a mix is ordered on
-    /// the real line by `LinearGradient::resolve_in_box`.
+    /// Normalizes linear and radial color stops per CSS Images 3 s3.4.3 (expanding
+    /// dual-position stops, clamping monotonicity when units match, and evenly spacing gaps).
     #[allow(clippy::suboptimal_flops)] // explicit FP; mul_add slower without +fma
     fn get_normalized_linear_stops(stops: &[LinearColorStop]) -> Vec<NormalizedLinearColorStop> {
         // (color, (percent, px)) - `None` until a position is known.
@@ -3028,10 +3003,7 @@ pub mod parser {
                 }
             }
         }
-        // CSS Images 4 s3.4: a single stop is valid and paints its colour
-        // everywhere - as a second stop of the same colour at the end of the
-        // line (every renderer needs two; one painted nothing, WPT
-        // gradient-single-stop-001..003).
+        // CSS Images 4 s3.4: duplicate a single stop so renderers receive two stops (WPT gradient-single-stop-001..003).
         if expanded.len() == 1 {
             let only = expanded[0].0;
             expanded.push((only, None));
@@ -3164,10 +3136,7 @@ pub mod parser {
         }
     }
 
-    /// Adversarial tests. Lives inside `mod parser` (not at file scope) because
-    /// the interesting helpers -- `parse_gradient`, `split_color_and_offsets`,
-    /// `try_split_last_offset`, `is_likely_offset`, `parse_conic_first_item`,
-    /// `parse_shape`, ... -- are private to this module.
+    /// Adversarial parser tests (kept inside `mod parser` to access private helpers).
     #[cfg(test)]
     #[allow(
         clippy::float_cmp,
@@ -3198,9 +3167,7 @@ pub mod parser {
             system::SystemColors,
         };
 
-        // ---------------------------------------------------------------
-        // fixtures
-        // ---------------------------------------------------------------
+        // Fixtures
 
         /// Inputs that every `&str` parser in this file is swept over: empty,
         /// whitespace, garbage, boundary numbers, unbalanced braces, unicode.
@@ -3304,9 +3271,7 @@ pub mod parser {
                 .collect()
         }
 
-        // ---------------------------------------------------------------
-        // serializers: Shape::fmt / RadialGradientSize::fmt
-        // ---------------------------------------------------------------
+        // Serializers: Shape::fmt / RadialGradientSize::fmt
 
         #[test]
         fn autotest_shape_display_is_exact_and_never_empty() {
@@ -3351,9 +3316,7 @@ pub mod parser {
             }
         }
 
-        // ---------------------------------------------------------------
-        // constructors: Normalized{Linear,Radial}ColorStop::new
-        // ---------------------------------------------------------------
+        // Constructors: Normalized{Linear,Radial}ColorStop::new
 
         #[test]
         fn autotest_normalized_linear_stop_new_keeps_its_arguments() {
@@ -3421,9 +3384,7 @@ pub mod parser {
             );
         }
 
-        // ---------------------------------------------------------------
         // Normalized{Linear,Radial}ColorStop::resolve
-        // ---------------------------------------------------------------
 
         #[test]
         fn autotest_resolve_concrete_color_ignores_system_colors() {
@@ -3456,7 +3417,7 @@ pub mod parser {
                     angle: AngleValue::deg(180.0),
                     color: ColorOrSystem::System(r),
                 };
-                // Nothing is populated -> every variant resolves to the fallback.
+                // Unpopulated SystemColors resolves every variant to the fallback.
                 assert_eq!(lin.resolve(&SystemColors::default(), fallback), fallback);
                 assert_eq!(rad.resolve(&SystemColors::default(), fallback), fallback);
             }
@@ -3481,9 +3442,7 @@ pub mod parser {
             assert_eq!(other.resolve(&populated, fallback), fallback);
         }
 
-        // ---------------------------------------------------------------
-        // numeric: scale_for_dpi
-        // ---------------------------------------------------------------
+        // Numeric: scale_for_dpi
 
         #[test]
         fn autotest_background_position_horizontal_scale_for_dpi() {
@@ -3663,8 +3622,7 @@ pub mod parser {
                 size,
                 StyleBackgroundSize::ExactSize(PixelValueSize {
                     width: PixelValue::px(20.0),
-                    // NOTE: percentages are scaled too, which is arguably wrong for a
-                    // DPI change -- pinned as current behaviour.
+                    // Percentages are scaled too (pinned as current behavior).
                     height: PixelValue::percent(100.0),
                 })
             );
@@ -3694,9 +3652,7 @@ pub mod parser {
             assert!(s.height.number.get().is_finite() && s.height.number.get() < 0.0);
         }
 
-        // ---------------------------------------------------------------
-        // getters: to_contained / to_shared round-trips
-        // ---------------------------------------------------------------
+        // Getters: to_contained / to_shared round-trips
 
         #[test]
         fn autotest_css_background_parse_error_round_trips() {
@@ -3823,9 +3779,7 @@ pub mod parser {
             }
         }
 
-        // ---------------------------------------------------------------
-        // GradientType::get_extend_mode (private)
-        // ---------------------------------------------------------------
+        // GradientType::get_extend_mode
 
         #[test]
         fn autotest_get_extend_mode_is_repeat_exactly_for_the_repeating_variants() {
@@ -3860,9 +3814,7 @@ pub mod parser {
             assert_eq!(ExtendMode::default(), ExtendMode::Clamp);
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_style_background_content
-        // ---------------------------------------------------------------
+        // parse_style_background_content
 
         #[test]
         fn autotest_background_content_never_panics_and_is_deterministic() {
@@ -4108,7 +4060,7 @@ pub mod parser {
             // percentages only).
             assert!(parse_style_background_content("radial-gradient(red 10px, blue)").is_err());
 
-            // A bare nonzero number is *not* recognised as an offset at all, so the
+            // A bare nonzero number is *not* recognized as an offset at all, so the
             // whole token is treated as part of the color and fails to parse.
             assert!(parse_style_background_content("linear-gradient(red 0.5, blue)").is_err());
             // Neither is "NaN%" (no ASCII digit).
@@ -4124,9 +4076,7 @@ pub mod parser {
             }
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_style_background_content_multiple
-        // ---------------------------------------------------------------
+        // parse_style_background_content_multiple
 
         #[test]
         fn autotest_background_content_multiple_empty_input_yields_an_empty_vec() {
@@ -4176,9 +4126,7 @@ pub mod parser {
             }
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_style_background_position(_multiple)
-        // ---------------------------------------------------------------
+        // parse_style_background_position(_multiple)
 
         #[test]
         fn autotest_background_position_empty_and_whitespace() {
@@ -4305,9 +4253,7 @@ pub mod parser {
             );
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_style_background_size(_multiple)
-        // ---------------------------------------------------------------
+        // parse_style_background_size(_multiple)
 
         #[test]
         fn autotest_background_size_empty_whitespace_and_garbage() {
@@ -4412,9 +4358,7 @@ pub mod parser {
             );
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_style_background_repeat(_multiple)
-        // ---------------------------------------------------------------
+        // parse_style_background_repeat(_multiple)
 
         #[test]
         fn autotest_background_repeat_valid_and_invalid() {
@@ -4488,9 +4432,7 @@ pub mod parser {
             );
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_gradient (private)
-        // ---------------------------------------------------------------
+        // parse_gradient
 
         #[test]
         fn autotest_parse_gradient_empty_input_is_no_direction_for_every_type() {
@@ -4538,10 +4480,7 @@ pub mod parser {
 
         #[test]
         fn autotest_parse_gradient_accepts_gradients_with_too_few_stops() {
-            // CSS Images 4 s3.4 allows ONE color stop (the gradient is then
-            // that colour): it normalizes to two stops of that colour, 0% and
-            // 100% - every renderer paints nothing for fewer than two (WPT
-            // gradient-single-stop-001). Zero stops still parse.
+            // CSS Images 4 s3.4: a single color stop normalizes to two stops (0% and 100%); zero stops also parse.
             let StyleBackgroundContent::LinearGradient(g) =
                 parse_gradient("red", GradientType::LinearGradient).unwrap()
             else {
@@ -4589,7 +4528,7 @@ pub mod parser {
                     parse_gradient("", t).is_err(),
                     "empty body accepted for {t:?}"
                 );
-                // A comma-only body has nothing but empty stops -> always an error.
+                // A comma-only body has only empty stops and fails to parse.
                 assert!(
                     parse_gradient(&many_commas, t).is_err(),
                     "comma soup accepted for {t:?}"
@@ -4614,10 +4553,7 @@ pub mod parser {
 
         #[test]
         fn autotest_radial_gradient_silently_drops_unparseable_items() {
-            // BUG (pinned): in the radial branch, a comma-item that is neither a
-            // shape/size/position *nor* a valid color stop is skipped rather than
-            // rejected -- so pure garbage parses as a gradient with no stops, and a
-            // junk leading item simply disappears.
+            // Pinned quirk: radial-gradient skips unparseable comma items instead of failing.
             let StyleBackgroundContent::RadialGradient(g) =
                 parse_gradient("!!!", GradientType::RadialGradient).unwrap()
             else {
@@ -4626,8 +4562,7 @@ pub mod parser {
             assert_eq!(g.stops.len(), 0);
 
             let g = radial("radial-gradient(!!!, red)");
-            // The junk item is dropped; the one stop left is doubled (a
-            // single stop paints its colour, CSS Images 4 s3.4).
+            // Junk item is dropped and the remaining stop is duplicated (CSS Images 4 s3.4).
             assert_eq!(g.stops.len(), 2, "the junk item should have been dropped");
             assert_eq!(g.stops.as_ref()[0].color, ColorOrSystem::Color(ColorU::RED));
             assert_eq!(g.stops.as_ref()[1].color, ColorOrSystem::Color(ColorU::RED));
@@ -4638,16 +4573,13 @@ pub mod parser {
 
         #[test]
         fn autotest_radial_gradient_position_is_ignored_when_combined_with_a_shape() {
-            // BUG (pinned): `parse_style_background_position` is handed the *whole*
-            // comma-item ("circle at 50% 50%"), which has 4 whitespace components and
-            // therefore fails -- so the `at <position>` part is silently dropped and
-            // the position stays at its Left/Top default.
+            // Pinned quirk: `circle at 50% 50%` fails position parsing as one item and stays at Left/Top.
             let g = radial("radial-gradient(circle at 50% 50%, red, blue)");
             assert_eq!(g.shape, Shape::Circle);
             assert_eq!(g.position, StyleBackgroundPosition::default());
             assert_eq!(g.stops.len(), 2);
 
-            // A position on its own (no shape/size in the same item) *is* honoured.
+            // A position on its own (no shape/size in the same item) *is* honored.
             let g = radial("radial-gradient(50% 50%, red, blue)");
             assert_eq!(
                 g.position,
@@ -4669,15 +4601,13 @@ pub mod parser {
             assert_eq!(g.shape, Shape::Ellipse);
             assert_eq!(g.size, RadialGradientSize::FarthestSide);
 
-            // Defaults when nothing is named.
+            // Defaults when no shape/size/position is specified.
             let g = radial("radial-gradient(red, blue)");
             assert_eq!(g.shape, Shape::default());
             assert_eq!(g.size, RadialGradientSize::default());
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_linear_color_stop / parse_radial_color_stop (private)
-        // ---------------------------------------------------------------
+        // parse_linear_color_stop / parse_radial_color_stop
 
         #[test]
         fn autotest_parse_linear_color_stop_valid_minimal() {
@@ -4724,7 +4654,7 @@ pub mod parser {
                 "!!!",
                 "\u{1F600}",
                 "red 50vw",        // a viewport unit needs a viewport a stop list lacks
-                "red 0.5",         // bare number is not recognised as an offset
+                "red 0.5",         // bare number is not recognized as an offset
                 "red 10% 20% 30%", // three offsets -> the color part is junk
                 "red blue",
             ] {
@@ -4771,9 +4701,7 @@ pub mod parser {
             assert!(parse_radial_color_stop(&huge).is_err());
         }
 
-        // ---------------------------------------------------------------
-        // other: split_color_and_offsets / try_split_last_offset (private)
-        // ---------------------------------------------------------------
+        // split_color_and_offsets / try_split_last_offset
 
         #[test]
         fn autotest_split_color_and_offsets_w3c_shapes() {
@@ -4826,7 +4754,7 @@ pub mod parser {
         fn autotest_try_split_last_offset() {
             assert_eq!(try_split_last_offset("red 50%"), Some(("red", "50%")));
             assert_eq!(try_split_last_offset("red 10px"), Some(("red", "10px")));
-            // No whitespace -> nothing to split off.
+            // No whitespace to split off.
             assert_eq!(try_split_last_offset("50%"), None);
             // Not offset-shaped.
             assert_eq!(try_split_last_offset("red blue"), None);
@@ -4842,9 +4770,7 @@ pub mod parser {
             }
         }
 
-        // ---------------------------------------------------------------
-        // predicate: is_likely_offset (private)
-        // ---------------------------------------------------------------
+        // is_likely_offset
 
         #[test]
         fn autotest_is_likely_offset_basic_true_false() {
@@ -4891,9 +4817,7 @@ pub mod parser {
             }
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_conic_first_item (private)
-        // ---------------------------------------------------------------
+        // parse_conic_first_item
 
         #[test]
         fn autotest_parse_conic_first_item_valid_and_absent() {
@@ -4974,9 +4898,7 @@ pub mod parser {
             assert!(parse_style_background_content("conic-gradient(from, red)").is_err());
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_background_position_{horizontal,vertical} (private)
-        // ---------------------------------------------------------------
+        // parse_background_position_{horizontal,vertical}
 
         #[test]
         fn autotest_parse_background_position_horizontal() {
@@ -5033,9 +4955,7 @@ pub mod parser {
             assert!(parse_background_position_vertical(&huge).is_err());
         }
 
-        // ---------------------------------------------------------------
-        // parser: parse_shape / parse_radial_gradient_size (private)
-        // ---------------------------------------------------------------
+        // parse_shape / parse_radial_gradient_size
 
         #[test]
         fn autotest_parse_shape() {
@@ -5096,9 +5016,7 @@ pub mod parser {
             assert!(parse_radial_gradient_size(&huge).is_err());
         }
 
-        // ---------------------------------------------------------------
-        // round-trips: print_as_css_value -> parse
-        // ---------------------------------------------------------------
+        // Round-trips: print_as_css_value -> parse
 
         #[test]
         fn autotest_round_trip_background_repeat() {
@@ -5323,10 +5241,7 @@ mod tests {
 
     #[test]
     fn a_builtin_texture_is_a_background_image_layer_and_prints_back() {
-        // `builtin(vellum)`: a texture compiled into the library, composed
-        // like `url(foo.png)` - a layer of a `background` list, over a colour.
-        // In paint order the colour (the bottom layer) comes first and the
-        // grain over it second.
+        // `builtin(vellum)` composes in paint order over the base background color.
         let layers = parse_style_background_content_multiple("builtin(vellum-overlay), #f2f1ed")
             .expect("a builtin layer over a colour");
         let layers = layers.as_ref();
@@ -5343,8 +5258,7 @@ mod tests {
             assert!(parse_style_background_content(&alloc::format!("builtin({name})")).is_ok());
             assert!(parse_style_background_content(&alloc::format!("builtin( '{name}' )")).is_ok());
         }
-        // An unknown texture is a layer no window has an image for:
-        // transparent, like a `url(..)` that names nothing.
+        // Unknown builtin textures resolve to an image id with no registered texture.
         assert_eq!(
             parse_style_background_content("builtin(no-such-texture)").ok(),
             Some(StyleBackgroundContent::Image(
@@ -5532,24 +5446,24 @@ mod tests {
     #[test]
     fn the_final_layer_holds_an_image_and_the_background_colour() {
         let parsed = parse_style_background_layers("url(a.png) no-repeat #ff0000").unwrap();
-        // One layer, the image; the colour is `background-color`, no layer.
+        // One image layer; the color goes to `background-color`.
         assert_eq!(parsed.contents.len(), 1);
         assert!(matches!(parsed.contents.as_slice()[0], StyleBackgroundContent::Image(_)));
         assert!(matches!(parsed.colour, Some(StyleBackgroundContent::Color(_))));
         assert_eq!(parsed.repeats.unwrap().as_slice(), &[StyleBackgroundRepeat::NoRepeat]);
-        // The colour may come first too; two images in one layer are no layer.
+        // Color may precede the image; two images in one layer fail.
         let first = parse_style_background_layers("red url(a.png)").unwrap();
         assert_eq!(first.contents.len(), 1);
         assert!(first.colour.is_some());
         assert!(parse_style_background_layers("url(a.png) url(b.png)").is_err());
-        // A colour alone is a layer without an image, and the colour.
+        // A standalone color produces a transparent layer placeholder plus `background-color`.
         let alone = parse_style_background_layers("red").unwrap();
         assert_eq!(
             alone.contents.as_slice(),
             &[StyleBackgroundContent::Color(ColorU::TRANSPARENT)]
         );
         assert!(alone.colour.is_some());
-        // Only the final layer has a colour (CSS Backgrounds 3 s3.10).
+        // Only the final layer may specify a color (CSS Backgrounds 3 s3.10).
         assert!(parse_style_background_layers("url(a.png) red, url(b.png)").is_err());
         assert!(parse_style_background_layers("url(a.png)").unwrap().colour.is_none());
     }
@@ -5667,9 +5581,7 @@ mod tests {
         assert!(parse_style_background_repeat("repeat-xy").is_err());
     }
 
-    // =========================================================================
-    // W3C CSS Images Level 3 - Gradient Parsing Tests
-    // =========================================================================
+    // W3C CSS Images Level 3 gradient parsing tests
 
     #[test]
     fn test_gradient_no_position_stops() {

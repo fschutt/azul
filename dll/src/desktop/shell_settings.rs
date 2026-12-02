@@ -1,12 +1,8 @@
-//! What the environment asks of the shells and the app start, and the one place of the dll that
-//! names those variables (the groups D1 of the env pass).
+//! Environment variable configuration for shells and app startup.
 //!
-//! Nothing here reads the process: [`ShellSettings::from_lookup`] takes a `&dyn EnvSource`. The
-//! app start builds it once from [`crate::env::ProcessEnv`], inside [`super::app_settings::AppSettings`],
-//! and every window reads a plain field of it through its `AppShared`
-//! (`window.common.app.settings().shell`). [`ShellSettings::default`] is the behaviour of an
-//! EMPTY environment, which is what a test, a tool or an embedding host that never asked for
-//! anything gets.
+//! [`ShellSettings::from_lookup`] reads exclusively from an injected `&dyn EnvSource` (constructed
+//! once from [`crate::env::ProcessEnv`] in [`super::app_settings::AppSettings`]). [`ShellSettings::default`]
+//! reflects an empty environment for tests and embedders.
 
 use azul_css::env::EnvSource;
 
@@ -20,7 +16,7 @@ const E2E: &str = "AZ_E2E";
 const LOG_STDERR: &str = "AZ_LOG_STDERR";
 /// `AZ_LOG_FILE`: the file the log is written to.
 const LOG_FILE: &str = "AZ_LOG_FILE";
-/// `NO_COLOR` (https://no-color.org/): no colour in the built-in stderr logger.
+/// `NO_COLOR` (https://no-color.org/): disable ANSI colors in the built-in stderr logger.
 const NO_COLOR: &str = "NO_COLOR";
 /// `AZ_E2E_RUNTIME`: the JavaScript runtime of the embedded web end-to-end runner.
 const E2E_RUNTIME: &str = "AZ_E2E_RUNTIME";
@@ -89,9 +85,7 @@ pub enum SoundsMode {
     Off,
 }
 
-/// Which [`SoundsMode`] this `AZ_SOUNDS` value asks for: `off` (and `0`, `false`, `no`, `none`)
-/// is [`SoundsMode::Off`], `log` is [`SoundsMode::Log`], anything else, also unset and empty, is
-/// [`SoundsMode::On`]: a sound plays unless someone said it must not.
+/// Parses `AZ_SOUNDS` (`off`/`0`/`false`/`no`/`none` -> `Off`, `log` -> `Log`, otherwise `On`).
 #[must_use]
 pub fn sounds_from_value(value: Option<&str>) -> SoundsMode {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -101,8 +95,7 @@ pub fn sounds_from_value(value: Option<&str>) -> SoundsMode {
     }
 }
 
-/// A knob that does nothing in a build without the cargo feature that implements it: the names
-/// of the ones that are set are kept ([`ShellSettings::inert_knobs`]) so the start can say so.
+/// Metadata for an environment knob whose implementing Cargo feature is disabled in this build.
 struct GatedKnob {
     /// The variable.
     name: &'static str,
@@ -114,9 +107,7 @@ struct GatedKnob {
     how: &'static str,
 }
 
-/// The knobs that are FULLY inert without their feature (a knob that still does part of its job
-/// gets a targeted message at its own read site). `cfg!`, not a `#[cfg]` on the list, so every
-/// row is evaluated in every configuration and the list cannot rot behind the gate it describes.
+/// Feature-gated knobs checked via `cfg!` (not `#[cfg]`) so every entry stays evaluated across builds.
 fn gated_knobs() -> [GatedKnob; 6] {
     let scripting = cfg!(any(feature = "debug-server", feature = "e2e-scripting"));
     [
@@ -156,12 +147,8 @@ fn gated_knobs() -> [GatedKnob; 6] {
             feature: "cpurender",
             how: "cargo build -p azul-dll --features build-dll,cpurender",
         },
-        // Layout profiling (azul-layout's `probe` feature, normally forced on by the DLL's
-        // _internal_deps). Without it `AZ_PROFILE=heap,...` silently reports heap=0 / writes no
-        // JSONL at all (layout/src/probe.rs no-op stubs); only the `cpu` mode prints its own
-        // "probe unavailable" line. `Probe::enabled()` is the compile-time truth for whether the
-        // real imp was built (probe on, not wasm, not web_lift): the dll has no `probe` feature
-        // of its own, so `cfg!` can't express this row.
+        // Layout profiling (`azul-layout`'s `probe` feature, enabled by `_internal_deps`). Uses
+        // `Probe::enabled()` because `azul-dll` has no `probe` feature of its own for `cfg!`.
         GatedKnob {
             name: "AZ_PROFILE",
             compiled: azul_layout::probe::Probe::enabled(),
@@ -182,11 +169,7 @@ pub struct InertKnob {
     pub how: &'static str,
 }
 
-/// Does this `AZ_VALIDATE` value turn the validation gate on?
-///
-/// Unset is off. An empty or explicitly-negative value is off, so `AZ_VALIDATE=` and
-/// `AZ_VALIDATE=0` both mean what they look like. Anything else is on, because a user who typed
-/// the variable at all meant to enable it.
+/// Parses `AZ_VALIDATE`: `false` when unset, empty, or negative (`0`/`off`/`false`/`no`/`none`), else `true`.
 #[must_use]
 pub fn validation_from_value(value: Option<&str>) -> bool {
     match value {
@@ -198,10 +181,7 @@ pub fn validation_from_value(value: Option<&str>) -> bool {
     }
 }
 
-/// Does this `AZ_STARTUP` value turn the startup timeline on?
-///
-/// Unset, empty and the negative words are off (`AZ_STARTUP=0` means what it looks like); anything
-/// else is on, because a user who typed the variable at all meant to see the timeline.
+/// Parses `AZ_STARTUP` with the same boolean rules as [`validation_from_value`].
 #[must_use]
 pub fn startup_from_value(value: Option<&str>) -> bool {
     validation_from_value(value)
@@ -212,9 +192,7 @@ pub fn startup_from_value(value: Option<&str>) -> bool {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSettings {
-    /// `AZ_BACKEND` as typed: the render backend (`cpu`, `gpu`, `auto`, `headless`, `web://..`)
-    /// and, for the legacy spelling, the windowing system (`x11`, `wayland`). `None` when it is
-    /// unset or not UTF-8.
+    /// `AZ_BACKEND` value (`cpu`, `gpu`, `auto`, `headless`, `web://..`, or `x11`/`wayland`), or `None` if unset/non-UTF-8.
     pub backend: Option<String>,
     /// `AZ_WINDOW` as typed: the windowing system (`x11`, `wayland`, `auto`). `None` when it is
     /// unset or not UTF-8.
@@ -222,15 +200,12 @@ pub struct ShellSettings {
     /// `AZ_E2E`: the script (a file, or a directory of them) of an end-to-end run; `None` when it
     /// is unset, empty or not UTF-8.
     pub e2e_script: Option<String>,
-    /// `AZ_E2E` is set at all (empty too): a script drives this run, so nothing may wait on a
-    /// dialog a person would have to dismiss (the fatal-panic modal).
+    /// True when `AZ_E2E` is set; suppresses interactive dialogs such as the fatal-panic modal.
     pub e2e_run: bool,
     /// `AZ_E2E_TEST`: the scenario file of a scripted resize / tick test run; `None` when it is
     /// unset, empty or not UTF-8.
     pub e2e_scenario: Option<String>,
-    /// `AZ_E2E_RUNTIME`: the JavaScript runtime (a binary) the embedded web end-to-end runner
-    /// runs its harness under; `None` when it is unset, empty or not UTF-8 (the first of node,
-    /// bun and deno that answers `--version` is used).
+    /// `AZ_E2E_RUNTIME`: JS runtime binary (`node`, `bun`, or `deno`) for embedded web E2E runs.
     pub e2e_runtime: Option<String>,
     /// `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER` is set (to a UTF-8 value): the shell exits with 0
     /// after the first rendered frame.
@@ -238,11 +213,9 @@ pub struct ShellSettings {
     /// `AZ_HEADLESS_SNAPSHOT_PATH`: the PNG the first rendered frame of a headless run is written
     /// to; `None` when it is unset or not UTF-8.
     pub headless_snapshot_path: Option<String>,
-    /// `NO_COLOR` is set (to anything): the built-in stderr logger does not colour its lines.
+    /// `NO_COLOR` is set: disable ANSI colors in the built-in stderr logger.
     pub no_color: bool,
-    /// `AZ_LOG_STDERR` says `0`, `off`, `false`, `no` or `none` (any case, blanks around): the
-    /// log gate prints nothing to stderr itself and a debug server being on does not bring the
-    /// copy back.
+    /// `AZ_LOG_STDERR` is negative (`0`, `off`, `false`, `no`, `none`): suppress stderr logging even with the debug server active.
     pub log_stderr_off: bool,
     /// `AZ_LOG_FILE`: the file the log gate writes every record to; `None` when it is unset or
     /// not UTF-8.
@@ -299,7 +272,7 @@ pub struct ShellSettings {
 }
 
 impl ShellSettings {
-    /// What the environment `env` asks for; an empty one asks for nothing.
+    /// Builds [`ShellSettings`] from `env` (an empty source produces [`ShellSettings::default`]).
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         let not_empty = |name: &str| env.var(name).filter(|value| !value.is_empty());
@@ -359,11 +332,7 @@ impl ShellSettings {
         cfg!(debug_assertions) || self.validate
     }
 
-    /// Nobody is at the screen to answer a dialog: a script drives the run (`AZ_E2E`), or the
-    /// backend is the headless one (`AZ_BACKEND=headless`: no window exists, a harness talks to the
-    /// app through the debug server). Nothing may wait on a dialog then - the fatal-panic modal
-    /// among them, which a headless run showed (osascript) and waited on for good, so a panic in
-    /// the layout pass froze the app instead of ending it with its message.
+    /// True when running unattended (`AZ_E2E` or `AZ_BACKEND=headless`), preventing blocking dialogs such as fatal-panic modals.
     #[must_use]
     pub fn unattended(&self) -> bool {
         self.e2e_run
@@ -372,9 +341,7 @@ impl ShellSettings {
             )
     }
 
-    /// The knobs that are set in the environment but that this build cannot honour (their cargo
-    /// feature is compiled out): the start says so, because a knob that does nothing in silence
-    /// looks exactly like a feature that ran and found nothing to do.
+    /// Returns environment knobs set by the caller whose Cargo features are compiled out in this build.
     #[must_use]
     pub fn inert_knobs(&self) -> Vec<InertKnob> {
         gated_knobs()

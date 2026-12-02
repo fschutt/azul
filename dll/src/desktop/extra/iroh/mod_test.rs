@@ -23,7 +23,7 @@ fn a_handle_that_is_not_bound_advertises_nothing_and_has_no_neighbours() {
 fn a_bound_handle_takes_an_advertised_text_and_lists_nobody_without_discovery() {
     let handle = IrohEndpoint::bind(quiet_config());
     assert!(handle.is_bound());
-    // switched off: the text is kept for when discovery is on, nothing is announced and nobody is heard
+    // With discovery off, advertised text is retained without announcing or discovering peers.
     assert!(handle.set_advertised(AzString::from_const_str("azreview/1;n=Studio Mac")));
     assert!(handle.set_advertised(AzString::from_const_str("")));
     assert!(handle.nearby_peers().as_ref().is_empty());

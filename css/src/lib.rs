@@ -1,19 +1,4 @@
-//! Provides datatypes used to describe an application's style using the Azul GUI framework.
-//!
-//! # Modules
-//!
-//! - [`css`]: Stylesheet types (rules, selectors, declarations).
-//! - [`props`]: Typed CSS property values (colors, lengths, layout properties).
-//! - [`parser2`]: CSS string parsing (feature-gated behind `"parser"`).
-//! - [`system`]: Native OS theme discovery and system colors.
-//! - [`shape`]: Text shaping and glyph layout.
-//! - [`shape_parser`]: Font and shape metric parsing.
-//! - [`dynamic_selector`]: Runtime selector matching helpers.
-//! - [`theme_chain`]: The theme chain and the `AZ_THEME` / `AZ_MODE` variables.
-//! - [`env`]: `EnvSource`, the seam to the environment (the crate never reads it itself).
-//! - [`settings`]: the settings the environment asks for, built from an `EnvSource`.
-//! - [`compact_cache`]: Compact caching utilities for resolved styles.
-//! - [`corety`]: Core type aliases re-exported at crate root.
+//! CSS stylesheet, property value, parser, theme chain, and compact cache types for Azul.
 // Lint policy: deny correctness/safety issues, warn on style
 #![deny(unused_must_use)]
 #![warn(clippy::all)]
@@ -102,14 +87,11 @@ pub mod hash;
 pub mod corety;
 /// `SharedBytes`: one immutable byte allocation shared across the C API.
 pub mod shared_bytes;
-/// Which characters of the text that comes into azul stay and which are replaced.
-///
+/// Input text character filtering and replacement rules.
 pub mod input_chars;
 /// Stylesheet types: rules, selectors, declarations, and specificity.
 pub mod css;
-/// Custom properties (`--name`) and `var()`: the per-node variable map and
-/// the resolver both cascades consult.
-///
+/// CSS custom properties (`--name`) and `var()` resolution.
 pub mod custom_properties;
 /// Typed default values for CSS properties (font size, font id, text color).
 pub mod defaults;
@@ -128,10 +110,7 @@ pub mod props;
 pub mod shape;
 /// Parser for CSS shape functions and font metrics.
 pub mod shape_parser;
-/// What the environment asks of azul-css, as settings.
-///
-/// `AZ_RICING`, `AZ_THEME`, `AZ_MODE` and the desktop session: the one place of the crate that
-/// names its variables.
+/// Environment-derived settings (`AZ_RICING`, `AZ_THEME`, `AZ_MODE`, desktop session).
 pub mod settings;
 /// The accessibility and display-comfort preferences of the system, typed.
 ///
@@ -150,16 +129,11 @@ pub mod system;
 /// The theme chain (`xyz:pink -> xyz -> flat`): which app themes are live.
 pub mod theme_chain;
 
-/// The end user's stylesheets ("rice"): discovery over the theme chain's
-/// directories (`~/.azul/css/<theme>/*.css`), the header meta-comment,
-/// hardening and the status listing.
-///
+/// User stylesheet ("rice") discovery under `~/.azul/css/<theme>/*.css` and header parsing.
 #[cfg(feature = "parser")]
 pub mod rice;
 
-/// The azul release this build is: the version of the C API (`api.json`), what
-/// generated build files depend on and what a rice file's `azul:` key is
-/// matched against.
+/// Crate and C API release version (`api.json` version and `azul:` rice header target).
 pub const AZUL_VERSION: &str = "0.2.0";
 
 pub use self::corety::*;

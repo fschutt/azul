@@ -1,5 +1,4 @@
-//! Which renderer a phone window gets: the request, the failure plan of a test run, the decision and the line
-//! the QA harness reads. No window, no GL, no environment.
+//! Unit tests for mobile GPU backend selection, `AZ_GPU_FAIL` plan parsing, and QA diagnostic lines.
 
 use super::*;
 
@@ -24,14 +23,9 @@ fn failed(stage: GpuStage, cause: &str) -> GpuFallback {
     GpuFallback::new(stage, cause)
 }
 
-// ---------------------------------------------------------------------------------------------
-// the request
-// ---------------------------------------------------------------------------------------------
+// Request resolution
 
-/// Nothing asked is the CPU renderer: the phone shells drew on the CPU before the GPU path existed, and an app
-/// that never heard of `AZ_BACKEND` must keep doing so.
-///
-/// Mutation: a default of `Auto` or `Gpu`.
+/// Defaults to the CPU renderer when no backend override or preference is specified.
 #[test]
 fn nothing_asked_is_the_cpu_renderer() {
     assert_eq!(GpuRequest::resolve(None, None), GpuRequest::Cpu);
@@ -41,9 +35,7 @@ fn nothing_asked_is_the_cpu_renderer() {
     );
 }
 
-/// The environment decides before the window's own setting, in both directions.
-///
-/// Mutation: `hw_accel` read first.
+/// Gives `AZ_BACKEND` priority over window hardware-acceleration settings.
 #[test]
 fn the_environment_decides_before_the_window() {
     assert_eq!(
@@ -89,12 +81,9 @@ fn the_requests_words() {
     assert_eq!(GpuRequest::Auto.as_str(), "auto");
 }
 
-// ---------------------------------------------------------------------------------------------
-// the stages and the failure plan
-// ---------------------------------------------------------------------------------------------
+// Stage parsing and failure plan
 
-/// Every stage's word parses back to the stage, in any case and with `-` for `_`; a word that is no stage
-/// parses to nothing. The words are what `AZ_GPU_FAIL` and the fallback line use, so they never change.
+/// Parses stage names case-insensitively (accepting `-` for `_`) and returns `None` for unknown names.
 #[test]
 fn a_stage_is_named_by_its_word_and_parses_back() {
     for stage in GpuStage::ALL {
@@ -127,7 +116,7 @@ fn a_stage_is_named_by_its_word_and_parses_back() {
     );
 }
 
-/// No value, a blank one and an unset one plan nothing.
+/// Treats `None` or whitespace-only fail specs as an empty plan.
 #[test]
 fn an_empty_plan_fails_nothing() {
     for spec in [None, Some(""), Some("   ")] {
@@ -139,9 +128,7 @@ fn an_empty_plan_fails_nothing() {
     }
 }
 
-/// `<stage>` fails every time it is tried, and only that stage.
-///
-/// Mutation: a plan that fails once.
+/// Fails the named stage unconditionally when no repeat count is given.
 #[test]
 fn a_bare_stage_fails_every_time() {
     let mut plan = FailPlan::parse(Some("context"));
@@ -152,9 +139,7 @@ fn a_bare_stage_fails_every_time() {
     assert!(!plan.fails(GpuStage::Lost));
 }
 
-/// `<stage>:<n>` fails n times and then works: a rebuild can succeed after one injected loss.
-///
-/// Mutation: a count that is never spent; a count one too many or too few.
+/// Fails `<stage>:<n>` exactly `n` times before succeeding.
 #[test]
 fn a_counted_stage_fails_n_times_then_works() {
     let mut plan = FailPlan::parse(Some("lost:2"));
@@ -196,8 +181,7 @@ fn a_bad_entry_is_ignored_with_a_note() {
     assert!(plan.notes()[1].contains("surface"));
 }
 
-/// The input is capped: a long value, a long list and a huge count are cut with a note, never a panic or a
-/// plan that never ends.
+/// Enforces byte, entry-count, and repeat-count limits with diagnostic notes.
 #[test]
 fn the_plan_is_capped() {
     let long = format!("{}context", "x,".repeat(FAIL_SPEC_MAX_BYTES));
@@ -236,9 +220,7 @@ fn the_cap_cuts_at_a_character_boundary() {
     assert!(!plan.notes().is_empty());
 }
 
-// ---------------------------------------------------------------------------------------------
-// what the context says
-// ---------------------------------------------------------------------------------------------
+// Context capability checks
 
 /// The version string names the OpenGL ES version the context speaks; a desktop or an unknown string names none.
 #[test]
@@ -254,9 +236,7 @@ fn the_version_string_names_the_es_version() {
     assert_eq!(v(""), None);
 }
 
-/// WebRender needs OpenGL ES 3.0 and nothing older passes.
-///
-/// Mutation: `>= 2`.
+/// Requires OpenGL ES 3.0 or newer for WebRender.
 #[test]
 fn es3_is_the_floor() {
     assert!(info("r", "OpenGL ES 3.0 x").is_es3());
@@ -319,11 +299,7 @@ fn the_device_text_is_one_capped_line() {
     assert!(text.ends_with('~'));
 }
 
-/// The engine's GL table returns every driver string WITH its terminating NUL: no line the engine writes may carry
-/// it (a platform logger cuts or drops a line with a NUL in it: Android's dropped the whole contract line), and the
-/// version and the software test read the string as it comes.
-///
-/// Mutation: a `one_line` that only splits at whitespace.
+/// Strips NUL bytes and control characters from driver strings before emitting QA log lines.
 #[test]
 fn a_driver_string_with_its_nul_is_one_clean_line() {
     let renderer = "Apple Software Renderer\0";
@@ -352,13 +328,9 @@ fn a_driver_string_with_its_nul_is_one_clean_line() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// the decision
-// ---------------------------------------------------------------------------------------------
+// Selection decision
 
-/// A request for the CPU makes no attempt and says nothing about the GPU, whatever an attempt would have found.
-///
-/// Mutation: a CPU request that takes the GPU when the attempt succeeded.
+/// Selects the CPU renderer without fallback diagnostics when `GpuRequest::Cpu` is given.
 #[test]
 fn a_cpu_request_runs_the_cpu_renderer_and_says_nothing() {
     let d = decide(GpuRequest::Cpu, None);
@@ -370,10 +342,7 @@ fn a_cpu_request_runs_the_cpu_renderer_and_says_nothing() {
     assert_eq!(d.fallback, None);
 }
 
-/// A GPU request whose bring-up worked runs the GPU, on a software renderer too: `gpu` is how the emulator's and
-/// the Simulator's GL is tested.
-///
-/// Mutation: `gpu` that refuses a software renderer.
+/// Selects GPU rendering when requested explicitly, even on software GL (used in emulators/simulators).
 #[test]
 fn gpu_runs_on_any_renderer_that_works() {
     let d = decide(GpuRequest::Gpu, Some(Ok(apple_gpu())));
@@ -384,9 +353,7 @@ fn gpu_runs_on_any_renderer_that_works() {
     assert_eq!(d.fallback_line(), None);
 }
 
-/// `auto` takes the GPU when there is a real one and the CPU renderer when the GL is software, and says why.
-///
-/// Mutation: `auto` that takes a software renderer.
+/// Uses GPU for `Auto` only on hardware GPUs, falling back to CPU with a reason on software GL.
 #[test]
 fn auto_takes_a_hardware_gpu_and_not_a_software_one() {
     let d = decide(GpuRequest::Auto, Some(Ok(apple_gpu())));
@@ -399,9 +366,7 @@ fn auto_takes_a_hardware_gpu_and_not_a_software_one() {
     assert!(fb.cause.contains("AZ_BACKEND=gpu"), "{}", fb.cause);
 }
 
-/// A context that is not OpenGL ES 3.0 is no GPU path whoever asked: the CPU runs and the fallback names the version.
-///
-/// Mutation: an ES 2.0 context taken for `gpu`.
+/// Falls back to CPU when the GL context is older than OpenGL ES 3.0.
 #[test]
 fn a_context_below_es3_falls_back() {
     for request in [GpuRequest::Gpu, GpuRequest::Auto] {
@@ -417,9 +382,7 @@ fn a_context_below_es3_falls_back() {
     }
 }
 
-/// A bring-up that failed runs the CPU renderer with the stage and the cause the platform gave.
-///
-/// Mutation: a fallback that loses the stage or the cause.
+/// Preserves the failing stage and cause on CPU fallback.
 #[test]
 fn a_failed_attempt_runs_the_cpu_with_its_stage_and_cause() {
     let fb = failed(
@@ -435,10 +398,7 @@ fn a_failed_attempt_runs_the_cpu_with_its_stage_and_cause() {
     );
 }
 
-/// A GPU request in a build that has no GPU path (no attempt made) is a fallback too: a request that silently
-/// ran on the CPU is the finding the QA harness exists to make.
-///
-/// Mutation: `None` taken for "nothing to say".
+/// Emits a fallback diagnostic when GPU is requested in a build without a GPU path.
 #[test]
 fn a_gpu_request_without_a_gpu_path_says_so() {
     let d = decide(GpuRequest::Gpu, None);
@@ -464,14 +424,9 @@ fn a_cause_is_one_line() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// the lines
-// ---------------------------------------------------------------------------------------------
+// Diagnostic log formatting
 
-/// The line the QA harness reads: exactly this shape, for each way a window can end up.
-///
-/// Mutation: any word, order or separator of the line changed (the harness reads `backend=`, `requested=`
-/// and `device=`).
+/// Verifies the `[render] backend=... requested=... device=...` format expected by the QA harness.
 #[test]
 fn the_render_line_is_the_contract_of_the_qa_harness() {
     let gpu = decide(GpuRequest::Gpu, Some(Ok(apple_gpu())));
@@ -504,8 +459,7 @@ fn the_render_line_is_the_contract_of_the_qa_harness() {
     );
 }
 
-/// The diagnostic line carries no `backend=`, so the harness's "last `[render] backend=` line wins" never
-/// takes it for the answer, and it says which stage failed and why.
+/// Ensures the fallback diagnostic line omits `backend=` so QA harness matching ignores it.
 #[test]
 fn the_fallback_line_is_never_taken_for_the_answer() {
     let d = decide(

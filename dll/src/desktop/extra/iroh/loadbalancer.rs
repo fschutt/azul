@@ -24,8 +24,9 @@ pub struct IrohPeerCapacity {
     pub peer: u64,
     /// Estimated upload capacity in kbit/s.
     pub uplink_kbps: u32,
-    /// Share of recent intervals without loss spikes or RTT jumps, 0.0 to 1.0.
+    /// Ratio of recent intervals without packet loss spikes or RTT jumps (`0.0` to `1.0`).
     pub stability: f32,
+    /// Whether this peer currently reports running on battery power.
     pub on_battery: bool,
     /// Reachable only through a relay, as browsers are.
     pub relay_only: bool,
@@ -35,6 +36,15 @@ pub struct IrohPeerCapacity {
 
 impl IrohPeerCapacity {
     /// A stable, mains-powered, directly reachable peer with `uplink_kbps` of upload.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - Peer value as `u64` (for example `0` or `1`).
+    /// * `uplink_kbps` - Uplink kbps value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IrohPeerCapacity` instance ready for configuration or use.
     pub fn create(peer: u64, uplink_kbps: u32) -> Self {
         IrohPeerCapacity {
             peer,
@@ -47,6 +57,10 @@ impl IrohPeerCapacity {
     }
 
     /// Forwarding score: uplink times stability, cut to 30 percent on battery, 0 when relay-only or opted out.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     pub fn score(&self) -> f32 {
         if self.relay_only || self.opted_out {
             return 0.0;
@@ -78,6 +92,14 @@ pub enum IrohTileRole {
 
 impl IrohTileRole {
     /// Largest rendition height this role may request in a room of `room_size` people.
+    ///
+    /// # Arguments
+    ///
+    /// * `room_size` - Room size value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `1`).
     pub fn max_height(&self, room_size: u32) -> u32 {
         use IrohTileRole::*;
         match (room_size, self) {
@@ -96,7 +118,17 @@ impl IrohTileRole {
         }
     }
 
-    /// Rendition height (90, 180, 360, 540 or 720) to request for a tile `tile_height` logical pixels tall; 0 for a hidden tile.
+    /// Rendition height (90, 180, 360 or 720) to request for a tile `tile_height` logical pixels tall; 0 for a hidden tile.
+    ///
+    /// # Arguments
+    ///
+    /// * `tile_height` - Tile height value as `f32` (for example `1.0`).
+    /// * `scale_factor` - Scale factor value as `f32` (for example `1.0`).
+    /// * `room_size` - Room size value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `1`).
     pub fn rendition_height(&self, tile_height: f32, scale_factor: f32, room_size: u32) -> u32 {
         let needed = tile_height * scale_factor.max(1.0);
         if needed.is_nan() || needed <= 0.0 {
@@ -115,7 +147,9 @@ impl IrohTileRole {
 #[repr(C)]
 #[derive(Debug)]
 pub struct IrohLoadBalancer {
+    /// Opaque pointer to the underlying `IrohLoadBalancer` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -176,11 +210,19 @@ impl IrohLoadBalancer {
     }
 
     /// An empty room.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IrohLoadBalancer` instance ready for configuration or use.
     pub fn create() -> Self {
         Self::from_room(Room::default())
     }
 
     /// Adds `capacity`, replacing the earlier record of the same peer.
+    ///
+    /// # Arguments
+    ///
+    /// * `capacity` - Capacity parameter (`IrohPeerCapacity`, passed as `IrohPeerCapacity`).
     pub fn set_peer(&mut self, capacity: IrohPeerCapacity) {
         let Some(room) = self.room_mut() else { return };
         match room.peers.iter_mut().find(|p| p.peer == capacity.peer) {
@@ -190,6 +232,14 @@ impl IrohLoadBalancer {
     }
 
     /// Removes a peer and drops it from the backbone. Returns whether it was present.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - Peer value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `remove_peer` succeeded or matched, or `false` otherwise.
     pub fn remove_peer(&mut self, peer: u64) -> bool {
         let Some(room) = self.room_mut() else {
             return false;
@@ -201,11 +251,23 @@ impl IrohLoadBalancer {
     }
 
     /// Number of peers in the room.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     pub fn peer_count(&self) -> usize {
         self.room().map_or(0, |room| room.peers.len())
     }
 
     /// Chooses forwarders able to carry `fanout_kbps` of culled demand. Returns how many were chosen.
+    ///
+    /// # Arguments
+    ///
+    /// * `fanout_kbps` - Fanout kbps value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     pub fn select_backbone(&mut self, fanout_kbps: u64) -> usize {
         let Some(room) = self.room_mut() else {
             return 0;
@@ -215,6 +277,14 @@ impl IrohLoadBalancer {
     }
 
     /// The forwarder at `index`, best score first, after `select_backbone`.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `OptionU64::Some(U64)` when available, or `OptionU64::None` if absent.
     pub fn backbone_peer(&self, index: usize) -> OptionU64 {
         self.room()
             .and_then(|room| room.backbone.get(index).copied())
@@ -222,12 +292,24 @@ impl IrohLoadBalancer {
     }
 
     /// Whether `peer` was chosen as a forwarder by the last `select_backbone`.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - Peer value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_backbone(&self, peer: u64) -> bool {
         self.room()
             .is_some_and(|room| room.backbone.contains(&peer))
     }
 
-    /// Rooms of up to `room_size` people let every peer forward (8 unless set); a larger room picks max(ceil(sqrt N), ceil(N / 8)) forwarders, grown by capacity. Applies from the next `select_backbone`.
+    /// Sets the full-mesh threshold to `room_size` peers (default 8); larger rooms select `max(ceil(sqrt(N)), ceil(N / 8))` forwarders ordered by capacity.
+    ///
+    /// # Arguments
+    ///
+    /// * `room_size` - Room size value as `u32` (for example `0` or `1`).
     pub fn set_mesh_cap(&mut self, room_size: u32) {
         if let Some(room) = self.room_mut() {
             room.mesh_cap = room_size;
@@ -235,11 +317,27 @@ impl IrohLoadBalancer {
     }
 
     /// Minimum forwarder count for a room of `room_size`: everyone up to 8 people, then max(ceil(sqrt N), ceil(N / 8)).
+    ///
+    /// # Arguments
+    ///
+    /// * `room_size` - Room size value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `1`).
     pub fn backbone_size(room_size: u32) -> u32 {
         forwarder_count(room_size, SHARED_FORWARDING_ROOM)
     }
 
     /// Bitrate in kbit/s the planner assumes for a rendition of `height` pixels.
+    ///
+    /// # Arguments
+    ///
+    /// * `height` - Height in physical pixels (for example `600`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `1`).
     pub fn rendition_kbps(height: u32) -> u32 {
         LADDER
             .iter()

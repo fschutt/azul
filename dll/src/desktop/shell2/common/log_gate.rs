@@ -1,60 +1,22 @@
-//! The runtime gate every `log_*!` macro passes through, plus SPANS.
+//! Runtime logging gate for `log_*!` macros and RAII spans ([`LogSpan`] / [`crate::log_span!`]).
 //!
-//! # The gate
+//! Records format only when both a sink is active (`log_active()`, `AZ_LOG_STDERR=1`, `AZ_LOG_FILE`,
+//! or default Error-level stderr output) and [`azul_core::log_filter`] enables the level/category.
 //!
-//! Two things must both be true before a log record is worth building:
+//! Logging is never gated behind a Cargo feature so diagnostics remain available in production builds.
+//! By default, `azul_core::log_filter` starts at `Error` unless `AZ_LOG`, `AZ_LOG_FILE`,
+//! `AZ_LOG_STDERR`, `AZ_DEBUG`, `AZ_E2E`, or `AZ_RECORD` is set.
 //!
-//! 1. **A sink exists.** Either the debug server is collecting (`log_active()`), or the stderr echo
-//!    is on (`AZ_LOG_STDERR=1`). Without this check we would `format!` 482 547 strings on a
-//!    three-resize run and then throw every one of them away — that is not a hypothetical figure,
-//!    it is the measured `[Debug][Layout]` count from 2026-08-07.
-//! 2. **The runtime filter passes** — [`azul_core::log_filter`], atomics for level and category,
-//!    changeable while the process runs.
-//!
-//! # What a run that asked for nothing gets
-//!
-//! At most the errors, each once. In the lean build [`super::debug_server::log_active`]
-//! is on unless `AZ_LOG=off`, so the sink check above always passes there; the level
-//! decides: `azul_core::log_filter` starts at Error unless one of its
-//! `LOG_REQUEST_VARS` (`AZ_LOG`, `AZ_LOG_FILE`, `AZ_LOG_STDERR`, `AZ_DEBUG`,
-//! `AZ_E2E`, `AZ_RECORD`) is set, and the `log` facade's built-in logger takes
-//! its level from the same function (`log_filter::configured_level`). It used to
-//! start at Debug: an ordinary run of an app printed every Debug record to stderr,
-//! 3.4 million lines (612 MB, half the wall time) in two minutes of the map editor.
-//!
-//! Logging is NEVER gated by a cargo feature here. That is a standing user
-//! ruling, and it exists because a compile-time gate silently deleted azul's
-//! dead-connection diagnosis during the 2026-08-07 Wayland investigation: the
-//! detector fired, `log_warn!` expanded to nothing, and the only evidence left
-//! was libwayland's bare `Error sending request: Broken pipe`.
-//!
-//! # Spans
-//!
-//! [`LogSpan`] is an RAII enter/exit pair: it logs `→ name` on construction and
-//! `← name (1.23ms)` on drop, indented by nesting depth, so a frame's structure
-//! and where its time went are both readable straight out of the log. Use
-//! [`crate::log_span!`].
-//!
-//! This is deliberately NOT `azul_layout::probe::Probe::span`. That one records
-//! durations into a drained event buffer for `AZ_PROFILE=cpu`, is behind
-//! `feature = "probe"` (the same compile-time-gating defect), and prints
-//! nothing at the moment it happens. When a run dies mid-frame — exactly the
-//! 2026-08-07 case — a buffer that is drained at the end of the frame has
-//! nothing to say. These spans stream.
+//! [`LogSpan`] emits streaming `-> name` / `<- name (ms)` lines at `Debug` on entry/drop,
+//! unlike `azul_layout::probe::Probe::span` which buffers events until frame end.
 
-/// Re-exported so the exported `log_*!` macros can name a level through
-/// `$crate::…` and downstream users do not need `azul_core` in scope.
+/// Re-exported so `log_*!` macros can name a level via `$crate::...` without requiring `azul_core` in scope.
 pub use azul_core::log_filter::Level;
 use azul_core::log_filter::{self};
 
 use super::debug_server::{LogCategory, LogLevel};
 
-/// Map the shell's `LogCategory` onto the filter's category enum.
-///
-/// The two enums are declared in different crates (and `LogCategory` itself has
-/// two definitions — the lean stub and `azul_layout::e2e`), so this match is
-/// the seam that keeps them in step. It is exhaustive on purpose: adding a
-/// category without deciding its filter identity should be a compile error.
+/// Maps shell `LogCategory` onto `log_filter::Category` (exhaustive across both crate definitions).
 #[must_use]
 pub fn category_of(category: LogCategory) -> log_filter::Category {
     match category {
@@ -86,15 +48,7 @@ pub fn level_of(level: LogLevel) -> Level {
     }
 }
 
-/// Whether a run that asked for no logs is printing its errors: the filter is at
-/// Error (`log_filter::LEVEL_WHEN_NOT_ASKED`, or an `AZ_LOG=error`) and nothing
-/// switched the stderr copy off (`AZ_LOG_STDERR=0`; `AZ_LOG=off` leaves no level).
-///
-/// In the lean build the `log` facade's own logger prints those errors. In a build
-/// whose gate is the only stderr writer (`debug-server`, `e2e-scripting`: the
-/// shipped `build-dll`) the gate has to, or an ordinary run fails in silence: the
-/// echo of `log_filter` is off unless a log was asked for, and `log_active()` is
-/// false without a debug server collecting.
+/// Returns `true` when unconfigured runs should print `Error` records to stderr (required when the `debug-server`/`e2e-scripting` gate owns stderr).
 fn quiet_run_prints_errors() -> bool {
     log_filter::min_level() == Some(Level::Error) && !stderr_explicitly_disabled()
 }
@@ -109,17 +63,7 @@ pub fn sink_available() -> bool {
         || quiet_run_prints_errors()
 }
 
-/// Whether a passing record should go to stderr.
-///
-/// `AZ_LOG` being set turns this on inside `log_filter`. An ACTIVE DEBUG SERVER
-/// counts as the same request and can only be detected here, because
-/// `log_active()` lives in the shell: `AZ_DEBUG=<port>` / `AZ_E2E=<file>` used
-/// to fill the debug server's queue and print nothing, which is precisely the
-/// "I asked for debugging and got silence" complaint.
-///
-/// `AZ_LOG_STDERR=0` overrides both — it clears the flag in `log_filter`, and
-/// `log_active()` is then the only thing that could re-enable it, so the check
-/// below deliberately reads the explicit setting first.
+/// Returns `true` if passing records should echo to stderr (from `AZ_LOG` or an active debug server unless `AZ_LOG_STDERR=0`).
 fn echo_to_stderr() -> bool {
     if log_filter::stderr_echo() {
         return true;
@@ -128,24 +72,7 @@ fn echo_to_stderr() -> bool {
     super::debug_server::log_active() && !stderr_explicitly_disabled()
 }
 
-/// Whether `debug_server::log` will put this record on stderr TOO.
-///
-/// In the lean build (`debug-server` OFF — the shipped default) the stub
-/// forwards every record to the `log` facade, and azul's own
-/// `desktop::logging::StderrLogger` prints it. Combined with `emit_at`'s own
-/// `eprintln!` that made EVERY line appear twice, with two clocks and two
-/// formats — the reported symptom:
-///
-/// ```text
-/// [   127424410us][Debug][Input] [Event] Focus check: focus_changed=false, ...
-/// [ 127485511us] [DEBUG] [azul::input] [Event] Focus check: ...  (stub.rs:125)
-/// ```
-///
-/// In the `debug-server` build `azul_layout::e2e::log` only fills the debugger
-/// queue and the `AZ_RECORD` file — it never touches the `log` facade — so the
-/// gate keeps ownership of stderr there.
-///
-/// `e2e-scripting` (enabled by build-dll) selects that same logger.
+/// Returns `true` when `debug_server::log` forwards to the `log` facade's `StderrLogger` (lean builds), so `emit_at` avoids duplicate stderr writes.
 #[cfg(all(
     feature = "std",
     feature = "logging",
@@ -173,20 +100,13 @@ const fn facade_writes_stderr(_level: LogLevel) -> bool {
     false
 }
 
-/// Whether THIS module owns the stderr copy of a record — i.e. it should run
-/// its own `eprintln!`. False when the `log`-facade path below will print the
-/// same record, so a record is written to stderr exactly once.
+/// Returns `true` when this gate owns writing the record to stderr directly (false when the `log` facade handles it).
 fn gate_writes_stderr(level: LogLevel) -> bool {
     (echo_to_stderr() || (matches!(level, LogLevel::Error) && quiet_run_prints_errors()))
         && !facade_writes_stderr(level)
 }
 
-/// How many times a record at `level` would be written to stderr.
-///
-/// `emit_at` is implemented in terms of the same predicates, so this IS the
-/// number of lines a user sees. Anything above 1 is the duplicate-logging bug;
-/// 0 means logging is off. Exposed so a regression test can assert it without
-/// having to capture a file descriptor.
+/// Returns the number of stderr writers (`0` or `1`; >1 indicates duplicate logging) for regression tests.
 #[must_use]
 pub fn stderr_writer_count(level: LogLevel) -> u8 {
     u8::from(gate_writes_stderr(level)) + u8::from(facade_writes_stderr(level))
@@ -212,21 +132,15 @@ static STDERR_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
     std::sync::OnceLock::new();
 
-/// Hands the log gate what the app's environment asked of it: whether the stderr copy is off
-/// (`AZ_LOG_STDERR`) and the file to write to (`AZ_LOG_FILE`, opened now and announced on stderr,
-/// because a log file you cannot find is indistinguishable from logging being broken). Called
-/// once by `App::create`, before the first record; the log gate is process-wide (every `log_*!`
-/// asks it), so what the first call said stays, and it reads nothing from the environment
-/// itself. A process that never calls it is an app that asked for nothing.
+/// Initializes process-wide log settings (`AZ_LOG_STDERR`, `AZ_LOG_FILE`) once from `App::create`.
 #[cfg(feature = "std")]
 pub fn install(shell: &crate::desktop::shell_settings::ShellSettings) {
-    // `get_or_init`, not `set`: the file is created and announced by the FIRST install only (a
-    // second app in the process must not truncate the file the first one writes to).
+    // Use get_or_init so a second App in the process does not reopen or truncate the log file.
     let _ = STDERR_OFF.get_or_init(|| shell.log_stderr_off);
     let _ = FILE.get_or_init(|| shell.log_file.as_deref().and_then(open_log_file));
 }
 
-/// Nothing to install without `std`.
+/// No-op without `std`.
 #[cfg(not(feature = "std"))]
 pub fn install(_shell: &crate::desktop::shell_settings::ShellSettings) {}
 
@@ -282,27 +196,19 @@ pub fn span_indent() -> &'static str {
     &PAD[..n]
 }
 
-/// RAII enter/exit span. See the module docs.
-///
-/// Construct with [`crate::log_span!`]; the guard must be bound to a named
-/// local (`let _s = log_span!(...)`) or it drops immediately and reports a
-/// zero-length span. Binding to `_` alone is the classic version of that bug.
+/// RAII enter/exit log span created via [`crate::log_span!`]; bind to a named local (`let _s = ...`) rather than `_` so it does not drop immediately.
 #[must_use = "a span that is not bound to a local drops immediately and measures nothing"]
 pub struct LogSpan {
     name: &'static str,
     category: LogCategory,
     #[cfg(feature = "std")]
     start: std::time::Instant,
-    /// False when the span was filtered out; drop then does nothing.
+    /// False when filtered out at entry (making `drop` a no-op).
     active: bool,
 }
 
 impl LogSpan {
-    /// Open a span. Logs `→ name` and indents everything until the guard drops.
-    ///
-    /// Spans log at Debug: they describe control flow, which is what you want
-    /// when a run dies somewhere unknown, and they are one line per entry
-    /// rather than per iteration.
+    /// Enters a `Debug` span, logging `-> name` and increasing thread-local indentation until dropped.
     pub fn enter(category: LogCategory, name: &'static str) -> Self {
         let active = should_log(category, Level::Debug);
         if active {
@@ -357,18 +263,12 @@ impl Drop for LogSpan {
     }
 }
 
-/// Push one already-formatted record into whatever sinks are active.
-///
-/// Separate from the `log_*!` macros because spans build their own strings
-/// (indentation, timing) and must not re-run the gate.
+/// Emits a pre-formatted record directly to active sinks without re-evaluating the gate.
 pub fn emit(level: LogLevel, category: LogCategory, message: String) {
     emit_at(level, category, message, None);
 }
 
-/// Records handed to [`emit_at`] since the process started, whatever sink took
-/// them: what a test reads to say "this ran and logged nothing" (a run that
-/// asked for no logs must emit none below Error) without capturing a file
-/// descriptor.
+/// Total records passed to [`emit_at`] since process start (used by tests without capturing file descriptors).
 static RECORDS_EMITTED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// How many records [`emit_at`] has been handed so far ([`RECORDS_EMITTED`]).
@@ -385,17 +285,7 @@ pub fn format_record(us: u128, level: LogLevel, category: LogCategory, message: 
     format!("[{us:>12}us][{level:?}][{category:?}] {message}\n")
 }
 
-/// Write a finished line to `sink` with ONE `write_all`.
-///
-/// stderr and a `File` are unbuffered: `writeln!(sink, "[{}]..", ..)` made a
-/// `write(2)` of its own for every piece of the format string, about nine per
-/// record - 19 us a record into a file against 1.5 us for one write (measured,
-/// 200 000 records). At Debug a 5 000-item display list is 15 000 records: 0.27
-/// s of system calls per frame. NOT `writeln!`/`eprintln!` for a second reason:
-/// `eprintln!` panics when the write fails, and a closed stderr is ordinary
-/// (piping a running app into `head` closes the pipe the moment `head` has its
-/// lines). A log line is advisory: failing to deliver one must never take the
-/// process down.
+/// Writes `line` with a single `write_all` call (avoiding ~9 `write(2)` calls per line from `writeln!`: ~1.5 us vs. ~19 us) and ignores write errors so broken pipes never panic.
 pub fn write_line<W: std::io::Write>(sink: &mut W, line: &str) {
     drop(sink.write_all(line.as_bytes()));
 }
@@ -411,10 +301,7 @@ pub fn write_stderr_line(line: &str) {
     write_line(&mut std::io::stderr().lock(), line);
 }
 
-/// One line of the startup timeline (`AZ_STARTUP=1`, `crate::desktop::startup_timeline`), whatever the
-/// log level says: the table is what the run was started for, so it does not wait for `AZ_LOG`. It goes
-/// where the engine's own log goes - stderr (logcat's `RustStdoutStderr` on Android, the console on iOS)
-/// and the log file - once, and `AZ_LOG_STDERR=0` keeps stderr clean as for every record.
+/// Emits a startup timeline line (`AZ_STARTUP=1`) to the log file and stderr (unless `AZ_LOG_STDERR=0`) regardless of log level.
 pub fn startup_line(line: &str) {
     let mut text = String::with_capacity(line.len() + 1);
     text.push_str(line);
@@ -429,28 +316,16 @@ pub fn startup_line(line: &str) {
     }
 }
 
-/// [`emit`] with the optional window id the two-argument `log_*!` arms carry.
-///
-/// This is what every `log_*!` call site lands in once the gate passes. It
-/// writes to BOTH sinks: stderr (when the run asked for logs: see
-/// `azul_core::log_filter::STDERR_ECHO`) and the debug server's queue, so
-/// `AZ_DEBUG=<port>` gives you a terminal log AND a populated debugger UI
-/// rather than a silent one and an invisible other.
+/// Formats and writes a passing log record to stderr/log file (at most once) and forwards it to the debug server queue.
 pub fn emit_at(level: LogLevel, category: LogCategory, message: String, window_id: Option<&str>) {
     RECORDS_EMITTED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    // Timestamp FIRST. A log without one cannot answer "why was it slow",
-    // which is the question these traces exist for: the 2026-08-07 mouse-resize
-    // capture recorded 373 configures and 4 258 lines and could not say how
-    // long anything took, because the lines had no clock on them.
+    // Capture timestamp first so durations can be computed across consecutive lines.
     let us = micros_since_start();
-    // EXACTLY ONE stderr writer per record. `debug_server::log` forwards to the
-    // `log` facade in the lean build, which lands in azul's own StderrLogger —
-    // so printing here unconditionally duplicated every single line.
+    // Ensure at most one stderr writer; lean builds forward through debug_server::log -> log facade.
     let to_stderr = gate_writes_stderr(level);
     let file = log_file();
     if to_stderr || file.is_some() {
-        // The record is formatted ONCE and written with ONE `write_all` per
-        // sink (see `write_line`).
+        // Format once and emit with one write_all per sink.
         let line = format_record(us, level, category, &message);
         if let Some(file) = file {
             if let Ok(mut f) = file.lock() {
@@ -536,15 +411,7 @@ pub fn micros_since_start() -> u128 {
     0
 }
 
-/// Destination file for the log, from `AZ_LOG_FILE=<path>` ([`install`]).
-///
-/// Writing to a file rather than stdout/stderr matters for the runs these
-/// traces are for: a drag-resize emits thousands of lines, and a terminal both
-/// truncates them and slows the app down enough to change what is measured.
-/// `AZ_LOG_FILE` also survives the app being killed, unlike a pipe into `tee`.
-///
-/// Setting it does NOT disable the stderr echo — set `AZ_LOG_STDERR=0` for
-/// file-only, which is the combination you usually want.
+/// Returns the `AZ_LOG_FILE` handle initialized by [`install`] (does not disable stderr echo unless `AZ_LOG_STDERR=0`).
 #[cfg(feature = "std")]
 pub fn log_file() -> Option<&'static std::sync::Mutex<std::fs::File>> {
     FILE.get().and_then(Option::as_ref)
@@ -567,12 +434,7 @@ macro_rules! log_span {
 mod tests {
     use super::*;
 
-    /// The four tests below mutate PROCESS-WIDE filter/echo/span state;
-    /// in parallel they stomp each other (an_active_span opening the
-    /// filter while a_filtered_span asserts inertness — seen as a 1-in-3
-    /// flake in the 2026-08-12 battery). Every global-touching test
-    /// takes this lock; poisoning is tolerated because a failed test
-    /// must not cascade into false failures of its neighbours.
+    /// Serializes tests that mutate process-wide filter/echo/span state; ignores mutex poisoning.
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
@@ -613,8 +475,7 @@ mod tests {
         assert!(level_of(LogLevel::Debug) > level_of(LogLevel::Trace));
     }
 
-    /// The gate must be false when nothing is listening, however permissive the
-    /// filter is — otherwise every call site formats a string for the bin.
+    /// Verifies `should_log` returns `false` when no sink is active, even at `Trace` level.
     #[test]
     fn no_sink_means_no_logging_however_open_the_filter() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -629,11 +490,7 @@ mod tests {
         log_filter::set_stderr_echo(false);
     }
 
-    /// A run that asked for no logs prints its errors, once, and nothing else, in every build: its
-    /// filter is at Error, and that level has a sink - the `log` facade's logger in the lean build,
-    /// the gate itself where the gate is the only writer (the shipped `build-dll`, which the
-    /// real-stderr test below caught printing nothing on the macOS and Windows runs of
-    /// 2026-11-21). Any level above Error, `AZ_LOG=off` or `AZ_LOG_STDERR=0` takes it away.
+    /// Verifies default quiet runs emit `Error` records once via a single sink unless `AZ_LOG=off` or `AZ_LOG_STDERR=0`.
     #[test]
     fn a_quiet_run_has_a_sink_for_its_errors_and_for_nothing_else() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -706,14 +563,9 @@ mod tests {
         log_filter::set_stderr_echo(false);
     }
 
-    // ==================================================================
-    // REGRESSION (B4): every log record must be printed EXACTLY ONCE
-    // ==================================================================
+    // Regression: every log record is printed to stderr at most once
 
-    /// What `App::create` does at its start, for the child half of a probe: the settings are
-    /// read from the REAL environment of the child process once, the libraries (azul-css and
-    /// azul-core: the log filter among them) and the log gate are told what the settings ask of
-    /// them, and the logger is installed.
+    /// Mirrors `App::create` logging initialization from child-process environment variables.
     fn start_like_an_app() {
         let settings = crate::desktop::app_settings::AppSettings::from_lookup(
             &crate::env::ProcessEnv::new(),
@@ -727,26 +579,11 @@ mod tests {
     /// confused by libtest's own output.
     const DUP_PROBE: &str = "AZ-DUP-LOG-PROBE-a7f3";
 
-    /// The child re-runs THIS test; the name has to match `--exact`.
+    /// Test path passed to `--exact` in the child probe.
     const DUP_TEST_PATH: &str =
         "desktop::shell2::common::log_gate::tests::a_record_reaches_stderr_exactly_once";
 
-    /// REGRESSION (B4): a single record must reach stderr ONCE, not twice.
-    ///
-    /// Reported from a real run — the same message printed by two sinks with
-    /// two different clocks and two different formats:
-    ///
-    /// ```text
-    /// [   127424410us][Debug][Input] [Event] Focus check: focus_changed=false, ...
-    /// [ 127485511us] [DEBUG] [azul::input] [Event] Focus check: ...  (stub.rs:125)
-    /// ```
-    ///
-    /// Root cause: `emit_at` ran its own `eprintln!` AND handed the record to
-    /// `debug_server::log`, whose lean-build stub forwards to the `log` facade —
-    /// straight into `desktop::logging::StderrLogger`, the same stderr.
-    ///
-    /// This captures REAL stderr by re-executing the test binary, so it cannot
-    /// pass by agreeing with the implementation's own bookkeeping.
+    /// Regression test verifying a single `emit` writes exactly one line to child-process stderr.
     #[test]
     fn a_record_reaches_stderr_exactly_once() {
         // --- child half: install the logger, emit one record, exit ---
@@ -811,10 +648,7 @@ mod tests {
         log_filter::set_stderr_echo(false);
     }
 
-    // ==================================================================
-    // REGRESSION (2026-11-20): one write per record, and an unset AZ_LOG
-    // is quiet
-    // ==================================================================
+    // Regression: one write per record and quiet defaults when AZ_LOG is unset
 
     /// A sink that counts the `write` calls it gets, as the unbuffered stderr
     /// and a `File` turn each of them into a `write(2)`.
@@ -836,10 +670,7 @@ mod tests {
         }
     }
 
-    /// A record's line is ONE `write` of the whole line, however long. `emit_at`
-    /// wrote it with `writeln!(sink, "[{us}]..", ..)` on the unbuffered stderr
-    /// and the `AZ_LOG_FILE` file: a `write(2)` for every piece of the format
-    /// string (about nine), 19 us a record against 1.5 us for one write.
+    /// Verifies `write_line` emits an entire formatted record in a single `write` call.
     #[test]
     fn a_line_is_written_with_one_write() {
         for message in ["short", &"x".repeat(5_000), "two\nlines"] {
@@ -858,9 +689,7 @@ mod tests {
         }
     }
 
-    /// REGRESSION: `emit_at` hands each record to stderr ONCE, as the finished
-    /// line - through the gate's own writer or the `log` facade's, whichever
-    /// owns the record - and counts it.
+    /// Verifies `emit_at` hands each record to stderr once as a complete single-write line.
     #[test]
     fn a_record_is_handed_to_stderr_as_one_line() {
         let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -903,12 +732,7 @@ mod tests {
     const QUIET_TEST_PATH: &str = "desktop::shell2::common::log_gate::tests::\
          a_run_that_asked_for_nothing_prints_its_errors_and_no_more";
 
-    /// REGRESSION (2026-11-20, a 612 MB log of a two-minute editor session):
-    /// with `AZ_LOG` unset an ordinary run printed every Debug record. A run
-    /// that asked for no logs prints its errors, once each, and nothing else;
-    /// `AZ_LOG=debug` / `trace` / `warn` / `off` and `AZ_LOG_STDERR` still do
-    /// what they say. This captures REAL stderr (it re-runs the test binary), so
-    /// it cannot pass by agreeing with the implementation's own bookkeeping.
+    /// Regression test verifying unset `AZ_LOG` prints only `Error` records in child stderr, while explicit `AZ_LOG`/`AZ_LOG_STDERR` overrides work.
     #[test]
     fn a_run_that_asked_for_nothing_prints_its_errors_and_no_more() {
         // --- child half: the logger as App::create installs it, one record per level ---
@@ -956,7 +780,7 @@ mod tests {
         };
 
         let cases: &[(&[(&str, &str)], &[&str])] = &[
-            // Asked for nothing: the error, once.
+            // Default quiet configuration: errors only.
             (&[], &["error"]),
             (&[("AZ_PROFILE", "cpu")], &["error"]),
             // AZ_LOG at a level: that level and above.

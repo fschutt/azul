@@ -11,7 +11,9 @@ pub use crate::drag::{DragDelta, OptionDragDelta};
 #[derive(Copy, Default, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub struct LogicalRect {
+    /// Top-left corner position in logical pixels.
     pub origin: LogicalPosition,
+    /// Width and height in logical pixels.
     pub size: LogicalSize,
 }
 
@@ -28,10 +30,25 @@ impl core::fmt::Display for LogicalRect {
 }
 
 impl LogicalRect {
+    /// Creates a zero-sized `LogicalRect` located at `(0.0, 0.0)`.
+    ///
+    /// # Returns
+    ///
+    /// A new `LogicalRect` instance initialized via `zero` (for example `LogicalRect::zero(...)`).
     #[must_use]
     pub const fn zero() -> Self {
         Self::new(LogicalPosition::zero(), LogicalSize::zero())
     }
+    /// Creates a `LogicalRect` from its top-left `origin` and `size`.
+    ///
+    /// # Arguments
+    ///
+    /// * `origin` - Origin parameter (`LogicalPosition`, for example `LogicalPosition::new(10.0, 20.0)`).
+    /// * `size` - 2D size in logical pixels (for example `LogicalSize::new(640.0, 480.0)`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `LogicalRect` instance ready for configuration or use.
     #[must_use]
     pub const fn new(origin: LogicalPosition, size: LogicalSize) -> Self {
         Self { origin, size }
@@ -47,24 +64,40 @@ impl LogicalRect {
     }
 
     /// Returns the maximum x coordinate (origin.x + width).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[inline]
     #[must_use]
     pub fn max_x(&self) -> f32 {
         self.origin.x + self.size.width
     }
     /// Returns the minimum x coordinate (origin.x).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[inline]
     #[must_use]
     pub const fn min_x(&self) -> f32 {
         self.origin.x
     }
     /// Returns the maximum y coordinate (origin.y + height).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[inline]
     #[must_use]
     pub fn max_y(&self) -> f32 {
         self.origin.y + self.size.height
     }
     /// Returns the minimum y coordinate (origin.y).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[inline]
     #[must_use]
     pub const fn min_y(&self) -> f32 {
@@ -72,6 +105,14 @@ impl LogicalRect {
     }
 
     /// Returns whether this rectangle intersects with another rectangle
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`LogicalRect`, for example `LogicalRect::new(LogicalPosition::zero(), LogicalSize::new(100.0, 40.0))`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `intersects` succeeded or matched, or `false` otherwise.
     #[inline]
     #[must_use]
     pub fn intersects(&self, other: Self) -> bool {
@@ -90,6 +131,14 @@ impl LogicalRect {
     }
 
     /// Returns whether this rectangle contains the given point
+    ///
+    /// # Arguments
+    ///
+    /// * `point` - Point parameter (`LogicalPosition`, for example `LogicalPosition::new(10.0, 20.0)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `contains` succeeded or matched, or `false` otherwise.
     #[inline]
     #[must_use]
     pub fn contains(&self, point: LogicalPosition) -> bool {
@@ -109,11 +158,8 @@ impl LogicalRect {
         let dx_right_edge = self.max_x() - other.x;
         let dy_top_edge = other.y - self.min_y();
         let dy_bottom_edge = self.max_y() - other.y;
-        // Edge semantics must match `contains`: left/top inclusive (`>= min`),
-        // right/bottom exclusive (`< max`). Previously all four edges were
-        // exclusive, so a point exactly on the left/top edge hit-tested as a
-        // miss even though `contains` reported it inside — dropping/duplicating
-        // hits on shared edges between adjacent rects.
+        // Edge semantics match `contains`: left/top inclusive (`>= min`),
+        // right/bottom exclusive (`< max`), avoiding shared-edge hit mismatches.
         if dx_left_edge >= 0.0 && dx_right_edge > 0.0 && dy_top_edge >= 0.0 && dy_bottom_edge > 0.0
         {
             Some(LogicalPosition::new(dx_left_edge, dy_top_edge))
@@ -148,14 +194,13 @@ use core::{
 use azul_css::props::layout::LayoutWritingMode;
 
 /// A 2D position in logical (DPI-independent) coordinates.
-// PartialEq is hand-implemented over `quantize()` (see below) so that equality
-// agrees with the quantized `Ord`/`Hash`. A derived field-wise `PartialEq`
-// compared raw f32, so `a == b` could be false while `a.cmp(b) == Equal`,
-// breaking `BTreeMap`/`HashMap` lookups keyed on these types.
+// Hand-implemented over `quantize()` so equality matches `Ord`/`Hash` for map lookups.
 #[derive(Default, Copy, Clone)]
 #[repr(C)]
 pub struct LogicalPosition {
+    /// Horizontal X coordinate in logical pixels.
     pub x: f32,
+    /// Vertical Y coordinate in logical pixels.
     pub y: f32,
 }
 
@@ -232,17 +277,11 @@ const DECIMAL_MULTIPLIER: f32 = 1000.0;
 // intentional fixed-point quantization: the truncation IS the rounding step.
 #[allow(clippy::cast_possible_truncation)]
 fn quantize(value: f32) -> i64 {
-    // NaN has no meaningful position in a total order. Map it to a single fixed
-    // sentinel (`i64::MIN`) so all NaNs compare equal to each other and sort
-    // below every real value — and, critically, do NOT collide with `0.0`
-    // (the old `NaN as isize == 0` behaviour aliased NaN onto the origin).
+    // Map NaN to `i64::MIN` so all NaNs compare equal and sort below finite values without colliding with `0.0`.
     if value.is_nan() {
         return i64::MIN;
     }
-    // `f32 as i64` saturates on overflow (since Rust 1.45), so an out-of-range
-    // coordinate clamps to `i64::{MIN,MAX}` instead of wrapping. `isize` was
-    // only 32-bit on wasm32, so a large coordinate overflowed there — `i64` is
-    // wide enough on every target.
+    // `f32 as i64` saturates on overflow (clamping to `i64::{MIN, MAX}`) and avoids 32-bit `isize` overflow on wasm32.
     (value * DECIMAL_MULTIPLIER) as i64
 }
 
@@ -252,8 +291,7 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd]
 );
 
-// PartialOrd delegates to the quantized Ord (the derived field-wise PartialOrd
-// compared raw f32 and diverged from this quantized order — a latent bug).
+// Delegate `PartialOrd` to the quantized `Ord` so ordering matches `Ord`/`PartialEq`/`Hash`.
 impl PartialOrd for LogicalPosition {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
@@ -318,7 +356,9 @@ impl LogicalPosition {
 #[derive(Default, Copy, Clone)]
 #[repr(C)]
 pub struct LogicalSize {
+    /// Width in logical pixels.
     pub width: f32,
+    /// Height in logical pixels.
     pub height: f32,
 }
 
@@ -376,8 +416,7 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd]
 );
 
-// PartialOrd delegates to the quantized Ord (the derived field-wise PartialOrd
-// compared raw f32 and diverged from this quantized order — a latent bug).
+// Delegate `PartialOrd` to the quantized `Ord` so ordering matches `Ord`/`PartialEq`/`Hash`.
 impl PartialOrd for LogicalSize {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
@@ -463,7 +502,9 @@ impl LogicalSize {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PhysicalPosition<T> {
+    /// Horizontal X coordinate in physical device pixels.
     pub x: T,
+    /// Vertical Y coordinate in physical device pixels.
     pub y: T,
 }
 
@@ -473,6 +514,7 @@ impl<T: ::core::fmt::Display> ::core::fmt::Debug for PhysicalPosition<T> {
     }
 }
 
+/// 2D integer coordinate pair (`x`, `y`) in physical device pixels.
 pub type PhysicalPositionI32 = PhysicalPosition<i32>;
 impl_option!(
     PhysicalPositionI32,
@@ -484,7 +526,9 @@ impl_option!(
 #[derive(Ord, Hash, Eq, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct PhysicalSize<T> {
+    /// Width in physical device pixels.
     pub width: T,
+    /// Height in physical device pixels.
     pub height: T,
 }
 
@@ -494,6 +538,7 @@ impl<T: ::core::fmt::Display> ::core::fmt::Debug for PhysicalSize<T> {
     }
 }
 
+/// Physical size with u32 dimensions
 pub type PhysicalSizeU32 = PhysicalSize<u32>;
 impl_option!(
     PhysicalSizeU32,
@@ -508,11 +553,13 @@ impl_option!(
 );
 
 impl LogicalPosition {
+    /// Constructs a `LogicalPosition` at `(x, y)`.
     #[inline]
     #[must_use]
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+    /// Constructs a `LogicalPosition` at `(0.0, 0.0)`.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -574,11 +621,13 @@ impl PhysicalPosition<f64> {
 }
 
 impl LogicalSize {
+    /// Constructs a `LogicalSize` from `width` and `height`.
     #[inline]
     #[must_use]
     pub const fn new(width: f32, height: f32) -> Self {
         Self { width, height }
     }
+    /// Constructs a zero-sized `LogicalSize` (`0.0 x 0.0`).
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -623,13 +672,9 @@ impl PhysicalSize<u32> {
 
 /// Marker enum documenting which coordinate space a geometric value is in.
 ///
-/// This is for documentation and debugging purposes only — it does not enforce
-/// type safety at compile time. Use comments like `[CoordinateSpace::Window]`
-/// or `[CoordinateSpace::ScrollFrame]` in code to document coordinate contexts.
-///
-/// **Common bug pattern:** passing `Window`-space coordinates where
-/// `ScrollFrame`-space is expected (or vice versa). The scroll frame creates a
-/// new spatial node, so primitives must be offset by the frame origin.
+/// Used in comments (such as `[CoordinateSpace::Window]` or `[CoordinateSpace::ScrollFrame]`)
+/// rather than enforcing compile-time type safety; primitives inside a scroll frame must be
+/// offset by the frame origin.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub enum CoordinateSpace {
@@ -648,25 +693,26 @@ pub enum CoordinateSpace {
     ReferenceFrame,
 }
 
-// =============================================================================
-// Type-safe coordinate newtypes for API clarity
-// =============================================================================
+// Type-safe coordinate newtypes
 
-/// Position in screen coordinates (logical pixels, relative to primary monitor origin).
-/// On Wayland: falls back to window-local since global coords are unavailable.
+/// Screen coordinates in logical pixels relative to the primary monitor origin (falls back to window-local coordinates on Wayland).
 #[derive(Default, Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct ScreenPosition {
+    /// Horizontal coordinate in virtual screen space.
     pub x: f32,
+    /// Vertical coordinate in virtual screen space.
     pub y: f32,
 }
 
 impl ScreenPosition {
+    /// Constructs a `ScreenPosition` at `(x, y)`.
     #[inline]
     #[must_use]
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+    /// Constructs a `ScreenPosition` at `(0.0, 0.0)`.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -699,16 +745,20 @@ impl_option!(
 #[derive(Default, Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct CursorNodePosition {
+    /// Horizontal cursor offset relative to the node's top-left corner.
     pub x: f32,
+    /// Vertical cursor offset relative to the node's top-left corner.
     pub y: f32,
 }
 
 impl CursorNodePosition {
+    /// Constructs a `CursorNodePosition` at `(x, y)`.
     #[inline]
     #[must_use]
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+    /// Constructs a `CursorNodePosition` at `(0.0, 0.0)`.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {

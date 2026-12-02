@@ -1,11 +1,5 @@
-//! What the parser skips of an `@page` rule, and says so: a margin box
-//! (`@top-center`, `@bottom-center`, ...) is parsed and dropped, and the style
-//! sheet's author is told (a header, a footer or a page number is set up in the
-//! page setup of the layout, not in CSS, yet).
-//!
-//! And what it caps and says so: a `font-variation-settings` value keeps at most
-//! `MAX_VARIATION_AXES` axes and a `font-feature-settings` value at most `MAX_FONT_FEATURES`
-//! features, the style sheet's author is told when it had more.
+//! Tests `@page` margin-box skip warnings and axis/feature count caps
+//! (`MAX_VARIATION_AXES`, `MAX_FONT_FEATURES`) in `parser2`.
 
 use super::*;
 use crate::props::basic::{font::MAX_FONT_FEATURES, font_variation::MAX_VARIATION_AXES};
@@ -21,8 +15,7 @@ fn structure_messages<'a>(warnings: &[CssParseWarnMsg<'a>]) -> Vec<&'a str> {
         .collect()
 }
 
-/// The silent skip this replaces: `@page { @top-center { content: "x" } }`
-/// drew nothing and said nothing.
+/// `@page` margin boxes must emit a warning instead of being silently dropped.
 #[test]
 fn a_margin_box_in_a_page_rule_is_skipped_with_a_warning() {
     let (css, warnings) = new_from_str(
@@ -53,8 +46,7 @@ fn every_margin_box_is_reported() {
     assert_eq!(structure_messages(&warnings).len(), 5, "{warnings:?}");
 }
 
-/// What is honoured (a footnote area) and what is skipped on purpose and
-/// harmlessly (the page's own margins and size) is no finding.
+/// Supported `@page` rules (margins, size, `@footnote`) emit no warnings.
 #[test]
 fn a_page_rule_with_its_margins_a_size_and_a_footnote_area_is_not_reported() {
     let (_css, warnings) = new_from_str(
@@ -76,10 +68,7 @@ fn a_margin_box_of_a_rule_skipped_whole_is_not_reported_again() {
     assert!(messages[0].contains("page selector"), "{}", messages[0]);
 }
 
-// ---------------------------------------------------------------------------
-// a `font-variation-settings` value keeps at most `MAX_VARIATION_AXES` axes,
-// and the style sheet's author is told when a value had more
-// ---------------------------------------------------------------------------
+// font-variation-settings cap (MAX_VARIATION_AXES)
 
 /// `count` distinct axes, `"a000" 0, "a001" 1, ...` (at most a thousand).
 fn axes_text(count: usize) -> String {
@@ -140,7 +129,7 @@ fn a_font_variation_list_over_the_cap_is_capped_and_warned_about_once() {
     assert!(message.len() < 200, "{} bytes", message.len());
 }
 
-/// The count is of DISTINCT tags, and `!important` is no part of the value.
+/// Counts distinct tags while ignoring `!important`.
 #[test]
 fn the_cap_counts_distinct_tags_and_reads_the_value_without_important() {
     let written = MAX_VARIATION_AXES + 1;
@@ -152,7 +141,7 @@ fn the_cap_counts_distinct_tags_and_reads_the_value_without_important() {
     assert_eq!(variation_axes_counts(&warnings), [written], "{warnings:?}");
     assert_eq!(kept_axes(&css), [MAX_VARIATION_AXES]);
 
-    // a hundred entries of three tags are three axes: nothing to say
+    // Repeated tags across 100 entries count as three distinct axes.
     let repeated = (0..100)
         .map(|index| format!("\"a00{}\" {index}", index % 3))
         .collect::<Vec<_>>()
@@ -163,7 +152,7 @@ fn the_cap_counts_distinct_tags_and_reads_the_value_without_important() {
     assert_eq!(kept_axes(&css), [3]);
 }
 
-/// A list at the cap, `normal`, and a value that is no list say nothing about axes.
+/// Values within the cap, `normal`, or non-list values emit no axis-cap warnings.
 #[test]
 fn a_font_variation_list_within_the_cap_and_the_values_that_are_no_list_earn_no_warning() {
     for value in [
@@ -222,10 +211,7 @@ fn a_style_sheet_with_fifty_thousand_axes_in_one_value_is_read_in_bounded_time()
     assert_eq!(kept_axes(&css), [MAX_VARIATION_AXES]);
 }
 
-// ---------------------------------------------------------------------------
-// a font-feature-settings value keeps at most MAX_FONT_FEATURES features,
-// and the style sheet's author is told when it had more
-// ---------------------------------------------------------------------------
+// font-feature-settings cap (MAX_FONT_FEATURES)
 
 /// `count` distinct features, `"a000", "a001" 0, "a002" 2, ...` (at most a thousand).
 fn features_text(count: usize) -> String {
@@ -286,7 +272,7 @@ fn a_font_feature_list_over_the_cap_is_capped_and_warned_about_once() {
     assert!(message.len() < 200, "{} bytes", message.len());
 }
 
-/// A list at the cap, `normal` and a value that is no list say nothing about features.
+/// Values within the cap, `normal`, or non-list values emit no feature-cap warnings.
 #[test]
 fn a_font_feature_list_within_the_cap_and_the_values_that_are_no_list_earn_no_warning() {
     for value in [

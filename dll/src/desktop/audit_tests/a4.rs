@@ -64,9 +64,8 @@ fn bind_opacity(lw: &mut LayoutWindow, node: usize, key: OpacityKey, value: f32)
     cache.current_opacity_values.insert(NodeId::new(node), value);
 }
 
-/// How many values the frame operations of `txn` leave PENDING in WebRender,
-/// replayed the way `SceneProperties` applies them: a reset empties the
-/// pending set, an append adds to it.
+/// Counts dynamic property values left pending in WebRender after replaying `txn`
+/// (`SceneProperties` semantics: reset clears, append adds).
 fn pending_after(pending: &mut usize, txn: WrTransaction) -> (usize, usize) {
     let (mut resets, mut appends) = (0, 0);
     for op in txn.get_frame_ops() {
@@ -90,11 +89,8 @@ fn pending_after(pending: &mut usize, txn: WrTransaction) -> (usize, usize) {
     (resets, appends)
 }
 
-/// A4-01. A changed set of GPU values REPLACES the set WebRender holds: the
-/// pending values after n changed frames are the window's bound values, not n
-/// times as many. Mutation: remove `txn.reset_dynamic_properties()` from
-/// `synchronize_gpu_values` and the count after frame 16 is 16 times the count
-/// after frame 1.
+/// A4-01: verifies that updated GPU values replace (rather than accumulate in) WebRender's
+/// pending dynamic properties (guards `txn.reset_dynamic_properties()` in `synchronize_gpu_values`).
 #[test]
 fn a4_01_changed_gpu_values_replace_the_set_webrender_holds() {
     let mut lw = window();
@@ -126,12 +122,8 @@ fn a4_01_changed_gpu_values_replace_the_set_webrender_holds() {
     assert!(txn.is_empty(), "nothing in the transaction for values that stood still");
 }
 
-/// A4-07. The digest that says "the same bound values as last time" is a sum of
-/// one hash per (key, value): the order the values come in (hash maps) does not
-/// change it, two keys that swap their values do, and a NaN is equal to itself
-/// (bitwise), so an unchanged set is never sent and a changed one always.
-/// Mutation: hashing the value without its key in `synchronize_gpu_values`
-/// makes the swap "unchanged".
+/// A4-07: verifies the bound-value digest is order-independent over `(key, value)` pairs, detects
+/// swapped values between keys, and compares NaN bitwise so unchanged sets are skipped.
 #[test]
 fn a4_07_the_digest_of_the_bound_values_sees_a_swap_and_not_the_order() {
     let mut lw = window();
@@ -157,12 +149,8 @@ fn a4_07_the_digest_of_the_bound_values_sees_a_swap_and_not_the_order() {
     assert!(sync(&mut lw));
 }
 
-/// A10-15 (the GPU document's size, applied by A4). The rule the shells now use
-/// when they create the document is the one of every frame's document view,
-/// viewport and framebuffer: `LogicalSize::to_physical`, rounded. 333.7 units
-/// at 1.5 are 500.55 device px: 501 (truncated, as the macOS shell sized the
-/// new document, 500: one pixel less than its own viewport). This pins the
-/// rule, not the shells' call sites (they need a window).
+/// A10-15: verifies GPU document sizing uses rounded `LogicalSize::to_physical` (matching frame
+/// views/viewports, e.g. 333.7 at 1.5x -> 501 rather than truncated 500).
 #[test]
 fn a10_15_the_gpu_document_is_sized_by_the_rule_of_the_viewport() {
     let dimensions = LogicalSize::new(333.7, 200.0);
@@ -180,7 +168,7 @@ fn a10_15_the_gpu_document_is_sized_by_the_rule_of_the_viewport() {
     );
 }
 
-// ==== The frames after a zoom settles: halo pictures, and no list (audit A4) ====
+// Frames after a zoom settles: halo pictures without display-list resend (audit A4)
 
 /// What one pass of a shell handed the renderer.
 #[derive(Debug)]
@@ -220,8 +208,7 @@ fn full(view: &mut Recorder) -> Pass {
     pass(view, &txn, true)
 }
 
-/// The pass of a frame that laid nothing out: the lightweight transaction,
-/// which is what the platform loop makes while the engine owes frames.
+/// Runs a lightweight frame transaction (no layout pass) as the platform loop does while frames are owed.
 fn follow_up(view: &mut Recorder) -> Pass {
     let mut txn = WrTransaction::new();
     let frame = build_lightweight_transaction(&mut txn, &mut view.window, &OptionGlContextPtr::None)
@@ -229,9 +216,7 @@ fn follow_up(view: &mut Recorder) -> Pass {
     pass(view, &txn, frame.changed)
 }
 
-/// The pictures of the window's list as a translation made NOW paints them:
-/// image key and rect, in list order. (The labels of [`labels`] paint nothing
-/// else as an image.)
+/// Returns `(image_key, bounds_bits)` pairs painted by translating the current root display list.
 fn painted(view: &Recorder) -> Vec<(ImageKey, [u32; 4])> {
     let list = view
         .window
@@ -299,24 +284,12 @@ struct Settled {
     added: usize,
 }
 
-/// Twelve labels with solid halos, drawn four pictures a frame; then the zoom
-/// settles at 1.5 times the size, as the editor's does: every label is laid
-/// out again and needs a new picture. Follows the frames as a shell makes them
-/// (the full transaction of the settle frame, then lightweight ones while
-/// halos are owed) and checks in EVERY frame what must hold however a picture
-/// reaches the renderer:
-///
-/// - an image is updated only when the renderer holds it (`Recorder::take`);
-/// - every label is painted with a halo;
-/// - a pass that sent no list left the renderer with a list that paints
-///   exactly what a translation made now would paint - the same keys, the same
-///   rects - and every key of it is held;
-/// - the window comes to rest with every label on its own picture, and then
-///   asks for no frame.
-///
-/// `slots`: whether a label's own picture takes the place of the one that stood
-/// in for it (`TextHaloStore::text_halo_slots`: on, as the environment leaves it, or
-/// the switch off).
+/// Simulates 12 haloed labels settling at 1.5x zoom (budget: 4 halos/frame) and checks every
+/// frame's invariants:
+/// - Images are only updated after being registered with the renderer (`Recorder::take`).
+/// - Every label remains painted with a halo in every frame.
+/// - Passes that omit a display list preserve the exact keys and rects a fresh translation yields.
+/// - Once all labels have their own picture, subsequent idle passes request no frame.
 fn a_zoom_settles(dpi: f32, slots: bool) -> Settled {
     const LABELS: usize = 12;
     draw_this_many_halos_a_frame_in_this_thread(4);
@@ -354,7 +327,7 @@ fn a_zoom_settles(dpi: f32, slots: bool) -> Settled {
         seen.follow_ups += 1;
         let n = seen.follow_ups;
         assert!(n < 30, "the halos come");
-        // What the passes before this one sent was not the last pass's.
+        // Track count prior to this pass to separate earlier passes from the final pass.
         seen.with_a_list_before_the_last = seen.with_a_list;
         let pass = follow_up(&mut view);
         assert!(pass.frame, "follow-up {n}: a pass that drew halos asks for a frame");
@@ -393,21 +366,9 @@ fn a_zoom_settles(dpi: f32, slots: bool) -> Settled {
     seen
 }
 
-/// The frames after a zoom settles send pictures, not lists - by construction.
-/// Each of them translated every display list of the window and had a scene
-/// built (17,495 items a frame on a municipal map, for as many frames as the
-/// labels' new pictures take to draw) to tell the renderer that a label's halo
-/// is another picture now. A label's own picture is drawn into the place of the
-/// picture that stood in for it and replaces it under the image key the list
-/// names; one that does not fit the place waits and is shown by the last of
-/// these frames. So whatever the glyphs: no frame before the last sends a
-/// list, and the eight labels the settle frame's budget left (four it drew)
-/// are eight images given or added, none twice.
-///
-/// Mutation: `halos.insert_waiting(..)` -> `halos.insert(..)` in `text_halos`
-/// (a picture that does not fit is shown at once) sends a list in the frame
-/// that drew it; `translation_env` with `halos_drawn()` back in it sends the
-/// list in every follow-up.
+/// Verifies that after a zoom settle with `text_halo_slots` enabled, no follow-up frame before
+/// the last sends a display list and each remaining label picture is registered or updated once.
+/// (Halos that do not fit their stand-in slot wait until the final follow-up list.)
 fn no_frame_before_the_last_sends_a_list(dpi: f32) {
     let seen = a_zoom_settles(dpi, true);
     assert_eq!(
@@ -432,17 +393,8 @@ fn a4_no_halo_frame_before_the_last_sends_a_list_at_2x() {
     no_frame_before_the_last_sends_a_list(2.0);
 }
 
-/// The same frames, and what they are for: with the glyphs of these labels
-/// every one of the eight pictures fits the place of its stand-in, so the
-/// frames after the settle are eight image updates - no image added, no list
-/// translated, no scene built. (This one depends on the glyphs' raster: where a
-/// picture's ink is told from the last size's to within a pixel. If it fails
-/// and the one above holds, the frames are still bounded - one list at the end
-/// - and `slot_rect` tells the ink worse than it should.)
-///
-/// Mutation: `(fitted, place)` -> `(None, place)` in `text_halos` (no picture
-/// takes a place) makes the last follow-up add the eight images and send the
-/// list.
+/// Verifies at 2x DPI that all 8 deferred halo pictures fit their stand-in slots, resulting in
+/// 8 in-place image updates with zero display lists translated or scenes built.
 fn every_picture_takes_the_place_of_its_stand_in(dpi: f32) {
     let seen = a_zoom_settles(dpi, true);
     assert_eq!(
@@ -455,28 +407,17 @@ fn every_picture_takes_the_place_of_its_stand_in(dpi: f32) {
     assert_eq!((seen.replaced, seen.added), (8, 0), "eight pictures under the keys the list names");
 }
 
-// (No twin at 1x. It was written before any raster had run it, on the premise
-// that at 1x, too, every picture's ink is told from the last size's to within
-// the rim. The first run of the suite says otherwise: at 1x one of the eight
-// pictures does not fit the place of its stand-in, waits, and is shown by the
-// last follow-up with one list (63 items) - the bounded case, which
-// `a4_no_halo_frame_before_the_last_sends_a_list_at_1x` guards at this scale:
-// no list before the last, at most one, every picture once. A count that a
-// healthy tree does not meet guards nothing. Why `slot_rect` misses at 1x and
-// not at 2x is a row of the notes, A4-39.)
+// No 1x twin for `every_picture_takes_the_place_of_its_stand_in`: at 1x one of the 8 pictures
+// exceeds its stand-in slot and waits for the final 63-item list, which
+// `a4_no_halo_frame_before_the_last_sends_a_list_at_1x` covers (see audit A4-39).
 
 #[test]
 fn a4_the_frames_after_a_settle_send_pictures_and_no_list_at_2x() {
     every_picture_takes_the_place_of_its_stand_in(2.0);
 }
 
-/// The switch (`AZ_HALO_SLOTS=0`, here per window): every picture has a slot and
-/// a rect of its own and is shown when it is drawn, as before. A label's own
-/// picture is then another image in another rect than its stand-in, the list
-/// that painted the stand-in does not paint it, and every follow-up frame that
-/// drew a picture sends the list again - the invariants of `a_zoom_settles` hold
-/// all the same. This is what the frames cost before, and what the switch goes
-/// back to.
+/// Verifies the `AZ_HALO_SLOTS=0` fallback: each halo gets its own image/rect and every
+/// follow-up frame that draws a halo resends the display list.
 #[test]
 fn a4_without_slots_every_follow_up_after_a_settle_sends_the_list() {
     let seen = a_zoom_settles(2.0, false);
@@ -485,7 +426,7 @@ fn a4_without_slots_every_follow_up_after_a_settle_sends_the_list() {
     assert_eq!((seen.replaced, seen.added), (0, 8), "eight new images, none replaced");
 }
 
-// ==== A tile that arrives: the place kept for a node's picture (audit A4-09) ====
+// Tile arrival: reserved image slot for a pending node picture (audit A4-09)
 
 /// A picture of `size` x `size` px, every byte `fill`.
 fn picture(size: usize, fill: u8) -> ImageRef {
@@ -519,14 +460,8 @@ fn image_nodes(view: &Recorder) -> Vec<(NodeId, ImageRef)> {
         .collect()
 }
 
-/// `image` becomes the picture of `node`, the way `CallbackInfo::change_node_image`
-/// applies it. Returns whether the renderer shows the node through a key of
-/// its own, so that its list need not go again.
-///
-/// The three lines around `apply_content_change` are what `apply_image_change`
-/// does itself once A3-window has them (`audit/A4.md`, For area A3-window);
-/// done twice they do nothing the second time (the list the renderer's record
-/// names is then the patched one already, and `before` is not it).
+/// Replaces `node`'s image via `apply_content_change` and returns whether it updated in place.
+/// (Mirrors `apply_image_change` so `display_list_moved` keeps the renderer's list mapping current.)
 fn arrives(view: &mut Recorder, node: NodeId, image: &ImageRef) -> bool {
     let shown = image_nodes(view)
         .into_iter()
@@ -556,22 +491,9 @@ fn arrives(view: &mut Recorder, node: NodeId, image: &ImageRef) -> bool {
     in_place
 }
 
-/// A4-09. A map's tile that is being drawn is a node with a null image (a size,
-/// no pixels). The node is given the key of its slot at once, showing one clear
-/// pixel, and the list paints it from that key; the tile that arrives is new
-/// pixels under the key - `update_image` - and the list the renderer holds says
-/// the same as before: no item is translated, no scene built. Before, the
-/// arrival gave the slot its key, the list had to name it, and every list of
-/// the window was translated and sent again: per tile of a municipal map 17,495
-/// items and a scene build, up to 25 times a second while tiles came in.
-///
-/// A node that shows a picture of the DOM has no place: its first replacement
-/// sends the lists once (the slot's key is new), every later one is in place.
-///
-/// Mutation: `rr.image_key_map.insert(key, ImageRefHash::PLACE)` dropped from
-/// `reserve_image_places` (no place is kept) makes the arriving tile an added
-/// image and sends the list; `display_list_moved` not called (the lines of
-/// A3-window missing) translates the list for every arrival.
+/// A4-09: verifies that null-image tile placeholders reserve an image key upfront so incoming
+/// tiles update in place (`update_image`) without re-translating display lists or rebuilding scenes,
+/// whereas regular DOM images send the list on first replacement and update in place thereafter.
 #[test]
 fn a4_09_a_tile_that_arrives_is_new_pixels_under_the_key_its_place_has() {
     let mut view = Recorder::new(1.0);
@@ -641,10 +563,9 @@ fn a4_09_a_tile_that_arrives_is_new_pixels_under_the_key_its_place_has() {
     assert!(!idle.frame && idle.deleted.is_empty());
 }
 
-// ==== A colour that is a value (audit A4-23, the GPU side) ====
+// Bound color updates without display-list retranslation (audit A4-23)
 
-/// How many rects of the window's list a translation made now binds to the
-/// colour key `id`.
+/// Counts rectangles in the translated display list bound to color key `id`.
 fn rects_bound_to(view: &Recorder, id: webrender::api::PropertyBindingId) -> usize {
     use webrender::api::PropertyBinding;
 
@@ -673,18 +594,9 @@ fn rects_bound_to(view: &Recorder, id: webrender::api::PropertyBindingId) -> usi
     bound
 }
 
-/// A4-23, what the GPU path does with a background whose colour is bound to a
-/// key (`GpuValueCache::color_keys`, `DisplayList::color_bindings`: a fade binds
-/// one today; a `:hover` background is to be one, see `audit/A4.md`). The
-/// translation paints the rect in the key's value, and a colour that changes is
-/// then a value sent with the frame: no display list is translated, no image
-/// touched, and the same colour sent again is no frame at all. This is all the
-/// renderer's side needs for a hover that costs no list.
-///
-/// Mutation: `gpu_cache.for_each_bound_color(..)` dropped from the first walk of
-/// `synchronize_gpu_values` makes the changed colour "the set last sent" (no
-/// frame); `display_list.color_binding(item_index)` -> `None` in `compositor2`
-/// paints the rect in the colour the list was built with (no rect is bound).
+/// A4-23: verifies that changing a key-bound background color (`GpuValueCache::color_keys`,
+/// `DisplayList::color_bindings`) sends a dynamic color update without re-translating display lists
+/// or touching images, and emits no frame when the color is unchanged.
 #[test]
 fn a4_23_a_bound_background_colour_changes_as_a_value_and_no_list() {
     use azul_core::resources::ColorKey;
@@ -698,8 +610,7 @@ fn a4_23_a_bound_background_colour_changes_as_a_value_and_no_list() {
             .with_css("margin: 0px;")
             .with_child(Dom::create_div().with_css("width: 40px; height: 20px; background: #3366cc;")),
     );
-    // The box's background gets a colour key, the way the first frame of a fade
-    // gives it one: the key and its value in the cache, the rect bound in the list.
+    // Bind a color key to the box background and register its initial color.
     let (node, key) = (NodeId::new(1), ColorKey::unique());
     let shown = ColorU::new(0x33, 0x66, 0xcc, 255);
     {
@@ -722,7 +633,7 @@ fn a4_23_a_bound_background_colour_changes_as_a_value_and_no_list() {
     let id = PropertyBindingKey::<ColorF>::new(key.id as u64).id;
     assert_eq!(rects_bound_to(&view, id), bound, "the list paints the rect in the key's value");
 
-    // The colour changes (a hover): a value.
+    // Update the bound color (simulating hover) as a dynamic value.
     view.window
         .gpu_state_manager
         .get_or_create_cache(DomId::ROOT_ID)
@@ -757,21 +668,14 @@ fn a4_23_a_bound_background_colour_changes_as_a_value_and_no_list() {
         ColorF::new(1.0, f32::from(0xee_u8) / 255.0, 0.0, 1.0)
     );
 
-    // The colour stands: nothing is sent, no frame is asked for.
+    // When the color is unchanged, no transaction or frame is emitted.
     let idle = follow_up(&mut view);
     assert!(!idle.frame);
     assert_eq!(idle.lists, 0);
 }
 
-/// A4-10g. The scans of a frame's resources walk a display list for its fonts
-/// and images once, and not again while the list is the one the window holds:
-/// a second full transaction over the same lists walks none (it walked every
-/// item of every list twice, and hashed every glyph under a text shadow).
-/// What is kept is what a walk of the list finds.
-///
-/// Mutation: `list_names` without the `push` walks the list in each scan (the
-/// count is 3 and more); an `image_items` that leaves out the last index fails
-/// the comparison.
+/// A4-10g: verifies resource scans walk each display list for fonts and images only once while
+/// the window retains that list, and re-scan only when a new display list is built.
 #[test]
 fn a4_10g_a_list_the_window_holds_is_walked_for_its_fonts_and_images_once() {
     use std::collections::HashSet;
@@ -837,17 +741,9 @@ fn a4_10g_a_list_the_window_holds_is_walked_for_its_fonts_and_images_once() {
     assert_eq!(list_name_walks() - before, 2);
 }
 
-/// A6-26. A frame that wrote no GPU value and shows the lists of the frame before walks no
-/// bound value (it used to hash every one of them to learn that the set is the one last
-/// sent). A value written straight into a public map of a cache is walked for and sent; the
-/// value it has, written again, is not; a list built again with the same values is walked for
-/// once (and found to be the same set); another scale and a full frame are walked for and sent.
-///
-/// Counted: the values the function walks for its own answer (`BOUND_VALUES_WALKED`; the walk
-/// a debug build makes to check a skip is not counted).
-/// Mutations: the skip taken out fails "nothing was written"; `values_as_digested` forced
-/// true fails "a value moved" (and the debug assertion); the lists left out of the manager's
-/// comparison fails "another list".
+/// A6-26: verifies frames with unchanged GPU values and display lists walk zero bound values
+/// (`BOUND_VALUES_WALKED`), while new values, rebuilt lists, DPI changes, or invalidated digests
+/// trigger a single walk and send when changed.
 #[test]
 fn a6_26_a_frame_with_nothing_written_walks_no_bound_value() {
     let walked = || BOUND_VALUES_WALKED.with(std::cell::Cell::get);
@@ -862,7 +758,7 @@ fn a6_26_a_frame_with_nothing_written_walks_no_bound_value() {
     let per_walk = walked() - before;
     assert!(per_walk >= 2, "the two opacities at least: {per_walk}");
 
-    // Nothing written: three frames walk nothing and send nothing.
+    // Unchanged state: three frames skip walking and sending.
     let before = walked();
     for _ in 0..3 {
         assert!(!sync(&mut lw));
@@ -905,15 +801,11 @@ fn a6_26_a_frame_with_nothing_written_walks_no_bound_value() {
     assert_eq!(walked() - before, per_walk);
 }
 
-// ==== A4-31: a display list is sent without the wait, and nothing overtakes it ====
+// A4-31: async display list dispatch without overtaking scenes in flight
 
 mod a_settle_sent_without_the_wait {
-    //! The passes of a window over two zoom settles, built by the real
-    //! builders and sent the way `FrameSchedule` says, against a model of the
-    //! renderer's two queues in which the scene builder is as slow as it can
-    //! be (`frame_schedule::Wires`). What reaches the render backend is taken
-    //! by A5's recorder in the order it arrives, which fails on an update of
-    //! an image the renderer does not hold.
+    //! Models WebRender's scene-builder and render-backend queues (`frame_schedule::Wires`) over
+    //! two zoom settles to verify transaction ordering and image lifetime invariants.
 
     use std::time::{Duration, Instant};
 
@@ -1029,8 +921,7 @@ mod a_settle_sent_without_the_wait {
             self.pass(txn, first_frame)
         }
 
-        /// The pass of a frame that laid nothing out; `None` when it changed
-        /// nothing (the shell drops such a transaction).
+        /// Runs a lightweight frame transaction; returns `None` if no changes occurred.
         fn lightweight(&mut self) -> Option<FrameSend> {
             let mut txn = WrTransaction::new();
             let frame = build_lightweight_transaction(
@@ -1063,14 +954,8 @@ mod a_settle_sent_without_the_wait {
             }
         }
 
-        /// Lightweight passes until no halo is owed and a pass changes nothing.
-        /// Between two passes the scene builder gets through what it was sent
-        /// and the renderer's wake brings the pass that takes the frame in: a
-        /// follow-up frame can carry a display list of its own (a halo picture
-        /// that did not fit its stand-in's place is shown with one, at 1x),
-        /// and without the wait that list is a scene in flight like a
-        /// settle's. Left in flight it made the NEXT list wait for both (rule
-        /// 4) - which is what the first run of this test met.
+        /// Drives lightweight passes and scene landings until no halos remain owed and a pass is empty
+        /// (also covers 1x follow-up frames that emit their own display list as a scene in flight).
         fn come_to_rest(&mut self) {
             for _ in 0..60 {
                 let sent = self.lightweight();
@@ -1083,10 +968,8 @@ mod a_settle_sent_without_the_wait {
         }
     }
 
-    /// A map of twelve labels whose zoom settles, then another view, on a
-    /// thread of its own (the frame's halo budget and the GPU counters are a
-    /// thread's): what every pass handed over, and how many passes went without
-    /// the wait.
+    /// Runs two zoom settles on a dedicated thread (isolating thread-local halo budgets and GPU
+    /// counters) and returns all handed transactions plus the count of un-flushed passes.
     fn two_settles(in_step: bool) -> (Vec<Handed>, usize) {
         std::thread::spawn(move || {
             draw_this_many_halos_a_frame_in_this_thread(4);
@@ -1113,20 +996,16 @@ mod a_settle_sent_without_the_wait {
                 shell.view.window.gpu_state_manager.halos_owed,
                 "premise: the settle left halos for the frames that follow"
             );
-            // While the scene is built: two halo frames. Their pictures - an
-            // `add_image`, an `update_image` under a key the scene's list
-            // names - queue behind the scene (`Shell::pass` and the recorder
-            // check each of them).
+            // Queue two halo follow-up frames behind the in-flight scene (`add_image` / `update_image`
+            // verified by `Shell::pass` and the recorder).
             for _ in 0..2 {
                 let _ = shell.lightweight();
             }
             shell.the_scene_lands();
             shell.come_to_rest();
 
-            // The second new list, of a view without a label (no halo is
-            // owed after it): then a zoom step while the scene is built - a
-            // transaction of nothing but values, which its builder lets skip
-            // the scene builder.
+            // Second view with no labels (no halos owed), followed by a value-only zoom step
+            // while the scene is still in flight.
             shell.view.lay_out(Dom::create_body().with_child(
                 Dom::create_div().with_css("width: 40px; height: 20px; background: #3366cc;"),
             ));
@@ -1155,8 +1034,7 @@ mod a_settle_sent_without_the_wait {
             );
             shell.come_to_rest();
 
-            // At rest: nothing queued, nothing in flight, and the schedule
-            // asks for no pass however long the window is left alone.
+            // At rest: no queued work, no frames in flight, and the schedule stays idle.
             assert!(!shell.wires.anything_queued());
             assert!(!shell.schedule.unsettled());
             assert!(!shell.schedule.valve_due(shell.now + Duration::from_secs(3600)));
@@ -1168,19 +1046,9 @@ mod a_settle_sent_without_the_wait {
         .expect("the shell's thread")
     }
 
-    /// A4-31. With the wait dropped for display lists the renderer is handed
-    /// the same things in the same order as with `AZ_WR_SYNC_SCENE=1` - the
-    /// builders do not know the schedule, and this is the guard that they
-    /// stay so - while nothing overtakes a scene in flight (asserted in every
-    /// pass of both runs: `Shell::pass`), no image is updated before the
-    /// render backend holds it (`Recorder::take`), no pass draws while a
-    /// display list is on its way, and the window comes to rest asking for
-    /// nothing.
-    /// Mutations: `through_scene_builder = shape.scene.is_some()` in
-    /// `FrameSchedule::on_send` fails "past what waits in the scene builder's
-    /// queue" at the zoom step behind the second settle; `self.queued =
-    /// false` in `on_published` fails it at the step after the scene landed;
-    /// `(false, true) => true` (every list waits) fails the premise below.
+    /// A4-31: verifies that async display-list dispatch delivers the exact same non-empty resources
+    /// and lists in the same order as `AZ_WR_SYNC_SCENE=1` without overtaking scenes in flight,
+    /// updating unadded images, or drawing while a display list is pending.
     #[test]
     fn a4_31_a_settle_sent_without_the_wait_hands_over_the_same_things_in_the_same_order() {
         let (in_step, waited_for_none) = two_settles(true);
@@ -1209,13 +1077,10 @@ mod a_settle_sent_without_the_wait {
     }
 }
 
-// ==== A4-29: a view's zoom is served by the tiles the renderer has ====
+// A4-29: zoom frames served from cached tiles
 
 mod a_views_zoom_frame {
-    //! A window with a view whose root carries the zoom, as a map's picture
-    //! root does (`transform: translate(0px, 0px)` on the root of the view's
-    //! own DOM, replaced by a translate and a scale while the user zooms):
-    //! what the transactions hand the renderer.
+    //! Tests zoom-frame tracking for a virtual view whose root carries a scale/translate transform.
 
     use azul_core::{
         callbacks::{VirtualViewCallback, VirtualViewCallbackInfo, VirtualViewReturn},
@@ -1343,7 +1208,7 @@ mod a_views_zoom_frame {
         }
     }
 
-    /// The pass of a frame that laid nothing out.
+    /// Runs a lightweight transaction on `lw` without layout.
     pub(super) fn step(lw: &mut LayoutWindow, key: usize) -> (bool, Carried) {
         let mut txn = WrTransaction::new();
         let frame = build_lightweight_transaction(&mut txn, lw, &OptionGlContextPtr::None)
@@ -1351,19 +1216,9 @@ mod a_views_zoom_frame {
         (frame.changed, carried(txn, key))
     }
 
-    /// A4-29, the decision and the promise. The view's list is sent with its
-    /// root frame as the zoom frame (the window's own list has none). A step
-    /// of the zoom - another scale, another shift - is then a VALUE: no
-    /// display list is translated or sent. The step that makes the frame
-    /// anything but a scale and a translation sends the view's list in the
-    /// SAME transaction as that value, without a zoom frame: the renderer is
-    /// never handed such a value under a frame declared a 2D scale /
-    /// translation. With `AZ_WR_ZOOM_TILES=0` no frame is declared at all.
-    /// Mutations: `keep_zoom_promises` not called from the lightweight
-    /// builder sends the turn without a list; `zoom_frame_now` answering for
-    /// any matrix keeps the frame declared under the turn; `dom_id.inner == 0
-    /// ||` dropped from `zoom_frame_of` could declare a frame of the window's
-    /// own list.
+    /// A4-29: verifies scale/translate zoom steps emit only dynamic transform values (no display
+    /// list), whereas non-scale/translate transforms (e.g. rotation) resend the view's list in the
+    /// same transaction without declaring a zoom frame (`AZ_WR_ZOOM_TILES=0` disables zoom frames).
     #[test]
     fn a4_29_a_zoom_step_is_a_value_and_a_turn_sends_the_list_with_it() {
         ZOOM_FRAMES.with(|on| on.set(Some(true)));
@@ -1417,7 +1272,7 @@ mod a_views_zoom_frame {
         assert_eq!(sent.list_of, None);
         assert_eq!(zoom_of(&lw), None);
 
-        // The switch: a window made with it off declares nothing.
+        // With AZ_WR_ZOOM_TILES=0, no zoom frame is declared.
         ZOOM_FRAMES.with(|on| on.set(Some(false)));
         let mut off = window();
         let mut txn = WrTransaction::new();
@@ -1427,22 +1282,9 @@ mod a_views_zoom_frame {
         assert!(off.gpu_state_manager.zoom_frames.is_empty(), "AZ_WR_ZOOM_TILES=0");
     }
 
-    /// A4-29, the gesture. The renderer keeps the tiles below the zoom frame
-    /// (and draws no glyph again) only while it has been told that the frame
-    /// is being zoomed. The first step that changes the SCALE says so, once;
-    /// the steps after it say nothing more; a step that only shifts says
-    /// nothing at all. While the zoom runs the window owes frames (the
-    /// platform loop comes back), and a pass in between that changed nothing
-    /// sends nothing. When the scale has stood still for the settle time the
-    /// renderer is told the zoom is over - a reason for a frame, in which it
-    /// draws the tiles at the scale reached - and the window owes nothing. A
-    /// new list for the view ends a running zoom too.
-    /// Mutations: `!zoom.zooming` dropped says "zooming" on every step;
-    /// `scale.to_bits() != zoom.scale.to_bits()` replaced by `true` says it
-    /// for a shift; the settle branch dropped leaves the window owing frames
-    /// for ever; `>= ZOOM_SETTLE_US` -> `> ZOOM_SETTLE_US` fails the settle at
-    /// the settle time; the `false` of `note_zoom_frames` dropped fails the
-    /// last block.
+    /// A4-29: verifies async-zooming flags are emitted once when scale changes (never for pans),
+    /// suppressed while idle before `ZOOM_SETTLE_US`, cleared once when scale settles or when a
+    /// new display list replaces the view, and cleared from `frames_owed()` afterward.
     #[test]
     fn a4_29_the_renderer_is_told_when_a_zoom_begins_and_when_it_has_come_to_rest() {
         use crate::desktop::wr_translate2::{follow_zoom_gestures, ZOOM_SETTLE_US};
@@ -1464,7 +1306,7 @@ mod a_views_zoom_frame {
         assert!(sent.zooming.is_empty(), "a shift is the compositor's: nothing to tell");
         assert!(!lw.gpu_state_manager.frames_owed());
 
-        // Three steps of a zoom: "zooming" with the first, nothing after.
+        // Three steps of a zoom: "zooming" on the first, no flag change after.
         let mut said = Vec::new();
         for scale in [1.1, 1.21, 1.331] {
             write_zoom(&mut lw, zoom.node, scaled(scale, 30.0, 0.0));
@@ -1479,10 +1321,8 @@ mod a_views_zoom_frame {
         assert!(running.zooming);
         assert_eq!(running.scale, 1.331);
 
-        // A pass while the zoom rests but has not settled: nothing to send.
-        // (The builders read the process' clock. The last change is stamped
-        // in the far future here, so that no machine is slow enough for this
-        // pass to find the zoom settled.)
+        // Pass while zoom is idle before settling: no transaction to send.
+        // Stamp changed_at_us in the far future so no slow machine triggers settle early.
         let stamp = |lw: &mut LayoutWindow, at: u64| {
             lw.gpu_state_manager
                 .zoom_frames
@@ -1496,8 +1336,7 @@ mod a_views_zoom_frame {
         assert!(sent.zooming.is_empty());
         assert!(lw.gpu_state_manager.frames_owed());
 
-        // The clock: one microsecond before the settle time nothing is said,
-        // at the settle time the renderer is told, once.
+        // Clock boundary: silent 1 us before settle time, emitted once at settle time.
         let last_change = 5_000_000;
         stamp(&mut lw, last_change);
         let mut txn = WrTransaction::new();

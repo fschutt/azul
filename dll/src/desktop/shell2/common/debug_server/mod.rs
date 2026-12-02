@@ -1,44 +1,21 @@
-//! Debug server module.
+//! Debug/inspector server and E2E runner integration.
 //!
-//! With the `debug-server` feature ON, the debug/inspector server + E2E runner
-//! come from [`azul_layout::e2e`] (the ~13k-line op dispatcher, the `DebugEvent`
-//! schema, the assertion library and the scenario runner), re-exported here so
-//! the 180 `debug_server::…` call sites across the shell keep compiling
-//! unchanged. Only the pieces that genuinely cannot live in `azul-layout` are
-//! local, in [`platform`]: the TCP listener that serves the debugger UI out of
-//! this crate's `build.rs` assets, and `register_debug_timer`, which takes a
-//! `&mut dyn PlatformWindow`.
+//! With `debug-server` or `e2e-scripting` enabled, re-exports the dispatcher, schema, and runner
+//! from [`azul_layout::e2e`] alongside [`platform`] host hooks (HTTP debugger UI server under
+//! `debug-server` and the script pump/screenshot hooks). Without those features, [`stub`] keeps
+//! `AZ_DEBUG` a no-op with no server socket or E2E machinery linked.
 //!
-//! This module used to carry a SECOND, hand-ported copy of that dispatcher
-//! (`full.rs`). The two copies drifted 1,322 lines apart because CI gated only
-//! this one while `azul-doc e2e` gated only the layout one, so an assertion
-//! fixed in either was silently not fixed in the other. There is now one copy.
-//!
-//! With the feature OFF (the default, shipped lean `azul.*`), only the tiny
-//! [`stub`] is compiled: AZ_DEBUG is a no-op, no server thread, no request
-//! handlers, no scaffold generators — removing several MB and an
-//! attacker-reachable port from customer builds. Build `azuldbg.*` with
-//! `--features build-dll,debug-server` to get the server.
-//!
-//! The `log_*` macros are defined here (always compiled, 700+ call sites). Their
-//! body keeps the `if is_debug_enabled() { log(..., format!(...), ...) }` shape
-//! so the format arguments still type-check in the lean build (no unused-var
-//! warnings); `is_debug_enabled()` is a compile-time-constant `false` there, so
-//! the branch is dead and the logging machinery is never reached.
+//! The `log_*!` macros remain compiled at all call sites using `if is_debug_enabled()` so format
+//! arguments always type-check while optimizing away in lean builds (`is_debug_enabled()` is
+//! `const false`).
 
-// THE E2E EXECUTION ENGINE (op dispatch, `E2eTest`, the response types) is
-// available whenever EITHER feature is on. `e2e-scripting` exists precisely to
-// get this WITHOUT the HTTP server: a script handed over via `AZ_E2E=...`
-// needs no socket, and a shipped binary should not carry one. Gating these
-// re-exports on `debug-server` alone meant `e2e-scripting` compiled the engine
-// into azul-layout and then hid it, so AZ_E2E silently did nothing.
+// Expose the E2E engine (`azul_layout::e2e`) whenever either `debug-server` or `e2e-scripting`
+// is enabled so `AZ_E2E=...` works without pulling in the HTTP server.
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
 pub use azul_layout::e2e::*;
 
-// `platform` carries BOTH the HTTP server and the dll-side pieces the script
-// runner needs (the request-pump timer, and the host hooks that give the
-// `screenshot` op a real native screenshot). It compiles under either feature;
-// the socket itself is gated INSIDE, so `e2e-scripting` links no server.
+// `platform` provides both the HTTP server (gated internally on `debug-server`) and the
+// `e2e-scripting` host hooks (request pump timer and native screenshot support).
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
 mod platform;
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
@@ -50,30 +27,18 @@ mod stub;
 #[cfg(not(any(feature = "debug-server", feature = "e2e-scripting")))]
 pub use stub::*;
 
-/// Does the layout engine collect its per-node trace (the
-/// `LayoutDebugMessage`s the shells forward to the debug server's log) this
-/// run? Only on request: `AZ_LAYOUT_TRACE=1` (`ShellSettings::layout_trace`, read once at the
-/// app's start) with the debug server on. It used to follow the server alone, so every scripted
-/// run formatted a line for every node of every layout - 900 000 live strings and twice the
-/// memory at AzContacts' first layout (E2E sweep, 2026-10-06).
+/// Returns `true` when per-node `LayoutDebugMessage` tracing is active (`is_debug_enabled()` and
+/// `AZ_LAYOUT_TRACE=1`, opted in explicitly to avoid per-node formatting overhead during E2E runs).
 pub fn layout_trace_enabled(shell: &crate::desktop::shell_settings::ShellSettings) -> bool {
     is_debug_enabled() && shell.layout_trace
 }
 
-// ==================== Logging Macros ====================
+// Logging macros.
 
-// ==================== Always-on Platform Logging ====================
-//
-// The `log_*!` macros above are gated on the (compile-time-off-in-lean) debug
-// server. The platform device/windowing layer (`shell2/*`, `extra/*`) instead
-// needs traces that reach the *standard* `log` facade so they show up in the
-// customer/lean build too — wherever a logger is installed (env_logger in
-// azul-self-test, android_logger on Android, pyo3-log under Python, or nothing).
-//
-// `plog_*!` route to `log::<level>!` when the `logging` feature is on (it is in
-// `default` and in every real desktop/mobile build), and to an arg-consuming
-// no-op otherwise so `--no-default-features` (no `log` crate) still compiles.
-// No `LogCategory`/window arg — prefix the message with a `[subsystem]` tag.
+// Always-on platform logging (`plog_*!`): routes to the standard `log` facade when the
+// `logging` feature is enabled (independent of the debug server so lean builds can still emit
+// logs when a `log` logger is installed) and compiles to a type-checked no-op otherwise.
+// Messages take no `LogCategory`/window argument and should include a `[subsystem]` prefix.
 
 /// Always-on platform trace log (routes to the `log` crate facade).
 #[macro_export]
@@ -130,9 +95,7 @@ macro_rules! plog_error {
     }};
 }
 
-/// Log a trace message. Gated at RUNTIME by `log_gate::should_log`
-/// (level + category atomics, plus "is any sink listening") — never by a
-/// cargo feature. The `format!` runs only if the gate passes.
+/// Logs a trace message if runtime `log_gate::should_log` passes (skips formatting otherwise).
 #[macro_export]
 macro_rules! log_trace {
     ($cat:expr, $($arg:tt)*) => {
@@ -163,9 +126,7 @@ macro_rules! log_trace {
     };
 }
 
-/// Log a debug message. Gated at RUNTIME by `log_gate::should_log`
-/// (level + category atomics, plus "is any sink listening") — never by a
-/// cargo feature. The `format!` runs only if the gate passes.
+/// Logs a debug message if runtime `log_gate::should_log` passes (skips formatting otherwise).
 #[macro_export]
 macro_rules! log_debug {
     ($cat:expr, $($arg:tt)*) => {
@@ -196,9 +157,7 @@ macro_rules! log_debug {
     };
 }
 
-/// Log an info message. Gated at RUNTIME by `log_gate::should_log`
-/// (level + category atomics, plus "is any sink listening") — never by a
-/// cargo feature. The `format!` runs only if the gate passes.
+/// Logs an info message if runtime `log_gate::should_log` passes (skips formatting otherwise).
 #[macro_export]
 macro_rules! log_info {
     ($cat:expr, $($arg:tt)*) => {
@@ -229,9 +188,7 @@ macro_rules! log_info {
     };
 }
 
-/// Log a warning message. Gated at RUNTIME by `log_gate::should_log`
-/// (level + category atomics, plus "is any sink listening") — never by a
-/// cargo feature. The `format!` runs only if the gate passes.
+/// Logs a warning message if runtime `log_gate::should_log` passes (skips formatting otherwise).
 #[macro_export]
 macro_rules! log_warn {
     ($cat:expr, $($arg:tt)*) => {
@@ -262,9 +219,7 @@ macro_rules! log_warn {
     };
 }
 
-/// Log an error message. Gated at RUNTIME by `log_gate::should_log`
-/// (level + category atomics, plus "is any sink listening") — never by a
-/// cargo feature. The `format!` runs only if the gate passes.
+/// Logs an error message if runtime `log_gate::should_log` passes (skips formatting otherwise).
 #[macro_export]
 macro_rules! log_error {
     ($cat:expr, $($arg:tt)*) => {

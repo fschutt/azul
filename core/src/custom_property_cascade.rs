@@ -1,36 +1,9 @@
-//! The variable half of the cascade: which custom properties (`--name`) each
-//! node sees, and what every `var()` / `env()` reference resolves to.
+//! CSS custom property (`--name`) inheritance and `var()` / `env()` resolution.
 //!
-//! Design `scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md`
-//! §7.3: custom properties are cascade-level, not parse-level. A definition
-//! is an INHERITABLE, CONDITIONAL declaration - in any stylesheet rule or in
-//! a node's own style - and a reference is resolved per node under the
-//! window's live context, through ONE resolver
-//! ([`azul_css::custom_properties`]) whose answers both cascades read:
-//!
-//! - stylesheet references are resolved into `CssPropertyCache::css_props` (a placeholder is
-//!   pushed in cascade order while the rules are matched, then overwritten here), which the slow
-//!   path, the inheritance walk and the compact builder all read already;
-//! - a node's own references are resolved into [`ResolvedInline`], read through
-//!   `CssPropertyCache::inline_properties` by every reader of inline style (the slow path, the
-//!   compact builder, the inheritance passes, the hit-test tagger).
-//!
-//! It runs inside `CssPropertyCache::restyle`, so everything that re-runs the
-//! cascade re-resolves the variables: a light/dark flip
-//! (`StyledDom::set_dynamic_selector_context`, the restyle path, no DOM
-//! rebuild) moves exactly the values that read a variable defined under
-//! `@theme(dark)` / `@theme(light)`, and bumps `cascade_epoch` like every
-//! other cascade input (design §9.1 pitfall 11).
-//!
-//! Pseudo-states: a definition under `:hover` applies while its node is
-//! hovered. A resting declaration that reads a variable redefined for a state
-//! is re-resolved for that state (a "state variant"), so `.btn:hover { --bg: ..
-//! } .btn { background: var(--bg) }` repaints on hover like on the web.
-//! Known limit, the same one inherited state properties have in this engine:
-//! a descendant sees its ancestor's `:hover` variables in ITS OWN hover
-//! state, so `.card:hover { --fg } .card .label { color: var(--fg) }`
-//! recolours the label while the pointer is over the label, not over the
-//! card's padding.
+//! Runs during `CssPropertyCache::restyle` before inheritance propagation: resolves stylesheet
+//! references into `css_props`, inline references into [`ResolvedInline`], and pseudo-state
+//! variants via [`azul_css::custom_properties`], bumping `cascade_epoch` on changes.
+//! Known limit: descendants observe an ancestor's `:hover` variables only when hovered themselves.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -61,11 +34,10 @@ static EMPTY_MAP: CustomPropertyMap = CustomPropertyMap::new();
 /// it applies in, its name (without `--`), its value as written.
 pub(crate) type StagedDefinition = (PseudoStateType, AzString, AzString);
 
-/// Every node's custom properties, as one cascade computed them.
+/// Per-node custom property environments computed during the cascade.
 ///
-/// Maps are shared structurally: a node that defines nothing (or re-defines
-/// what it already inherits) points at its parent's map, so a DOM with a
-/// `:root` palette stores ONE map however many nodes it has.
+/// Maps are structurally shared: nodes without new or changed definitions reuse
+/// their parent's map index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CustomPropertyEnvs {
     /// Distinct maps; index 0 is the empty map once anything was built.
@@ -164,8 +136,7 @@ impl CustomPropertyEnvs {
         self.states[idx] = differing;
     }
 
-    /// Index of `base` overlaid with `defs`: `base` itself when nothing
-    /// changes, otherwise a new map.
+    /// Index of `base` overlaid with `defs`, reusing `base` when unchanged.
     fn cascade_into(&mut self, base: usize, defs: &[(&str, &str)]) -> usize {
         match CustomPropertyMap::cascade_if_changed(&self.maps[base], defs) {
             Some(m) => {
@@ -416,7 +387,7 @@ impl CssPropertyCache {
     /// The variable pass of `restyle`: every node's custom properties, the
     /// stylesheet references (placeholders in `css_props`) and the nodes' own
     /// references resolved under the live context, state variants included.
-    /// Runs BEFORE the inheritance walk, which copies resolved values to
+    /// Runs before the inheritance walk, which copies resolved values to
     /// children.
     pub(crate) fn run_variable_pass(
         &mut self,
@@ -447,7 +418,7 @@ impl CssPropertyCache {
                 entry.property = value;
             }
         }
-        // 3b. State variants of the resting stylesheet references that WIN
+        // 3b. State variants of the resting stylesheet references that win
         //     their property on the node (the last resting entry of the type,
         //     not overridden by the node's own style), for every state the node
         //     sees other variables in and does not declare the property for.
@@ -617,10 +588,9 @@ fn inline_state_variants(
     out
 }
 
-/// Design: "with no fallback: the property's initial value, and a warning
-/// once". Once per name per process, through the framework diagnostics
-/// channel (its once-only findings, which are bounded: a theme full of typos is
-/// one bug, not a thousand lines); `AZ_SUPPRESS=var_fallback` silences it.
+/// Emits a once-per-name diagnostic when a `var()` lacks both a definition and a fallback.
+///
+/// Suppress with `AZ_SUPPRESS=var_fallback`.
 #[cfg(feature = "std")]
 fn warn_undefined_without_fallback(names: &BTreeSet<String>) {
     use core::hash::{Hash, Hasher};
@@ -637,7 +607,7 @@ fn warn_undefined_without_fallback(names: &BTreeSet<String>) {
         return;
     }
     for name in names {
-        // The finding is the name: the same name read at another node says nothing new.
+        // Deduplicate diagnostics by variable name across nodes.
         let mut hasher = crate::hash::DefaultHasher::default();
         VAR_FALLBACK_SUPPRESS_TAG.hash(&mut hasher);
         name.hash(&mut hasher);

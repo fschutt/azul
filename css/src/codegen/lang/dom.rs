@@ -1,14 +1,6 @@
-//! What the DOM-exporting printers share (see the DOM section of
-//! [`crate::codegen::ir`]).
-//!
-//! Which parameters an item never reads, the C string joiner, the
-//! component-library registration of the two printers that write C API code (C
-//! and C++), the DOM syntax of the printers that build a DOM through their
-//! binding's wrapper layer ([`WrapperDom`]), and the note of a printer that
-//! cannot register a library ([`registration_note`]).
-//!
-//! Everything language-specific stays in the printer files; this module only
-//! holds text that is identical for the languages that use it.
+//! Shared helpers for DOM-exporting backends: unused parameter detection,
+//! C/C++ string concatenation and component-library registration, [`WrapperDom`]
+//! syntax, and [`chained_dot_at_line_end`]. Language-specific syntax stays in each printer.
 
 use alloc::{
     format,
@@ -230,13 +222,9 @@ fn c_family_component(
     format!("{sn}_def()")
 }
 
-/// The C / C++ registration of a component library.
-///
-/// Per component a default-arguments wrapper, a render function reading the
-/// data model and its `ComponentDef` (code calls it through its render
-/// function: `ComponentCodegen::RenderFunction`); then
-/// `register_<library>_library()`. `az_str` spells an `AzString` from a literal
-/// in the language. Items the module does not have are skipped.
+/// Emits C/C++ component library registration: per-component default wrappers,
+/// render functions (`ComponentCodegen::RenderFunction`), `ComponentDef` builders,
+/// and `register_<library>_library()`. Uses `az_str` for literals and skips missing items.
 #[must_use]
 pub fn c_family_registration(
     m: &Module,
@@ -310,12 +298,12 @@ pub fn is_dom_item(item: &Item) -> bool {
 /// The api.json classes the DOM lowering (`azul_core::xml`) constructs.
 pub static DOM_CLASSES: &[&str] = &["Dom", "SmallAriaInfo"];
 
-/// How a printer spells DOM items through its binding's WRAPPER layer (the
+/// How a printer spells DOM items through its binding's wrapper layer (the
 /// managed classes: native strings, `dom.withChild(..)` chains).
 ///
 /// For a printer whose CSS values go through the raw C layer
-/// (`AzulNativeCss.Az..`, `azul.C`, ...). [`WrapperDom`] makes it the
-/// [`ExprSyntax`] of the printer's DOM items.
+/// (`AzulNativeCss.Az..`, `azul.C`, ...), [`WrapperDom`] adapts this into the
+/// [`ExprSyntax`] for DOM items.
 pub trait WrapperDomSyntax {
     /// The printer's own syntax (number and boolean literals).
     fn base(&self) -> &dyn ExprSyntax;
@@ -347,10 +335,10 @@ pub trait WrapperDomSyntax {
     fn item_call(&self, item: &Ident, _params: &[Ident], _args: Vec<Doc>, _broken: bool) -> Doc {
         self.base().unsupported(&format!("a call of {}", item.snake()))
     }
-    /// A `String` ARGUMENT of an item call from `parts`: the native string
-    /// the callee's parameter takes. Default: [`Self::native_string`] /
-    /// [`Self::param`] / [`Self::concat`] (a wrapper whose `String` is
-    /// wrapped, like Go's `azul.Str(..)`, overrides it).
+    /// A `String` argument of an item call from `parts`: the native string
+    /// the callee's parameter takes. Defaults to [`Self::native_string`] /
+    /// [`Self::param`] / [`Self::concat`] (wrappers that wrap `String`, like
+    /// Go's `azul.Str(..)`, override this).
     fn string_arg(&self, parts: &[ConcatPart<'_>]) -> Doc {
         match parts {
             [] => self.native_string(""),
@@ -460,13 +448,9 @@ pub fn wrapper_dom_limitation(e: &Expr) -> Option<String> {
     }
 }
 
-/// `recv.link` in a method chain whose links break with the dot at the END of a
+/// `recv.link` in a method chain that breaks lines with the dot at the end of a
 /// line (`AzDom_createDiv().\n    withCss(..)`), for languages where a line may
-/// not START with `.`.
-///
-/// Go ends a statement at a line that ends in `)`, and Nim continues an
-/// expression only after the `.` (`'.' optInd`). Flat, it reads like
-/// [`Doc::chained`]'s chain.
+/// not start with `.` (Go ends statements after `)`, Nim continues only after `.`).
 #[must_use]
 pub fn chained_dot_at_line_end(recv: Doc, link: Doc) -> Doc {
     match recv {

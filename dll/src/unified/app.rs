@@ -1,12 +1,9 @@
 //! Unified `App` handle. See [`crate::unified`].
 
-// Off-wasm: re-export the real desktop type (zero behaviour change). Gated on
-// the same condition as `crate::desktop`.
-// wasm: stub with an identical `#[repr(C)]` layout (a pointer-width `ptr` +
-// `run_destructor` bool, matching `Box<AppInternal>` + bool) so the C-ABI
-// transmute to `AzApp` stays valid. There is no platform event loop on wasm —
-// the web backend drives the app — so the lifecycle methods are inert. Defined
-// directly here so the path resolves to `azul_dll::unified::app::App`.
+// Off-wasm: re-export the desktop `App` (zero behavior change).
+// On wasm/stub builds: provide a `#[repr(C)]` stub (`ptr` + `run_destructor`) matching
+// `Box<AppInternal>` + bool so the C-ABI transmute to `AzApp` stays valid; lifecycle methods are
+// no-ops because the web backend drives execution.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 use core::ffi::c_void;
 

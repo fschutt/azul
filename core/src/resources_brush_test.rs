@@ -1,21 +1,11 @@
-//! The CPU brush: `RawImage::paint_dot` and `RawImage::paint_stroke`.
+//! Deterministic tests for `RawImage::paint_dot` and `RawImage::paint_stroke`.
 //!
-//! Three kinds of test, none of them against a clock:
-//!
-//! * the WORK it does, counted through the [`BrushMeter`] seam (dabs, rows, pixels tested, square roots taken,
-//!   pixels composited): a stroke off the image stamps no dab, a dab tests the pixels of its box and takes a
-//!   square root only where the soft edge needs a distance;
-//! * what it PAINTS, against the algorithm it replaced, kept here verbatim as the reference ([`reference_dot`],
-//!   [`reference_stroke`]): the same seeded strokes painted by both must agree byte for byte, and where the
-//!   platform's `hypotf` is not the one the new code computes, within the tolerance stated at
-//!   [`the_new_brush_paints_what_the_old_one_painted`];
-//! * the TIME, measured by hand ([`how_long_the_brush_takes`], ignored: a timing is the machine's).
+//! Verifies operation counts via [`BrushMeter`], output parity against the reference
+//! implementation ([`reference_dot`], [`reference_stroke`]), and manual release timings.
 
 use super::*;
 
-// ---------------------------------------------------------------------------------------------------------
-// The meter of the tests, and the algorithm of before
-// ---------------------------------------------------------------------------------------------------------
+// Brush meter and reference implementation
 
 /// What a brush did, counted.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -145,9 +135,7 @@ fn reference_stroke<M: BrushMeter>(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------
 // Helpers
-// ---------------------------------------------------------------------------------------------------------
 
 /// A seeded generator (SplitMix64): the strokes of a test are the same on every machine and every run.
 struct Rng(u64);
@@ -231,10 +219,8 @@ fn diff(a: &[u8], b: &[u8]) -> Diff {
     d
 }
 
-/// Whether this platform's `hypotf` is the correctly rounded hypotenuse the new code computes in double
-/// precision (`sqrt` of the sum of the squares in `f64`, rounded once to `f32`): glibc's is, `libm`'s and other
-/// C libraries' are allowed to be an ulp off now and then. Where it is, the old and the new brush must agree on
-/// every byte; where it is not, a distance that rounds differently may move a coverage by an ulp.
+/// Returns `true` if the platform `hypotf` matches double-precision rounding (`sqrt(dx*dx + dy*dy)`
+/// rounded to `f32`), used to select exact vs. 1-ulp tolerance checks against the reference brush.
 fn hypotf_is_correctly_rounded() -> bool {
     let mut rng = Rng(0x00C0_FFEE);
     (0..200_000).all(|_| {
@@ -244,9 +230,7 @@ fn hypotf_is_correctly_rounded() -> bool {
     })
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// The work
-// ---------------------------------------------------------------------------------------------------------
+// Operation count tests
 
 fn counted_stroke(img: &mut RawImage, seg: (f32, f32, f32, f32), b: Brush) -> Counts {
     let mut counts = Counts::default();
@@ -260,9 +244,7 @@ fn reference_counted_stroke(img: &mut RawImage, seg: (f32, f32, f32, f32), b: Br
     counts
 }
 
-/// A segment that lies off the image is not walked: the brush stamps no dab, tests no pixel and paints nothing,
-/// whatever its length and whichever side it lies on. Before, every dab along the whole segment was stamped (and
-/// turned away by its box): 1251 of them for 5,000 px with a radius of 8 and half a radius between dabs.
+/// A segment outside the image bounds stamps no dabs, tests no pixels, and leaves the image unmodified.
 #[test]
 fn a_segment_off_the_image_costs_no_dab_and_no_pixel() {
     let b = brush(8.0, 0.6);
@@ -316,7 +298,7 @@ fn a_segment_that_crosses_the_image_stamps_the_dabs_that_reach_it_and_no_other()
         let dy = y1 - y0;
         let len = dx.hypot(dy);
         let n = (len / (b.radius * b.spacing).max(0.5)).floor() as i32;
-        // The dabs whose box is not empty, by the rule of the old code, one by one.
+        // Dabs whose bounding box overlaps the image according to the reference algorithm.
         let reaching = (0..=n)
             .filter(|i| {
                 let t = *i as f32 / n as f32;
@@ -337,7 +319,7 @@ fn a_segment_that_crosses_the_image_stamps_the_dabs_that_reach_it_and_no_other()
             "{seg:?}: the dabs stamped are the dabs whose box reaches the image"
         );
 
-        // And the picture is the one the old walk made.
+        // Verify pixel parity against the reference stroke implementation.
         let mut old = blank(200, 100);
         let before = reference_counted_stroke(&mut old, seg, b);
         assert_eq!(bytes_of(&new), bytes_of(&old), "{seg:?}: the same picture");
@@ -349,7 +331,7 @@ fn a_segment_that_crosses_the_image_stamps_the_dabs_that_reach_it_and_no_other()
     }
 }
 
-/// A dab off the image costs nothing at all, not even a row.
+/// A dab outside the image performs zero pixel or row work.
 #[test]
 fn a_dab_off_the_image_costs_nothing() {
     for (cx, cy) in [(-100.0, -100.0), (500.0, 20.0), (20.0, 500.0), (-9.0, 50.0), (209.0, 50.0)] {
@@ -369,10 +351,8 @@ fn a_dab_off_the_image_costs_nothing() {
     }
 }
 
-/// The cost of a dab on the image: the pixels of its box are tested (the box of a dab is a few percent more
-/// than the disc), and a square root is taken only for a pixel on the soft edge - not for a pixel outside the
-/// disc, not for one in the hard core, and for none at all when the edge is hard. Before, every pixel of the
-/// box took a `hypotf` call.
+/// Dabs test pixels in their bounding box and take square roots only along soft edges (not
+/// outside the disc, inside the hard core, or for hard-edged brushes).
 #[test]
 fn a_dab_takes_a_square_root_only_where_the_soft_edge_needs_one() {
     let pi = core::f64::consts::PI;
@@ -436,8 +416,7 @@ fn the_pixels_a_dab_tests_grow_with_its_area() {
     }
 }
 
-/// A segment with coordinates so large that the old walk would have stamped two billion dabs ends at once: only
-/// the dabs that can reach the image are walked.
+/// Segments with huge finite coordinates clip to the image bounds instead of walking unreachable dabs.
 #[test]
 fn a_segment_with_huge_finite_coordinates_is_walked_only_where_it_meets_the_image() {
     let b = brush(8.0, 0.6);
@@ -465,9 +444,7 @@ fn a_segment_with_huge_finite_coordinates_is_walked_only_where_it_meets_the_imag
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// The picture
-// ---------------------------------------------------------------------------------------------------------
+// Pixel parity tests
 
 /// One seeded case: an image and strokes, to be painted by both algorithms.
 struct Case {
@@ -565,20 +542,10 @@ fn paint_both(case: &Case, seed: u64) -> (Vec<u8>, Vec<u8>, usize) {
     (new, old, touched)
 }
 
-/// The new brush paints what the old one painted.
+/// Verifies pixel parity between `RawImage::paint_stroke` and [`reference_stroke`].
 ///
-/// The same seeded strokes - on the image, half on it, off it, far off it, dots, on pixel centres - with seeded
-/// brushes (radii from 0.2 to 20, every hardness, partial flow and alpha, both byte orders, noise under the
-/// stroke or none) painted by [`reference_stroke`] and by `RawImage::paint_stroke`.
-///
-/// What may differ, and by how much. The new brush computes a distance as `sqrt(dx * dx + dy * dy)` in double
-/// precision rounded once to `f32`; the old one called `hypotf`. Where the platform's `hypotf` is the correctly
-/// rounded one (glibc's is: it is that expression) the two are the same number and EVERY BYTE agrees. Where it is
-/// not (another C library, or `libm` without std), a distance may differ by one ulp (6e-8 relative); that moves
-/// a coverage by a few 1e-7 and a composited byte by one level at most, in about one soft-edge byte in ten
-/// thousand, and a pixel on the very rim of a HARD brush (hardness 1: coverage 1 up to the radius) may be in on
-/// one side and out on the other: one in a few thousand rim pixels. The test then allows a byte to be one level
-/// off, in at most 1 in 5,000 of the bytes of soft strokes, and 1 in 2,000 of the pixels of hard ones.
+/// Matches byte-for-byte when platform `hypotf` matches double-precision rounding; otherwise allows
+/// 1-level soft-edge diffs (<= 1/5000 bytes) and rim diffs on hard brushes (<= 1/2000 pixels).
 #[test]
 fn the_new_brush_paints_what_the_old_one_painted() {
     let exact = hypotf_is_correctly_rounded();
@@ -628,10 +595,8 @@ fn the_new_brush_paints_what_the_old_one_painted() {
     }
 }
 
-/// Dabs on pixel centres and corners with radii that are whole or half numbers: the distances in play are
-/// mostly exact (3-4-5 and half-integer triangles, squares), the rim cases are the ones an inexact test would
-/// move. The pictures agree on every byte on a platform with a correctly rounded `hypotf`; elsewhere a rim
-/// pixel of a hard brush may be in or out and a soft edge is a level off at most.
+/// Tests dabs on pixel centers and corners with integer/half-integer radii, matching byte-for-byte
+/// with correctly rounded `hypotf` and within rim/1-level tolerance elsewhere.
 #[test]
 fn a_dab_on_a_pixel_centre_or_corner_is_the_dab_it_was() {
     let exact = hypotf_is_correctly_rounded();
@@ -658,10 +623,8 @@ fn a_dab_on_a_pixel_centre_or_corner_is_the_dab_it_was() {
     }
 }
 
-/// Brushes and images that are not what a program means to hand over - NaN and infinite values, a flow out of
-/// range, an alpha of nothing, a radius of a hair or of a galaxy, a spacing that is zero, negative or NaN, a
-/// one-pixel image, a buffer shorter than the size the fields claim - paint what the old brush painted (mostly
-/// nothing, or the same garbage) and do not panic.
+/// Degenerate brushes and images (NaN/infinite inputs, zero alpha, extreme radii/spacing,
+/// short buffers) match the reference behavior without panicking.
 #[test]
 fn a_brush_or_an_image_that_is_not_what_it_should_be_paints_what_the_old_brush_painted() {
     let base = Brush { color: red(255), radius: 4.0, hardness: 0.5, flow: 1.0, spacing: 0.25 };
@@ -729,7 +692,7 @@ fn a_brush_or_an_image_that_is_not_what_it_should_be_paints_what_the_old_brush_p
     }
 }
 
-/// A dab that covers a pixel fully stores the colour: what the blend of the old code worked out to.
+/// A dab fully covering a pixel stores the blended color of the reference implementation.
 #[test]
 fn a_pixel_under_the_hard_core_of_an_opaque_dab_is_the_colour() {
     for format in [RawImageFormat::RGBA8, RawImageFormat::BGRA8] {
@@ -744,14 +707,9 @@ fn a_pixel_under_the_hard_core_of_an_opaque_dab_is_the_colour() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// The time (by hand)
-// ---------------------------------------------------------------------------------------------------------
+// Manual timing benchmark
 
-/// How long the brush takes, old against new, on this machine: the time of a dab by radius, a segment off the
-/// image, a segment on it, and a whiteboard of 399 pieces at 2x. Not an assertion - a timing is the machine's -
-/// and only meaningful in a release build:
-/// `cargo test --release -p azul-core --lib -- --ignored --nocapture how_long_the_brush_takes`.
+/// Manual timing benchmark comparing reference and current brush paths (run in `--release`).
 #[test]
 #[ignore = "X-EDGE-C-2: a measurement, not a check (run by hand, see the doc comment)"]
 fn how_long_the_brush_takes() {

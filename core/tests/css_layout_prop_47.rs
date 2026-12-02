@@ -1,9 +1,5 @@
-//! Ground-truth check for the #47 follow-up: do LAYOUT properties from inline
-//! (`with_css`) css actually land on the owner node, the same way paint props do?
-//!
-//! The #47 fix push_front-s a `Root(range)` scope selector onto every inline rule.
-//! Paint props (background) are known to apply + scope correctly (css_scope_47.rs).
-//! This test isolates whether layout-hot props (display/width/height) also apply.
+//! Integration tests verifying that layout properties (`display`, `width`, `height`) from
+//! inline `with_css` rules and component CSS descendant selectors apply to target nodes.
 
 use azul_core::{
     dom::{Dom, NodeId},
@@ -46,10 +42,8 @@ fn inline_css_layout_props_apply_to_owner() {
     assert!(height.is_some(), "height:50px must apply to owner node");
 }
 
-/// The menu/component-CSS case: `add_component_css` with DESCENDANT class
-/// selectors (`.menu-item`) on a container must style the container's children.
-/// Under the owner-only `Root` scoping this fails (the items are not the owner),
-/// which is why menu popups collapse to 0 width. Containment scoping fixes it.
+/// Verifies that `add_component_css` descendant selectors (`.menu-item`) style child elements
+/// inside the container rather than matching only the owner node.
 #[test]
 fn component_css_descendant_selectors_apply_in_subtree() {
     use azul_core::dom::{IdOrClass, IdOrClassVec};

@@ -1,6 +1,5 @@
-//! `background-color` is a property of its own (CSS Backgrounds 3 s3.2):
-//! `background-image` leaves it alone and the `background` shorthand sets it,
-//! to its final layer's colour or to transparent.
+//! Verifies `background-color` independence from `background-image` and its
+//! update by the `background` shorthand (CSS Backgrounds 3 s3.2).
 
 use azul_css::{
     css::CssPropertyValue,
@@ -57,7 +56,7 @@ fn the_shorthand_sets_the_colour_or_resets_it() {
         colour_of(&shorthand("background", "url(a.png)")),
         Some(StyleBackgroundContent::Color(ColorU::TRANSPARENT))
     );
-    // The image layers carry no colour layer.
+    // The image layers carry no color layer.
     let props = shorthand("background", "url(a.png) red");
     let layers = props
         .iter()

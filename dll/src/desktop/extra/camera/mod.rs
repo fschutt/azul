@@ -27,10 +27,9 @@ mod v4l2;
 #[cfg(target_os = "windows")]
 mod windows;
 
-/// Register the platform camera backend with the capture seam, once. Called
-/// from the per-frame layout pass (like [`super::audio::ensure_mic_backend`]),
-/// guarded by a `OnceLock`. Linux registers the v4l2 (libv4l2) backend; a no-op
-/// elsewhere until a per-OS backend lands (the widget keeps its test pattern).
+/// Registers the platform camera backend with the capture seam once (`OnceLock`),
+/// called from the per-frame layout pass (like [`super::audio::ensure_mic_backend`]).
+/// Without a registered backend, `CameraWidget` shows its test pattern.
 pub fn ensure_camera_backend() {
     #[cfg(target_os = "linux")]
     {

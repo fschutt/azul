@@ -1,15 +1,7 @@
-//! Unified Restyle Architecture Tests
+//! Integration tests for unified CSS restyle (`StyledDom::restyle_on_state_change`).
 //!
-//! These tests verify that the unified restyle system correctly:
-//! 1. Updates StyledNodeState when focus/hover/active changes
-//! 2. Computes which CSS properties changed
-//! 3. Determines whether layout or display list updates are needed
-//! 4. Handles GPU-only property changes efficiently
-//!
-//! The architecture ensures that:
-//! - FocusManager state → StyledNodeState.focused is synchronized
-//! - HoverManager state → StyledNodeState.hover is synchronized
-//! - ActiveChange state → StyledNodeState.active is synchronized
+//! Verifies state synchronization (`focus`, `hover`, `active` -> `StyledNodeState`),
+//! changed-property detection, and layout vs. display-list vs. GPU-only invalidation flags.
 
 use azul_core::{
     dom::{Dom, NodeId},
@@ -29,7 +21,7 @@ use azul_css::{
     },
 };
 
-// ==================== Helper Functions ====================
+// Helper Functions
 
 fn empty_css() -> Css {
     Css::empty()
@@ -153,7 +145,7 @@ fn create_test_dom_with_gpu_only_pseudo_states() -> StyledDom {
     StyledDom::create(&mut dom, empty_css())
 }
 
-// ==================== Focus Change Tests ====================
+// Focus Change Tests
 
 #[test]
 fn test_restyle_focus_change_updates_styled_node_state() {
@@ -297,7 +289,7 @@ fn test_restyle_focus_transfer_between_nodes() {
     );
 }
 
-// ==================== Hover Change Tests ====================
+// Hover Change Tests
 
 #[test]
 fn test_restyle_hover_enter_updates_styled_node_state() {
@@ -404,7 +396,7 @@ fn test_restyle_hover_multiple_nodes() {
     );
 }
 
-// ==================== Active Change Tests ====================
+// Active Change Tests
 
 #[test]
 fn test_restyle_active_mouse_down_updates_styled_node_state() {
@@ -479,7 +471,7 @@ fn test_restyle_active_mouse_up_updates_styled_node_state() {
     assert!(result.has_changes(), "Restyle should report changes");
 }
 
-// ==================== Combined State Tests ====================
+// Combined State Tests
 
 #[test]
 fn test_restyle_combined_focus_and_hover() {
@@ -533,7 +525,7 @@ fn test_restyle_all_states_combined() {
     assert!(result.has_changes(), "Restyle should report changes");
 }
 
-// ==================== Layout vs Display List Tests ====================
+// Layout vs Display List Tests
 
 #[test]
 fn test_restyle_layout_property_sets_needs_layout() {
@@ -618,7 +610,7 @@ fn test_restyle_gpu_only_property() {
     }
 }
 
-// ==================== No-Change Tests ====================
+// No-Change Tests
 
 #[test]
 fn test_restyle_empty_changes_returns_no_changes() {
@@ -638,7 +630,7 @@ fn test_restyle_empty_changes_returns_no_changes() {
     );
 }
 
-// ==================== RestyleResult Tests ====================
+// RestyleResult Tests
 
 #[test]
 fn test_restyle_result_merge() {
@@ -687,7 +679,7 @@ fn test_restyle_result_has_changes() {
     );
 }
 
-// ==================== Edge Case Tests ====================
+// Edge Case Tests
 
 #[test]
 fn test_restyle_preserves_other_state_flags() {

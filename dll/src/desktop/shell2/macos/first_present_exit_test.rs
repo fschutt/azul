@@ -1,7 +1,5 @@
-//! `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER` ends a macOS app after its first frame. The check used to stand at the end of
-//! `render_and_present_in_draw_rect`, which the CPU view's frame path leaves earlier (the startup timeline's harness
-//! found the CPU window still running after its first present, 2026-11-26), so a CPU window never exited. The
-//! check is at the first present as well. A window cannot be made in a unit test, so the source says it.
+//! Source contract test ensuring `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER` exits at `reveal_after_first_frame`
+//! (since CPU windows return early from `render_and_present_in_draw_rect`).
 
 const SOURCE: &str = include_str!("mod.rs");
 
