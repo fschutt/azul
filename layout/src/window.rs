@@ -29373,6 +29373,19 @@ impl LayoutWindow {
             return affected_nodes;
         }
 
+        // A commit of a text field takes at most `AZ_MAX_TEXT_INPUT` (16 MiB of text by default): what is typed, a
+        // composing step's commit and a paste of more is cut at a char boundary, with a diagnostic.
+        let limit = self.settings.window.max_text_input;
+        let kept = crate::managers::clipboard::text_within(text_input, limit);
+        if kept.len() < text_input.len() {
+            std::eprintln!(
+                "[azul][text-input] a commit of {} bytes of text is cut to the first {} (the limit is {limit} bytes: AZ_MAX_TEXT_INPUT, 0 takes all)",
+                text_input.len(),
+                kept.len(),
+            );
+        }
+        let text_input = kept;
+
         // The SEAT's focused node - the primary's for seat 0.
         let Some(focused_node) = self.focus_manager.focused_node_for(seat_id) else {
             return affected_nodes;
@@ -34174,6 +34187,16 @@ impl LayoutWindow {
         &mut self,
         content: &crate::managers::selection::ClipboardContent,
     ) -> PasteOutcome {
+        // A paste takes at most `AZ_MAX_TEXT_INPUT` (16 MiB of text by default) whoever made the content: the clipboard,
+        // a `Paste` callback, a test. One that holds more is cut (its styled and HTML flavours with it) and pasted so.
+        let limit = self.settings.window.max_text_input;
+        if limit != 0 && crate::managers::clipboard::clipboard_text_bytes(content) > limit {
+            let mut capped = content.clone();
+            if let Some(cut) = crate::managers::clipboard::cap_clipboard_text(&mut capped, limit) {
+                std::eprintln!("{}", cut.describe(limit, "AZ_MAX_TEXT_INPUT"));
+            }
+            return self.paste_clipboard_content(&capped);
+        }
         // The pasted text holds its characters as the input rule has them, on every path
         // below (the HTML flavour is read by the loader, which applies the same rule).
         let text = azul_css::input_chars::normalize_input_text(content.plain_text.as_str())

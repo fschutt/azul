@@ -128,3 +128,29 @@ fn the_patch_verify_dump_is_a_path() {
     );
     assert!(!asked("AZ_PATCH_VERIFY_DUMP", "/tmp/patch").patch_verify, "a dump is not the check");
 }
+
+/// `AZ_MAX_TEXT_INPUT` (the user's input-limits rule): the bytes of text one commit of a text field takes, 16 MiB when
+/// nothing says; a number with an optional `k` / `m` / `g`; `0` or `unlimited` takes it all; under 1 KiB is 1 KiB; no number
+/// is no limit but the default.
+#[test]
+fn az_max_text_input_is_a_byte_count_and_defaults_to_16_mib() {
+    const MIB: usize = 1024 * 1024;
+    assert_eq!(WindowSettings::default().max_text_input, 16 * MIB, "the default");
+    for (value, wanted) in [
+        ("33554432", 32 * MIB),
+        ("4M", 4 * MIB),
+        (" 512k ", 512 * 1024),
+        ("1g", 1024 * MIB),
+        ("0", 0),
+        ("unlimited", 0),
+        ("1", 1024),
+        ("", 16 * MIB),
+        ("lots", 16 * MIB),
+        ("-3", 16 * MIB),
+        ("1.5m", 16 * MIB),
+    ] {
+        assert_eq!(asked("AZ_MAX_TEXT_INPUT", value).max_text_input, wanted, "AZ_MAX_TEXT_INPUT={value:?}");
+    }
+    assert_eq!(text_limit_from_value(None), 16 * MIB);
+    assert_eq!(text_limit_from_value(Some(&"9".repeat(40))), 16 * MIB, "a number too big for usize is no number");
+}

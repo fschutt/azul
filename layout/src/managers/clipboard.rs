@@ -45,14 +45,36 @@ pub struct ClipboardCut {
 }
 
 impl ClipboardCut {
-    /// The diagnostic a cut is reported with.
+    /// The diagnostic a cut is reported with; `variable` names the setting that holds the `limit`
+    /// (`AZ_MAX_CLIPBOARD_TEXT` for a read of the clipboard, `AZ_MAX_TEXT_INPUT` for a paste into a field).
     #[must_use]
-    pub fn describe(&self, limit: usize) -> alloc::string::String {
+    pub fn describe(&self, limit: usize, variable: &str) -> alloc::string::String {
         alloc::format!(
-            "[azul][clipboard] the clipboard offered {} bytes of text; the first {} are taken (the limit is {} bytes: AZ_MAX_CLIPBOARD_TEXT, 0 takes all); the styled and HTML flavours of a cut text are dropped",
-            self.offered, self.kept, limit
+            "[azul][clipboard] the clipboard offered {} bytes of text; the first {} are taken (the limit is {} bytes: {}, 0 takes all); the styled and HTML flavours of a cut text are dropped",
+            self.offered, self.kept, limit, variable
         )
     }
+}
+
+/// The longest prefix of `text` of at most `max_bytes` bytes that ends at a char boundary; all of it when `max_bytes` is `0`.
+#[must_use]
+pub fn text_within(text: &str, max_bytes: usize) -> &str {
+    if max_bytes == 0 || text.len() <= max_bytes {
+        return text;
+    }
+    let mut at = max_bytes;
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    &text[..at]
+}
+
+/// The bytes of the longest text flavour of `content`: what [`cap_clipboard_text`] compares with its limit.
+#[must_use]
+pub fn clipboard_text_bytes(content: &ClipboardContent) -> usize {
+    let runs: usize = content.styled_runs.as_ref().iter().map(|run| run.text.as_str().len()).sum();
+    let html = content.html.as_ref().map_or(0, |html| html.as_str().len());
+    content.plain_text.as_str().len().max(runs).max(html)
 }
 
 /// Cuts the text of `content` to `max_bytes` (a char boundary at or before it) and says what it cut.
@@ -64,21 +86,16 @@ pub fn cap_clipboard_text(content: &mut ClipboardContent, max_bytes: usize) -> O
     if max_bytes == 0 {
         return None;
     }
-    let plain = content.plain_text.as_str().len();
-    let runs: usize = content.styled_runs.as_ref().iter().map(|run| run.text.as_str().len()).sum();
-    let html = content.html.as_ref().map_or(0, |html| html.as_str().len());
-    let offered = plain.max(runs).max(html);
+    let offered = clipboard_text_bytes(content);
     if offered <= max_bytes {
         return None;
     }
+    let plain = content.plain_text.as_str().len();
+    let runs: usize = content.styled_runs.as_ref().iter().map(|run| run.text.as_str().len()).sum();
+    let html = content.html.as_ref().map_or(0, |html| html.as_str().len());
     let plain_cut = plain > max_bytes;
     if plain_cut {
-        let text = content.plain_text.as_str();
-        let mut at = max_bytes;
-        while at > 0 && !text.is_char_boundary(at) {
-            at -= 1;
-        }
-        let kept = AzString::from(&text[..at]);
+        let kept = AzString::from(text_within(content.plain_text.as_str(), max_bytes));
         content.plain_text = kept;
     }
     if plain_cut || runs > max_bytes {
@@ -141,7 +158,7 @@ impl SystemClipboard {
             let (content, cut) = self.read_cut()?;
             if let Some(cut) = cut {
                 let limit = self.max_text();
-                std::eprintln!("{}", cut.describe(limit));
+                std::eprintln!("{}", cut.describe(limit, "AZ_MAX_CLIPBOARD_TEXT"));
             }
             Some(content)
         }

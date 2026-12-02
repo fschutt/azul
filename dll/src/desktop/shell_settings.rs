@@ -100,32 +100,12 @@ pub fn sounds_from_value(value: Option<&str>) -> SoundsMode {
     }
 }
 
-/// Parses `AZ_MAX_CLIPBOARD_TEXT`: bytes, with an optional `k`, `m` or `g` (KiB, MiB, GiB) after the
-/// number; `0` (or `unlimited`) takes all the text; unset, empty or not a number is the default,
-/// [`azul_layout::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT`] (16 MiB). A number smaller than
-/// 1 KiB is 1 KiB: a limit that cuts a sentence is a mistake, not a limit.
+/// Parses `AZ_MAX_CLIPBOARD_TEXT`: bytes with an optional `k`, `m` or `g` (KiB, MiB, GiB), `0` or `unlimited`
+/// takes all the text, the default is 16 MiB: the parser of every limit of text
+/// ([`azul_layout::settings::window::text_limit_from_value`]).
 #[must_use]
 pub fn clipboard_text_limit_from_value(value: Option<&str>) -> usize {
-    use azul_layout::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT;
-
-    const MIN: usize = 1024;
-    let Some(text) = value.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) else {
-        return DEFAULT_MAX_CLIPBOARD_TEXT;
-    };
-    if text == "unlimited" {
-        return 0;
-    }
-    let (digits, unit) = match text.chars().last() {
-        Some('k') => (&text[..text.len() - 1], 1024_usize),
-        Some('m') => (&text[..text.len() - 1], 1024 * 1024),
-        Some('g') => (&text[..text.len() - 1], 1024 * 1024 * 1024),
-        _ => (text.as_str(), 1),
-    };
-    match digits.trim().parse::<usize>() {
-        Ok(0) => 0,
-        Ok(n) => n.saturating_mul(unit).max(MIN),
-        Err(_) => DEFAULT_MAX_CLIPBOARD_TEXT,
-    }
+    azul_layout::settings::window::text_limit_from_value(value)
 }
 
 /// Metadata for an environment knob whose implementing Cargo feature is disabled in this build.
