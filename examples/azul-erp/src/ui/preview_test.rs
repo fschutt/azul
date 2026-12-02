@@ -46,6 +46,20 @@ fn the_preview_shows_on_a_table_page_with_the_records_in_and_no_form_open() {
 }
 
 #[test]
+fn an_empty_list_has_no_preview_to_show() {
+    let mut s = empty_erp();
+    s.state.open("/accounting/assets");
+    assert!(!shown(&s), "no assets: the empty state has the room");
+    let mut sampled = erp();
+    sampled.state.open("/accounting/assets");
+    assert!(shown(&sampled));
+    // a list that is empty while the register is not: its own empty state
+    sampled.state.book.checkouts.clear();
+    sampled.state.open("/assets/checkouts");
+    assert!(!shown(&sampled));
+}
+
+#[test]
 fn an_assets_card_is_its_name_its_number_its_status_and_the_columns_facts() {
     let mut s = erp();
     let asset = s

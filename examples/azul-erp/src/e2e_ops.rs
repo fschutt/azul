@@ -19,6 +19,8 @@ use crate::{
 pub const OP_RESET: &str = "azerp_reset";
 /// The form factor: `phone`, `desktop`, or `auto` (the window and the platform decide).
 pub const OP_FORM: &str = "azerp_form";
+/// Shows a tab of the ribbon (0 is File, 1 Home, 2 Reports, 3 View), as a click on its pill does.
+pub const OP_TAB: &str = "azerp_tab";
 /// Goes to a page as a link of the views does: `{"path": "/assets/categories"}`, or a record's page
 /// by its number: `{"path": "/accounting/assets/:id", "number": "A-0003"}`.
 pub const OP_OPEN: &str = "azerp_open";
@@ -50,6 +52,11 @@ pub fn register_ops(config: &mut AppConfig) {
             serde_json::json!([{ "name": "form", "type": "string" }]),
         ),
         (
+            OP_TAB,
+            "show a tab of the ribbon (0 File, 1 Home, 2 Reports, 3 View)",
+            serde_json::json!([{ "name": "index", "type": "number" }]),
+        ),
+        (
             OP_OPEN,
             "go to a page of the views (a record's page by its asset number)",
             serde_json::json!([
@@ -78,6 +85,19 @@ pub fn form_asked(args: &str) -> FormFactor {
         });
     frame::form_of(named.as_deref())
 }
+
+/// The tab an `azerp_tab` step names, held to the four there are (none: File).
+#[must_use]
+pub fn tab_asked(args: &str) -> usize {
+    serde_json::from_str::<serde_json::Value>(args)
+        .ok()
+        .and_then(|v| v.get("index").and_then(serde_json::Value::as_u64))
+        .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX))
+        .min(TABS - 1)
+}
+
+/// How many tabs the ribbon has.
+const TABS: usize = 4;
 
 /// The path an `azerp_open` step goes to and the parameters it fills: `:id` is the id of the asset
 /// whose number the step names (`None`: the number names no asset).
@@ -115,6 +135,11 @@ extern "C" fn on_op(
                 s.sidebar = frame::initial_sidebar(form, frame::touch_platform());
             });
             answer(serde_json::json!({ "success": true }))
+        }
+        OP_TAB => {
+            let index = tab_asked(args.as_str());
+            let _ = with_erp(&mut data, &mut info, |s, _| s.ribbon_tab = index);
+            answer(serde_json::json!({ "success": true, "tab": index }))
         }
         OP_OPEN => {
             let mut asked = None;

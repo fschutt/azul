@@ -1,0 +1,197 @@
+[
+  {
+    "name": "azerp_first_launch_shows_the_empty_state_then_the_sample_register_desktop",
+    "description": "AzERP on a desktop, 1280 x 800, on a FIRST LAUNCH (no record): the window of the widget family (the sidebar with the modules, the tab ribbon, the status line) with the designed empty state in the middle - three ways out: New asset, Import CSV, Load sample data - and no Preview. Pictures, in order: 1 the empty first launch, 2 after Load sample data: the register with the first record in the Preview.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "azerp_form",
+        "form": "desktop"
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280.0,
+        "height": 800.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "tick_ms",
+        "ms": 300
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azerp_reset"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_sidebar"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_ribbon"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_empty"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_load-sample"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_empty-new"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_empty-import"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azerp_table"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-preview-pane"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_load-sample"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_table"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_preview-card"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azerp_load-sample"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "ThinkPad X1 Carbon"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

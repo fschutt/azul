@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """AzERP end to end, headless, over the debug server: asset management on the
-interpreted ERP views.
+interpreted ERP views, in the window of the widget family (the sidebar's pages, the ribbon's Home
+tab for the page's and the record's commands, the Preview). The files the flows write are checked
+on disk; the look of the window is the scenario files' (examples/azul-erp/e2e).
 
     1. starts AzERP with --sample in a fresh data folder (AZERP_TODAY=2026-10-03 so the
        book values are the same every run), waits for AZERP_READY 12 and the sample's
        28 files (erp/<kind>/<uuid>.json, one per record);
-    2. NEW ASSET: "New asset" opens the form over the register (AZERP_FORM), a name, a
+    2. NEW ASSET: "New asset" (the ribbon's Home tab) opens the form as the body (AZERP_FORM), a name, a
        German amount "2.400,00" and 8 years are typed, Save writes erp/assets/<id>.json and
        opens the asset; its schedule tab shows the first year's 3 months: 75.00;
     3. CHECK-OUT / CHECK-IN: the check-out modal takes a custodian, the status pill reads
@@ -42,7 +44,7 @@ TODAY = "2026-10-03"
 SAMPLE_ASSETS = 12
 SAMPLE_FILES = 28
 # The asset page's tabs: a click by text alone takes the first node containing the text, and
-# the section tabs' "Maintenance" (the log of every asset) come before the asset's own tab.
+# the sidebar's "Maintenance" (the log of every asset) comes before the asset's own tab.
 TABS = "#__azerp_detail-tabs"
 
 
@@ -65,7 +67,7 @@ def delete_asks_first(app, data_dir, key, out):
     removes its files and it leaves the register."""
     asset_file = os.path.join(data_dir, *key.split("/"))
     asked = app.after("the delete question", "AZERP_ASK_DELETE", r"\S+",
-                      lambda: app.click(selector="#__azerp_action-delete"))
+                      lambda: app.click(text="Delete"))
     if asked not in key:
         raise Failure("Delete asked about %r, not the new asset (%s)" % (asked, key))
     app.until("the question", lambda: app.has_id("__azerp_confirm-delete"))
@@ -79,7 +81,7 @@ def delete_asks_first(app, data_dir, key, out):
     if not app.shows("Drill press"):
         raise Failure("the asset's page is gone after Cancel")
     app.after("the delete question again", "AZERP_ASK_DELETE", r"\S+",
-              lambda: app.click(selector="#__azerp_action-delete"))
+              lambda: app.click(text="Delete"))
     app.until("the question again", lambda: app.has_id("__azerp_confirm-delete"))
     modal_window(app).frame(2)
     click_dialog_button(app, "Delete")
@@ -117,6 +119,9 @@ def body(args, logs, out):
         app.screenshot(os.path.join(out, "1-register.png"))
 
         # ---- 2. a new asset ----
+        # the page's commands are the ribbon's Home tab; File (the location) is the tab it opens on
+        app.click(text="Home")
+        app.frame(2)
         app.after("the asset form", "AZERP_FORM", r"\S+", lambda: app.click(text="New asset"))
         if app.last("AZERP_FORM") != "assets_fixed_asset_form":
             raise Failure("New asset opened %r" % app.last("AZERP_FORM"))

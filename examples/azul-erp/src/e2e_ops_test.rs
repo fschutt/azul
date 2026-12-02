@@ -48,6 +48,16 @@ fn a_step_that_opens_a_page_names_the_path_and_may_name_an_asset_by_its_number()
 }
 
 #[test]
+fn a_step_that_shows_a_tab_names_it_and_the_four_tabs_are_the_most() {
+    assert_eq!(tab_asked(r#"{"index":0}"#), 0);
+    assert_eq!(tab_asked(r#"{"index":2}"#), 2);
+    assert_eq!(tab_asked(r#"{"index":3}"#), 3);
+    assert_eq!(tab_asked(r#"{"index":99}"#), 3, "held to the last tab");
+    assert_eq!(tab_asked(r#"{"index":-1}"#), 0);
+    assert_eq!(tab_asked("{}"), 0);
+}
+
+#[test]
 fn the_ops_are_described_for_list_app_ops() {
     let def: serde_json::Value =
         serde_json::from_str(&op_def(OP_RESET, "x", &serde_json::json!([]))).unwrap();
