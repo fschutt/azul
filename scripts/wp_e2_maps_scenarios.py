@@ -272,7 +272,9 @@ def phone_files():
     out["maps_phone_device.json"] = [{
         "name": "azul_maps_phone_search_place_way_device",
         "description": "AzMaps on the phone itself (the window is the phone's, upright: no resize, no display preset). Pictures, in order: "
-                       + PICTURES + ".",
+                       + PICTURES + ". The field keeps the focus while the results are picked, so the system's keyboard is up in pictures 2 to 5: "
+                       "the sheet stands on it (the layout lifts it by the keyboard's inset) and the engine's frame does not contain the system's "
+                       "keyboard, so the map shows in its place; the screen of the device shows the keyboard there.",
         "only_on": PHONES,
         "steps": phone_steps(),
     }]
@@ -304,6 +306,24 @@ def pin_steps():
     s += click("#__azmaps_place-save") + [op("assert_exists", selector="#__azmaps_place")]
     s += click("#__azmaps_place-remove") + [op("assert_not_exists", selector="#__azmaps_place"), op("assert_exists", selector="#__azmaps_chips")]
     s += shot()                                                                                      # 2 the pin is gone: the search again
+    return s
+
+
+# ---- the map styles' key ----
+
+def layers_steps():
+    """The layers key opens the map styles' popover; a phone has ONE surface, so the engine shows it inside the window, over the map (QA's real
+    touch on the key of the Android emulator opened nothing: picture and window unchanged). The popup count is the engine's own record: the
+    menu's nodes are in the window's DOM open or not (a closed popup is a node nobody lays out), so open is `popup_count` 1 and a menu that
+    has a box; a style row picks a style and closes the popover."""
+    s = [op("set_mode", mode="light")] + tiles()
+    s += [op("assert_exists", selector="#__azmaps_layers"), op("list_popups"), op("assert_response", contains='"popup_count":0')]
+    s += click("#__azmaps_layers") + [op("list_popups"), op("assert_response", contains='"popup_count":1'),
+                                       op("assert_layout", selector="#__azmaps_layers-menu", property="width", expected=180.0, tolerance=12.0),
+                                       op("assert_exists", selector="#__azmaps_style-2")]
+    s += shot()                                                                                      # 1 the styles' popover over the map
+    s += click("#__azmaps_style-2") + [op("list_popups"), op("assert_response", contains='"popup_count":0')]
+    s += map_redrawn() + shot()                                                                      # 2 the map in the colourful style
     return s
 
 
@@ -411,6 +431,27 @@ def files():
                        "the pin and its card away. Pictures, in order: 1 the dropped pin's card, 2 the search again.",
         "only_on": DESKTOPS,
         "steps": window("pixel8", 411, 914, "pixel8") + pin_steps(),
+    }]
+    out["maps_layers_phone.json"] = [{
+        "name": "azul_maps_layers_key_opens_the_styles_inside_the_window_phone_host",
+        "config": {"continue_on_failure": True},
+        "description": "In a Pixel 8 sized window (one surface) a tap on the layers key opens the map styles' popover inside the window and a style "
+                       "row picks a style and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style.",
+        "only_on": DESKTOPS,
+        "steps": window("pixel8", 411, 914, "pixel8") + layers_steps(),
+    }]
+    out["maps_layers_device.json"] = [{
+        "name": "azul_maps_layers_key_opens_the_styles_inside_the_window_phone_device",
+        "config": {"continue_on_failure": True},
+        "description": "On the phone itself a tap on the layers key opens the map styles' popover inside the window and a style row picks a style "
+                       "and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style. KNOWN FAILING on a device "
+                       "(`expect`: fail, XFAIL until the engine is fixed, then XPASS says to remove the marker): the popover opens (popup_count 1, "
+                       "a real tap and the engine's click alike) but its content is never laid out, every node of it has no rect (QA's run "
+                       "46970788738 on the Pixel 8 image); the same walk passes in a Pixel 8 sized host window (maps_layers_phone.json). "
+                       "The engine's, WP-P's inline popups.",
+        "expect": "fail",
+        "only_on": PHONES,
+        "steps": layers_steps(),
     }]
     out.update(text_files())
     out["maps_search_limit.json"] = [{
