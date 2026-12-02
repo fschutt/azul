@@ -6,9 +6,9 @@
 //! callback: [`run_job`] is the whole thread body, and it is tested here on
 //! a `LocalDrive` in a temporary folder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use azul_storage::{Drive, DriveError, ListRequest, LocalDrive};
+use azul_storage::{Drive, DriveError, LocalDrive};
 
 use crate::model::Deck;
 
@@ -71,25 +71,44 @@ pub enum Job {
     ImportFile { deck: String, path: PathBuf },
     /// Writes an export (`name` with its extension) to `show/exports/`.
     Export { name: String, bytes: Vec<u8> },
+    /// Reads a `.show` file from outside the data tree as a deck of its own, with the id `id`
+    /// (the file's own id may be one of a deck that is open already).
+    ImportDeck { path: PathBuf, id: String },
 }
+
+/// A deck read from its folder with its pictures (media key, bytes).
+pub type LoadedDeck = (Box<Deck>, Vec<(String, Vec<u8>)>);
 
 /// What came back.
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    /// The deck's id, or why it was not written.
-    Saved(Result<String, String>),
+    /// The deck's id, or the id of the deck that was not written and why.
+    Saved(Result<String, (String, String)>),
     /// The deck and its pictures (media key, bytes), or why not.
-    Loaded(Result<(Box<Deck>, Vec<(String, Vec<u8>)>), String>),
+    Loaded(Result<LoadedDeck, String>),
     /// The decks, newest first, or why not.
     Listed(Result<Vec<DeckSummary>, String>),
-    /// The picture's media key (`media/<name>`) and its bytes, or why not.
-    MediaStored(Result<(String, Vec<u8>), String>),
+    /// The deck the picture went to, the picture's media key (`media/<name>`) and its bytes, or
+    /// why not.
+    MediaStored(Result<(String, String, Vec<u8>), String>),
     /// The export's key (`show/exports/<name>`), or why not.
     Exported(Result<String, String>),
+    /// The deck a `.show` file holds, or why it is not one.
+    Imported(Result<Box<Deck>, String>),
 }
 
 fn why(e: DriveError) -> String {
     e.to_string()
+}
+
+/// A `.show` file read as a deck of its own: through the kit's one way to read a file outside the
+/// data tree, as UTF-8 JSON, refused when it is no deck (`Deck::from_json`); the deck takes `id`.
+fn import_deck(path: &Path, id: String) -> Result<Box<Deck>, String> {
+    let bytes = azul_appkit::files::read_outside(path)?;
+    let text = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut deck = Deck::from_json(&text)?;
+    deck.id = id;
+    Ok(Box::new(deck))
 }
 
 /// The media keys a deck uses (pictures and videos, in groups too).
@@ -128,9 +147,9 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             drive
                 .put(&deck_key(&deck.id), deck.to_json().as_bytes())
                 .map(|()| deck.id.clone())
-                .map_err(why),
+                .map_err(|e| (deck.id.clone(), why(e))),
         ),
-        Job::Load { id } => Outcome::Loaded((|| -> Result<(Box<Deck>, Vec<(String, Vec<u8>)>), String> {
+        Job::Load { id } => Outcome::Loaded((|| -> Result<LoadedDeck, String> {
             let bytes = drive.get(&deck_key(&id)).map_err(why)?;
             let text = String::from_utf8(bytes).map_err(|e| format!("deck.json: {e}"))?;
             let deck = Deck::from_json(&text)?;
@@ -201,10 +220,11 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             Outcome::MediaStored(
                 drive
                     .put(&media_key(&deck, &media), &bytes)
-                    .map(|()| (media, bytes))
+                    .map(|()| (deck, media, bytes))
                     .map_err(why),
             )
         }
+        Job::ImportDeck { path, id } => Outcome::Imported(import_deck(&path, id)),
     }
 }
 
@@ -217,6 +237,8 @@ pub fn local_drive(root: PathBuf) -> LocalDrive {
 
 #[cfg(test)]
 mod tests {
+    use azul_storage::ListRequest;
+
     use super::*;
     use crate::model::{sample_deck, Element, ElementKind, Frame, ImageFit, Theme};
 
@@ -252,7 +274,8 @@ mod tests {
                 bytes: vec![1, 2, 3],
             },
         ) {
-            Outcome::MediaStored(Ok((key, bytes))) => {
+            Outcome::MediaStored(Ok((deck, key, bytes))) => {
+                assert_eq!(deck, "deck-1");
                 assert_eq!(key, "media/cat.png");
                 assert_eq!(bytes, vec![1, 2, 3]);
             }
@@ -395,3 +418,7 @@ mod tests {
         assert_eq!(media_key("x", "media/a.png"), "show/x/media/a.png");
     }
 }
+
+#[cfg(test)]
+#[path = "storage_test.rs"]
+mod storage_test;

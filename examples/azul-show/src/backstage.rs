@@ -1,9 +1,12 @@
 //! File: the backstage. Info, New (the theme picker with live previews,
 //! colour variant, fonts, slide size), Open (the decks under `show/`, the
-//! sample deck), Save, Export (PDF, the slide as a picture, into
-//! `show/exports/`), Close, Options (azul-appkit's settings page over the
-//! whole window: the app theme and the mode, remembered; the data folder;
-//! the shortcuts table) and About (the standard About box).
+//! sample deck, a `.show` file from anywhere), Save, Export (PDF, a `.show`
+//! copy, the slide as a picture, into `show/exports/`), Close, Options
+//! (azul-appkit's settings page over the whole window: the app theme and
+//! the mode, remembered; the data folder; the shortcuts table) and About
+//! (the standard About box). The `...` of the File tab's location opens
+//! Info; the sidebar's "New or open" row and the location's "Presentations"
+//! crumb open Open.
 
 use std::collections::HashMap;
 
@@ -24,7 +27,7 @@ use azul::{
 use azul_appkit::l10n::{t_args, Arg};
 
 use crate::{
-    app::{command, AppState, BackstagePage, Command},
+    app::{command, AppState, BackstagePage, Command, Export},
     l10n::word,
     s,
     commands::on_command,
@@ -51,11 +54,11 @@ fn primary(app: &RefAny, label: &str, cmd: Command) -> Dom {
 }
 
 fn heading(text: &str) -> Dom {
-    Dom::create_h2_with_text(s(text)).with_css("margin: 0px 0px 16px 0px; font-size: 26px; font-weight: normal;")
+    Dom::create_h2_with_text(s(text)).with_css("margin: 0px 0px 16px 0px; font-size: 1.625rem; font-weight: normal;")
 }
 
 fn line(text: &str) -> Dom {
-    Dom::create_p_with_text(s(text)).with_css("margin: 0px 0px 8px 0px; font-size: 13px;")
+    Dom::create_p_with_text(s(text)).with_css("margin: 0px 0px 8px 0px; font-size: 0.8125rem;")
 }
 
 fn pane(children: Vec<Dom>) -> Dom {
@@ -166,7 +169,7 @@ fn new_page(app: &RefAny, st: &AppState) -> Dom {
     let row = |label: &str, control: Dom| {
         Dom::create_div()
             .with_css("display: flex; flex-direction: row; align-items: center; margin: 0px 0px 10px 0px;")
-            .with_child(Dom::create_p_with_text(s(label)).with_css("margin: 0px 12px 0px 0px; width: 90px; font-size: 13px;"))
+            .with_child(Dom::create_p_with_text(s(label)).with_css("margin: 0px 12px 0px 0px; width: 90px; font-size: 0.8125rem;"))
             .with_child(control)
     };
     pane(vec![
@@ -217,13 +220,13 @@ fn open_page(app: &RefAny, st: &AppState) -> Dom {
                 .with_child(
                     Dom::create_div()
                         .with_css("display: flex; flex-direction: column; flex-grow: 1;")
-                        .with_child(Dom::create_p_with_text(deck.title.as_str()).with_css("margin: 0px; font-size: 15px;"))
+                        .with_child(Dom::create_p_with_text(deck.title.as_str()).with_css("margin: 0px; font-size: 0.9375rem;"))
                         .with_child(
                             Dom::create_p_with_text(t_args(
                                 "azshow-deck-row",
                                 &[("count", Arg::from(deck.slides)), ("path", Arg::from(format!("show/{}", deck.id)))],
                             ))
-                                .with_css("margin: 0px; font-size: 11px;"),
+                                .with_css("margin: 0px; font-size: 0.6875rem;"),
                         ),
                 )
                 .with_child(button(app, "azshow-open", Command::OpenDeck(deck.id.clone()))),
@@ -235,13 +238,15 @@ fn open_page(app: &RefAny, st: &AppState) -> Dom {
             .with_css("display: flex; flex-direction: row; margin: 0px 0px 12px 0px;")
             .with_child(button(app, "azshow-refresh", Command::RefreshDecks))
             .with_child(Dom::create_div().with_css("width: 12px;"))
-            .with_child(button(app, "azshow-sample-deck", Command::OpenSample)),
+            .with_child(button(app, "azshow-sample-deck", Command::OpenSample))
+            .with_child(Dom::create_div().with_css("width: 12px;"))
+            .with_child(button(app, "azshow-open-file", Command::ImportDeck)),
         list,
     ])
 }
 
 fn info_page(app: &RefAny, st: &AppState) -> Dom {
-    let Some(ed) = st.editor.as_ref() else {
+    let Some(ed) = st.editor() else {
         return pane(vec![
             heading("azshow-backstage-info"),
             line("azshow-no-deck-open"),
@@ -266,11 +271,14 @@ fn info_page(app: &RefAny, st: &AppState) -> Dom {
     ])
 }
 
-fn export_page(app: &RefAny) -> Dom {
+fn export_page(app: &RefAny, st: &AppState) -> Dom {
     pane(vec![
         heading("azshow-backstage-export"),
         line("azshow-export-pdf-about"),
         primary(app, "azshow-create-pdf", Command::ExportPdf),
+        Dom::create_div().with_css("height: 20px;"),
+        line("azshow-export-deck-about"),
+        button(app, "azshow-save-copy", Command::ExportOf(st.active, Export::Deck)),
         Dom::create_div().with_css("height: 20px;"),
         line("azshow-export-picture-about"),
         button(app, "azshow-save-picture", Command::ExportImages),
@@ -301,7 +309,7 @@ pub fn backstage(app: &RefAny, st: &AppState) -> Dom {
         BackstagePage::Info | BackstagePage::Save => info_page(app, st),
         BackstagePage::New => new_page(app, st),
         BackstagePage::Open => open_page(app, st),
-        BackstagePage::Export => export_page(app),
+        BackstagePage::Export => export_page(app, st),
         BackstagePage::Close => info_page(app, st),
         BackstagePage::Options => options_page(),
         BackstagePage::About => about_page(app),
