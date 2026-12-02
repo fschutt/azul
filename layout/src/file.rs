@@ -738,7 +738,7 @@ impl_option!(
 );
 
 impl FileReadBytesResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -769,7 +769,7 @@ impl_option!(
 );
 
 impl FileReadStringResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -800,7 +800,7 @@ impl_option!(
 );
 
 impl FileDirListResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -1483,7 +1483,7 @@ impl FilePath {
         self.inner.as_str()
     }
 
-    /// Returns the path as an AzString
+    /// Returns the path as an `AzString`
     ///
     /// # Returns
     ///
