@@ -2,21 +2,27 @@
 //! shell's panes, built here so the side bar can hide - Mod+B - and keep the
 //! width its splitter was dragged to):
 //!
-//! - the ACTIVITY BAR: Explorer and Search (a click on the one in front
-//!   hides the side bar), Settings at its foot;
+//! - the ACTIVITY BAR: Explorer, Search, Source Control and Run (a click on
+//!   the one in front hides the side bar), Settings at its foot;
 //! - the SIDE BAR: the explorer ([`crate::explorer`]: the folder's tree,
 //!   virtualized, or "You have not yet opened a folder." with Open Folder and
-//!   the recent folders) or the search over the folder
-//!   ([`crate::find_in_files`]);
+//!   the recent folders), the search over the folder
+//!   ([`crate::find_in_files`]), the changes git lists
+//!   ([`crate::git_panel`]) or what the folder says can be run
+//!   ([`crate::run_panel`]);
 //! - the EDITOR: the tabs (a close button each, a dot for unsaved changes),
 //!   the file's path, the find and go-to bars, azul's CodeView over the file
 //!   in front - or, while no file is open, the welcome page (the app's name,
 //!   Start, Recent, the keyboard shortcuts); under it, on a splitter, the
-//!   TERMINAL panel ([`crate::terminal`]);
-//! - the STATUS BAR (the branch, the folder, Ln / Col, the indentation, the
-//!   encoding, the line endings, the language, the last notice), and the
-//!   palette (quick open, the command palette: [`crate::palette`]) over it
-//!   all.
+//!   bottom PANEL ([`crate::panel`]: Terminal, Problems, Output);
+//! - the STATUS BAR (the branch, the folder, the panel's three views, Ln /
+//!   Col, the indentation, the encoding, the line endings, the language, the
+//!   last notice), and the palette (quick open, the command palette:
+//!   [`crate::palette`]) over it all.
+//!
+//! On a phone (a window under 600 wide or 500 tall: [`crate::phone`]) it is
+//! another window: the editor is the screen, the explorer a drawer, the panel
+//! a bottom sheet, a key row over the keyboard.
 //!
 //! The chrome AzCode draws itself paints with the theme's ink and the
 //! accent (`--az-accent`) and greys that read in either mode, so it follows
@@ -45,8 +51,8 @@ use azul_appkit::l10n::{self, t, t_args, Arg};
 
 use crate::{
     actions::{self, Action},
-    app::{doc_line, AppState, Doc, Side},
-    commands, explorer, find_in_files, ids, palette, terminal,
+    app::{doc_line, AppState, Doc, PanelTab, Side},
+    commands, explorer, find_in_files, git_panel, ids, palette, panel, phone, run_panel, terminal,
 };
 
 /// The columns between two tab stops.
@@ -133,9 +139,14 @@ pub fn clickable(
 /// The whole window's content (under the theme scope): the shell, and the
 /// palette over it while it is showing.
 pub fn window(app: &RefAny, st: &AppState) -> Dom {
+    if st.compact {
+        return phone::window(app, st);
+    }
     let (side, side_label) = match st.side {
         Side::Explorer => (explorer::explorer(app, st), "azcode-action-explorer"),
         Side::Search => (find_in_files::search_panel(app, st), "azcode-category-search"),
+        Side::Git => (git_panel::git_panel(app, st), "azcode-action-git"),
+        Side::Run => (run_panel::run_panel(app, st), "azcode-action-run"),
     };
     let shell = OfficeShell::create()
         .with_pane(
@@ -178,7 +189,13 @@ fn editor_area(app: &RefAny, st: &AppState) -> Dom {
     if !st.panel.open {
         return editor;
     }
-    SplitPane::create(SplitDirection::Vertical, editor, terminal::panel(app, st))
+    // The split pane is a block (the panel takes its height itself, see `panel::panel`): the editor does too, or
+    // its column is as tall as its content and the code view stops where its first lines end, with the rest of
+    // the pane empty.
+    let editor = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; height: 100%; min-height: 0px; min-width: 0px;")
+        .with_child(editor);
+    SplitPane::create(SplitDirection::Vertical, editor, panel::panel(app, st, false))
         .with_ratio(st.panel.editor_ratio)
         .with_on_resize(app.clone(), on_panel_resize as SplitPaneOnResizeCallbackType)
         .dom()
@@ -191,6 +208,23 @@ fn editor_area(app: &RefAny, st: &AppState) -> Dom {
 #[must_use]
 pub fn editor_size(st: &AppState) -> (f32, f32) {
     let (width, height) = st.window;
+    if st.compact {
+        // The top bar, the status bar (or the key row over the keyboard), the find and go-to bars; the
+        // sheet lies over the editor and is not taken off. The root is the window less the bars: nothing
+        // of them to take off here, the keyboard (`lift`) is what is left of the system's room.
+        let insets = st.insets;
+        let mut chrome = phone::TOP_BAR + phone::STATUS_BAR;
+        if phone::key_row_visible(true, st.tabs.active().is_some(), st.phone.editing, insets.lift()) {
+            chrome += phone::KEY_ROW;
+        }
+        if st.find.open {
+            chrome += if st.find.replace_open { 96.0 } else { 52.0 };
+        }
+        if st.goto.is_some() {
+            chrome += 40.0;
+        }
+        return (width.max(200.0), (height - insets.lift() - chrome).max(120.0));
+    }
     let rest = (width - ACTIVITY_WIDTH).max(0.0);
     let side = if st.side_visible {
         rest * st.side_ratio + 4.0
@@ -215,7 +249,7 @@ pub fn editor_size(st: &AppState) -> (f32, f32) {
 
 // ==== The activity bar ====
 
-/// Explorer and Search at the top, Settings at the foot.
+/// Explorer, Search, Source Control and Run at the top, Settings at the foot.
 fn activity_bar(app: &RefAny, st: &AppState) -> Dom {
     let showing = |side: Side| st.side_visible && st.side == side;
     Dom::create_div()
@@ -235,6 +269,22 @@ fn activity_bar(app: &RefAny, st: &AppState) -> Dom {
             "azcode-category-search",
             showing(Side::Search),
             on_show_search,
+        ))
+        .with_child(activity_item(
+            app,
+            ids::ACTIVITY_GIT,
+            "call_split",
+            "azcode-action-git",
+            showing(Side::Git),
+            on_show_git,
+        ))
+        .with_child(activity_item(
+            app,
+            ids::ACTIVITY_RUN,
+            "play_arrow",
+            "azcode-action-run",
+            showing(Side::Run),
+            on_show_run,
         ))
         .with_child(Dom::create_div().with_css("flex-grow: 1;"))
         .with_child(activity_item(
@@ -284,11 +334,16 @@ fn activity_item(
 
 /// The side bar's title row ("EXPLORER") with its actions at the right.
 pub fn side_title(title: &str, actions: Vec<Dom>) -> Dom {
+    side_title_sized(title, actions, 35.0)
+}
+
+/// [`side_title`] `height` px tall (a finger's on a phone).
+pub fn side_title_sized(title: &str, actions: Vec<Dom>, height: f32) -> Dom {
     let mut row = Dom::create_div()
-        .with_css(
-            "display: flex; flex-direction: row; align-items: center; height: 35px; flex-shrink: 0; \
-             padding: 0px 8px 0px 20px;",
-        )
+        .with_css(format!(
+            "display: flex; flex-direction: row; align-items: center; height: {height}px; flex-shrink: 0; \
+             padding: 0px 8px 0px 20px;"
+        ))
         .with_child(label(title, "flex-grow: 1; font-size: 11px; opacity: 0.8;"));
     for action in actions {
         row.add_child(action);
@@ -298,21 +353,30 @@ pub fn side_title(title: &str, actions: Vec<Dom>) -> Dom {
 
 /// A small icon button of a title row.
 pub fn icon_button(id: AzString, icon: &str, name: &str, data: RefAny, callback: CallbackType) -> Dom {
+    icon_button_sized(id, icon, name, data, callback, 22.0)
+}
+
+/// An icon button `size` px on a side: 22 on a desktop's title row, a finger's 48 on a phone. The glyph
+/// grows with it (16 px at 22, 24 px from 40).
+pub fn icon_button_sized(id: AzString, icon: &str, name: &str, data: RefAny, callback: CallbackType, size: f32) -> Dom {
+    let glyph = if size >= 40.0 { 24.0 } else { 16.0 };
     clickable(
         id,
-        "display: flex; flex-direction: row; align-items: center; justify-content: center; \
-         width: 22px; height: 22px; border-radius: 4px; cursor: pointer; opacity: 0.8; \
-         :hover { background: rgba(128, 128, 128, 0.25); opacity: 1; }",
+        &format!(
+            "display: flex; flex-direction: row; align-items: center; justify-content: center; \
+             width: {size}px; height: {size}px; flex-shrink: 0; border-radius: 4px; cursor: pointer; opacity: 0.8; \
+             :hover {{ background: rgba(128, 128, 128, 0.25); opacity: 1; }}"
+        ),
         name,
         AccessibilityRole::PushButton,
         data,
         callback,
     )
-    .with_child(Dom::create_icon(icon).with_css(format!("font-size: 16px; {FLORA_GLYPH}")))
+    .with_child(Dom::create_icon(icon).with_css(format!("font-size: {glyph}px; {FLORA_GLYPH}")))
 }
 
 /// Recent folder `index`: its name, the folder it is in; a click opens it.
-pub fn recent_row(app: &RefAny, id: AzString, index: usize, folder: &str) -> Dom {
+pub fn recent_row(app: &RefAny, id: AzString, index: usize, folder: &str, compact: bool) -> Dom {
     let path = std::path::Path::new(folder);
     let name = path
         .file_name()
@@ -320,8 +384,14 @@ pub fn recent_row(app: &RefAny, id: AzString, index: usize, folder: &str) -> Dom
     let parent = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
     clickable(
         id,
-        "display: flex; flex-direction: row; align-items: center; padding: 3px 4px; border-radius: 3px; \
-         cursor: pointer; :hover { background: rgba(128, 128, 128, 0.15); }",
+        if compact {
+            // a finger's row
+            "display: flex; flex-direction: row; align-items: center; min-height: 48px; padding: 0px 4px; border-radius: 3px; \
+             cursor: pointer; :hover { background: rgba(128, 128, 128, 0.15); }"
+        } else {
+            "display: flex; flex-direction: row; align-items: center; padding: 3px 4px; border-radius: 3px; \
+             cursor: pointer; :hover { background: rgba(128, 128, 128, 0.15); }"
+        },
         &t_args("azcode-open-place", &[("folder", Arg::from(folder))]),
         AccessibilityRole::Link,
         RefAny::new(RecentRef { app: app.clone(), index }),
@@ -331,8 +401,8 @@ pub fn recent_row(app: &RefAny, id: AzString, index: usize, folder: &str) -> Dom
     .with_child(label(
         &name,
         // Under flora a recent folder's name is a link in flora's brass.
-        "font-size: 13px; color: var(--az-accent, #3794FF); padding-right: 8px; flex-shrink: 0; \
-         @theme(flora) { color: system:link; }",
+        "font-size: 13px; color: #006AB1; padding-right: 8px; flex-shrink: 0; \
+         @theme(dark) { color: #3794FF; } @theme(flora) { color: system:link; }",
     ))
     .with_child(label(
         &parent,
@@ -341,7 +411,7 @@ pub fn recent_row(app: &RefAny, id: AzString, index: usize, folder: &str) -> Dom
 }
 
 /// A find field (the find bar's).
-fn find_input(app: &RefAny, st: &AppState, id: AzString) -> Dom {
+pub(crate) fn find_input(app: &RefAny, st: &AppState, id: AzString) -> Dom {
     TextInput::create()
         .with_text(AzString::from(st.find.query.as_str()))
         .with_placeholder(l10n::label("azcode-action-find"))
@@ -365,7 +435,7 @@ fn editor(app: &RefAny, st: &AppState) -> Dom {
         children.push(find_bar(app, st));
     }
     if let Some(typed) = st.goto.as_ref() {
-        children.push(goto_bar(app, typed));
+        children.push(goto_bar(app, typed, false));
     }
     children.push(code_view(app, st, doc));
     column(children)
@@ -405,7 +475,7 @@ fn tab(app: &RefAny, index: usize, doc: &Doc, active: bool) -> Dom {
             "display: flex; flex-direction: row; align-items: center; padding: 0px 4px 0px 12px; \
              cursor: pointer;",
         )
-        .with_accessibility_name(doc.name.as_str())
+        .with_accessibility_info(AccessibilityInfo::named(doc.name.clone(), AccessibilityRole::PageTab))
         .with_callback(EventFilter::Hover(HoverEventFilter::MouseUp), tab_ref(), on_tab_click)
         .with_child(
             Dom::create_icon("description").with_css(format!("font-size: 16px; padding-right: 6px; {SOFT_GLYPH}")),
@@ -476,9 +546,11 @@ fn breadcrumbs(doc: &Doc) -> Dom {
 
 /// The code view over `doc`: it builds only the lines in its viewport (a
 /// million-line file costs a screen).
-fn code_view(app: &RefAny, st: &AppState, doc: &Doc) -> Dom {
+pub(crate) fn code_view(app: &RefAny, st: &AppState, doc: &Doc) -> Dom {
     let (width, height) = editor_size(st);
     CodeView::create(doc.line_count)
+        .with_font_size(phone::EDITOR_FONT * st.editor_scale)
+        .with_line_height(phone::EDITOR_LINE * st.editor_scale)
         .with_id(ids::EDITOR)
         .with_accessibility_name(AzString::from(doc.name.as_str()))
         .with_view(doc.view.clone())
@@ -490,7 +562,7 @@ fn code_view(app: &RefAny, st: &AppState, doc: &Doc) -> Dom {
 }
 
 /// What the welcome page lists under "Keyboard shortcuts" (keys of the resources).
-const WELCOME_KEYS: [(&str, &str); 12] = [
+static WELCOME_KEYS: [(&str, &str); 12] = [
     ("azcode-welcome-open-folder", "Mod+K Mod+O"),
     ("azcode-welcome-quick-open", "Mod+P"),
     ("azcode-welcome-palette", "Mod+Shift+P"),
@@ -508,9 +580,14 @@ const WELCOME_KEYS: [(&str, &str); 12] = [
 /// The editor while no file is open: VSCode's welcome page - the app's
 /// name, Start (Open Folder..., Open File..., the sample), Recent, the
 /// keyboard shortcuts.
-fn welcome(app: &RefAny, st: &AppState) -> Dom {
+pub(crate) fn welcome(app: &RefAny, st: &AppState) -> Dom {
+    let compact = st.compact;
     let mut page = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; width: 560px; max-width: 100%; padding: 48px 32px;")
+        .with_css(if compact {
+            "display: flex; flex-direction: column; width: 560px; max-width: 100%; padding: 24px 20px; box-sizing: border-box;"
+        } else {
+            "display: flex; flex-direction: column; width: 560px; max-width: 100%; padding: 48px 32px;"
+        })
         .with_child(label("AzCode", "font-size: 36px; font-weight: 300;"))
         .with_child(label("azcode-welcome-what", "font-size: 16px; opacity: 0.7; padding-bottom: 12px;"))
         .with_child(heading("azcode-welcome-start"))
@@ -521,8 +598,9 @@ fn welcome(app: &RefAny, st: &AppState) -> Dom {
             "azcode-action-open-folder",
             &commands::keys("Mod+K Mod+O"),
             on_open_folder,
+            compact,
         ))
-        .with_child(link(app, ids::WELCOME_OPEN_FILE, "file_open", "azcode-action-open-file", "", on_open_file))
+        .with_child(link(app, ids::WELCOME_OPEN_FILE, "file_open", "azcode-action-open-file", "", on_open_file, compact))
         .with_child(link(
             app,
             ids::OPEN_SAMPLE,
@@ -530,16 +608,20 @@ fn welcome(app: &RefAny, st: &AppState) -> Dom {
             "azcode-welcome-sample",
             "",
             on_open_sample,
+            compact,
         ));
     if !st.recent.is_empty() {
         page.add_child(heading("azcode-welcome-recent"));
         for (i, folder) in st.recent.iter().enumerate().take(5) {
-            page.add_child(recent_row(app, ids::welcome_recent(i), i, folder));
+            page.add_child(recent_row(app, ids::welcome_recent(i), i, folder, compact));
         }
     }
-    page.add_child(heading("azcode-welcome-shortcuts"));
-    for (action, keys) in WELCOME_KEYS {
-        page.add_child(shortcut_row(action, &commands::keys(keys)));
+    // A phone has no keyboard of shortcuts to learn: the list is the desktop's.
+    if !compact {
+        page.add_child(heading("azcode-welcome-shortcuts"));
+        for &(action, keys) in &WELCOME_KEYS {
+            page.add_child(shortcut_row(action, &commands::keys(keys)));
+        }
     }
     Dom::create_div()
         .with_id(ids::WELCOME)
@@ -556,20 +638,31 @@ fn heading(title: &str) -> Dom {
 }
 
 /// A link of the welcome page: its icon, its title in the accent, its keys.
-fn link(
+pub(crate) fn link(
     app: &RefAny,
     id: AzString,
     icon: &str,
     title: &str,
     keys: &str,
     callback: CallbackType,
+    compact: bool,
 ) -> Dom {
+    // A phone's link is a finger tall and has no keys to show.
+    let keys = if compact { "" } else { keys };
     let mut row = clickable(
         id,
-        // Under flora a link is flora's brass.
-        "display: flex; flex-direction: row; align-items: center; padding: 4px 0px; cursor: pointer; \
-         color: var(--az-accent, #3794FF); :hover { opacity: 0.8; } @theme(flora) { color: \
-         system:link; }",
+        // A link is the editor's link blue in each scheme (the system accent of a dark window can be a
+        // blue that is about 1.7:1 against the dark ground: the first look's first thing was unreadable);
+        // under flora it is flora's brass.
+        if compact {
+            "display: flex; flex-direction: row; align-items: center; min-height: 48px; padding: 0px; cursor: pointer; \
+             color: #006AB1; :hover { opacity: 0.8; } @theme(dark) { color: #3794FF; } @theme(flora) { color: \
+             system:link; }"
+        } else {
+            "display: flex; flex-direction: row; align-items: center; padding: 4px 0px; cursor: pointer; \
+             color: #006AB1; :hover { opacity: 0.8; } @theme(dark) { color: #3794FF; } @theme(flora) { color: \
+             system:link; }"
+        },
         title,
         AccessibilityRole::Link,
         app.clone(),
@@ -599,31 +692,21 @@ fn shortcut_row(action: &str, keys: &str) -> Dom {
 /// (the fields embedded, never in the "more" menu). Each tool's `id` is its
 /// DOM-id name from [`ids`]: what [`on_find_tool`] matches.
 fn find_bar(app: &RefAny, st: &AppState) -> Dom {
-    let count = match (st.find.current, st.find.found.len()) {
-        (_, 0) if st.find.query.is_empty() => String::new(),
-        (_, 0) => t("azcode-find-none"),
-        (Some(i), n) => t_args("azcode-find-of", &[("match", Arg::from(i + 1)), ("count", Arg::from(n))]),
-        (None, n) => t_args("azcode-find-results", &[("count", Arg::from(n))]),
-    };
+    let count = find_count(st);
     let mut items = vec![
         ToolbarItem::create_custom(ids::FIND_INPUT, l10n::label("azcode-action-find"), find_input(app, st, ids::FIND_INPUT), 220.0)
             .with_never_overflow(true),
         ToolbarItem::create_custom(ids::FIND_COUNT, l10n::label("azcode-find-results-title"), text(&count).with_id(ids::FIND_COUNT), 90.0),
-        ToolbarItem::create_button(ids::FIND_PREVIOUS, l10n::label("azcode-find-previous"), ""),
-        ToolbarItem::create_button(ids::FIND_NEXT, l10n::label("azcode-find-next"), ""),
+        // The arrows are icon tools (named, and with a tooltip, by their label): bare words had no look of a button.
+        ToolbarItem::create_button(ids::FIND_PREVIOUS, l10n::label("azcode-find-previous"), "keyboard_arrow_up"),
+        ToolbarItem::create_button(ids::FIND_NEXT, l10n::label("azcode-find-next"), "keyboard_arrow_down"),
         ToolbarItem::create_separator(),
         ToolbarItem::create_toggle(ids::MATCH_CASE, "Aa", "", st.find.how.match_case).with_tooltip(l10n::label("azcode-match-case")),
         ToolbarItem::create_toggle(ids::WHOLE_WORD, l10n::label("azcode-word"), "", st.find.how.whole_word)
             .with_tooltip(l10n::label("azcode-whole-word")),
     ];
     if st.find.replace_open {
-        let replace = TextInput::create()
-            .with_text(AzString::from(st.find.replacement.as_str()))
-            .with_placeholder(l10n::label("azcode-action-replace"))
-            .with_accessibility_name(l10n::label("azcode-action-replace"))
-            .with_on_text_input(app.clone(), on_replace_text as TextInputOnTextInputCallbackType)
-            .dom()
-            .with_id(ids::REPLACE_INPUT);
+        let replace = replace_input(app, st);
         items.push(ToolbarItem::create_separator());
         items.push(
             ToolbarItem::create_custom(ids::REPLACE_INPUT, l10n::label("azcode-replace-with"), replace, 220.0)
@@ -640,9 +723,30 @@ fn find_bar(app: &RefAny, st: &AppState) -> Dom {
         .with_id(ids::FIND_BAR)
 }
 
-/// The go-to-line bar.
-fn goto_bar(app: &RefAny, typed: &str) -> Dom {
-    Dom::create_div()
+/// "3 of 14" (or the count, or "No results"): what the find bar says of its matches.
+pub(crate) fn find_count(st: &AppState) -> String {
+    match (st.find.current, st.find.found.len()) {
+        (_, 0) if st.find.query.is_empty() => String::new(),
+        (_, 0) => t("azcode-find-none"),
+        (Some(i), n) => t_args("azcode-find-of", &[("match", Arg::from(i + 1)), ("count", Arg::from(n))]),
+        (None, n) => t_args("azcode-find-results", &[("count", Arg::from(n))]),
+    }
+}
+
+/// The find bar's replace field.
+pub(crate) fn replace_input(app: &RefAny, st: &AppState) -> Dom {
+    TextInput::create()
+        .with_text(AzString::from(st.find.replacement.as_str()))
+        .with_placeholder(l10n::label("azcode-action-replace"))
+        .with_accessibility_name(l10n::label("azcode-action-replace"))
+        .with_on_text_input(app.clone(), on_replace_text as TextInputOnTextInputCallbackType)
+        .dom()
+        .with_id(ids::REPLACE_INPUT)
+}
+
+/// The go-to-line bar; on a phone (`compact`) with a close button (a phone has no Escape).
+pub(crate) fn goto_bar(app: &RefAny, typed: &str, compact: bool) -> Dom {
+    let mut bar = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 4px 6px;")
         .with_child(text("azcode-shortcut-go-to-line"))
         .with_child(
@@ -654,8 +758,19 @@ fn goto_bar(app: &RefAny, typed: &str) -> Dom {
                 .with_on_virtual_key_down(app.clone(), on_goto_key as TextInputOnVirtualKeyDownCallbackType)
                 .dom()
                 .with_id(ids::GOTO_INPUT),
-        )
-        .with_id(ids::GOTO_BAR)
+        );
+    if compact {
+        bar.add_child(icon_button_sized(ids::GOTO_CLOSE, "close", "azcode-goto-close", app.clone(), on_goto_close, phone::TOUCH));
+    }
+    bar.with_id(ids::GOTO_BAR)
+}
+
+/// The go-to bar's close button: the bar goes away, the editor gets the focus back.
+extern "C" fn on_goto_close(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |st, info, _| {
+        st.goto = None;
+        commands::focus_soon(info, ids::EDITOR.as_str());
+    })
 }
 
 /// The status bar: the branch, the folder, the terminal, the caret (a click
@@ -675,15 +790,34 @@ fn status_bar(app: &RefAny, st: &AppState) -> Dom {
             StatusBarSegment::create(AzString::from(w.root.name.as_str())).with_icon(AzString::from("folder_open")),
         );
     }
+    // The panel's three views, as the card has them at the status bar's left: Terminal, Problems, Output.
     let shells = st.panel.terminals.len();
+    if terminal::AVAILABLE {
+        segments.push(
+            StatusBarSegment::create(AzString::from(if shells == 0 {
+                t("azcode-action-terminal")
+            } else {
+                t_args("azcode-status-terminals", &[("count", Arg::from(shells))])
+            }))
+            .with_icon(AzString::from("terminal"))
+            .with_marker(ids::STATUS_TERMINAL)
+            .with_on_click(app.clone(), on_status_terminal as ButtonOnClickCallbackType),
+        );
+    }
     segments.push(
-        StatusBarSegment::create(AzString::from(if shells == 0 {
-            t("azcode-action-terminal")
-        } else {
-            t_args("azcode-status-terminals", &[("count", Arg::from(shells))])
-        }))
-        .with_icon(AzString::from("terminal"))
-        .with_on_click(app.clone(), on_status_terminal as ButtonOnClickCallbackType),
+        StatusBarSegment::create(AzString::from(t_args(
+            "azcode-status-problems",
+            &[("count", Arg::from(st.diag.problems().len()))],
+        )))
+        .with_icon(AzString::from("error_outline"))
+        .with_marker(ids::STATUS_PROBLEMS)
+        .with_on_click(app.clone(), on_status_problems as ButtonOnClickCallbackType),
+    );
+    segments.push(
+        StatusBarSegment::create(l10n::label("azcode-panel-output"))
+            .with_icon(AzString::from("article"))
+            .with_marker(ids::STATUS_OUTPUT)
+            .with_on_click(app.clone(), on_status_output as ButtonOnClickCallbackType),
     );
     if let Some(doc) = st.tabs.active() {
         segments.push(
@@ -724,17 +858,32 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
         if let Some(mut st) = data.downcast_mut::<AppState>() {
             if let Some(doc) = st.tabs.active_mut() {
                 doc.view = event.view.clone();
+                println!("AZCODE_SCROLLED {}", event.view.top_line);
             }
         }
         return Update::DoNothing;
     }
     with_state(&mut data, &mut info, |st, _info, _app| {
+        let compact = st.compact;
         let Some(doc) = st.tabs.active_mut() else {
             return;
         };
         doc.view = event.view.clone();
+        if event.kind == CodeViewEventKind::Move {
+            println!("AZCODE_CARET {}", doc.caret_label(TAB_WIDTH as usize));
+        }
+        // A touch of the editor (a caret placed) or a key typed in it: on a phone the editor is being typed into.
+        if compact && matches!(event.kind, CodeViewEventKind::Move | CodeViewEventKind::Edit) {
+            st.phone.editing = true;
+        }
+        let Some(doc) = st.tabs.active_mut() else {
+            return;
+        };
         match event.kind {
-            CodeViewEventKind::Edit => doc.apply_edits(event.edits.as_slice()),
+            CodeViewEventKind::Edit => {
+                doc.apply_edits(event.edits.as_slice());
+                println!("AZCODE_EDITED {}", doc.caret_label(TAB_WIDTH as usize));
+            }
             CodeViewEventKind::Undo => doc.undo_redo(false),
             CodeViewEventKind::Redo => doc.undo_redo(true),
             _ => return,
@@ -771,6 +920,16 @@ extern "C" fn on_status_terminal(mut data: RefAny, mut info: CallbackInfo) -> Up
     })
 }
 
+/// The status bar's Problems: the panel shows them, or closes when it already does.
+extern "C" fn on_status_problems(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |st, info, app| panel::toggle_tab(st, info, app, PanelTab::Problems))
+}
+
+/// The status bar's Output: the panel shows it, or closes when it already does.
+extern "C" fn on_status_output(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |st, info, app| panel::toggle_tab(st, info, app, PanelTab::Output))
+}
+
 /// The status bar's "Ln, Col": go to line.
 extern "C" fn on_status_caret(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |st, info, app| actions::run(st, info, app, Action::GoToLine))
@@ -787,7 +946,7 @@ extern "C" fn on_open_file(data: RefAny, _info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-extern "C" fn on_open_sample(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_open_sample(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, commands::open_sample)
 }
 
@@ -821,6 +980,26 @@ extern "C" fn on_show_search(mut data: RefAny, mut info: CallbackInfo) -> Update
     with_state(&mut data, &mut info, |st, info, _| show_side(st, info, Side::Search))
 }
 
+extern "C" fn on_show_git(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |st, info, app| {
+        if st.side_visible && st.side == Side::Git {
+            st.side_visible = false;
+        } else {
+            commands::show_git(st, info, app);
+        }
+    })
+}
+
+extern "C" fn on_show_run(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |st, _, _| {
+        if st.side_visible && st.side == Side::Run {
+            st.side_visible = false;
+        } else {
+            commands::show_run(st);
+        }
+    })
+}
+
 /// What a recent folder's row opens.
 struct RecentRef {
     app: RefAny,
@@ -835,9 +1014,9 @@ extern "C" fn on_recent_click(mut data: RefAny, mut info: CallbackInfo) -> Updat
 }
 
 /// What a tab's name and its close button act on.
-struct TabRef {
-    app: RefAny,
-    index: usize,
+pub(crate) struct TabRef {
+    pub(crate) app: RefAny,
+    pub(crate) index: usize,
 }
 
 fn tab_of(data: &mut RefAny) -> Option<(RefAny, usize)> {
@@ -845,7 +1024,7 @@ fn tab_of(data: &mut RefAny) -> Option<(RefAny, usize)> {
 }
 
 /// A tab's name: the tab to front, the editor focused.
-extern "C" fn on_tab_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_tab_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, index)) = tab_of(&mut data) else {
         return Update::DoNothing;
     };
@@ -854,12 +1033,13 @@ extern "C" fn on_tab_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
             st.tabs.active = index;
             st.refresh_find();
             commands::focus_soon(info, ids::EDITOR.as_str());
+            commands::reveal_active_tab(st, info);
         }
     })
 }
 
 /// A tab's close button.
-extern "C" fn on_tab_close(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_tab_close(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, index)) = tab_of(&mut data) else {
         return Update::DoNothing;
     };
@@ -951,15 +1131,15 @@ extern "C" fn on_find_tool(mut data: RefAny, mut info: CallbackInfo, event: Tool
     }
 }
 
-extern "C" fn on_find_next(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_find_next(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |st, _, _| st.step_match(true))
 }
 
-extern "C" fn on_find_previous(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_find_previous(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |st, _, _| st.step_match(false))
 }
 
-extern "C" fn on_replace_one(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_replace_one(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |st, _, _| {
         if st.replace_current() {
             println!("AZCODE_REPLACED 1");
@@ -967,7 +1147,7 @@ extern "C" fn on_replace_one(mut data: RefAny, mut info: CallbackInfo) -> Update
     })
 }
 
-extern "C" fn on_replace_all(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_replace_all(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |st, _, _| {
         let n = st.replace_all();
         st.notice = t_args("azcode-replaced", &[("count", Arg::from(n))]);

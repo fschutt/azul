@@ -452,9 +452,15 @@ fn wayland_sizes_and_renders_with_the_compositors_preferred_scale() {
 
 /// A10-11: iOS presents copy the frame into alternating pooled buffers returned by the release
 /// callback, and skip presents while the layer already displays an unchanged frame (`frame_already_shown`).
+/// The copy is made by `blit_last_frame`: the end of `present_pending_frame`, which the GPU path's first seconds
+/// (the CPU picture shown while its programs compile) go through as well.
 #[test]
 fn the_ios_present_reuses_its_frame_copies_and_skips_an_unchanged_frame() {
-    let present = body(IOS_RS, "fn present_pending_frame(");
+    assert!(
+        body(IOS_RS, "fn present_pending_frame(").contains("blit_last_frame(window, layer);"),
+        "the CPU present hands its frame to the layer through the blit"
+    );
+    let present = body(IOS_RS, "fn blit_last_frame(");
     assert!(
         present.contains("pool.take(len)") && !present.contains("Box::from(pixmap.data())"),
         "the frame copy must come from the pool"

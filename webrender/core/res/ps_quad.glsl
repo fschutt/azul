@@ -328,7 +328,7 @@ PrimitiveInfo quad_primive_info(void) {
 
     float device_pixel_scale = task.device_pixel_scale;
     if ((qi.quad_flags & QF_IGNORE_DEVICE_SCALE) != 0) {
-        device_pixel_scale = 1.0f;
+        device_pixel_scale = 1.0;
     }
 
     VertexInfo vi = write_vertex(

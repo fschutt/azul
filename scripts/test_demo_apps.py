@@ -1872,6 +1872,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         self.assertEqual(libs, ["mobile", "mobile-e2e", "mobile-e2e-iroh", "mobile-iroh"])
         builds = {e["variant"]: sorted(e["apps"].split()) for e in plan["apps_android"] if e["leg"] == "android-x86_64"}
         self.assertEqual(builds[""], ["AzCalendar",
+                                      "AzCode",
                                       "AzCompanion",
                                       "AzMail",
                                       "AzMaps",
@@ -1880,6 +1881,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzWidgets",
                                       "AzWriter"])
         self.assertEqual(builds["mobile-e2e"], ["AzCalendar",
+                                                "AzCode",
                                                 "AzMail",
                                                 "AzMaps",
                                                 "AzPaint",
