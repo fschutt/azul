@@ -58,6 +58,9 @@ fn put(window: &mut HeadlessWindow, environment: Environment) {
         .update_window_state(event::WindowStateSource::Os, |ws| {
             ws.size.dimensions = azul_core::geom::LogicalSize::new(400.0, environment.height);
         });
+    // No event pass follows (the rebuilds after it are what is compared): the size is no unconsumed delta of the next
+    // `snapshot_window_state_baseline`, which would fail the `AZ_VALIDATE` check of the second `put`.
+    window.discard_input_delta("test.environment");
 }
 
 /// Random rebuilds of the page of the diff-first tests in two windows that are always in the same environment, the
