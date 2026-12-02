@@ -32114,13 +32114,64 @@ impl LayoutWindow {
         Some(boxes)
     }
 
-    /// The body of [`Self::regenerate_display_list_for_dom`] and [`Self::regenerate_display_list_repainting`]: `repaint`
-    /// `None` paints every box, `Some` the boxes it names and copies the run of every other.
+    /// [`Self::regenerate_display_list_unchecked`], and under `AZ_PATCH_VERIFY` a check of the contract of the patch: a list
+    /// that copied the runs of the boxes it did not repaint is the list a build of the whole page makes from the same layout.
+    /// (The e2e suites and the headless widget tests turn the check on: every edit they type is compared.)
     fn regenerate_display_list(
         &mut self,
         dom_id: DomId,
         repaint: Option<&alloc::collections::BTreeSet<usize>>,
     ) {
+        let patched = self.regenerate_display_list_unchecked(dom_id, repaint);
+        // A caret or selection tween builds its frames at the time of the build: two builds are two times.
+        #[cfg(feature = "std")]
+        if patched && self.settings.window.patch_verify && !self.text_edit_manager.tween.is_active() {
+            let items_of = |window: &Self| -> Vec<String> {
+                window
+                    .layout_results
+                    .get(&dom_id)
+                    .map(|result| result.display_list.items.iter().map(|item| format!("{item:?}")).collect())
+                    .unwrap_or_default()
+            };
+            let patched_items = items_of(self);
+            // The whole list stays installed: it is the reference. The check does not count as a build.
+            let rebuilds = self.frame_report.dl_rebuilds;
+            self.regenerate_display_list_unchecked(dom_id, None);
+            self.frame_report.dl_rebuilds = rebuilds;
+            let whole = items_of(self);
+            let mismatches: Vec<String> = patched_items
+                .iter()
+                .zip(whole.iter())
+                .enumerate()
+                .filter(|(_, (left, right))| left != right)
+                .take(20)
+                .map(|(index, (left, right))| {
+                    let clip = |text: &str| text.chars().take(240).collect::<String>();
+                    format!("#{index}: patched {} | wholesale {}", clip(left), clip(right))
+                })
+                .collect();
+            assert!(
+                patched_items.len() == whole.len() && mismatches.is_empty(),
+                "AZ_PATCH_VERIFY: the display list of an edit, which painted {} boxes and copied the runs of the others, differs from \
+                 the wholesale build of the same layout results (items {} against {}):\n{}",
+                repaint.map_or(0, alloc::collections::BTreeSet::len),
+                patched_items.len(),
+                whole.len(),
+                mismatches.join("\n")
+            );
+        }
+    }
+
+    /// The body of [`Self::regenerate_display_list_for_dom`] and [`Self::regenerate_display_list_repainting`]: `repaint`
+    /// `None` paints every box, `Some` the boxes it names and copies the run of every other.
+    ///
+    /// Answers whether the list was built from the list before (some runs copied): `false` for a build of the whole list,
+    /// which is what a build without a list to copy from, or with patching off, is.
+    fn regenerate_display_list_unchecked(
+        &mut self,
+        dom_id: DomId,
+        repaint: Option<&alloc::collections::BTreeSet<usize>>,
+    ) -> bool {
         use crate::solver3::{
             display_list::{generate_display_list_impl, PatchState},
             LayoutContext,
@@ -32177,7 +32228,7 @@ impl LayoutWindow {
 
         // Get all the data we need from the layout result
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
-            return;
+            return false;
         };
 
         let tree = &layout_result.layout_tree;
@@ -32296,6 +32347,7 @@ impl LayoutWindow {
                     self.layout_cache.display_list_options.moved_runs,
                 )
             });
+        let patched = patch.is_some();
         let new_display_list = generate_display_list_impl(
             &mut ctx,
             tree,
@@ -32458,6 +32510,7 @@ impl LayoutWindow {
             }
             Err(_e) => {}
         }
+        patched
     }
 
     /// The content-box width a fresh layout gives the box of the inline
