@@ -756,8 +756,10 @@ def main(argv=None):
     gen = sub.add_parser('gen', help='write the stub crate for the packages to a folder (no swap, no build)')
     gen.add_argument('out')
     gen.add_argument('packages', nargs='+')
+    gen.add_argument('--extra-rs', action='append', default=[], help='a file of Rust items appended inside the stub (what api.json does not list yet)')
     chk = sub.add_parser('check', help='swap the stub in for dll/ and check the packages (CI runner only, or --in-place)')
     chk.add_argument('packages', nargs='+')
+    chk.add_argument('--extra-rs', action='append', default=[], help='a file of Rust items appended inside the stub (a function the sources have and api.json does not list yet: the gate\'s autofix step adds it)')
     chk.add_argument('--target', action='append', default=[], help='also `cargo check --lib --target <triple>` (the platform the runner is not)')
     chk.add_argument('--in-place', action='store_true', help='allow changing this checkout (dll/Cargo.toml, dll/src/lib.rs, Cargo.lock) outside CI')
     chk.add_argument('--dry-run', action='store_true', help='print the plan and write nothing')
@@ -765,8 +767,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     root = Path(args.root).resolve()
     names = [name for name, _ in parse_packages(args.packages)]
+    extra_rs = ''.join(Path(f).read_text(encoding='utf-8') + '\n' for f in args.extra_rs)
     if args.cmd == 'gen':
-        text, stats, manifest, scanned = stub_for(root, names)
+        text, stats, manifest, scanned = stub_for(root, names, extra_rs)
         out = Path(args.out)
         (out / 'src').mkdir(parents=True, exist_ok=True)
         (out / 'Cargo.toml').write_text(manifest, encoding='utf-8')
@@ -781,7 +784,7 @@ def main(argv=None):
     if os.environ.get('GITHUB_ACTIONS') != 'true' and not args.in_place:
         print('refusing to change this checkout (the stub takes the place of dll/): run it on a CI runner, or pass --in-place', file=sys.stderr)
         return 2
-    text, stats, manifest, scanned = stub_for(root, names)
+    text, stats, manifest, scanned = stub_for(root, names, extra_rs)
     print('stub: %(classes)d classes (%(full)d full), %(lines)d lines, from %(n)d crates that use azul' % dict(stats, n=len(scanned)), flush=True)
     swap_in_stub(root, text, manifest)
     results = run_all(plan, root)

@@ -277,6 +277,14 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn('App check: cargo check -p App --lib --tests', out)
         self.assertEqual((self.root / 'dll' / 'Cargo.toml').read_text(), before)
 
+    def test_an_extra_file_is_appended_inside_the_stub(self):
+        extra = self.root / 'extra.rs'
+        extra.write_text('// extra marker\n', encoding='utf-8')
+        out_dir = self.root / 'stub-out'
+        code, _, _ = self.run_main('gen', str(out_dir), 'App', '--extra-rs', str(extra))
+        self.assertEqual(code, 0)
+        self.assertIn('// extra marker', (out_dir / 'src' / 'lib.rs').read_text())
+
     def test_gen_writes_the_stub_crate_to_a_folder_and_touches_nothing_else(self):
         out_dir = self.root / 'stub-out'
         code, out, _ = self.run_main('gen', str(out_dir), 'App')
