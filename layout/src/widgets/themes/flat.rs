@@ -1983,6 +1983,7 @@ pub fn drop_down(dd: crate::widgets::drop_down::DropDown) -> Dom {
 pub fn avatar(a: crate::widgets::avatar::Avatar) -> Dom {
     use azul_core::dom::{Dom, IdOrClassVec};
     let size = a.size;
+    let initials = matches!(a.image, azul_core::resources::OptionImageRef::None);
     let child = match a.image.into_option() {
         Some(image) => Dom::create_image(image)
             .with_ids_and_classes(IdOrClassVec::from_const_slice(
@@ -1994,7 +1995,7 @@ pub fn avatar(a: crate::widgets::avatar::Avatar) -> Dom {
         ),
     };
 
-    Dom::create_div()
+    let mut dom = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(
             crate::widgets::avatar::AVATAR_CLASS,
         ))
@@ -2011,7 +2012,12 @@ pub fn avatar(a: crate::widgets::avatar::Avatar) -> Dom {
             }
             .into(),
         )
-        .with_children(alloc::vec![child].into())
+        .with_children(alloc::vec![child].into());
+    if initials {
+        // after `with_css_props`, which replaces the node's inline rules, and so the cap with them
+        dom.root.set_css(crate::widgets::avatar::INITIALS_TEXT_SCALE_CAP_CSS);
+    }
+    dom
 }
 
 // ---------------------------------------------------------------------------

@@ -29,7 +29,7 @@ use azul_css::{
         basic::length::FloatValue,
         layout::{
             LayoutAlignItems, LayoutAlignSelf, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow,
-            LayoutFlexShrink, LayoutMinWidth,
+            LayoutFlexShrink, LayoutFlexWrap, LayoutMinWidth,
         },
         property::CssProperty,
         style::StyleUserSelect,
@@ -91,11 +91,25 @@ pub(crate) struct InfoBarLook {
 
 // ---- the base: the strip's structure, in every theme ----
 
+/// The gap between the lines of the strip, when its parts wrap.
+const fn row_gap(px: isize) -> CssPropertyWithConditions {
+    use azul_css::props::{
+        basic::pixel::PixelValue, layout::LayoutRowGap, property::LayoutRowGapValue,
+    };
+    CssPropertyWithConditions::simple(CssProperty::RowGap(LayoutRowGapValue::Exact(LayoutRowGap {
+        inner: PixelValue::const_px(px),
+    })))
+}
+
 /// The strip: one row across its column, its parts on one midline, whose
-/// text a drag never selects.
+/// text a drag never selects. The parts WRAP: where the glyph, the text and
+/// the action do not fit in the strip (a large system text size, a narrow
+/// window) the action goes under the text instead of past the strip's edge.
 pub(crate) static INFO_BAR_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_wrap(LayoutFlexWrap::Wrap)),
+    row_gap(4),
     CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
     CssPropertyWithConditions::simple(CssProperty::align_self(LayoutAlignSelf::Stretch)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
@@ -329,6 +343,10 @@ pub(crate) fn build(bar: InfoBar, look: &InfoBarLook) -> Dom {
         })
         .with_children(DomVec::from_vec(children))
 }
+
+#[cfg(test)]
+#[path = "info_bar_test.rs"]
+mod info_bar_test;
 
 #[cfg(test)]
 mod info_bar_tests {

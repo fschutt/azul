@@ -292,6 +292,18 @@ pub(crate) struct CellFaces {
     pub in_range: CssPropertyWithConditionsVec,
 }
 
+/// `style` and the touch floor of the platform (see [`crate::widgets::themes::decl::touch_target_floor`]).
+fn with_floor(mut style: Vec<CssPropertyWithConditions>) -> Vec<CssPropertyWithConditions> {
+    style.extend(crate::widgets::themes::decl::touch_target_floor());
+    style
+}
+
+/// `style` and the touch floor's width alone: a header cell is not pressed, it only keeps the column of the cells under it.
+fn with_floor_across(mut style: Vec<CssPropertyWithConditions>) -> Vec<CssPropertyWithConditions> {
+    style.extend(crate::widgets::themes::decl::touch_target_floor_across());
+    style
+}
+
 impl DatePickerLook {
     /// The widget's established styles, part by part (what flat builds on).
     pub(crate) fn established() -> Self {
@@ -301,12 +313,14 @@ impl DatePickerLook {
             field_icon: FIELD_ICON_STYLE.to_vec(),
             panel: CONTAINER_STYLE.to_vec(),
             header: HEADER_STYLE.to_vec(),
-            nav: NAV_BTN_STYLE.to_vec(),
+            // A phone's finger presses the arrows and the days: the floor (48 dp Android, 44 pt iOS, nothing on a desktop) on each, and the
+            // weekday names over the days take the width of their column
+            nav: with_floor(NAV_BTN_STYLE.to_vec()),
             header_label: HEADER_LABEL_STYLE.to_vec(),
             row: ROW_STYLE.to_vec(),
-            weekday: WEEKDAY_CELL_STYLE.to_vec(),
+            weekday: with_floor_across(WEEKDAY_CELL_STYLE.to_vec()),
             grid: GRID_STYLE.to_vec(),
-            blank: BLANK_CELL_STYLE.to_vec(),
+            blank: with_floor(BLANK_CELL_STYLE.to_vec()),
             day_selected: day_cell_style(true).into_library_owned_vec(),
             day_other: day_cell_style(false).into_library_owned_vec(),
             day_today: day_today_style(),
@@ -934,7 +948,7 @@ pub(crate) fn build_day_cell_style(selected: bool) -> CssPropertyWithConditionsV
     } else {
         (TRANSPARENT_BG_VEC, TEXT_COLOR)
     };
-    CssPropertyWithConditionsVec::from_vec(alloc::vec![
+    let mut v = alloc::vec![
         CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(CELL_W))),
         CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(
             CELL_H
@@ -969,7 +983,11 @@ pub(crate) fn build_day_cell_style(selected: bool) -> CssPropertyWithConditionsV
         CssPropertyWithConditions::simple(CssProperty::const_text_color(StyleTextColor {
             inner: text,
         })),
-    ])
+    ];
+    // A day is a choice a finger makes: the floor on a phone (the grid is seven floors wide there), the number in the middle of the taller cell
+    v.extend(crate::widgets::themes::decl::touch_target_floor());
+    v.extend(crate::widgets::themes::decl::touch_target_line_height());
+    CssPropertyWithConditionsVec::from_vec(v)
 }
 
 /// One day cell's style as the grid renders it: [`build_day_cell_style`]'s
