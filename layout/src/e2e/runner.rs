@@ -1202,6 +1202,8 @@ impl Runner {
                 &lw.permission_manager,
                 &lw.biometric_manager,
                 &lw.keyring_manager,
+                // The start and the end of a scroll gesture (`ScrollStart` / `ScrollEnd`).
+                &lw.scroll_manager,
                 &lw.media_session_manager,
                 // Media playback (11c) — the six media events fire from here.
                 &lw.media_player_manager,
@@ -1251,6 +1253,8 @@ impl Runner {
             lw.permission_manager.clear_pending_changed();
             lw.biometric_manager.clear_pending_event();
             lw.keyring_manager.clear_pending_event();
+            // One start and one end per gesture: `get_pending_events` takes `&self`.
+            lw.scroll_manager.pending_scroll_phase.clear();
             lw.gesture_drag_manager.clear_pen_event_pending();
             lw.gesture_drag_manager.clear_native_gesture();
             lw.gesture_drag_manager.note_pinch_dispatched();
@@ -8507,6 +8511,11 @@ mod window_leave_tests;
 #[cfg(test)]
 #[path = "hover_keys_tests.rs"]
 mod hover_keys_tests;
+
+// ==== the start and the end of a scroll gesture reach the box under the pointer ====
+#[cfg(test)]
+#[path = "scroll_gesture_events_tests.rs"]
+mod scroll_gesture_events_tests;
 
 // ==== the system's style changing is one window event ====
 #[cfg(test)]
