@@ -19151,37 +19151,54 @@ impl LayoutWindow {
         self.node_is_self_or_descendant(edom, caret_node, fnode)
     }
 
-    /// The node under the pointer that a key event ALSO reaches, besides the
-    /// focused node it is aimed at - or `None`.
+    /// The node under the pointer that an event ALSO reaches, besides the
+    /// node it is aimed at - or `None`.
     ///
-    /// `HoverEventFilter::VirtualKeyDown` / `VirtualKeyUp` promise a key "while
-    /// the element is hovered", but a key is aimed at the focused node (the
-    /// root when nothing has the focus), so a listener on a node that was only
-    /// hovered never ran: the map of an editor, which takes no focus, got none
-    /// of its tool keys. The dispatchers plan the hover listeners of a key
-    /// along both paths ([`azul_core::events::hover_callbacks_along_paths`]).
+    /// Two kinds of event are aimed at no node of the page and still belong to
+    /// the node the pointer is over. The dispatchers plan the hover listeners
+    /// of such an event along both paths
+    /// ([`azul_core::events::hover_callbacks_along_paths`]).
     ///
-    /// Not while the focused node edits text (`contenteditable`, inherited, or
-    /// an `<input>` / `<textarea>`): typing into a field is the field's, and a
-    /// hovered node that took those keys too (and perhaps prevented their
-    /// default) would act on every letter typed. Only the primary seat's keys
-    /// (the mouse is its pointer), and only while the pointer is over a node
-    /// (the shells clear the hover hit test when it leaves the window).
+    /// * A key. `HoverEventFilter::VirtualKeyDown` / `VirtualKeyUp` promise a
+    ///   key "while the element is hovered", but a key is aimed at the focused
+    ///   node (the root when nothing has the focus), so a listener on a node
+    ///   that was only hovered never ran: the map of an editor, which takes no
+    ///   focus, got none of its tool keys. Not while the focused node edits
+    ///   text (`contenteditable`, inherited, or an `<input>` / `<textarea>`):
+    ///   typing into a field is the field's, and a hovered node that took
+    ///   those keys too (and perhaps prevented their default) would act on
+    ///   every letter typed.
+    /// * The start and the end of a scroll gesture (`ScrollStart`,
+    ///   `ScrollEnd`). A gesture belongs to the window, so they are aimed at
+    ///   the window itself, which is no node, and the hover plan of a target
+    ///   without a node is empty: a scroll box that listened with
+    ///   `HoverEventFilter::ScrollEnd` (the list that renders the rows in view
+    ///   once a scroll settles) never heard its gesture end. The box under the
+    ///   pointer hears it now, and so does every ancestor of it, innermost
+    ///   first.
+    ///
+    /// Only the primary seat's (the mouse is its pointer), and only while the
+    /// pointer is over a node (the shells clear the hover hit test when it
+    /// leaves the window).
     #[must_use]
-    pub fn key_event_pointer_target(
+    pub fn event_pointer_target(
         &self,
         event: &azul_core::events::SyntheticEvent,
     ) -> Option<DomNodeId> {
         use azul_core::events::EventType;
-        if !matches!(event.event_type, EventType::KeyDown | EventType::KeyUp) {
-            return None;
-        }
+        let is_key = match event.event_type {
+            EventType::KeyDown | EventType::KeyUp => true,
+            EventType::ScrollStart | EventType::ScrollEnd => false,
+            _ => return None,
+        };
         if crate::managers::hover::seat_of_event(event) != azul_core::window::PRIMARY_POINTER_SEAT {
             return None;
         }
-        if let Some(focused) = self.focus_manager.get_focused_node() {
-            if self.node_edits_text(*focused) {
-                return None;
+        if is_key {
+            if let Some(focused) = self.focus_manager.get_focused_node() {
+                if self.node_edits_text(*focused) {
+                    return None;
+                }
             }
         }
         self.hover_manager.current_hover_node_full()

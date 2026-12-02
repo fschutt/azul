@@ -298,6 +298,11 @@ impl PieMarker {
     /// Resulting `Dom` value from `PieMarker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(self) -> Dom {
         let size = clamp_pie_size(self.size);
         let disc = disc_dom(size, self.fraction, self.tone);
 

@@ -265,3 +265,139 @@ fn reduced_motion_makes_a_declared_transition_instant() {
     ]);
     assert_passes(&run("a11y_reduced_motion_is_instant", false, steps));
 }
+
+// ---- get_node_accessibility: what assistive technology is told of ONE node ----------------------
+
+use azul_core::{dom::DomId, id::NodeId};
+
+use super::full::node_accessibility_entry;
+
+/// A tree dump (the shape of `get_accessibility_tree`) of the root DOM that publishes `entries`
+/// (node id, role, name).
+fn tree_of(entries: &[(usize, &str, &str)]) -> serde_json::Value {
+    serde_json::json!({
+        "root": 1,
+        "focus": 1,
+        "node_count": entries.len(),
+        "nodes": entries
+            .iter()
+            .map(|(node, role, name)| serde_json::json!({
+                "id": node + 100, "dom_id": 0, "node_id": node, "role": role, "name": name,
+                "description": null, "value": null,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+#[test]
+fn a_node_the_tree_publishes_answers_its_own_entry() {
+    let tree = tree_of(&[(3, "Button", "Save"), (5, "Button", "Close")]);
+    let answer = node_accessibility_entry(&tree, DomId::ROOT_ID, NodeId::new(3), &|_| None);
+    assert_eq!(answer["found"], true);
+    assert_eq!(answer["ancestor"], false, "the node itself, not one above it");
+    assert_eq!(answer["asked"], 3);
+    assert_eq!(answer["node_id"], 3);
+    assert_eq!(answer["role"], "Button");
+    assert_eq!(answer["name"], "Save");
+}
+
+#[test]
+fn a_text_node_answers_the_entry_of_the_control_it_is_part_of() {
+    // node 4 is the text of the button 3, which is in the body 1: the tree publishes the button
+    let tree = tree_of(&[(1, "GenericContainer", ""), (3, "Button", "Save")]);
+    let parent = |node: NodeId| match node.index() {
+        4 => Some(NodeId::new(3)),
+        3 => Some(NodeId::new(1)),
+        _ => None,
+    };
+    let answer = node_accessibility_entry(&tree, DomId::ROOT_ID, NodeId::new(4), &parent);
+    assert_eq!(answer["found"], true);
+    assert_eq!(answer["ancestor"], true, "the answer is the control's, and says so");
+    assert_eq!(answer["asked"], 4);
+    assert_eq!(answer["node_id"], 3, "the id of the node the entry is of");
+    assert_eq!(answer["name"], "Save");
+}
+
+#[test]
+fn a_node_with_nothing_published_above_it_is_not_found() {
+    let tree = tree_of(&[(3, "Button", "Save")]);
+    let parent = |node: NodeId| match node.index() {
+        9 => Some(NodeId::new(8)),
+        8 => Some(NodeId::new(2)),
+        _ => None,
+    };
+    let answer = node_accessibility_entry(&tree, DomId::ROOT_ID, NodeId::new(9), &parent);
+    assert_eq!(answer, serde_json::json!({ "found": false, "asked": 9 }));
+}
+
+#[test]
+fn an_entry_of_another_dom_is_not_the_node_asked_for() {
+    // the same node id in the DOM 1 (a view) is another node
+    let mut tree = tree_of(&[(3, "Button", "Save")]);
+    tree["nodes"][0]["dom_id"] = serde_json::json!(1);
+    let answer = node_accessibility_entry(&tree, DomId::ROOT_ID, NodeId::new(3), &|_| None);
+    assert_eq!(answer["found"], false);
+}
+
+#[test]
+fn a_hierarchy_that_loops_ends_the_walk() {
+    let tree = tree_of(&[(3, "Button", "Save")]);
+    let looping = |node: NodeId| Some(NodeId::new(if node.index() == 6 { 7 } else { 6 }));
+    let answer = node_accessibility_entry(&tree, DomId::ROOT_ID, NodeId::new(6), &looping);
+    assert_eq!(answer["found"], false, "no entry up a loop, and the walk comes back");
+}
+
+/// The op over the real dispatch: a button named by its text, a button named by `aria-label`, and
+/// the text of the first, which answers with its button.
+#[test]
+fn get_node_accessibility_answers_the_role_and_the_effective_name_of_one_control() {
+    let result = run(
+        "node_accessibility",
+        false,
+        serde_json::json!([
+            {
+                "op": "mount",
+                "html": [
+                    "<button id=\"save\">Save</button>",
+                    "<button id=\"close\" aria-label=\"Close dialog\">x</button>",
+                ],
+            },
+            { "op": "wait_frame" },
+            { "op": "get_node_accessibility", "selector": "#save" },
+            { "op": "assert_response", "path": "found", "equals": true },
+            { "op": "assert_response", "path": "name", "equals": "Save" },
+            { "op": "assert_response", "path": "role", "contains": "Button" },
+            { "op": "get_node_accessibility", "selector": "#close" },
+            { "op": "assert_response", "path": "name", "equals": "Close dialog" },
+            { "op": "get_node_accessibility", "text": "Save" },
+            { "op": "assert_response", "path": "name", "equals": "Save" },
+        ]),
+    );
+    assert_passes(&result);
+}
+
+#[test]
+fn get_node_accessibility_refuses_a_target_that_matches_nothing() {
+    let result = run(
+        "node_accessibility_refusal",
+        true,
+        serde_json::json!([
+            { "op": "mount", "html": ["<button id=\"save\">Save</button>"] },
+            { "op": "wait_frame" },
+            { "op": "get_node_accessibility", "selector": "#nothing" },
+            { "op": "get_node_accessibility", "text": "no such words" },
+            { "op": "get_node_accessibility" },
+        ]),
+    );
+    let asked: Vec<_> = result
+        .steps
+        .iter()
+        .filter(|s| s.op == "get_node_accessibility")
+        .collect();
+    assert_eq!(asked.len(), 3);
+    for step in &asked {
+        assert_eq!(step.status, "fail", "refused: {step:#?}");
+        let why = step.error.clone().unwrap_or_default();
+        assert!(why.contains("no node matches"), "the refusal names the target, got {why:?}");
+    }
+}

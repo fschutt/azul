@@ -206,11 +206,11 @@ impl Waveform {
     #[must_use]
     pub fn dom(self) -> azul_core::dom::Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::waveform(self),
             Some(UiTheme::Flora) => flora::waveform(self),
             None => theme_blocks::follow_app_theme(self, flat::waveform, flora::waveform),
-        }
+        })
     }
 
     /// Moves the playhead of a rendered waveform (`node`) to `position_s` in place (played-region coloring updates on the next rebuild); returns `false` if `node` is not a waveform.
