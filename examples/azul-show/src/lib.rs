@@ -659,10 +659,36 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         StartScreen::Show if st.editor().is_some() => update = commands::start_show(st, &mut info, false),
         _ => {}
     }
+    // What the system hands to the app (a `.show` file shared to it, "Open with"): the files open like a file the person picked.
+    info.set_open_handler(handle.clone(), on_open);
     // The app's life: a deck with changes is written when the app leaves the foreground.
     info.set_lifecycle_handler(handle, on_lifecycle);
     println!("AZSHOW_READY");
     update
+}
+
+/// What the system hands to the app (`CallbackInfo::set_open_handler`): every file of the request opens like a file the person picked
+/// (`commands::open_external`: capped, read on a Thread, then a deck of its own); one that did not arrive says why.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    let arrived = azul_appkit::share::arrived_files(&request);
+    if arrived.is_empty() {
+        return Update::DoNothing;
+    }
+    let handle = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let st = &mut *guard;
+    for file in arrived {
+        match file {
+            azul_appkit::share::Arrived::File { path, .. } => commands::open_external(st, &mut info, &handle, &path),
+            azul_appkit::share::Arrived::Failed { sentence } => st.message = sentence,
+        }
+    }
+    Update::RefreshDom
 }
 
 /// The app's life (`CallbackInfo::set_lifecycle_handler`): a phone ends a background process

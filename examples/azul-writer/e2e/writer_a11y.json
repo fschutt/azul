@@ -59,7 +59,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzWriter on a desktop: the Home band's colour and highlight buttons are named.",
+    "description": "AzWriter on a desktop: the Home band's colour and highlight buttons are named. The sync pie of the status slot is named Sync and says the state in its text.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -116,6 +116,10 @@
       {
         "op": "assert_response",
         "contains": "\"name\":\"Bold\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Sync, Saved\""
       }
     ]
   }
