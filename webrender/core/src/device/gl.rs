@@ -1154,6 +1154,10 @@ pub struct Experiments {
     /// Every pixel of every textured-quad program is painted by its flags: red = the textured flag as the fragment stage sees it, green = 1,
     /// blue = the edge flag: a quad that is drawn shows, one that is not leaves the tile as it was; whether the flag arrives is the red.
     pub txt_quad_flag: bool,
+    /// The depth test is off while blending is on (the alpha pass), and as it was in the opaque pass.
+    pub alpha_depth_off: bool,
+    /// Blending is never switched on.
+    pub blend_off: bool,
     /// The flags varying of the quads is `highp` instead of `lowp`.
     pub txt_flags_highp: bool,
     /// The quads do not antialias their edges.
@@ -1188,6 +1192,8 @@ impl Experiments {
                 "txt_quad_uv" => e.txt_quad_uv = true,
                 "txt_quad_texel" => e.txt_quad_texel = true,
                 "txt_quad_texel_alpha" => e.txt_quad_texel_alpha = true,
+                "alpha_depth_off" => e.alpha_depth_off = true,
+                "blend_off" => e.blend_off = true,
                 "txt_flags_highp" => e.txt_flags_highp = true,
                 "txt_quad_flag" => e.txt_quad_flag = true,
                 "txt_no_aa" => e.txt_no_aa = true,
@@ -1264,24 +1270,26 @@ impl Experiments {
             if self.txt_no_aa && trimmed.starts_with("alpha = rectangle_aa_fragment(vLocalPos);") {
                 text = "        alpha = 1.0;".to_owned();
             }
-            if textured_quad_fragment && trimmed.starts_with("oFragColor = output_color;") {
+            // The textured pixels of the quad: `pattern_fragment` of ps_quad_textured.glsl (the sampler and the UV are declared before it).
+            if textured_quad_fragment && trimmed.starts_with("color *= texel;") {
                 let debug = if self.txt_quad_solid {
                     Some("vec4(1.0, 0.0, 1.0, 1.0)")
                 } else if self.txt_quad_uv {
                     Some("vec4(fract(v_uv0 * 8.0), 0.5, 1.0)")
                 } else if self.txt_quad_texel {
-                    Some("vec4(texture(sColor0, v_uv0).rgb, 1.0)")
+                    Some("vec4(texel.rgb, 1.0)")
                 } else if self.txt_quad_texel_alpha {
-                    Some("vec4(vec3(texture(sColor0, v_uv0).a), 1.0)")
+                    Some("vec4(vec3(texel.a), 1.0)")
                 } else {
                     None
                 };
                 if let Some(debug) = debug {
-                    text = format!("    oFragColor = (v_flags.x != 0) ? {debug} : output_color;");
+                    text = format!("        color = {debug};");
                 }
-                if self.txt_quad_flag {
-                    text = "    oFragColor = vec4(float(v_flags.x != 0), 1.0, float(v_flags.w != 0), 1.0);".to_owned();
-                }
+            }
+            // Every pixel of the quad, whatever it says about its texture: the flags as the fragment stage sees them.
+            if textured_quad_fragment && self.txt_quad_flag && trimmed.starts_with("oFragColor = output_color;") {
+                text = "    oFragColor = vec4(float(v_flags.x != 0), 1.0, float(v_flags.w != 0), 1.0);".to_owned();
             }
             out.push_str(&text);
             out.push('\n');
@@ -4669,8 +4677,11 @@ impl Device {
     }
 
     pub fn set_blend(&mut self, enable: bool) {
-        if enable {
+        if enable && !self.experiments.blend_off {
             self.gl.enable(gl::BLEND);
+            if self.experiments.alpha_depth_off {
+                self.gl.disable(gl::DEPTH_TEST);
+            }
         } else {
             self.gl.disable(gl::BLEND);
         }
