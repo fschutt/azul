@@ -14,6 +14,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -42,6 +45,9 @@
       {
         "op": "set_system_language",
         "locale": "de-DE"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
@@ -79,6 +85,9 @@
       {
         "op": "set_system_language",
         "locale": "en-US"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
