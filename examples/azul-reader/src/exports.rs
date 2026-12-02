@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use azul::dialog::{OpenedItem, OpenedKind};
+
 /// The folder under the data root where a copy waits for the share sheet.
 pub const FOLDER: &str = "exports";
 
@@ -48,6 +50,27 @@ pub fn file_name(name: &str) -> String {
 #[must_use]
 pub const fn too_large(len: u64) -> bool {
     len > MAX_BOOK_BYTES
+}
+
+/// What an open request holds for the library: the paths of its FILES that arrived (each a working copy the system made in the app's folder), and the
+/// reason of the first file that did not (its `error`). A link or a text is no book and is left alone; a file with neither a path nor an error is skipped.
+#[must_use]
+pub fn books_of(items: &[OpenedItem]) -> (Vec<PathBuf>, Option<String>) {
+    let mut paths = Vec::new();
+    let mut first_error = None;
+    for item in items {
+        if !matches!(item.kind, OpenedKind::File) {
+            continue;
+        }
+        if let Some(why) = item.error.clone().into_option() {
+            first_error.get_or_insert_with(|| why.as_str().to_string());
+            continue;
+        }
+        if let Some(path) = item.path.clone().into_option() {
+            paths.push(PathBuf::from(path.as_str()));
+        }
+    }
+    (paths, first_error)
 }
 
 /// Whether a copy goes to the share sheet (a window of a phone, where the system can show one) or to the save dialog (every other window: a desktop
