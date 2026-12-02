@@ -16209,7 +16209,10 @@
                             },
                             "save_bytes": {
                                 "doc": [
-                                    "Prompts the user to save `bytes` under `suggested_name` with MIME type `mime` (triggers a browser download on web). Returns `false` if cancelled or failed."
+                                    "Prompts the user to save `bytes` under `suggested_name` with MIME type `mime` (triggers a browser download on web). Returns `false` if cancelled or failed.",
+                                    "",
+                                    "On a phone it returns `false` and logs why: the system's \"save as\" is asynchronous, so a phone app calls `export_bytes`, which",
+                                    "answers once the bytes are written."
                                 ],
                                 "fn_args": [
                                     {
@@ -16240,6 +16243,103 @@
                                     ]
                                 },
                                 "fn_body": "azul_layout::desktop::dialogs::FileDialog::save_bytes(suggested_name, mime, bytes)"
+                            },
+                            "export_bytes": {
+                                "doc": [
+                                    "Lets the person choose where to save `bytes` and resumes `on_result` with an `ExportResult`.",
+                                    "",
+                                    "This is the portable \"Export\" / \"Save as\" of an app that has the bytes in memory (a rendered PDF, an image, a document). The",
+                                    "result's `saved_as` is the name the bytes were saved under, given only after they were written where the person chose; a",
+                                    "cancel and a failure are different answers (`error`). Unlike `save_bytes`, which answers a bool at once and does nothing on a",
+                                    "phone, this works on a phone: Android shows the system's \"save as\" and writes through the document it created, iOS shows the",
+                                    "export picker."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "suggested_name": "String"
+                                    },
+                                    {
+                                        "mime": "String"
+                                    },
+                                    {
+                                        "bytes": "U8Vec"
+                                    },
+                                    {
+                                        "data": "RefAny"
+                                    },
+                                    {
+                                        "on_result": "ResumeCallback"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "suggested_name": [
+                                        "File name proposed in the dialog (a name, not a path, for example `\"report.pdf\"`)."
+                                    ],
+                                    "mime": [
+                                        "MIME type of `bytes`; an empty string means the type of the name's extension."
+                                    ],
+                                    "bytes": [
+                                        "The content to write (`U8Vec`)."
+                                    ],
+                                    "data": [
+                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
+                                    ],
+                                    "on_result": [
+                                        "Callback of type `ResumeCallback` invoked with the `ExportResult` (`ResumeCallback` callback wrapper)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "RequestId",
+                                    "doc": [
+                                        "Resulting `RequestId` value from `FileDialog::export_bytes`."
+                                    ]
+                                },
+                                "fn_body": "azul_layout::desktop::dialogs::FileDialog::export_bytes(suggested_name, mime, bytes, data, on_result)"
+                            },
+                            "open_folder": {
+                                "doc": [
+                                    "Lets the person choose a folder the app may use again later and resumes `on_result` with a `FolderPickResult`.",
+                                    "",
+                                    "The result's `locator` is what `CallbackInfo::documents` takes (`None` if cancelled or failed; `error` says which). On Android",
+                                    "a folder is a permission grant, not a path: the system's tree picker is shown and the grant is kept, so the folder is in",
+                                    "`Documents::places()` after a restart until the person takes it back or the app forgets it. On iOS and on a desktop the",
+                                    "locator is the folder's path. Same contract as `open_file`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "title": "String"
+                                    },
+                                    {
+                                        "default_path": "OptionString"
+                                    },
+                                    {
+                                        "data": "RefAny"
+                                    },
+                                    {
+                                        "on_result": "ResumeCallback"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "title": [
+                                        "Title of the dialog (for example `\"Choose a folder\"`)."
+                                    ],
+                                    "default_path": [
+                                        "Optional `OptionString` naming the folder the picker opens in (pass `None` for the system's choice)."
+                                    ],
+                                    "data": [
+                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
+                                    ],
+                                    "on_result": [
+                                        "Callback of type `ResumeCallback` invoked with the `FolderPickResult` (`ResumeCallback` callback wrapper)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "RequestId",
+                                    "doc": [
+                                        "Resulting `RequestId` value from `FileDialog::open_folder`."
+                                    ]
+                                },
+                                "fn_body": "azul_layout::desktop::dialogs::FileDialog::open_folder(title, default_path, data, on_result)"
                             }
                         },
                         "repr": "C"
@@ -16940,6 +17040,713 @@
                                 "fn_body": "azul_layout::desktop::dialogs::SaveTargetResult::downcast(result)"
                             }
                         },
+                        "repr": "C"
+                    },
+                    "ExportResult": {
+                        "doc": [
+                            "Result of `FileDialog::export_bytes`. `saved_as` is the name the file was saved under.",
+                            "",
+                            "The person may have changed the name the app suggested; the place is theirs and is not reported. `saved_as` is `None` when the",
+                            "person cancelled or the export failed; `error` says which (it is `None` after a save and after a cancel). `saved_as` is `Some`",
+                            "only after the bytes were written where the person chose."
+                        ],
+                        "external": "azul_layout::desktop::dialogs::ExportResult",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "saved_as": {
+                                    "type": "OptionString"
+                                },
+                                "error": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "Why nothing was saved although the person did not cancel; `None` after a save and after a cancel."
+                                    ]
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "downcast": {
+                                "doc": [
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "result": "RefAny"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionExportResult"
+                                },
+                                "fn_body": "azul_layout::desktop::dialogs::ExportResult::downcast(result)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "FolderPickResult": {
+                        "doc": [
+                            "Result of `FileDialog::open_folder`. `locator` is the folder the person chose, as `CallbackInfo::documents` takes it.",
+                            "",
+                            "It is a path on a desktop and on iOS, and a `content://` tree URI of a folder the person granted on Android (the grant is kept,",
+                            "so the folder can be listed again after a restart). `locator` is `None` when the person cancelled or the dialog failed; `error`",
+                            "says which (it is `None` after a pick and after a cancel)."
+                        ],
+                        "external": "azul_layout::desktop::dialogs::FolderPickResult",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "locator": {
+                                    "type": "OptionString"
+                                },
+                                "error": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "Why there is no `locator` although the person did not cancel; `None` after a pick and after a cancel."
+                                    ]
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "downcast": {
+                                "doc": [
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "result": "RefAny"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionFolderPickResult"
+                                },
+                                "fn_body": "azul_layout::desktop::dialogs::FolderPickResult::downcast(result)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "ShareItem": {
+                        "doc": [
+                            "One thing handed to another app."
+                        ],
+                        "external": "azul_core::share::ShareItem",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "kind": {
+                                    "type": "ShareItemKind",
+                                    "doc": [
+                                        "File, text or link."
+                                    ]
+                                },
+                                "value": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A file: its path. A text: the text. A link: the URL."
+                                    ]
+                                },
+                                "mime": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A file: its MIME type (`application/pdf`); empty = taken from the extension of the name. Ignored for a text",
+                                        "(`text/plain`) and a link."
+                                    ]
+                                },
+                                "name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A file: the name the receiver shows (\"Report.pdf\"); empty = the name of the file at `value`. Ignored for a",
+                                        "text and a link."
+                                    ]
+                                }
+                            }
+                        ],
+                        "constructors": {
+                            "file": {
+                                "doc": [
+                                    "A file at `path`, shown to the receiver under the file's own name."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "path": "String"
+                                    }
+                                ],
+                                "fn_body": "azul_core::share::ShareItem::file(path)"
+                            },
+                            "text": {
+                                "doc": [
+                                    "A text."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "text": "String"
+                                    }
+                                ],
+                                "fn_body": "azul_core::share::ShareItem::text(text)"
+                            },
+                            "url": {
+                                "doc": [
+                                    "A link."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "url": "String"
+                                    }
+                                ],
+                                "fn_body": "azul_core::share::ShareItem::url(url)"
+                            }
+                        },
+                        "functions": {
+                            "with_mime": {
+                                "doc": [
+                                    "This item with the MIME type `mime` (a file's `application/pdf`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "mime": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareItem"
+                                },
+                                "fn_body": "object.with_mime(mime)"
+                            },
+                            "with_name": {
+                                "doc": [
+                                    "This item with the name `name` (the file name the receiver shows)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareItem"
+                                },
+                                "fn_body": "object.with_name(name)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "ShareItemKind": {
+                        "doc": [
+                            "What one thing handed to another app is."
+                        ],
+                        "external": "azul_core::share::ShareItemKind",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "File": {
+                                    "doc": [
+                                        "A file: `ShareItem::value` is a path this process can read."
+                                    ]
+                                },
+                                "Text": {
+                                    "doc": [
+                                        "A text: `ShareItem::value` is the text."
+                                    ]
+                                },
+                                "Url": {
+                                    "doc": [
+                                        "A link: `ShareItem::value` is the URL."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "ShareRequest": {
+                        "doc": [
+                            "What an app hands to the system's share sheet (`CallbackInfo::share`)."
+                        ],
+                        "external": "azul_core::share::ShareRequest",
+                        "custom_impls": [
+                            "Default"
+                        ],
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "items": {
+                                    "type": "ShareItemVec",
+                                    "doc": [
+                                        "What is shared: at least one item, at most 64 (more is refused with the reason)."
+                                    ]
+                                },
+                                "title": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The title of the sheet / the subject of a mail the receiver makes of it; empty = the system's."
+                                    ]
+                                },
+                                "anchor": {
+                                    "type": "OptionLogicalRect",
+                                    "doc": [
+                                        "Where the sheet is anchored on a screen that needs one (a tablet's popover): the rect of the button the user pressed, in window",
+                                        "coordinates; `None` = the middle of the window.",
+                                        "",
+                                        "A phone's sheet ignores it."
+                                    ]
+                                },
+                                "open_with": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "\"Open with...\": the one file is offered only to the apps that can open it (a viewer or editor), not to every app that can",
+                                        "receive a share. Needs exactly one file; anything else is refused."
+                                    ]
+                                }
+                            }
+                        ],
+                        "constructors": {
+                            "file": {
+                                "doc": [
+                                    "A request for one file."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "path": "String"
+                                    }
+                                ],
+                                "fn_body": "azul_core::share::ShareRequest::file(path)"
+                            },
+                            "files": {
+                                "doc": [
+                                    "A request for these files (paths)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "paths": "StringVec"
+                                    }
+                                ],
+                                "fn_body": "azul_core::share::ShareRequest::files(paths)"
+                            },
+                            "create": {
+                                "doc": [
+                                    "A request with no items yet."
+                                ],
+                                "fn_args": [],
+                                "fn_body": "azul_core::share::ShareRequest::new()"
+                            },
+                            "text": {
+                                "doc": [
+                                    "A request for a text."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "text": "String"
+                                    }
+                                ],
+                                "fn_body": "azul_core::share::ShareRequest::text(text)"
+                            },
+                            "url": {
+                                "doc": [
+                                    "A request for a link."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "url": "String"
+                                    }
+                                ],
+                                "fn_body": "azul_core::share::ShareRequest::url(url)"
+                            }
+                        },
+                        "functions": {
+                            "with_anchor": {
+                                "doc": [
+                                    "This request anchored at `rect` (window coordinates): the button the user pressed."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "rect": "LogicalRect"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareRequest"
+                                },
+                                "fn_body": "object.with_anchor(rect)"
+                            },
+                            "with_item": {
+                                "doc": [
+                                    "This request with one more item."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "item": "ShareItem"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareRequest"
+                                },
+                                "fn_body": "object.with_item(item)"
+                            },
+                            "with_open_with": {
+                                "doc": [
+                                    "This request as \"Open with...\" (see `ShareRequest::open_with`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "open_with": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareRequest"
+                                },
+                                "fn_body": "object.with_open_with(open_with)"
+                            },
+                            "with_title": {
+                                "doc": [
+                                    "This request with the sheet's title / the mail's subject."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "title": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareRequest"
+                                },
+                                "fn_body": "object.with_title(title)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "OpenAction": {
+                        "doc": [
+                            "What the sender asked the app to do with what it handed over."
+                        ],
+                        "external": "azul_core::open_files::OpenAction",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "View": {
+                                    "doc": [
+                                        "Show it (Android `ACTION_VIEW`, iOS \"Open in\" of a viewer)."
+                                    ]
+                                },
+                                "Edit": {
+                                    "doc": [
+                                        "Edit it, and write it back where it came from if the app can (Android `ACTION_EDIT`, a file opened in place)."
+                                    ]
+                                },
+                                "Send": {
+                                    "doc": [
+                                        "It was shared to the app (Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE`): the app imports it (a mail attachment, a picture",
+                                        "from the gallery, a text from a browser)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "OpenRequest": {
+                        "doc": [
+                            "What the system asked the app to open, as `CallbackInfo::get_open_request` reports it inside the app's open handler."
+                        ],
+                        "external": "azul_core::open_files::OpenRequest",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "action": {
+                                    "type": "OpenAction",
+                                    "doc": [
+                                        "What the sender wants done with the items."
+                                    ]
+                                },
+                                "items": {
+                                    "type": "OpenedItemVec",
+                                    "doc": [
+                                        "The items, in the order the system gave them (at most 64; `skipped` counts the ones left out)."
+                                    ]
+                                },
+                                "launched_app": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "This request is what started the app (the app was not running): its first window is not up yet or just came up."
+                                    ]
+                                },
+                                "skipped": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "How many items the system sent beyond the limit of 64 and the engine left out; `0` for nearly every request."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "OpenedItem": {
+                        "doc": [
+                            "One file, link or text the app is asked to open."
+                        ],
+                        "external": "azul_core::open_files::OpenedItem",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A file: the name the sender's file manager shows (\"Report.pdf\"), safe as a file name (no separator, no control character);",
+                                        "empty for a link and a text."
+                                    ]
+                                },
+                                "mime": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A file: the MIME type the system or the file's name says (\"application/pdf\"), `application/octet-stream` when neither",
+                                        "knows; empty for a link and a text."
+                                    ]
+                                },
+                                "uri": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A file: where it came from, opaque (a `content://` URI on Android, a file URL on iOS).",
+                                        "",
+                                        "It is what a write-back or a \"reveal in\" needs; empty when the copy is all there is (a file the app was handed inside its own",
+                                        "folder)."
+                                    ]
+                                },
+                                "text": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A link: the URL. A text: the text. A file: empty."
+                                    ]
+                                },
+                                "path": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "A file: the working copy in the app's own folder, which `std::fs` and every decoder open; `None` when there is none",
+                                        "(`OpenedItem::error` says why). The copy is the app's: it may change or delete it."
+                                    ]
+                                },
+                                "error": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "Why this item has no `path` (too large for a copy, the provider could not be read, the name was refused); `None` when it has",
+                                        "one, or for a link and a text."
+                                    ]
+                                },
+                                "size": {
+                                    "type": "OptionU64",
+                                    "doc": [
+                                        "A file: its size in bytes where the system said it; `None` when it did not."
+                                    ]
+                                },
+                                "kind": {
+                                    "type": "OpenedKind",
+                                    "doc": [
+                                        "File, link or text."
+                                    ]
+                                },
+                                "writable": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The sender allows the app to write the file back where it came from (`ACTION_EDIT` with a write grant, a file opened in place)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "OpenedKind": {
+                        "doc": [
+                            "What an `OpenedItem` is."
+                        ],
+                        "external": "azul_core::open_files::OpenedKind",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "File": {
+                                    "doc": [
+                                        "A file: `OpenedItem::path` is its working copy."
+                                    ]
+                                },
+                                "Url": {
+                                    "doc": [
+                                        "A link (`mailto:someone@example.org`, `geo:48.5,8.6`, an `https` link of a declared host): `OpenedItem::text` is the URL."
+                                    ]
+                                },
+                                "Text": {
+                                    "doc": [
+                                        "A text shared to the app: `OpenedItem::text` is the text."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "ShareStatus": {
+                        "doc": [
+                            "What `CallbackInfo::share` answers: the sheet is up, or why it is not. Never silent."
+                        ],
+                        "external": "azul_core::share::ShareStatus",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Shown": {
+                                    "doc": [
+                                        "The system's sheet (Android's chooser, iOS's activity view) is showing."
+                                    ]
+                                },
+                                "Unsupported": {
+                                    "type": "String",
+                                    "doc": [
+                                        "This platform has no share sheet (a desktop); the reason says so. The app offers what it can instead (reveal the file, copy",
+                                        "the link) and asks `CallbackInfo::can_share` before it shows a Share button."
+                                    ]
+                                },
+                                "Failed": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The platform has a sheet and could not show it: no app can handle the request, a file could not be copied or the system",
+                                        "refused to start it. The reason is for the person."
+                                    ]
+                                },
+                                "Refused": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The request is not valid: no item, too many, a file name or size over the limit, or \"open with\" with anything but one",
+                                        "file. Nothing was started or copied; the reason says which."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ShareItemVecSlice": {
+                        "external": "azul_core::share::ShareItemVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "ShareItem",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "OpenedItemVecSlice": {
+                        "external": "azul_core::open_files::OpenedItemVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "OpenedItem",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
                         "repr": "C"
                     }
                 }
@@ -27474,6 +28281,110 @@
                                     ]
                                 },
                                 "fn_body": "object.set_system_language_override(locale)"
+                            },
+                            "can_share": {
+                                "doc": [
+                                    "Returns whether this app can show a share sheet now; ask before a Share button is shown."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "object.can_share()"
+                            },
+                            "documents": {
+                                "doc": [
+                                    "Returns a handle on the app's `Documents`: the files and folders the person owns, by locator.",
+                                    "",
+                                    "A locator is a path on a desktop, an Android `content://` URI or an iOS bookmarked folder. Failures say what to do next",
+                                    "(`Denied`: ask for the folder again, `NotFound`: forget it, `TimedOut`: retry). The handle is `Clone + Send + Sync`; every",
+                                    "call blocks until the platform answers, so take it here and call from a worker thread."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "Documents"
+                                },
+                                "fn_body": "object.documents()"
+                            },
+                            "get_open_request": {
+                                "doc": [
+                                    "Returns what the system asks the app to open, inside the open handler; `None` in any other callback.",
+                                    "",
+                                    "The items are files (a working copy in the app's folder with the name, type and size the sender gave), links or texts;",
+                                    "`action` says what the sender wants done: `View`, `Edit` or `Send`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionOpenRequest"
+                                },
+                                "fn_body": "object.get_open_request().into()"
+                            },
+                            "set_open_handler": {
+                                "doc": [
+                                    "Installs the app's open handler, replacing any earlier one.",
+                                    "",
+                                    "`callback` runs with `data` whenever the system asks the app to open something: a file another app shared to it or opened",
+                                    "with it, a link of a scheme the app declared, or a shared text. Read what with `get_open_request`. A request that",
+                                    "arrives before the handler is installed (the one that started the app) is kept, at most 16, and delivered when the handler",
+                                    "is set. An app without a handler never hears of the requests; the types it opens are declared in `[[app.documents]]` of",
+                                    "`scripts/demo_apps.toml`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "data": "RefAny"
+                                    },
+                                    {
+                                        "callback": "CallbackType"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "data": [
+                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
+                                    ],
+                                    "callback": [
+                                        "Callback of type `CallbackType` invoked by `CallbackInfo::set_open_handler` (`CallbackType` callback wrapper)."
+                                    ]
+                                },
+                                "fn_body": "object.set_open_handler(data, azul_layout::callbacks::Callback::create(callback).to_core())"
+                            },
+                            "share": {
+                                "doc": [
+                                    "Hands files, a text or a link to another app through the system's share sheet.",
+                                    "",
+                                    "Android shows the chooser, iOS the activity view; with `request.open_with` the one file goes only to apps that can open it.",
+                                    "Call it from the callback of the person's tap. The answer is `Shown` when the sheet is up, `Unsupported` with the reason",
+                                    "where the platform has none, `Failed` when it could not be shown and `Refused` when the request is not valid (no item, too",
+                                    "many, a name or size over the limit). What the person then does in the sheet is not reported.",
+                                    "",
+                                    "Files are copied for the receiver under the names the request gives them; the copies are removed after a day."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "request": "ShareRequest"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareStatus"
+                                },
+                                "fn_body": "object.share(request)"
                             }
                         },
                         "repr": "C"
@@ -235611,6 +236522,857 @@
                             ],
                             "returns": null
                         }
+                    },
+                    "DocumentEntryVec": {
+                        "external": "azul_core::documents::DocumentEntryVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "DocumentEntry",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "DocumentEntryVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `DocumentEntryVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "DocumentEntryVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `DocumentEntryVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "DocumentEntryVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "document_entry_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "document_entry_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "document_entry_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `DocumentEntryVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "DocumentEntry"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "DocumentEntryVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `DocumentEntryVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const DocumentEntry"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "DocumentEntryVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionDocumentEntry"
+                                },
+                                "fn_body": "document_entry_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `DocumentEntryVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "DocumentEntryVecSlice"
+                                },
+                                "fn_body": "document_entry_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "DocumentEntryVecSlice"
+                                },
+                                "fn_body": "document_entry_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "PlaceVec": {
+                        "external": "azul_core::documents::PlaceVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "Place",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "PlaceVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `PlaceVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "PlaceVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `PlaceVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "PlaceVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "place_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "place_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "place_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `PlaceVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "Place"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "PlaceVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `PlaceVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const Place"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "PlaceVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionPlace"
+                                },
+                                "fn_body": "place_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `PlaceVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "PlaceVecSlice"
+                                },
+                                "fn_body": "place_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "PlaceVecSlice"
+                                },
+                                "fn_body": "place_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "ShareItemVec": {
+                        "external": "azul_core::share::ShareItemVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "ShareItem",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "ShareItemVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `ShareItemVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "ShareItemVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `ShareItemVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareItemVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "share_item_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "share_item_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "share_item_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `ShareItemVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "ShareItem"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareItemVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `ShareItemVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const ShareItem"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareItemVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionShareItem"
+                                },
+                                "fn_body": "share_item_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `ShareItemVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareItemVecSlice"
+                                },
+                                "fn_body": "share_item_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ShareItemVecSlice"
+                                },
+                                "fn_body": "share_item_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "ShareItemVecDestructor": {
+                        "external": "azul_core::share::ShareItemVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "ShareItemVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ShareItemVecDestructorType": {
+                        "external": "azul_core::share::ShareItemVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "ShareItemVec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        }
+                    },
+                    "DocumentEntryVecDestructor": {
+                        "external": "azul_core::documents::DocumentEntryVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "DocumentEntryVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "DocumentEntryVecDestructorType": {
+                        "external": "azul_core::documents::DocumentEntryVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "DocumentEntryVec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        },
+                        "repr": "C"
+                    },
+                    "OpenedItemVec": {
+                        "external": "azul_core::open_files::OpenedItemVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "OpenedItem",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "OpenedItemVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `OpenedItemVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "OpenedItemVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `OpenedItemVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OpenedItemVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "opened_item_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "opened_item_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "opened_item_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `OpenedItemVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "OpenedItem"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OpenedItemVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `OpenedItemVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const OpenedItem"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OpenedItemVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionOpenedItem"
+                                },
+                                "fn_body": "opened_item_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `OpenedItemVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OpenedItemVecSlice"
+                                },
+                                "fn_body": "opened_item_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OpenedItemVecSlice"
+                                },
+                                "fn_body": "opened_item_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "OpenedItemVecDestructor": {
+                        "external": "azul_core::open_files::OpenedItemVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "OpenedItemVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OpenedItemVecDestructorType": {
+                        "external": "azul_core::open_files::OpenedItemVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "OpenedItemVec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        },
+                        "repr": "C"
+                    },
+                    "PlaceVecDestructor": {
+                        "external": "azul_core::documents::PlaceVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "PlaceVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "PlaceVecDestructorType": {
+                        "external": "azul_core::documents::PlaceVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "PlaceVec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        },
+                        "repr": "C"
                     }
                 }
             },
@@ -247527,6 +249289,192 @@
                             }
                         ],
                         "repr": "C, u8"
+                    },
+                    "OptionDocumentOrigin": {
+                        "external": "azul_core::documents::OptionDocumentOrigin",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {},
+                                "Some": {
+                                    "type": "DocumentOrigin"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OptionExportResult": {
+                        "external": "azul_layout::desktop::dialogs::OptionExportResult",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {},
+                                "Some": {
+                                    "type": "ExportResult"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OptionFolderPickResult": {
+                        "external": "azul_layout::desktop::dialogs::OptionFolderPickResult",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {},
+                                "Some": {
+                                    "type": "FolderPickResult"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OptionShareItem": {
+                        "external": "azul_core::share::OptionShareItem",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Eq",
+                            "Hash",
+                            "Ord",
+                            "PartialEq",
+                            "PartialOrd"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "ShareItem",
+                                    "doc": [
+                                        "Some value of type ShareItem"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OptionOpenRequest": {
+                        "external": "azul_core::open_files::OptionOpenRequest",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {},
+                                "Some": {
+                                    "type": "OpenRequest"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OptionDocumentEntry": {
+                        "external": "azul_core::documents::OptionDocumentEntry",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Eq",
+                            "Hash",
+                            "Ord",
+                            "PartialEq",
+                            "PartialOrd"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "DocumentEntry",
+                                    "doc": [
+                                        "Some value of type DocumentEntry"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OptionOpenedItem": {
+                        "external": "azul_core::open_files::OptionOpenedItem",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Eq",
+                            "Hash",
+                            "Ord",
+                            "PartialEq",
+                            "PartialOrd"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "OpenedItem",
+                                    "doc": [
+                                        "Some value of type OpenedItem"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OptionPlace": {
+                        "external": "azul_core::documents::OptionPlace",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Eq",
+                            "Hash",
+                            "Ord",
+                            "PartialEq",
+                            "PartialOrd"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "Place",
+                                    "doc": [
+                                        "Some value of type Place"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
                     }
                 }
             },
@@ -250851,6 +252799,161 @@
                                 },
                                 "Err": {
                                     "type": "String"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "DocumentError": {
+                        "doc": [
+                            "Why a call on a document did not do what was asked. Each says what the app does next."
+                        ],
+                        "external": "azul_core::documents::DocumentError",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "NotFound": {
+                                    "type": "String",
+                                    "doc": [
+                                        "It is not there (any more): moved, deleted, a folder the person removed. Forget the locator."
+                                    ]
+                                },
+                                "Denied": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The permission is not there: the person took the grant back, or never gave one for this place. Ask for the folder again."
+                                    ]
+                                },
+                                "TimedOut": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The provider did not answer in time (a cloud drive, a network share). Retry, or tell the person."
+                                    ]
+                                },
+                                "Unsupported": {
+                                    "type": "String",
+                                    "doc": [
+                                        "This platform or provider cannot do this (rename inside a read-only provider, thumbnails of a folder)."
+                                    ]
+                                },
+                                "Exists": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The name is taken: a file or folder of that name is there already."
+                                    ]
+                                },
+                                "NotADirectory": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A file where a folder was needed."
+                                    ]
+                                },
+                                "Cancelled": {
+                                    "doc": [
+                                        "The call was stopped by the caller; nothing was changed."
+                                    ]
+                                },
+                                "Failed": {
+                                    "type": "String",
+                                    "doc": [
+                                        "Anything else the platform said, in its words."
+                                    ]
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "describe": {
+                                "doc": [
+                                    "Returns the words for the person: what happened and to which entry."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "String"
+                                },
+                                "fn_body": "object.describe().into()"
+                            }
+                        },
+                        "repr": "C, u8"
+                    },
+                    "ResultDocumentEntryDocumentError": {
+                        "external": "azul_core::documents::ResultDocumentEntryDocumentError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "DocumentEntry"
+                                },
+                                "Err": {
+                                    "type": "DocumentError"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultDocumentEntryVecDocumentError": {
+                        "external": "azul_core::documents::ResultDocumentEntryVecDocumentError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "DocumentEntryVec"
+                                },
+                                "Err": {
+                                    "type": "DocumentError"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultEmptyStructDocumentError": {
+                        "external": "azul_core::documents::ResultEmptyStructDocumentError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "EmptyStruct"
+                                },
+                                "Err": {
+                                    "type": "DocumentError"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultU8VecDocumentError": {
+                        "external": "azul_core::documents::ResultU8VecDocumentError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "U8Vec"
+                                },
+                                "Err": {
+                                    "type": "DocumentError"
                                 }
                             }
                         ],
@@ -272705,6 +274808,633 @@
                                 "fn_body": "azul_layout::file::DiskSpace::format_bytes(bytes).into()"
                             }
                         },
+                        "repr": "C"
+                    },
+                    "AllFilesAccess": {
+                        "doc": [
+                            "What the app is allowed to do with the device's shared storage as a plain folder (\"All files access\")."
+                        ],
+                        "external": "azul_core::documents::AllFilesAccess",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Granted": {
+                                    "doc": [
+                                        "The person gave it."
+                                    ]
+                                },
+                                "NotGranted": {
+                                    "doc": [
+                                        "The app was built to use it and the person has not given it: `request_all_files_access` opens the system's page for it."
+                                    ]
+                                },
+                                "Unavailable": {
+                                    "doc": [
+                                        "This build or platform has no such thing (it is not a build with `all_files_access`, or not Android)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "DocumentEntry": {
+                        "doc": [
+                            "What the platform says of one file or folder."
+                        ],
+                        "external": "azul_core::documents::DocumentEntry",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "uri": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The locator: what `Documents` takes to read, write, list or delete this entry. Opaque; a path on a desktop, a `content://`",
+                                        "URI on Android."
+                                    ]
+                                },
+                                "name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The name the person sees (\"Report.pdf\", \"Downloads\")."
+                                    ]
+                                },
+                                "mime": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The MIME type (`application/pdf`, `inode/directory` for a folder); `application/octet-stream` when the platform does not know."
+                                    ]
+                                },
+                                "size": {
+                                    "type": "OptionU64",
+                                    "doc": [
+                                        "Bytes of a file where the platform says; `None` for a folder and for a file whose size it does not know."
+                                    ]
+                                },
+                                "modified_ms": {
+                                    "type": "OptionU64",
+                                    "doc": [
+                                        "When it was last changed, in milliseconds since the Unix epoch, where the platform says."
+                                    ]
+                                },
+                                "is_dir": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "A folder."
+                                    ]
+                                },
+                                "can_write": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The app may write the file (replace its content) or, for a folder, create entries in it."
+                                    ]
+                                },
+                                "can_delete": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The app may delete it."
+                                    ]
+                                },
+                                "can_rename": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The app may rename it."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "Documents": {
+                        "doc": [
+                            "A handle on the platform's files and folders: clone it, move it to a worker thread and call it there.",
+                            "",
+                            "Every clone shares one backend, which is dropped with the last of them. The handle is one pointer to the shared backend and a flag,",
+                            "like the other handles of the API (`HttpClient`)."
+                        ],
+                        "external": "azul_layout::documents::Documents",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "Drop"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "c_void",
+                                    "ref_kind": "mutptr",
+                                    "doc": [
+                                        "The backend, shared by every clone."
+                                    ]
+                                },
+                                "run_destructor": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The C view of the handle runs the destructor of the box only for a handle it owns."
+                                    ]
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "all_files_access": {
+                                "doc": [
+                                    "Returns whether the app may use the device's shared storage as plain folders."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "AllFilesAccess"
+                                },
+                                "fn_body": "object.all_files_access()"
+                            },
+                            "backend_name": {
+                                "doc": [
+                                    "Returns the name of the backend behind this handle."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "String"
+                                },
+                                "fn_body": "object.backend_name().into()"
+                            },
+                            "children": {
+                                "doc": [
+                                    "Lists the entries of a folder, folders first, then by name; at most 20000.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound`, `Denied` (the grant was taken back), `NotADirectory`, `TimedOut`, or what the platform said."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "locator": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultDocumentEntryVecDocumentError"
+                                },
+                                "fn_body": "object.children(locator).into()"
+                            },
+                            "create_dir": {
+                                "doc": [
+                                    "Creates a new folder called `name` in the folder `parent`; `name` is one plain segment.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Exists`, `NotFound` (the parent), `Denied`, `TimedOut`, or what the platform said."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "parent": "String"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultDocumentEntryDocumentError"
+                                },
+                                "fn_body": "object.create_dir(parent, name).into()"
+                            },
+                            "create_file": {
+                                "doc": [
+                                    "Creates a new empty file called `name` of the type `mime` in the folder `parent`; `name` is one plain segment.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Exists`, `NotFound` (the folder), `Denied`, `TimedOut`, or what the platform said."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "parent": "String"
+                                    },
+                                    {
+                                        "name": "String"
+                                    },
+                                    {
+                                        "mime": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultDocumentEntryDocumentError"
+                                },
+                                "fn_body": "object.create_file(parent, name, mime).into()"
+                            },
+                            "forget": {
+                                "doc": [
+                                    "Releases a granted place: the permission goes, the folder is untouched.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "Why the platform could not release it."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "locator": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultEmptyStructDocumentError"
+                                },
+                                "fn_body": "object.forget(locator).into()"
+                            },
+                            "origin": {
+                                "doc": [
+                                    "Returns where the working copy at `working_copy` came from (a file another app opened this app with, a file the person",
+                                    "picked), or `None` for a file that was not opened from somewhere else."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "working_copy": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionDocumentOrigin"
+                                },
+                                "fn_body": "object.origin(working_copy)"
+                            },
+                            "places": {
+                                "doc": [
+                                    "Returns the places the app may list without asking: its own storage, the folders the person granted and, where given, shared storage."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "PlaceVec"
+                                },
+                                "fn_body": "object.places()"
+                            },
+                            "read": {
+                                "doc": [
+                                    "Reads up to `len` bytes of a file from `offset`: fewer at its end, none past it. At most 64 MiB a call.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Failed` for a `len` over the limit, `NotFound`, `Denied`, `TimedOut`, or what the platform said."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "locator": "String"
+                                    },
+                                    {
+                                        "offset": "u64"
+                                    },
+                                    {
+                                        "len": "u64"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultU8VecDocumentError"
+                                },
+                                "fn_body": "object.read(locator, offset, len).into()"
+                            },
+                            "remove": {
+                                "doc": [
+                                    "Deletes a file, or a folder with everything in it.",
+                                    "",
+                                    "The method is called `remove` because `delete` is the name of the destructor the bindings generate for a handle.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound`, `Denied`, `Unsupported`, or what the platform said."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "locator": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultEmptyStructDocumentError"
+                                },
+                                "fn_body": "object.remove(locator).into()"
+                            },
+                            "rename": {
+                                "doc": [
+                                    "Renames an entry in place; the answer carries the new locator.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Exists` when the name is taken, `NotFound`, `Denied`, `Unsupported`, or what the platform said."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "locator": "String"
+                                    },
+                                    {
+                                        "new_name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultDocumentEntryDocumentError"
+                                },
+                                "fn_body": "object.rename(locator, new_name).into()"
+                            },
+                            "request_all_files_access": {
+                                "doc": [
+                                    "Opens the system's page where the person can give \"All files access\"; call it from the callback of the person's tap."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "object.request_all_files_access()"
+                            },
+                            "stat": {
+                                "doc": [
+                                    "Returns what the platform says of one entry.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound`, `Denied`, `TimedOut`, or what the platform said."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "locator": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultDocumentEntryDocumentError"
+                                },
+                                "fn_body": "object.stat(locator).into()"
+                            },
+                            "write": {
+                                "doc": [
+                                    "Replaces the content of an existing file with `bytes`.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound`, `Denied`, `TimedOut`, or what the platform said (the file is as it was)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "locator": "String"
+                                    },
+                                    {
+                                        "bytes": "U8Vec"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultDocumentEntryDocumentError"
+                                },
+                                "fn_body": "object.write(locator, bytes).into()"
+                            },
+                            "write_back": {
+                                "doc": [
+                                    "Saves the working copy at `working_copy` back where it came from.",
+                                    "",
+                                    "The bytes of the copy replace the original (through the same call as `Documents::write`) and the answer is the original as",
+                                    "it is now. `Unsupported` means the file has no origin, `Denied` that it was opened read-only (offer",
+                                    "`FileDialog::export_bytes` instead) and `Failed` that the copy is over the limit of the inbox (256 MiB).",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "The reasons above, or what `Documents::write` says; the original is as it was when the answer is an error."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "working_copy": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultDocumentEntryDocumentError"
+                                },
+                                "fn_body": "object.write_back(working_copy).into()"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "DocumentOrigin": {
+                        "doc": [
+                            "Where a working copy came from (a file another app opened this one with, a file the person picked): what a save writes back to."
+                        ],
+                        "external": "azul_core::documents::DocumentOrigin",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "uri": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The locator `Documents` takes."
+                                    ]
+                                },
+                                "writable": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The sender or the picker granted writing to it; a copy with `false` is saved with `export_bytes`."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "Place": {
+                        "doc": [
+                            "A folder the app was granted and may use again without asking: what `AzDrive` lists as \"On this phone\"."
+                        ],
+                        "external": "azul_core::documents::Place",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "uri": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The locator of the folder: pass it to `Documents::children`."
+                                    ]
+                                },
+                                "name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "What the person sees (\"Downloads\", \"Documents\", \"Camera\")."
+                                    ]
+                                },
+                                "granted_ms": {
+                                    "type": "OptionU64",
+                                    "doc": [
+                                        "When the grant was given, in milliseconds since the Unix epoch; `None` when the platform does not say."
+                                    ]
+                                },
+                                "kind": {
+                                    "type": "PlaceKind",
+                                    "doc": [
+                                        "What kind of place it is."
+                                    ]
+                                },
+                                "writable": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The app may write into it (the grant includes writing)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "PlaceKind": {
+                        "doc": [
+                            "Where a `Place` comes from."
+                        ],
+                        "external": "azul_core::documents::PlaceKind",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "AppStorage": {
+                                    "doc": [
+                                        "The app's own storage (always there, needs no grant)."
+                                    ]
+                                },
+                                "Granted": {
+                                    "doc": [
+                                        "A folder the person granted with the system's folder picker (Android: a persisted tree grant; iOS: a bookmarked folder)."
+                                    ]
+                                },
+                                "SharedStorage": {
+                                    "doc": [
+                                        "The device's shared storage as a plain folder, after the person gave the app \"All files access\" (Android, an app built with",
+                                        "`all_files_access`) or on a desktop."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "DocumentEntryVecSlice": {
+                        "external": "azul_core::documents::DocumentEntryVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "DocumentEntry",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "PlaceVecSlice": {
+                        "external": "azul_core::documents::PlaceVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "Place",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
                         "repr": "C"
                     }
                 }
