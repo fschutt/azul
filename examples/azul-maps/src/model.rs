@@ -181,11 +181,82 @@ impl TravelMode {
     }
 }
 
+/// The longest `geo:` link read, in characters: a link is far shorter, a longer text (a pasted page) is no link.
+pub const MAX_GEO_LINK_CHARS: usize = 2048;
+
+/// The place a `geo:` link names (RFC 5870, what the phones' map links and share sheets write): `geo:48.7784,9.18`, with an altitude, `;u=` or
+/// `;crs=` parameters or `?z=15` after it, or Android's `geo:0,0?q=48.7784,9.18(Stuttgart)`; the label is what the link puts in brackets.
+/// `None` for anything else: a link that asks for a search by name, a place off the map, another scheme, a text too long to be a link.
+#[must_use]
+pub fn parse_geo_place(text: &str) -> Option<((f64, f64), Option<String>)> {
+    let text = text.trim();
+    if text.chars().nth(MAX_GEO_LINK_CHARS).is_some() {
+        return None;
+    }
+    let scheme = text.get(..4)?;
+    if !scheme.eq_ignore_ascii_case("geo:") {
+        return None;
+    }
+    let rest = &text[4..];
+    let (path, query) = match rest.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (rest, None),
+    };
+    let mut coordinates = path.split(';').next()?.split(',');
+    let lat: f64 = coordinates.next()?.trim().parse().ok()?;
+    let lon: f64 = coordinates.next()?.trim().parse().ok()?;
+    let on_the_map = |lat: f64, lon: f64| lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0;
+    if lat == 0.0 && lon == 0.0 {
+        // Android's convention: no position of its own, the place is in `q=lat,lon(label)`
+        let q = percent_decoded(query?.split('&').find_map(|pair| pair.strip_prefix("q="))?);
+        let (coordinates, label) = match q.split_once('(') {
+            Some((coordinates, label)) => {
+                let label = label.trim_end_matches(')').trim();
+                (coordinates, (!label.is_empty()).then(|| label.to_string()))
+            }
+            None => (q.as_str(), None),
+        };
+        // the coordinates only: a name (a search) is no place, and this must not read a geo link again
+        let (lat, lon) = parse_coordinates(coordinates)?;
+        return Some(((lat, lon), label));
+    }
+    on_the_map(lat, lon).then_some(((lat, lon), None))
+}
+
+/// `text` with its `%XX` escapes and its `+` read: what a link's query carries (a sequence that is no escape stays as it is).
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit() => {
+                let hex = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
+                out.push(hex(bytes[i + 1]) * 16 + hex(bytes[i + 2]));
+                i += 2;
+            }
+            other => out.push(other),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// A place in a travel field: `lat, lon` (`37.7749, -122.4194`, the comma
-/// optional) or the way the app writes a place (`37.7749° N 122.4194° W`).
-/// `None` for anything else - there is no geocoder yet.
+/// optional), the way the app writes a place (`37.7749° N 122.4194° W`) or a
+/// `geo:` link ([`parse_geo_place`]).
+/// `None` for anything else - a name is searched, not read.
 #[must_use]
 pub fn parse_place(text: &str) -> Option<(f64, f64)> {
+    if let Some((at, _label)) = parse_geo_place(text) {
+        return Some(at);
+    }
+    parse_coordinates(text)
+}
+
+/// The coordinates written as numbers (the part of [`parse_place`] that is no link).
+fn parse_coordinates(text: &str) -> Option<(f64, f64)> {
     let cleaned: String = text
         .chars()
         .map(|c| if c == ',' || c == ';' || c == '\u{b0}' { ' ' } else { c })
@@ -687,3 +758,7 @@ mod model_shift_test;
 #[cfg(test)]
 #[path = "pins_cap_test.rs"]
 mod pins_cap_test;
+
+#[cfg(test)]
+#[path = "geo_link_test.rs"]
+mod geo_link_test;
