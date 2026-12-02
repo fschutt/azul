@@ -508,8 +508,8 @@ INTERACTIONS = [
 # capabilities that make the event visibly change something; a liveness
 # assertion is attached ONLY when the widget has one of them, and the whole
 # (widget x event) cell is asserted the OTHER way round when it has none.
-# `ops` is the debug op(s) the event drives, which is what the wave-1 split
-# consults so a cell whose op the runner refuses is never generated first.
+# `ops` is the debug op(s) the event drives; the runner-gap report reads it to
+# count the cells whose op the runner refuses.
 #
 # Two structural rules learned the hard way, encoded here rather than in prose:
 #
@@ -714,9 +714,9 @@ COVER_CB = {}
 COVER_OP = {}
 COVER_MGR = {}
 COVER_FAM = {}
-# line text -> the ops it drives. The wave-1 split reads this, so a line that
-# drives an op the headless runner refuses is deferred by DERIVATION rather than
-# by a hand-kept list that rots the moment the runner grows the missing arm.
+# line text -> the ops it drives. The runner-gap report reads this, so a line
+# that drives an op the headless runner refuses is counted by derivation rather
+# than by a hand-kept list that rots once the runner grows the missing arm.
 LINE_OPS = {}
 
 
@@ -2366,22 +2366,13 @@ assert not _bad, (
 body = "\n".join(_text) + "\n"
 
 # ─────────────────────────────────────────────────────────────────────────
-# 3b. WAVE 1 — the subset that the HEADLESS RUNNER can execute faithfully today
+# 3b. RUNNER GAPS — lines the headless runner cannot drive faithfully today
 # ─────────────────────────────────────────────────────────────────────────
-# The corpus is a specification and keeps every line, including the ones the
-# runner cannot yet drive: those lines are correct and the runner is what is
-# deficient (it now records each such `CallbackChange` via `unsupported()` and
-# FAILS the scenario, rather than reporting a vacuous pass).
-#
-# But there is no point spending LLM budget generating a test that is guaranteed
-# to red on the harness rather than on the engine. So a second file carries the
-# subset worth generating first. Same lines, byte for byte, so the artifacts are
-# shared with the full corpus and nothing is regenerated later.
-#
-# Membership is DERIVED, not hand-listed: when the missing runner arms land, the
-# `unsupported(...)` call sites disappear and re-running this script promotes
-# those lines into Wave 1 automatically.
-WAVE1 = os.path.join(ROOT, "scripts", "E2E_TESTS_WAVE1.txt")
+# The corpus keeps every line. A line whose scenario raises a CallbackChange the
+# runner refuses fails with an "unsupported" message, which is the right result:
+# the runner is what is missing. This section only counts those lines per
+# reason, so the report says which runner arms are worth porting next. The list
+# is read from runner.rs, so a ported arm drops out of the count by itself.
 
 
 def refused_change_variants():
@@ -2412,7 +2403,7 @@ def unsupported_callback_fns():
             unmapped.append(v)
     assert not unmapped, (
         "gen_e2e_cases: runner.rs marks CallbackChange::%s unsupported but no CallbackInfo fn "
-        "maps to it — add an alias so the wave split cannot rot." % unmapped)
+        "maps to it — add an alias so the gap report cannot rot." % unmapped)
     return fns
 
 
@@ -2424,7 +2415,7 @@ UNSUPPORTED_FNS = unsupported_callback_fns()
 # `CallbackChange::InjectNativeGesture`, which the runner refuses by name. The
 # zombie check looks at the op DISPATCH; the policy looks at the op TABLE;
 # neither can see the CallbackChange in between. So map the refusals down to the
-# DEBUG OPS that raise them and let the wave split read that. The mapping is
+# DEBUG OPS that raise them and let the gap report read that. The mapping is
 # asserted TOTAL against the runner's call sites, so a new refusal cannot be
 # silently ignored, and a refusal that disappears auto-promotes its lines.
 REFUSED_CHANGE_OPS = {
@@ -2448,8 +2439,8 @@ REFUSED_CHANGE_OPS = {
 _unmapped = REFUSED_CHANGES - set(REFUSED_CHANGE_OPS)
 assert not _unmapped, (
     "gen_e2e_cases: runner.rs refuses CallbackChange::%s but REFUSED_CHANGE_OPS does not say which "
-    "debug op(s) raise it — add a row (an empty list is fine when no op reaches it) so wave 1 "
-    "cannot silently include a red-on-arrival line." % sorted(_unmapped))
+    "debug op(s) raise it — add a row (an empty list is fine when no op reaches it) so the gap "
+    "report counts every line that fails on the runner." % sorted(_unmapped))
 REFUSED_OPS = {o for v in REFUSED_CHANGES for o in REFUSED_CHANGE_OPS[v]}
 # The caret blink is armed by a FOCUS CHANGE, not by an op, so no op name
 # identifies it; the phrase does.
@@ -2463,11 +2454,9 @@ HOSTLESS_MANAGERS = {"biometric", "clipboard", "file_drop", "gamepad", "geolocat
                      "keyring", "permission", "sensors", "device_events", "eyedropper"}
 
 
-def wave1_defer(line):
-    """Reason this line is NOT in wave 1, or None if it is."""
+def runner_gap(line):
+    """Why the headless runner cannot drive this line today, or None if it can."""
     tag = line[1:line.index("]")]
-    if tag.startswith("compose/"):
-        return "multi-stage chain: needs text editing + gesture injection end to end"
     if tag.startswith("manager/") and tag.split("/", 1)[1] in HOSTLESS_MANAGERS:
         return "manager needs an OS facility the headless runner does not mock"
     m = re.search(r"CallbackInfo::([a-z_0-9]+)", line)
@@ -2487,24 +2476,13 @@ def wave1_defer(line):
     return None
 
 
-_wave1, _defer = [], Counter()
-for l in _text:
-    why = wave1_defer(l)
-    if why:
-        _defer[why] += 1
-    else:
-        _wave1.append(l)
-wave1_body = "\n".join(_wave1) + "\n"
+_gaps = Counter(g for g in map(runner_gap, _text) if g)
 
 if "--check" in sys.argv:
-    ok = (read(OUT) if os.path.exists(OUT) else "") == body
-    ok = ok and (read(WAVE1) if os.path.exists(WAVE1) else "") == wave1_body
-    sys.exit(0 if ok else 1)
+    sys.exit(0 if (read(OUT) if os.path.exists(OUT) else "") == body else 1)
 
 with open(OUT, "w", encoding="utf-8") as f:
     f.write(body)
-with open(WAVE1, "w", encoding="utf-8") as f:
-    f.write(wave1_body)
 
 
 def table(title, universe, cover, excluded=()):
@@ -2520,10 +2498,10 @@ def table(title, universe, cover, excluded=()):
 print("wrote %s: %d lines (0 duplicates, uniqueness enforced on the normalized key)"
       % (OUT, len(LINES)))
 print("self-audit: 0 dangling referents over %d lines" % len(LINES))
-print("wrote %s: %d lines (the subset the headless runner can drive today)"
-      % (WAVE1, len(_wave1)))
-for k, v in _defer.most_common():
-    print("    deferred %5d  %s" % (v, k))
+print("runner gaps: %d lines fail on the headless runner until it gains these arms"
+      % sum(_gaps.values()))
+for k, v in _gaps.most_common():
+    print("    %5d  %s" % (v, k))
 print()
 print("COVERAGE")
 table("Callback API functions", CALLBACK_FNS, COVER_CB, excluded=CB_OUT_OF_SCOPE)
