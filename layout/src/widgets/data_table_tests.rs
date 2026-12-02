@@ -464,7 +464,7 @@ fn a_header_click_sorts_a_small_table_at_once_and_the_header_says_so() {
     assert_eq!(h.states.as_ref(), &[AccessibilityState::SortedAscending], "aria-sort");
     let mut seen = Vec::new();
     texts(header, &mut seen);
-    assert_eq!(seen, vec!["Amount \u{25B2}".to_string()]);
+    assert_eq!(seen, vec!["Amount \u{2191}".to_string()]);
     let other = &dom.children.as_ref()[0].children.as_ref()[0];
     assert!(other.root.get_accessibility_info().expect("a role").states.as_ref().is_empty());
 }

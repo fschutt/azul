@@ -1379,17 +1379,18 @@ fn row(
         &look.mark,
     )];
     if s.is_dirty() {
+        // The dot is an icon of the bundled icon font, in a box that holds the class and the name (icon resolution keeps an
+        // icon's style, not its classes): the black circle as text (U+25CF) is in no bundled face, and a start without a font
+        // cache waited for the scan of every font of the machine to lay a modified setting out.
         head.push(
-            dialog_kit::line(
-                AzString::from_const_str("\u{25CF}"),
-                FIXED_BASE,
-                &look.modified,
-            )
-            .with_ids_and_classes(dialog_kit::class(SETTING_MODIFIED_CLASS))
-            .with_accessibility_info(AccessibilityInfo::named(
-                dialog.modified_label.clone(),
-                AccessibilityRole::StaticText,
-            )),
+            Dom::create_div()
+                .with_ids_and_classes(dialog_kit::class(SETTING_MODIFIED_CLASS))
+                .with_css_props(dialog_kit::part(FIXED_BASE, &look.modified))
+                .with_accessibility_info(AccessibilityInfo::named(
+                    dialog.modified_label.clone(),
+                    AccessibilityRole::StaticText,
+                ))
+                .with_child(Dom::create_icon(AzString::from_const_str("circle"))),
         );
     }
     if s.requires_restart {
