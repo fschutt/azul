@@ -381,6 +381,13 @@ for mode in "${mode_list[@]}"; do
         python3 "$here/android_azmail.py" --out "$td/azmail" --apk "$AZ_QA_AZMAIL_APK" --tag "$orient" \
           ${AZ_QA_AZMAIL_DATA:+--data "$AZ_QA_AZMAIL_DATA"} 2>&1 | tee "$td/azmail.log"
       fi
+      # AZ_QA_TAP_PROBE=1: the popups of the e2e APK opened by REAL taps (adb input tap) on this phone in this orientation (scripts/ci/android_tap_probe.py:
+      # the debug server's `click` op does not take the Android shell's touch path, a finger does): after each tap what the engine says is open
+      # (list_popups) and what the screen shows (the accessibility dump, the device's picture), the engine's log lines of the tap
+      if [ -n "${AZ_QA_TAP_PROBE:-}" ]; then
+        bring_settings
+        python3 "$here/android_tap_probe.py" --out "$td/tap-probe" --apk "$apk" --tag "$orient" 2>&1 | tee "$td/tap-probe.log"
+      fi
     done
     adb shell wm set-ignore-orientation-request false >/dev/null 2>&1 || true
     adb shell settings put system accelerometer_rotation 1
