@@ -724,7 +724,7 @@ def run(args, logs):
                 app.until("the source list", lambda: app.has(".__azul-native-sidebar-expanded"))
                 for title in ("Favorites", "Locations", "Cloud"):
                     app.until("the section title %s" % title, lambda: app.exact(title) is not None)
-                for row in ("Quick access", "This PC", "Home", "Azlin", "Add drive...", "Documents",
+                for row in ("Quick access", "This PC", "Home", "Azlin", "Add drive\u2026", "Documents",
                             "Pictures", "Music"):
                     app.until("the source list's %s" % row, lambda: app.exact(row) is not None)
                 if not app.nodes_with_class("__azul-native-sidebar-selected"):
