@@ -8826,7 +8826,8 @@ mod tests {
             let resolved = {
                 use azul_css::props::property::CssPropertyType;
                 let cache = result.styled_dom.get_css_property_cache();
-                let state = &result.styled_dom.styled_nodes.as_container()[id].styled_node_state;
+                let styled_nodes = result.styled_dom.styled_nodes.as_container();
+                let state = &styled_nodes[id].styled_node_state;
                 cache
                     .get_property(data, &id, state, &CssPropertyType::Display)
                     .map(|p| format!("{p:?}"))
@@ -9082,7 +9083,7 @@ mod tests {
             let r: &mut RefAny = &mut g;
             if let Some(mut s) = r.downcast_mut::<RibbonUiState>() {
                 s.active_tab = idx;
-            }
+            };
         };
         let pills = |window: &HeadlessWindow| rects_by_class(window, "__azul-native-ribbon-tab").len();
 
@@ -9283,7 +9284,7 @@ mod tests {
             let r: &mut RefAny = &mut g;
             if let Some(mut s) = r.downcast_mut::<RibbonUiState>() {
                 s.active_tab = 0;
-            }
+            };
         }
         window.regenerate_layout().expect("relayout");
         window.regenerate_layout().expect("settle");
