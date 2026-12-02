@@ -20,6 +20,10 @@ api.json describes the engine. What it does not: the engine's behaviour, hand-wr
 error that names an item api.json has: add it to EXTRA_RS), and a platform the runner is not (`--target` checks one more).
 
 The checkout is changed (dll/Cargo.toml, dll/src/lib.rs, Cargo.lock): on a CI runner only (GITHUB_ACTIONS=true), or with --in-place.
+
+RUNS ON A RUNNER; NEVER ON THE 8 GB MAC. The stub is 25 to 28 thousand lines: a parse check of it alone (`rustfmt --check`) peaked at 8.8 GB of memory, and cargo,
+rustc or clippy on it or on any file generated like it is the kernel-panic class of that machine. `gen` is python only and safe anywhere; nothing that compiles, checks or
+formats the crate it writes is.
 """
 import argparse
 import os
