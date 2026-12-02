@@ -355,10 +355,7 @@ impl LayoutWindow {
         // The app's `torn` attribute tore a window off / docked it: the node hears about it like it
         // hears about a drag.
         for (node, torn, bounds) in &diff.torn_changes {
-            #[cfg(feature = "std")]
-            let now = std::time::Instant::now().into();
-            #[cfg(not(feature = "std"))]
-            let now = azul_core::task::Instant::Tick(azul_core::task::SystemTick { tick_counter: 0 });
+            let now = azul_core::task::Instant::now();
             self.pending_lifecycle_events
                 .push(azul_core::diff::create_tearoff_event(
                     *node,
