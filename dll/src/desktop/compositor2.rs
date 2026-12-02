@@ -4213,7 +4213,7 @@ mod flora_window_tests {
         widgets::{
             button::{Button, ButtonType},
             ribbon::{Ribbon, RibbonAppButton, RibbonTab, RibbonTabVec},
-            tabs::TabHeader,
+            tabs::{TabHeader, TabStyle},
             themes::UiTheme,
         },
         window::LayoutWindow,
@@ -4228,14 +4228,17 @@ mod flora_window_tests {
     use super::translate_displaylist_to_wr;
     use crate::desktop::wr_translate2::register_frame_resources;
 
-    /// AzDrive's ribbon (the application button, the second tab selected), a
-    /// flora tab bar and a primary, a default and a danger button.
-    pub(super) fn flora_window() -> Dom {
+    /// AzDrive's ribbon (the application button, the second tab selected) in `look`, a flora tab bar and a
+    /// primary, a default and a danger button. The default look (`Auto`) is the theme's buttons on the
+    /// leather, rounded gradients with no mask; the Australis curves, the masked parts, are the
+    /// `Rectangular` ribbon's since the one tab look of 2026-11-28.
+    pub(super) fn flora_window(look: TabStyle) -> Dom {
         let ribbon = Ribbon::new(RibbonTabVec::from_vec(vec![
             RibbonTab::new(AzString::from("Computer")),
             RibbonTab::new(AzString::from("Ansicht")),
         ]))
         .with_theme(UiTheme::Flora)
+        .with_tab_style(look)
         .with_app_button(RibbonAppButton::new(AzString::from("Datei")))
         .with_active_tab(1)
         .dom_desktop();
@@ -4267,9 +4270,9 @@ mod flora_window_tests {
             .with_child(buttons)
     }
 
-    /// The WebRender list of the flora window at `dpi`, its fonts and images
+    /// The WebRender list of the flora window (its ribbon in `look`) at `dpi`, its fonts and images
     /// (the masks among them) registered as a frame registers them.
-    fn built(dpi: f32) -> BuiltDisplayList {
+    fn built(dpi: f32, look: TabStyle) -> BuiltDisplayList {
         let mut window = LayoutWindow::new(FcFontCache::build()).expect("a layout window");
         let mut state = FullWindowState::default();
         state.size.dimensions = LogicalSize::new(500.0, 260.0);
@@ -4278,7 +4281,7 @@ mod flora_window_tests {
         let mut messages = None;
         window
             .layout_and_generate_display_list(
-                StyledDom::create_from_dom(flora_window()),
+                StyledDom::create_from_dom(flora_window(look)),
                 &state,
                 &RendererResources::default(),
                 &ExternalSystemCallbacks::rust_internal(),
@@ -4310,7 +4313,7 @@ mod flora_window_tests {
     #[test]
     fn every_gradient_of_a_flora_window_reaches_webrender_with_stops_from_0_to_1() {
         for dpi in [1.0, 2.0] {
-            let list = built(dpi);
+            let list = built(dpi, TabStyle::Auto);
             let mut gradients = 0;
             let mut iter = list.iter();
             while let Some(item) = iter.next() {
@@ -4336,55 +4339,75 @@ mod flora_window_tests {
     }
 
     /// Tab-curve image masks attach to stacking contexts rather than individual brush items (gradients, text, images).
+    ///
+    /// The curves are the `Rectangular` ribbon's (the selected tab's and the application button's, two each): that look
+    /// must mask at least four contexts. The default look has none (the buttons on the leather are rounded gradients),
+    /// and in either look no single item carries a mask.
     #[test]
     fn every_image_mask_of_a_flora_window_clips_a_stacking_context_and_no_single_item() {
-        for dpi in [1.0, 2.0] {
-            let list = built(dpi);
-            let mut masks: Vec<ClipId> = Vec::new();
-            let mut masked_chains: Vec<ClipChainId> = Vec::new();
-            let mut masked_contexts = 0;
-            let mut iter = list.iter();
-            while let Some(item) = iter.next() {
-                let masked = |chain: ClipChainId, chains: &[ClipChainId]| chains.contains(&chain);
-                match item.item() {
-                    DisplayItem::ImageMaskClip(mask) => masks.push(mask.id),
-                    DisplayItem::ClipChain(chain) => {
-                        if item.clip_chain_items().iter().any(|c| masks.contains(c))
-                            || chain.parent.is_some_and(|p| masked_chains.contains(&p))
-                        {
-                            masked_chains.push(chain.id);
+        for look in [TabStyle::Auto, TabStyle::Rectangular] {
+            for dpi in [1.0, 2.0] {
+                let list = built(dpi, look);
+                let mut masks: Vec<ClipId> = Vec::new();
+                let mut masked_chains: Vec<ClipChainId> = Vec::new();
+                let mut masked_contexts = 0;
+                let mut iter = list.iter();
+                while let Some(item) = iter.next() {
+                    let masked = |chain: ClipChainId, chains: &[ClipChainId]| chains.contains(&chain);
+                    match item.item() {
+                        DisplayItem::ImageMaskClip(mask) => masks.push(mask.id),
+                        DisplayItem::ClipChain(chain) => {
+                            if item.clip_chain_items().iter().any(|c| masks.contains(c))
+                                || chain.parent.is_some_and(|p| masked_chains.contains(&p))
+                            {
+                                masked_chains.push(chain.id);
+                            }
                         }
-                    }
-                    DisplayItem::PushStackingContext(sc) => {
-                        if sc
-                            .stacking_context
-                            .clip_chain_id
-                            .is_some_and(|c| masked(c, &masked_chains))
-                        {
-                            masked_contexts += 1;
+                        DisplayItem::PushStackingContext(sc) => {
+                            if sc
+                                .stacking_context
+                                .clip_chain_id
+                                .is_some_and(|c| masked(c, &masked_chains))
+                            {
+                                masked_contexts += 1;
+                            }
                         }
+                        DisplayItem::Gradient(g) => {
+                            assert!(
+                                !masked(g.common.clip_chain_id, &masked_chains),
+                                "a gradient carries a mask ({look:?} at {dpi}x)"
+                            )
+                        }
+                        DisplayItem::RadialGradient(g) => {
+                            assert!(
+                                !masked(g.common.clip_chain_id, &masked_chains),
+                                "a radial gradient carries a mask ({look:?} at {dpi}x)"
+                            )
+                        }
+                        DisplayItem::Text(t) => {
+                            assert!(
+                                !masked(t.common.clip_chain_id, &masked_chains),
+                                "text carries a mask ({look:?} at {dpi}x)"
+                            )
+                        }
+                        DisplayItem::Image(i) => {
+                            assert!(
+                                !masked(i.common.clip_chain_id, &masked_chains),
+                                "an image carries a mask ({look:?} at {dpi}x)"
+                            )
+                        }
+                        _ => {}
                     }
-                    DisplayItem::Gradient(g) => {
-                        assert!(!masked(g.common.clip_chain_id, &masked_chains), "a gradient carries a mask at {dpi}x")
-                    }
-                    DisplayItem::RadialGradient(g) => {
-                        assert!(!masked(g.common.clip_chain_id, &masked_chains), "a radial gradient carries a mask")
-                    }
-                    DisplayItem::Text(t) => {
-                        assert!(!masked(t.common.clip_chain_id, &masked_chains), "text carries a mask at {dpi}x")
-                    }
-                    DisplayItem::Image(i) => {
-                        assert!(!masked(i.common.clip_chain_id, &masked_chains), "an image carries a mask at {dpi}x")
-                    }
-                    _ => {}
+                }
+                if look == TabStyle::Rectangular {
+                    assert!(
+                        masked_contexts >= 4,
+                        "the selected tab's and the application button's curves are masked at {dpi}x \
+                         ({masked_contexts} masked contexts, {} masks)",
+                        masks.len()
+                    );
                 }
             }
-            assert!(
-                masked_contexts >= 4,
-                "the selected tab's and the application button's curves are masked at {dpi}x \
-                 ({masked_contexts} masked contexts, {} masks)",
-                masks.len()
-            );
         }
     }
 }
@@ -4399,6 +4422,7 @@ mod tab_curve_pixel_tests {
         solver3::display_list::DisplayListItem,
         widgets::{
             ribbon::{Ribbon, RibbonAppButton, RibbonTab, RibbonTabVec},
+            tabs::TabStyle,
             themes::UiTheme,
             titlebar::TabsInTitlebar,
         },
@@ -4406,8 +4430,8 @@ mod tab_curve_pixel_tests {
 
     use crate::desktop::shell2::macos::headless_gpu::{draw_both, keep, pixels_differing};
 
-    /// AzDrive's ribbon: the application button and the second tab
-    /// selected, the strip in the titlebar or below it.
+    /// AzDrive's ribbon as the curved Australis row (`Rectangular`; the default look is the floating buttons, which have
+    /// no curves): the application button and the second tab selected, the strip in the titlebar or below it.
     fn ribbon(in_titlebar: bool) -> Dom {
         let tabs = RibbonTabVec::from_vec(vec![
             RibbonTab::new(AzString::from("Computer")),
@@ -4415,6 +4439,7 @@ mod tab_curve_pixel_tests {
         ]);
         let mut ribbon = Ribbon::new(tabs)
             .with_theme(UiTheme::Flora)
+            .with_tab_style(TabStyle::Rectangular)
             .with_app_button(RibbonAppButton::new(AzString::from("Datei")))
             .with_active_tab(1);
         if in_titlebar {
