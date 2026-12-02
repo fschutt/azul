@@ -3316,13 +3316,13 @@ pub fn changed_window(prev: &DomFingerprints, next: &DomFingerprints) -> Option<
     })
 }
 
-/// How two builds differ, in a line of words, from their fingerprints: what the startup
-/// timeline prints when a rebuild takes no exit that keeps the retained DOM, so that a pass
-/// of 900 ms says WHAT it was asked to do (a text, three nodes, 500 rows at the end).
+/// How two builds differ, in a line of words, from their fingerprints.
 ///
-/// The node counts, the window of nodes that holds the difference ([`changed_window`]), whether
+/// What the startup timeline prints when a rebuild takes no exit that keeps the retained DOM, so
+/// that a pass of 900 ms says WHAT it was asked to do (a text, three nodes, 500 rows at the end):
+/// the node counts, the window of nodes that holds the difference ([`changed_window`]), whether
 /// the tree kept its shape (`subtree_len`) and whether the attached sheets are what they were.
-/// A walk over the arrays: asked for only where the timeline is on.
+/// A walk over the arrays, asked for only where the timeline is on.
 #[must_use]
 pub fn describe_difference(prev: &DomFingerprints, next: &DomFingerprints) -> String {
     let (old_n, new_n) = (prev.structure.len(), next.structure.len());
@@ -3395,9 +3395,11 @@ fn has_a_presentational_hint(node: &NodeData) -> bool {
         .any(|rule| rule.priority < azul_css::css::rule_priority::INLINE)
 }
 
-/// Why `new` cannot be written onto the node `old` of the arena where it stands, `None` when it can. The nodes the passes around
-/// the cascade treat specially are named first: the arena holds what such a node RESOLVED to (an icon is replaced by the artwork
-/// it names), so asking whether the kind is the same would blame the resolution and not the node.
+/// Why `new` cannot be written onto the node `old` of the arena where it stands, `None` when it can.
+///
+/// The nodes the passes around the cascade treat specially are named first: the arena holds what
+/// such a node RESOLVED to (an icon is replaced by the artwork it names), so asking whether the
+/// kind is the same would blame the resolution and not the node.
 fn why_a_node_cannot_be_written_where_it_stands(
     old: &NodeData,
     new: &NodeData,
@@ -3447,9 +3449,10 @@ fn why_a_node_cannot_be_written_where_it_stands(
     None
 }
 
-/// [`changed_nodes_are_adoptable`] with its reason: the first of `changed` that cannot be written
-/// where it stands, as `(its pre-order index, why)`, `None` when they all can. What the startup
-/// timeline prints for a rebuild that took a slower exit than the nodes it changed call for.
+/// [`changed_nodes_are_adoptable`] with its reason: the first node of `changed` that cannot be written where it stands.
+///
+/// The answer is `(its pre-order index, why)`, `None` when they all can. What the startup timeline
+/// prints for a rebuild that took a slower exit than the nodes it changed call for.
 #[must_use]
 pub fn first_node_not_adoptable(
     retained: &[NodeData],

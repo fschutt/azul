@@ -21456,8 +21456,10 @@ impl LayoutWindow {
         })
     }
 
-    /// Why [`Self::begin_reconciliation_before_styling`] answers `None` for `styled_dom`, in words: the startup timeline
-    /// prints it for a pass that had to style the tree in full and reconcile it after, which is the pass that costs.
+    /// Why [`Self::begin_reconciliation_before_styling`] answers `None` for `styled_dom`, in words.
+    ///
+    /// The startup timeline prints it for a pass that had to style the tree in full and reconcile it after, which is the
+    /// pass that costs.
     ///
     /// Reads the guards the function opens with, in its order; the one it cannot read without the diff (a departing node
     /// that declares an exit animation) is what is left.
