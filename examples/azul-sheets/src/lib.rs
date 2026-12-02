@@ -3780,6 +3780,26 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     }
 }
 
+/// What the system hands to the app (`CallbackInfo::set_open_handler`): every file of the request opens like a file the person picked
+/// ([`open_external`]: capped, read on a worker thread, then a workbook of its own); one that did not arrive says why.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    let arrived = azul_appkit::share::arrived_files(&request);
+    if arrived.is_empty() {
+        return Update::DoNothing;
+    }
+    with_app(&mut data, &mut info, move |info, app, s| {
+        for file in arrived {
+            match file {
+                azul_appkit::share::Arrived::File { path, .. } => open_external(info, app, s, path),
+                azul_appkit::share::Arrived::Failed { sentence } => s.message = sentence,
+            }
+        }
+    })
+}
+
 /// The window is up: act on the command line (and start appkit's `--shot`).
 extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |info, app, s| {
@@ -3789,6 +3809,8 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         let args = s.args.take().unwrap_or_default();
         // the app's life: what is open is written when the app leaves the foreground
         info.set_lifecycle_handler(app.clone(), on_lifecycle);
+        // what the system hands to the app (a file shared to it, "Open with"): the files open like a file the person picked
+        info.set_open_handler(app.clone(), on_open);
         if let Some(path) = args.open.clone() {
             open_external(info, app, s, path);
         } else if args.sample() {

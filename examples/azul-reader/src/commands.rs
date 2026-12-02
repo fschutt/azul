@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use azul::{
     callbacks::{CallbackInfo, RefAny, Update},
-    dialog::{FileDialog, FileOpenResult},
+    dialog::{FileDialog, FileOpenResult, ShareRequest, ShareStatus},
     dom::{Dom, NodeId},
     file::FileTypeList,
     option::{OptionFileTypeList, OptionString},
@@ -28,6 +28,7 @@ use azul_appkit::{
 
 use crate::{
     app::{AppState, Command, CommandRef, OpenBook, Pane, Screen, Target},
+    exports,
     jobs::{self, Done, Job},
     library::{self, Bookmark},
     pagecache::{self, DrawRequest, PageCache, PageRun},
@@ -296,15 +297,32 @@ fn print_chapter(st: &mut AppState, info: &mut CallbackInfo) {
         .to_vec();
     st.notice = if bytes.is_empty() {
         t("azreader-pdf-failed")
-    } else if FileDialog::save_bytes(
-        AzString::from(name.as_str()),
-        AzString::from("application/pdf"),
-        U8Vec::from_vec(bytes),
-    ) {
-        t_args("azreader-saved-a-copy", &[("name", Arg::from(name))])
+    } else {
+        export_file(st, info, &name, "application/pdf", bytes)
+    };
+}
+
+/// Hands `bytes` over as the file `name`: a phone (it can show a share sheet, and has no save dialog) writes the copy into the app's own folder and
+/// shares it from there; every other window asks where to save it ([`exports::by_share_sheet`]). The notice says what happened (nothing, when the
+/// share sheet is up).
+fn export_file(st: &AppState, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>) -> String {
+    if exports::by_share_sheet(st.phone, info.can_share()) {
+        return match exports::write(&st.data_root, name, &bytes) {
+            Ok(path) => {
+                let request = ShareRequest::file(AzString::from(path.display().to_string())).with_title(AzString::from(name));
+                match info.share(request) {
+                    ShareStatus::Shown => String::new(),
+                    _ => t("azreader-copy-not-saved"),
+                }
+            }
+            Err(e) => t_args("azreader-copy-failed", &[("why", Arg::from(e.to_string()))]),
+        };
+    }
+    if FileDialog::save_bytes(AzString::from(name), AzString::from(mime), U8Vec::from_vec(bytes)) {
+        t_args("azreader-saved-a-copy", &[("name", Arg::from(name.to_string()))])
     } else {
         t("azreader-copy-not-saved")
-    };
+    }
 }
 
 /// The books the file dialog offers.
@@ -343,9 +361,20 @@ pub fn scan_library(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     jobs::spawn(info, app, &st.data_root, Job::Scan, on_job_done);
 }
 
-/// Adds `paths` to the library (each its own job).
+/// Adds `paths` to the library (each its own job). A file over [`exports::MAX_BOOK_BYTES`] is left out, and the notice says so: the reader reads the whole
+/// file into memory.
 pub fn import_files(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, paths: Vec<PathBuf>) {
     for path in paths {
+        if std::fs::metadata(&path).is_ok_and(|meta| exports::too_large(meta.len())) {
+            st.notice = t_args(
+                "azreader-too-large",
+                &[
+                    ("file", Arg::from(path.display().to_string())),
+                    ("mb", Arg::from((exports::MAX_BOOK_BYTES / (1024 * 1024)).to_string())),
+                ],
+            );
+            continue;
+        }
         st.notice = t_args(
             "azreader-adding",
             &[("file", Arg::from(path.display().to_string()))],
@@ -549,6 +578,8 @@ fn moved(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         println!("AZREADER_PAGE {} {}", chapter.chapter, st.page);
     }
     st.last_seek = None;
+    // The line at the foot of the page (a copy saved, a book left out) has been read when the reader goes on.
+    st.notice.clear();
     if let Some(open) = st.open.as_mut() {
         open.state.position = position;
         open.state.progress = progress;
@@ -909,16 +940,7 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
         }
         Done::File { name, format, result } => match result {
             Ok(bytes) => {
-                let saved = FileDialog::save_bytes(
-                    AzString::from(name.as_str()),
-                    AzString::from(format.mime()),
-                    U8Vec::from_vec(bytes),
-                );
-                st.notice = if saved {
-                    t_args("azreader-saved-a-copy", &[("name", Arg::from(name))])
-                } else {
-                    t("azreader-copy-not-saved")
-                };
+                st.notice = export_file(st, &mut info, &name, format.mime(), bytes);
             }
             Err(e) => st.notice = t_args("azreader-copy-failed", &[("why", Arg::from(e))]),
         },

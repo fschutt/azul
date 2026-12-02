@@ -12541,6 +12541,11 @@ mod tests {
     // (`tests/a_start_lays_the_page_out_once_and_no_unasked_event_lays_it_out_again.rs`, E76).
     mod a_start_lays_the_page_out_once_and_no_unasked_event_lays_it_out_again;
 
+    // A window of compact height (a phone held sideways) starts with the tab content folded; what the app started with or a
+    // person chose holds for the session
+    // (`tests/a_window_of_compact_height_starts_with_the_bands_folded.rs`).
+    mod a_window_of_compact_height_starts_with_the_bands_folded;
+
     // A layout pass names the exit it took and why it did not take the cheaper ones: the
     // timeline's `layout_exit` line (`tests/a_pass_names_the_exit_it_took_and_why_not_the_others.rs`,
     // E78).

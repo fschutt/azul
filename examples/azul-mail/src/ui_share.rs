@@ -8,11 +8,9 @@
 //! bytes once in `<data root>/staged-shares/`, hands the staged path over with the name and the MIME
 //! type, and removes the staged file when the call has returned.
 //!
-//! The only code that names the share API is [`can_share`] and [`hand_over`], behind the cargo
-//! feature `share`: WP-F's types are not in the generated bindings yet (ci-wip/wp-f-honest,
-//! core/src/share.rs). Without the feature they answer "not available", so no row of the phone's
-//! sheet and no button of the attachments shows; turning the feature on is the whole change once
-//! api.json has them.
+//! The only code that names the share API is [`can_share`] and [`hand_over`]. A platform without a
+//! share sheet answers "unsupported" (a desktop), so no row of the phone's sheet and no button of
+//! the attachments shows there.
 
 use std::path::{Path, PathBuf};
 
@@ -49,10 +47,7 @@ pub(crate) enum Refusal {
     TooBig(usize),
 }
 
-/// How the platform answered a share. `Shown` and `Refused` are only ever the platform's own
-/// answer ([`hand_over`] with the `share` feature maps it): a build without the feature has no
-/// sheet to answer, so nothing there builds them.
-#[cfg_attr(not(feature = "share"), allow(dead_code))]
+/// How the platform answered a share ([`hand_over`] maps the platform's own answer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Handed {
     /// The system's sheet is up.
@@ -171,30 +166,21 @@ pub(crate) fn refusal_notice(refusal: &Refusal) -> String {
 // ---- the platform's share sheet (WP-F): the two places that name its API ----
 
 /// Whether the platform has a share sheet to offer (a phone does, a desktop answers "unsupported").
-#[cfg(feature = "share")]
 #[must_use]
 pub(crate) fn can_share(info: &CallbackInfo) -> bool {
     info.can_share()
 }
 
-/// Without WP-F's API in the bindings there is no sheet to offer.
-#[cfg(not(feature = "share"))]
-#[must_use]
-pub(crate) fn can_share(_info: &CallbackInfo) -> bool {
-    false
-}
-
 /// Hands the staged `file` to the system's share sheet under the offer's name and MIME type; with
 /// `open_with` the one file is offered only to the apps that can open it.
-#[cfg(feature = "share")]
 fn hand_over(info: &mut CallbackInfo, file: &Path, offer: &Offer, open_with: bool) -> Handed {
-    use azul::share::{ShareItem, ShareRequest, ShareStatus};
-    let item = ShareItem::file(file.to_string_lossy().as_ref().into())
-        .with_name(offer.name.as_str().into())
-        .with_mime(offer.mime.as_str().into());
-    let request = ShareRequest::new()
+    use azul::dialog::{ShareItem, ShareRequest, ShareStatus};
+    let item = ShareItem::file(file.to_string_lossy().as_ref())
+        .with_name(offer.name.as_str())
+        .with_mime(offer.mime.as_str());
+    let request = ShareRequest::create()
         .with_item(item)
-        .with_title(offer.title.as_str().into())
+        .with_title(offer.title.as_str())
         .with_open_with(open_with);
     match info.share(request) {
         ShareStatus::Shown => Handed::Shown,
@@ -202,12 +188,6 @@ fn hand_over(info: &mut CallbackInfo, file: &Path, offer: &Offer, open_with: boo
         ShareStatus::Failed(reason) => Handed::Failed(reason.as_str().to_string()),
         ShareStatus::Refused(reason) => Handed::Refused(reason.as_str().to_string()),
     }
-}
-
-/// Without WP-F's API in the bindings nothing is handed over.
-#[cfg(not(feature = "share"))]
-fn hand_over(_info: &mut CallbackInfo, _file: &Path, _offer: &Offer, _open_with: bool) -> Handed {
-    Handed::Unsupported(String::from("this build has no share sheet"))
 }
 
 /// Stages the offer, hands it over and removes the staged file (the engine copied it).

@@ -311,8 +311,34 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     info.add_timer(TimerId::unique(), timer);
     // The app's life: the open document is written when the app leaves the foreground.
     info.set_lifecycle_handler(app.clone(), on_lifecycle);
+    // What the system hands to the app (a file shared to it, "Open with"): the files open like a file the person picked.
+    info.set_open_handler(app.clone(), on_open);
     println!("AZWRITER_READY");
     Update::DoNothing
+}
+
+/// What the system hands to the app (`CallbackInfo::set_open_handler`): every file of the request opens like a file the person picked
+/// (`commands::open_external`: capped, read on a Thread, then a document of its own); one that did not arrive says why.
+extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    let arrived = azul_appkit::share::arrived_files(&request);
+    if arrived.is_empty() {
+        return Update::DoNothing;
+    }
+    let handle = data.clone();
+    let Some(mut guard) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let st = &mut *guard;
+    for file in arrived {
+        match file {
+            azul_appkit::share::Arrived::File { path, .. } => commands::open_external(st, &mut info, &handle, &path),
+            azul_appkit::share::Arrived::Failed { sentence } => st.notice = sentence,
+        }
+    }
+    Update::RefreshDom
 }
 
 /// The app's life (`CallbackInfo::set_lifecycle_handler`): a phone ends a background process without another word,
