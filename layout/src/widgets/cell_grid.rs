@@ -1926,6 +1926,32 @@ fn select_all(view: &CellGridView, b: &Bounds<'_>) -> Navigated {
     }
 }
 
+// ---- the system's text size ----
+
+/// What a view laid out on a px GRID asks of the system's text size: none (`--azul-text-scale-max: 1`, a custom property that
+/// inherits and caps the scale of every font size, absolute line height and spacing under the node; 1 limits its growth to
+/// nothing). The rows of a code view or a terminal are boxes of a fixed height and its cells columns of a fixed width, the caret, the
+/// selection and the pointer are computed on them: text that the user's text size made twice as tall would overlap the rows
+/// around it and leave the grid. The view's font size is the app's own setting (an editor's), and what is AROUND the grid -
+/// the bars, the tabs, the rows of the explorer - follows the system's size.
+pub(crate) const GRID_TEXT_SCALE_CAP_CSS: &str = "--azul-text-scale-max: 1;";
+
+/// Declares [`GRID_TEXT_SCALE_CAP_CSS`] on a `Dom`'s root node as an inline declaration of that node (as the chrome's cap is declared, and
+/// where the tests of the caps read it: `dom.root.style`), not as a stylesheet of the subtree. It goes AFTER the node's `with_css_props`
+/// or `with_style`: those replace the node's inline rules, and the cap with them.
+pub(crate) trait PinTextScale: Sized {
+    /// `self` with its root node's own style pinning the system's text size.
+    #[must_use]
+    fn pin_text_scale(self) -> Self;
+}
+
+impl PinTextScale for Dom {
+    fn pin_text_scale(mut self) -> Self {
+        self.root.set_css(GRID_TEXT_SCALE_CAP_CSS);
+        self
+    }
+}
+
 // ---- the wheel ----
 
 /// The wheel travel (px) that scrolls one row.
