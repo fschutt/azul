@@ -20,7 +20,7 @@
 //! width is what the app sizes its stream by) - beside an `<aside>` column
 //! of the side panel (participants or chat, `shell-side-panel`) over the
 //! devices panel (`shell-devices`), with the CONTROLS bar as the footer
-//! (`shell-controls`, a `Toolbar`).
+//! (`shell-controls`, a labelled group: the app's own buttons, each a tab stop).
 //!
 //! Key types: [`CallShell`].
 
@@ -387,7 +387,11 @@ fn office_shell_in(shell: CallShell, look: &ShellLook) -> OfficeShell {
             Dom::create_div()
                 .with_ids_and_classes(id_and_class(&AzString::from_const_str(CONTROLS_ID), CONTROLS_CLASS))
                 .with_css_props(part(CHROME_ROW_BASE, &look.toolbar_row))
-                .with_accessibility_info(AccessibilityInfo::named("Call controls", AccessibilityRole::Toolbar))
+                // A labelled GROUP, not a Toolbar: a toolbar is ONE tab stop whose items the arrow keys
+                // move between, which a shell cannot give the buttons an app puts into the slot (each
+                // keeps its own tab stop); claiming the role made the a11y check of the Tab order fail
+                // for every call ("a Toolbar with 6 Tab stops inside it").
+                .with_accessibility_info(AccessibilityInfo::named("Call controls", AccessibilityRole::Grouping))
                 .with_child(controls),
         ),
         theme,
@@ -484,9 +488,11 @@ mod call_shell_tests {
         );
         assert_eq!(tc::find_all(&dom, TILE_CLASS).len(), 3);
         let controls = tc::find(&dom, CONTROLS_CLASS).expect("controls");
+        // a labelled group: the buttons in it are the app's, each a tab stop (a Toolbar would be one stop
+        // with arrow keys between its items)
         assert_eq!(
-            controls.root.get_accessibility_info().map(|i| i.role),
-            Some(AccessibilityRole::Toolbar)
+            controls.root.get_accessibility_info().map(|i| (i.role, i.accessibility_name.as_ref().map(|n| n.as_str().to_string()))),
+            Some((AccessibilityRole::Grouping, Some(String::from("Call controls"))))
         );
         // Three tiles: two columns, so every cell takes half the row.
         let cell = tc::find(&dom, TILE_CLASS).expect("a cell");
