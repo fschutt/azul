@@ -1154,6 +1154,8 @@ pub struct Experiments {
     /// Every pixel of every textured-quad program is painted by its flags: red = the textured flag as the fragment stage sees it, green = 1,
     /// blue = the edge flag: a quad that is drawn shows, one that is not leaves the tile as it was; whether the flag arrives is the red.
     pub txt_quad_flag: bool,
+    /// The vertex stage of the quads never clips a quad to its task (`if (false)` where it tests `QF_APPLY_DEVICE_CLIP`).
+    pub txt_no_device_clip: bool,
     /// Every quad of the quad programs covers the whole target (`gl_Position` from the unit quad at a constant depth): the other outputs of the
     /// vertex stage, seen on their own.
     pub txt_pos_cover: bool,
@@ -1202,6 +1204,7 @@ impl Experiments {
                 "txt_quad_uv" => e.txt_quad_uv = true,
                 "txt_quad_texel" => e.txt_quad_texel = true,
                 "txt_quad_texel_alpha" => e.txt_quad_texel_alpha = true,
+                "txt_no_device_clip" => e.txt_no_device_clip = true,
                 "txt_pos_cover" => e.txt_pos_cover = true,
                 "txt_part_all" => e.txt_part_all = true,
                 "txt_seg_invalid" => e.txt_seg_invalid = true,
@@ -1232,6 +1235,7 @@ impl Experiments {
             || self.txt_flags_highp
             || self.txt_quad_flag
             || self.txt_quad_alpha
+            || self.txt_no_device_clip
             || self.txt_pos_cover
             || self.txt_part_all
             || self.txt_seg_invalid
@@ -1281,6 +1285,9 @@ impl Experiments {
             }
             if self.txt_size_2048 && trimmed.starts_with("vec2 texture_size = vec2(TEX_SIZE(sColor0));") {
                 text = "    vec2 texture_size = vec2(2048.0);".to_owned();
+            }
+            if self.txt_no_device_clip && trimmed.starts_with("if ((quad_flags & QF_APPLY_DEVICE_CLIP) != 0) {") {
+                text = "    if (false) {".to_owned();
             }
             if self.txt_pos_cover
                 && trimmed.starts_with("gl_Position = uTransform * vec4(device_pos + final_offset * world_pos.w, z * world_pos.w, world_pos.w);")
