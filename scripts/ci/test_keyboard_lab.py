@@ -54,6 +54,19 @@ class KeyboardTests(unittest.TestCase):
         self.assertEqual(kl.ime_values(log), [0, 312, 1040])
 
 
+class EngineKeyboardTests(unittest.TestCase):
+    def test_the_last_value_the_engine_heard_is_the_keyboard_from_the_screens_bottom_edge(self):
+        self.assertEqual(kl.keyboard_from_engine([0, 312, 1040], (1080, 2400)), (0, 1360, 1080, 2400))
+
+    def test_a_keyboard_that_left_again_is_the_last_one_it_was_up_with(self):
+        self.assertEqual(kl.keyboard_from_engine([0, 1040, 0], (1080, 2400)), (0, 1360, 1080, 2400))
+
+    def test_no_value_or_no_screen_is_no_keyboard(self):
+        self.assertIsNone(kl.keyboard_from_engine([], (1080, 2400)))
+        self.assertIsNone(kl.keyboard_from_engine([0, 0], (1080, 2400)))
+        self.assertIsNone(kl.keyboard_from_engine([300], (0, 0)))
+
+
 class PlanTests(unittest.TestCase):
     def test_a_field_in_the_low_band_needs_no_swipe(self):
         self.assertEqual(kl.swipe_for(0.80 * 2400, 2400), 0)

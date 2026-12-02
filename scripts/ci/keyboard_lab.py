@@ -85,6 +85,16 @@ def ime_values(log_text):
     return [int(m.group(1)) for m in re.finditer(r"\[Android\] insets [^\n]*? ime=(\d+)", log_text)]
 
 
+def keyboard_from_engine(heard, dims):
+    """The keyboard's box (left, top, right, bottom) from the engine's own last non-zero `ime=` value (physical px, the keyboard's height from the bottom edge of
+    a screen `dims` = (width, height) px), for the day the window system's dump has no frame line; None while the engine heard no keyboard."""
+    width, height = dims
+    up = [v for v in heard if v > 0]
+    if not up or not width or not height:
+        return None
+    return (0, height - up[-1], width, height)
+
+
 def swipe_for(cy, height, band=BAND):
     """The finger's vertical travel that puts a field whose centre is at `cy` at `band` of the screen: positive moves the page down (the field goes lower), the finger
     going down. 0 when the field is in the low band already."""
@@ -174,20 +184,24 @@ def run(args):
     dev.capture("02-keyboard-up")
     keyboard = ime_frame(dev.sh("dumpsys window | grep -iE 'type=ime|ITYPE_IME'"))
     after = lab.field()
-    ok, text = verdict(after, keyboard)
     log = dev.adb("logcat", "-d", "-v", "threadtime", timeout=120)
     (out / "logcat.txt").write_text(log)
     heard = ime_values(log)
+    source = "the window system's IME inset"
+    if keyboard is None:
+        keyboard = keyboard_from_engine(heard, dev.dims)
+        source = "the engine's own ime= value (the window system's dump gave no frame)" if keyboard else "none"
+    ok, text = verdict(after, keyboard)
     result.update({
-        "keyboard_shown": shown, "keyboard_box": keyboard, "field_after": after, "field_above_keyboard": ok, "verdict": text,
-        "engine_heard_ime": heard[-5:], "engine_heard_ime_count": len(heard),
+        "keyboard_shown": shown, "keyboard_box": keyboard, "keyboard_box_from": source, "field_after": after, "field_above_keyboard": ok,
+        "verdict": text, "engine_heard_ime": heard[-5:], "engine_heard_ime_count": len(heard),
     })
     dev.back()
     dev.settle(2.0)
     dev.capture("03-keyboard-down")
     (out / "keyboard-lab.json").write_text(json.dumps(result, indent=1))
     lines = ["# Keyboard lab", "", f"field `{args.label}`, {swipes} swipes to put it low on the screen: {box}", "",
-             f"- the keyboard came up after a real tap: **{shown}**, the window system's box for it: {keyboard}",
+             f"- the keyboard came up after a real tap: **{shown}**, its box (from {source}): {keyboard}",
              f"- the field after the tap: {after}",
              f"- **{'ABOVE the keyboard' if ok else 'NOT above the keyboard'}**: {text}",
              f"- the engine heard the keyboard: {len(heard)} `ime=` values in its insets lines, the last ones {heard[-5:]}"]
