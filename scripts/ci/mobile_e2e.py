@@ -207,14 +207,17 @@ def e2e_session(args):
     run.step("e00-baseline", "the launcher before the app starts", s_baseline)
 
     # ---- start the app with the server on
-    def s_start(s):
+    def launch_app():
+        """(Re)start the app with the debug server on and the knobs of AZ_QA_EXTRA_ENV: Android forwards the port and sets the property `debug.az.env`, iOS passes the environment. -> the launch answer"""
         if args.platform == "android":
             dev.adb("forward", f"tcp:{args.port}", f"tcp:{args.port}")
             dev.sh(f"setprop debug.az.env '{android_env_property(args.port, qa_extra_env())}'")
-            out = dev.launch(cold=True)
-        else:
-            out = dev.launch(extra_env=dict({"AZ_DEBUG": str(args.port), "AZ_DUMP_PRESENT": "1"}, **qa_extra_env()), cold=True)
-            out = json.dumps({k: v for k, v in out.items() if k != "console"})
+            return dev.launch(cold=True)
+        out = dev.launch(extra_env=dict({"AZ_DEBUG": str(args.port), "AZ_DUMP_PRESENT": "1"}, **qa_extra_env()), cold=True)
+        return json.dumps({k: v for k, v in out.items() if k != "console"})
+
+    def s_start(s):
+        out = launch_app()
         s.note(f"launch: {str(out).strip()[:160]}")
         t = dev.wait_for_front(timeout=args.first_frame_timeout)
         s.check("the app shows a first frame", t is not None, f"after {t:.1f} s" if t is not None else "no frame")
@@ -442,6 +445,46 @@ def e2e_session(args):
 
     if args.platform == "android" and args.audit_only:
         run.step("e30-system-dark-mode", "cmd uimode night yes: did the engine's mode change (get_mode), did the picture", s_dark)
+
+    # ---- the system text size as the engine sees it (WP-A11Y: `get_system_accessibility` answers {"text_scale", "effective_text_scale", "text_size_category", ...}); a build without the op says
+    # so (informational); with AZ_QA_TEXT_SIZE_HARD=1 the checks are required
+    def text_scale_of(answer):
+        value = find_key(answer, "effective_text_scale")
+        return float(value) if isinstance(value, (int, float)) else None
+
+    def s_text_size(s):
+        hard = q.text_size_hard()
+        before = device_shot(s, "textsize-1.0")
+        a0 = srv.op("get_system_accessibility")
+        has_op = isinstance(a0, dict) and a0.get("status") != "error" and text_scale_of(a0) is not None
+        s.note(f"get_system_accessibility at font scale 1.0: {json.dumps(a0)[:240]}")
+        dev.sh("settings put system font_scale 2.0")
+        scale = None
+        for _ in range(12):                      # the shell re-reads at its ConfigChanged: a few seconds
+            dev.settle(1.0)
+            a1 = srv.op("get_system_accessibility")
+            scale = text_scale_of(a1)
+            if scale is not None and scale >= 1.9:
+                break
+        try:
+            srv.op("wait_frame")
+        except Exception as e:  # noqa: BLE001
+            s.note(f"wait_frame: {str(e)[:100]}")
+        dev.settle(1.0)
+        after = device_shot(s, "textsize-2.0")
+        engine_frame(s, "textsize-2.0-engine-frame")
+        diff = q.sig_diff(after, before)
+        s.note(f"after font scale 2.0: effective_text_scale {scale}; the picture differs {diff:.3f}")
+        run.meta["text_size"] = f"engine reports {scale}, picture differs {diff:.3f}" if has_op else "this build has no get_system_accessibility"
+        s.check("the engine reports the system text size (get_system_accessibility: effective_text_scale reaches 2.0 at font scale 2.0)", scale is not None and scale >= 1.9,
+                "this build has no get_system_accessibility" if not has_op else f"effective_text_scale {scale}", required=hard)
+        s.check("the page changes with the system text size", diff > q.SAME_BELOW, f"the picture differs {diff:.3f}" + ("" if diff > q.SAME_BELOW else "; " + q.TEXT_SIZE_IGNORED.format(what="font scale 2.0", diff=diff)),
+                required=hard)
+        dev.sh("settings put system font_scale 1.0")
+        dev.settle(3.0)
+
+    if args.platform == "android" and args.audit_only:
+        run.step("e31-system-text-size", "settings put system font_scale 2.0: does the engine report it (get_system_accessibility), does the picture change", s_text_size)
 
     # ---- the language: per-app locale de-DE while the app runs (the ConfigChanged path) and at a cold start, then back to en-US
     def s_locale(s):
@@ -841,7 +884,20 @@ def e2e_session(args):
     for i, path in enumerate(args.scenario or []):
         name = Path(path).stem
 
-        def s_scenario(s, path=path, name=name):
+        def s_scenario(s, path=path, name=name, i=i):
+            if i > 0 and fresh_app_per_scenario():
+                # the file before left its state in the page (tab_touch_phone.json ends with Pixel 8 selected: the click of tab_label_frames.json on "Pixel 8" then changed nothing): a fresh process
+                # per file, as the matrix harness gives every file
+                if args.platform == "android":
+                    dev.sh(f"am force-stop {args.package}")
+                    dev.home()
+                    time.sleep(2.0)
+                launch_app()
+                t_front = dev.wait_for_front(timeout=args.first_frame_timeout)
+                s.check("a fresh start of the app for this scenario file shows a frame", t_front is not None, f"after {t_front:.1f} s" if t_front is not None else "no frame")
+                took, answer0 = srv.ready(args.server_timeout)
+                s.check("the debug server answers after the fresh start", took is not None, f"after {took:.1f} s" if took is not None else f"never: {answer0}")
+                dev.settle(2.0)
             tests = json.loads(Path(path).read_text(encoding="utf-8"))
             if isinstance(tests, dict):
                 tests = tests.get("tests", [tests])
@@ -871,6 +927,40 @@ def e2e_session(args):
             device_shot(s, f"after-{name}")
 
         full_step(f"e{10 + i}-scenario-{name}", f"the scenario file {path} through the server", s_scenario)
+
+    # ---- AZ_QA_PROBES=hover: touch has no hover (Android: real taps through adb)
+    def s_probe_hover(s):
+        """TOUCH HAS NO HOVER (TABS' 4cd461bdf9, main's request 2026-11-28): after a FINGER's tap the tapped control must not keep its hover face, a MOUSE keeps it (Lift::is_a_finger_tap).
+        The plain button "A plain button" of AzWidgets' forms section, three pictures of the device: at rest; after a finger tap (`input tap`) and 3 s; after a mouse click (`input mouse tap`,
+        the tool type of a mouse) and 3 s. The button's box (device pixels) and the taps go into logs/hover-probe.json; tools/qa/region_diff.py compares the pictures offline: finger == rest and
+        mouse != rest is the pass (when mouse == rest too the hover face is not visible on this button and the probe says nothing)."""
+        text = "A plain button"
+        srv.op("scroll_into_view", text=text, block="center", behavior="instant")
+        srv.op("wait_frame")
+        dev.settle(1.5)
+        answer = srv.op("get_node_layout", text=text, timeout=30)
+        box = find_key(answer, "screen_rect")
+        s.check("the server names the button's label with a screen box", isinstance(box, dict), str(box))
+        if not isinstance(box, dict):
+            return
+        scale = state.get("scale") or 1.0
+        cx, cy = int((box["x"] + box["width"] / 2) * scale), int((box["y"] + box["height"] / 2) * scale)
+        pad_x, pad_y = int(18 * scale), int(12 * scale)          # the button is the label and its padding
+        region = [int(box["x"] * scale) - pad_x, int(box["y"] * scale) - pad_y, int(box["width"] * scale) + 2 * pad_x, int(box["height"] * scale) + 2 * pad_y]
+        rest = device_shot(s, "hover-rest")
+        dev.tap(cx, cy)
+        dev.settle(3.0)
+        finger = device_shot(s, "hover-after-finger-tap")
+        dev.sh(f"input mouse tap {cx} {cy}")
+        dev.settle(3.0)
+        mouse = device_shot(s, "hover-after-mouse-tap")
+        dev.save_log("hover-probe.json", json.dumps({"label": text, "tap": [cx, cy], "region_x_y_w_h": region, "scale": scale,
+                                                    "pictures": ["hover-rest", "hover-after-finger-tap", "hover-after-mouse-tap"]}, indent=2))
+        s.note(f"tap at ({cx}, {cy}), the button's region (x, y, w, h) {region}; the whole pictures differ: finger from rest {q.sig_diff(finger, rest):.3f}, mouse from rest {q.sig_diff(mouse, rest):.3f}; "
+               "the offline comparison is tools/qa/region_diff.py")
+
+    if "hover" in qa_probes() and args.platform == "android":
+        full_step("e20-probe-touch-has-no-hover", "a finger's tap and a mouse click on a plain button, three pictures (touch has no hover)", s_probe_hover)
 
     # ---- the server survives the lifecycle
     def s_lifecycle(s):
@@ -979,6 +1069,17 @@ def e2e_session(args):
     run.step("e70-logs", "the log of the whole session", s_logs)
     run.write()
     return run
+
+
+def qa_probes():
+    """AZ_QA_PROBES="hover,...": the extra probes of the e2e session (Android; scripts/ci/e2e_job.sh passes the variable on). -> a set of names."""
+    return {p.strip() for p in os.environ.get("AZ_QA_PROBES", "").split(",") if p.strip()}
+
+
+def fresh_app_per_scenario():
+    """AZ_QA_FRESH_APP=1: every scenario file after the first runs in a FRESH process of the app (the files of a run share one page otherwise and see what the file before left behind).
+    scripts/ci/e2e_job.sh sets it."""
+    return os.environ.get("AZ_QA_FRESH_APP", "") not in ("", "0")
 
 
 def qa_extra_env(text=None):
