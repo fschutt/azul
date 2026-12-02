@@ -399,59 +399,59 @@ const CSS_PROPERTY_KEY_MAP: [(CssPropertyType, &str); 229] = [
     (CssPropertyType::EmptyCells, "empty-cells"),
 ];
 
-/// Type alias for CssPropertyValue < CaretColor >
+/// Type alias for `CssPropertyValue<CaretColor>`
 // Type aliases for `CssPropertyValue<T>`
 pub type CaretColorValue = CssPropertyValue<CaretColor>;
-/// Type alias for CssPropertyValue < CaretAnimationDuration >
+/// Type alias for `CssPropertyValue<CaretAnimationDuration>`
 pub type CaretAnimationDurationValue = CssPropertyValue<CaretAnimationDuration>;
-/// Type alias for CssPropertyValue < StyleAnimation >
+/// Type alias for `CssPropertyValue<StyleAnimation>`
 pub type StyleAnimationValue = CssPropertyValue<crate::props::basic::animation::StyleAnimation>;
-/// Type alias for CssPropertyValue < StyleAnimationVec >
+/// Type alias for `CssPropertyValue<StyleAnimationVec>`
 pub type StyleAnimationVecValue =
     CssPropertyValue<crate::props::basic::animation::StyleAnimationVec>;
 /// CSS property value wrapper (`CssPropertyValue<CaretWidth>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `CaretWidth` value.
 pub type CaretWidthValue = CssPropertyValue<CaretWidth>;
-/// Type alias for CssPropertyValue < SelectionBackgroundColor >
+/// Type alias for `CssPropertyValue<SelectionBackgroundColor>`
 pub type SelectionBackgroundColorValue = CssPropertyValue<SelectionBackgroundColor>;
-/// Type alias for CssPropertyValue < SelectionColor >
+/// Type alias for `CssPropertyValue<SelectionColor>`
 pub type SelectionColorValue = CssPropertyValue<SelectionColor>;
-/// Type alias for CssPropertyValue < SelectionRadius >
+/// Type alias for `CssPropertyValue<SelectionRadius>`
 pub type SelectionRadiusValue = CssPropertyValue<SelectionRadius>;
-/// Type alias for CssPropertyValue < StyleBackgroundContentVec >
+/// Type alias for `CssPropertyValue<StyleBackgroundContentVec>`
 pub type StyleBackgroundContentVecValue = CssPropertyValue<StyleBackgroundContentVec>;
-/// Type alias for CssPropertyValue < StyleBackgroundPositionVec >
+/// Type alias for `CssPropertyValue<StyleBackgroundPositionVec>`
 pub type StyleBackgroundPositionVecValue = CssPropertyValue<StyleBackgroundPositionVec>;
-/// Type alias for CssPropertyValue < StyleBackgroundSizeVec >
+/// Type alias for `CssPropertyValue<StyleBackgroundSizeVec>`
 pub type StyleBackgroundSizeVecValue = CssPropertyValue<StyleBackgroundSizeVec>;
-/// Type alias for CssPropertyValue < StyleBackgroundRepeatVec >
+/// Type alias for `CssPropertyValue<StyleBackgroundRepeatVec>`
 pub type StyleBackgroundRepeatVecValue = CssPropertyValue<StyleBackgroundRepeatVec>;
-/// Type alias for CssPropertyValue < StyleFontSize >
+/// Type alias for `CssPropertyValue<StyleFontSize>`
 pub type StyleFontSizeValue = CssPropertyValue<StyleFontSize>;
-/// Type alias for CssPropertyValue < StyleFontFamilyVec >
+/// Type alias for `CssPropertyValue<StyleFontFamilyVec>`
 pub type StyleFontFamilyVecValue = CssPropertyValue<StyleFontFamilyVec>;
-/// Type alias for CssPropertyValue < StyleFontWeight >
+/// Type alias for `CssPropertyValue<StyleFontWeight>`
 pub type StyleFontWeightValue = CssPropertyValue<StyleFontWeight>;
-/// Type alias for CssPropertyValue < StyleFontStyle >
+/// Type alias for `CssPropertyValue<StyleFontStyle>`
 pub type StyleFontStyleValue = CssPropertyValue<StyleFontStyle>;
-/// Type alias for CssPropertyValue < StyleTextColor >
+/// Type alias for `CssPropertyValue<StyleTextColor>`
 pub type StyleTextColorValue = CssPropertyValue<StyleTextColor>;
-/// Type alias for CssPropertyValue < StyleTextAlign >
+/// Type alias for `CssPropertyValue<StyleTextAlign>`
 pub type StyleTextAlignValue = CssPropertyValue<StyleTextAlign>;
-/// Type alias for CssPropertyValue < StyleVerticalAlign >
+/// Type alias for `CssPropertyValue<StyleVerticalAlign>`
 pub type StyleVerticalAlignValue = CssPropertyValue<StyleVerticalAlign>;
-/// Type alias for CssPropertyValue < StyleLineHeight >
+/// Type alias for `CssPropertyValue<StyleLineHeight>`
 pub type StyleLineHeightValue = CssPropertyValue<StyleLineHeight>;
-/// Type alias for CssPropertyValue < StyleLetterSpacing >
+/// Type alias for `CssPropertyValue<StyleLetterSpacing>`
 pub type StyleLetterSpacingValue = CssPropertyValue<StyleLetterSpacing>;
-/// Type alias for CssPropertyValue < StyleTextIndent >
+/// Type alias for `CssPropertyValue<StyleTextIndent>`
 pub type StyleTextIndentValue = CssPropertyValue<StyleTextIndent>;
-/// Type alias for CssPropertyValue < StyleInitialLetter >
+/// Type alias for `CssPropertyValue<StyleInitialLetter>`
 pub type StyleInitialLetterValue = CssPropertyValue<StyleInitialLetter>;
-/// Type alias for CssPropertyValue < StyleLineClamp >
+/// Type alias for `CssPropertyValue<StyleLineClamp>`
 pub type StyleLineClampValue = CssPropertyValue<StyleLineClamp>;
-/// Type alias for CssPropertyValue < StyleHangingPunctuation >
+/// Type alias for `CssPropertyValue<StyleHangingPunctuation>`
 pub type StyleHangingPunctuationValue = CssPropertyValue<StyleHangingPunctuation>;
-/// Type alias for CssPropertyValue < StyleTextCombineUpright >
+/// Type alias for `CssPropertyValue<StyleTextCombineUpright>`
 pub type StyleTextCombineUprightValue = CssPropertyValue<StyleTextCombineUpright>;
 /// CSS property value wrapper (`CssPropertyValue<StyleUnicodeBidi>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleUnicodeBidi` value.
 pub type StyleUnicodeBidiValue = CssPropertyValue<StyleUnicodeBidi>;
@@ -477,53 +477,53 @@ pub type StyleScrollbarGutterValue = CssPropertyValue<StyleScrollbarGutter>;
 pub type StyleOverflowClipMarginValue = CssPropertyValue<StyleOverflowClipMargin>;
 /// CSS property value wrapper (`CssPropertyValue<StyleClipRect>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleClipRect` value.
 pub type StyleClipRectValue = CssPropertyValue<StyleClipRect>;
-/// Type alias for CssPropertyValue < StyleExclusionMargin >
+/// Type alias for `CssPropertyValue<StyleExclusionMargin>`
 pub type StyleExclusionMarginValue = CssPropertyValue<StyleExclusionMargin>;
-/// Type alias for CssPropertyValue < StyleHyphenationLanguage >
+/// Type alias for `CssPropertyValue<StyleHyphenationLanguage>`
 pub type StyleHyphenationLanguageValue = CssPropertyValue<StyleHyphenationLanguage>;
-/// Type alias for CssPropertyValue < StyleWordSpacing >
+/// Type alias for `CssPropertyValue<StyleWordSpacing>`
 pub type StyleWordSpacingValue = CssPropertyValue<StyleWordSpacing>;
 /// CSS property value wrapper (`CssPropertyValue<StyleTabSize>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTabSize` value.
 pub type StyleTabSizeValue = CssPropertyValue<StyleTabSize>;
-/// Type alias for CssPropertyValue < StyleCursor >
+/// Type alias for `CssPropertyValue<StyleCursor>`
 pub type StyleCursorValue = CssPropertyValue<StyleCursor>;
-/// Type alias for CssPropertyValue < StyleBoxShadow >
+/// Type alias for `CssPropertyValue<StyleBoxShadow>`
 pub type StyleBoxShadowValue = CssPropertyValue<crate::css::BoxOrStaticStyleBoxShadow>;
-/// Type alias for CssPropertyValue < StyleBorderTopColor >
+/// Type alias for `CssPropertyValue<StyleBorderTopColor>`
 pub type StyleBorderTopColorValue = CssPropertyValue<StyleBorderTopColor>;
-/// Type alias for CssPropertyValue < StyleBorderLeftColor >
+/// Type alias for `CssPropertyValue<StyleBorderLeftColor>`
 pub type StyleBorderLeftColorValue = CssPropertyValue<StyleBorderLeftColor>;
-/// Type alias for CssPropertyValue < StyleBorderRightColor >
+/// Type alias for `CssPropertyValue<StyleBorderRightColor>`
 pub type StyleBorderRightColorValue = CssPropertyValue<StyleBorderRightColor>;
-/// Type alias for CssPropertyValue < StyleBorderBottomColor >
+/// Type alias for `CssPropertyValue<StyleBorderBottomColor>`
 pub type StyleBorderBottomColorValue = CssPropertyValue<StyleBorderBottomColor>;
-/// Type alias for CssPropertyValue < StyleBorderTopStyle >
+/// Type alias for `CssPropertyValue<StyleBorderTopStyle>`
 pub type StyleBorderTopStyleValue = CssPropertyValue<StyleBorderTopStyle>;
-/// Type alias for CssPropertyValue < StyleBorderLeftStyle >
+/// Type alias for `CssPropertyValue<StyleBorderLeftStyle>`
 pub type StyleBorderLeftStyleValue = CssPropertyValue<StyleBorderLeftStyle>;
-/// Type alias for CssPropertyValue < StyleBorderRightStyle >
+/// Type alias for `CssPropertyValue<StyleBorderRightStyle>`
 pub type StyleBorderRightStyleValue = CssPropertyValue<StyleBorderRightStyle>;
-/// Type alias for CssPropertyValue < StyleBorderBottomStyle >
+/// Type alias for `CssPropertyValue<StyleBorderBottomStyle>`
 pub type StyleBorderBottomStyleValue = CssPropertyValue<StyleBorderBottomStyle>;
-/// Type alias for CssPropertyValue < StyleBorderTopLeftRadius >
+/// Type alias for `CssPropertyValue<StyleBorderTopLeftRadius>`
 pub type StyleBorderTopLeftRadiusValue = CssPropertyValue<StyleBorderTopLeftRadius>;
-/// Type alias for CssPropertyValue < StyleBorderTopRightRadius >
+/// Type alias for `CssPropertyValue<StyleBorderTopRightRadius>`
 pub type StyleBorderTopRightRadiusValue = CssPropertyValue<StyleBorderTopRightRadius>;
-/// Type alias for CssPropertyValue < StyleBorderBottomLeftRadius >
+/// Type alias for `CssPropertyValue<StyleBorderBottomLeftRadius>`
 pub type StyleBorderBottomLeftRadiusValue = CssPropertyValue<StyleBorderBottomLeftRadius>;
-/// Type alias for CssPropertyValue < StyleBorderBottomRightRadius >
+/// Type alias for `CssPropertyValue<StyleBorderBottomRightRadius>`
 pub type StyleBorderBottomRightRadiusValue = CssPropertyValue<StyleBorderBottomRightRadius>;
-/// Type alias for CssPropertyValue < StyleOpacity >
+/// Type alias for `CssPropertyValue<StyleOpacity>`
 pub type StyleOpacityValue = CssPropertyValue<StyleOpacity>;
-/// Type alias for CssPropertyValue < StyleVisibility >
+/// Type alias for `CssPropertyValue<StyleVisibility>`
 pub type StyleVisibilityValue = CssPropertyValue<StyleVisibility>;
-/// Type alias for CssPropertyValue < StyleTransformVec >
+/// Type alias for `CssPropertyValue<StyleTransformVec>`
 pub type StyleTransformVecValue = CssPropertyValue<StyleTransformVec>;
-/// Type alias for CssPropertyValue < StyleTransformOrigin >
+/// Type alias for `CssPropertyValue<StyleTransformOrigin>`
 pub type StyleTransformOriginValue = CssPropertyValue<StyleTransformOrigin>;
-/// Type alias for CssPropertyValue < StylePerspectiveOrigin >
+/// Type alias for `CssPropertyValue<StylePerspectiveOrigin>`
 pub type StylePerspectiveOriginValue = CssPropertyValue<StylePerspectiveOrigin>;
-/// Type alias for CssPropertyValue < StyleBackfaceVisibility >
+/// Type alias for `CssPropertyValue<StyleBackfaceVisibility>`
 pub type StyleBackfaceVisibilityValue = CssPropertyValue<StyleBackfaceVisibility>;
 /// CSS property value wrapper (`CssPropertyValue<StyleAppRegion>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleAppRegion` value.
 pub type StyleAppRegionValue = CssPropertyValue<StyleAppRegion>;
@@ -533,17 +533,17 @@ pub type StyleSpatialNavigationActionValue = CssPropertyValue<StyleSpatialNaviga
 pub type StyleSpatialNavigationContainValue = CssPropertyValue<StyleSpatialNavigationContain>;
 /// CSS property value wrapper (`CssPropertyValue<StyleSpatialNavigationFunction>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleSpatialNavigationFunction` value.
 pub type StyleSpatialNavigationFunctionValue = CssPropertyValue<StyleSpatialNavigationFunction>;
-/// Type alias for CssPropertyValue < StyleMixBlendMode >
+/// Type alias for `CssPropertyValue<StyleMixBlendMode>`
 pub type StyleMixBlendModeValue = CssPropertyValue<StyleMixBlendMode>;
-/// Type alias for CssPropertyValue < StyleFilterVec >
+/// Type alias for `CssPropertyValue<StyleFilterVec>`
 pub type StyleFilterVecValue = CssPropertyValue<StyleFilterVec>;
 /// CSS property value wrapper (`CssPropertyValue<StyleBackgroundContent>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleBackgroundContent` value.
 pub type StyleBackgroundContentValue = CssPropertyValue<StyleBackgroundContent>;
-/// Type alias for CssPropertyValue < LayoutScrollbarWidth >
+/// Type alias for `CssPropertyValue<LayoutScrollbarWidth>`
 pub type LayoutScrollbarWidthValue = CssPropertyValue<LayoutScrollbarWidth>;
 /// CSS property value wrapper (`CssPropertyValue<OverscrollBehavior>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `OverscrollBehavior` value.
 pub type OverscrollBehaviorValue = CssPropertyValue<OverscrollBehavior>;
-/// Type alias for CssPropertyValue < StyleScrollbarColor >
+/// Type alias for `CssPropertyValue<StyleScrollbarColor>`
 pub type StyleScrollbarColorValue = CssPropertyValue<StyleScrollbarColor>;
 /// CSS property value wrapper (`CssPropertyValue<ScrollbarVisibilityMode>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `ScrollbarVisibilityMode` value.
 pub type ScrollbarVisibilityModeValue = CssPropertyValue<ScrollbarVisibilityMode>;
@@ -551,9 +551,9 @@ pub type ScrollbarVisibilityModeValue = CssPropertyValue<ScrollbarVisibilityMode
 pub type ScrollbarFadeDelayValue = CssPropertyValue<ScrollbarFadeDelay>;
 /// CSS property value wrapper (`CssPropertyValue<ScrollbarFadeDuration>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `ScrollbarFadeDuration` value.
 pub type ScrollbarFadeDurationValue = CssPropertyValue<ScrollbarFadeDuration>;
-/// Type alias for CssPropertyValue < LayoutDisplay >
+/// Type alias for `CssPropertyValue<LayoutDisplay>`
 pub type LayoutDisplayValue = CssPropertyValue<LayoutDisplay>;
-/// Type alias for CssPropertyValue < StyleHyphens >
+/// Type alias for `CssPropertyValue<StyleHyphens>`
 pub type StyleHyphensValue = CssPropertyValue<StyleHyphens>;
 /// CSS property value wrapper (`CssPropertyValue<StyleWordBreak>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleWordBreak` value.
 pub type StyleWordBreakValue = CssPropertyValue<StyleWordBreak>;
@@ -575,151 +575,151 @@ pub type StyleTextOrientationValue = CssPropertyValue<StyleTextOrientation>;
 pub type StyleTextAlignLastValue = CssPropertyValue<StyleTextAlignLast>;
 /// CSS property value wrapper (`CssPropertyValue<StyleTextTransform>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleTextTransform` value.
 pub type StyleTextTransformValue = CssPropertyValue<StyleTextTransform>;
-/// Type alias for CssPropertyValue < StyleDirection >
+/// Type alias for `CssPropertyValue<StyleDirection>`
 pub type StyleDirectionValue = CssPropertyValue<StyleDirection>;
-/// Type alias for CssPropertyValue < StyleUserSelect >
+/// Type alias for `CssPropertyValue<StyleUserSelect>`
 pub type StyleUserSelectValue = CssPropertyValue<StyleUserSelect>;
-/// Type alias for CssPropertyValue < StyleTextDecoration >
+/// Type alias for `CssPropertyValue<StyleTextDecoration>`
 pub type StyleTextDecorationValue = CssPropertyValue<StyleTextDecoration>;
-/// Type alias for CssPropertyValue < StyleWhiteSpace >
+/// Type alias for `CssPropertyValue<StyleWhiteSpace>`
 pub type StyleWhiteSpaceValue = CssPropertyValue<StyleWhiteSpace>;
-/// Type alias for CssPropertyValue < LayoutFloat >
+/// Type alias for `CssPropertyValue<LayoutFloat>`
 pub type LayoutFloatValue = CssPropertyValue<LayoutFloat>;
-/// Type alias for CssPropertyValue < LayoutBoxSizing >
+/// Type alias for `CssPropertyValue<LayoutBoxSizing>`
 pub type LayoutBoxSizingValue = CssPropertyValue<LayoutBoxSizing>;
-/// Type alias for CssPropertyValue < LayoutWidth >
+/// Type alias for `CssPropertyValue<LayoutWidth>`
 pub type LayoutWidthValue = CssPropertyValue<LayoutWidth>;
-/// Type alias for CssPropertyValue < LayoutHeight >
+/// Type alias for `CssPropertyValue<LayoutHeight>`
 pub type LayoutHeightValue = CssPropertyValue<LayoutHeight>;
-/// Type alias for CssPropertyValue < LayoutMinWidth >
+/// Type alias for `CssPropertyValue<LayoutMinWidth>`
 pub type LayoutMinWidthValue = CssPropertyValue<LayoutMinWidth>;
-/// Type alias for CssPropertyValue < LayoutMinHeight >
+/// Type alias for `CssPropertyValue<LayoutMinHeight>`
 pub type LayoutMinHeightValue = CssPropertyValue<LayoutMinHeight>;
-/// Type alias for CssPropertyValue < LayoutMaxWidth >
+/// Type alias for `CssPropertyValue<LayoutMaxWidth>`
 pub type LayoutMaxWidthValue = CssPropertyValue<LayoutMaxWidth>;
-/// Type alias for CssPropertyValue < LayoutMaxHeight >
+/// Type alias for `CssPropertyValue<LayoutMaxHeight>`
 pub type LayoutMaxHeightValue = CssPropertyValue<LayoutMaxHeight>;
-/// Type alias for CssPropertyValue < LayoutPosition >
+/// Type alias for `CssPropertyValue<LayoutPosition>`
 pub type LayoutPositionValue = CssPropertyValue<LayoutPosition>;
-/// Type alias for CssPropertyValue < LayoutTop >
+/// Type alias for `CssPropertyValue<LayoutTop>`
 pub type LayoutTopValue = CssPropertyValue<LayoutTop>;
 /// CSS property value wrapper (`CssPropertyValue<LayoutInsetBottom>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `LayoutInsetBottom` value.
 pub type LayoutInsetBottomValue = CssPropertyValue<LayoutInsetBottom>;
-/// Type alias for CssPropertyValue < LayoutRight >
+/// Type alias for `CssPropertyValue<LayoutRight>`
 pub type LayoutRightValue = CssPropertyValue<LayoutRight>;
-/// Type alias for CssPropertyValue < LayoutLeft >
+/// Type alias for `CssPropertyValue<LayoutLeft>`
 pub type LayoutLeftValue = CssPropertyValue<LayoutLeft>;
-/// Type alias for CssPropertyValue < LayoutZIndex >
+/// Type alias for `CssPropertyValue<LayoutZIndex>`
 pub type LayoutZIndexValue = CssPropertyValue<LayoutZIndex>;
-/// Type alias for CssPropertyValue < LayoutPaddingTop >
+/// Type alias for `CssPropertyValue<LayoutPaddingTop>`
 pub type LayoutPaddingTopValue = CssPropertyValue<LayoutPaddingTop>;
-/// Type alias for CssPropertyValue < LayoutPaddingBottom >
+/// Type alias for `CssPropertyValue<LayoutPaddingBottom>`
 pub type LayoutPaddingBottomValue = CssPropertyValue<LayoutPaddingBottom>;
-/// Type alias for CssPropertyValue < LayoutPaddingLeft >
+/// Type alias for `CssPropertyValue<LayoutPaddingLeft>`
 pub type LayoutPaddingLeftValue = CssPropertyValue<LayoutPaddingLeft>;
-/// Type alias for CssPropertyValue < LayoutPaddingRight >
+/// Type alias for `CssPropertyValue<LayoutPaddingRight>`
 pub type LayoutPaddingRightValue = CssPropertyValue<LayoutPaddingRight>;
-/// Type alias for CssPropertyValue < LayoutPaddingInlineStart >
+/// Type alias for `CssPropertyValue<LayoutPaddingInlineStart>`
 pub type LayoutPaddingInlineStartValue = CssPropertyValue<LayoutPaddingInlineStart>;
-/// Type alias for CssPropertyValue < LayoutPaddingInlineEnd >
+/// Type alias for `CssPropertyValue<LayoutPaddingInlineEnd>`
 pub type LayoutPaddingInlineEndValue = CssPropertyValue<LayoutPaddingInlineEnd>;
-/// Type alias for CssPropertyValue < LayoutMarginTop >
+/// Type alias for `CssPropertyValue<LayoutMarginTop>`
 pub type LayoutMarginTopValue = CssPropertyValue<LayoutMarginTop>;
-/// Type alias for CssPropertyValue < LayoutMarginBottom >
+/// Type alias for `CssPropertyValue<LayoutMarginBottom>`
 pub type LayoutMarginBottomValue = CssPropertyValue<LayoutMarginBottom>;
-/// Type alias for CssPropertyValue < LayoutTextJustify >
+/// Type alias for `CssPropertyValue<LayoutTextJustify>`
 pub type LayoutTextJustifyValue = CssPropertyValue<LayoutTextJustify>;
-/// Type alias for CssPropertyValue < LayoutMarginLeft >
+/// Type alias for `CssPropertyValue<LayoutMarginLeft>`
 pub type LayoutMarginLeftValue = CssPropertyValue<LayoutMarginLeft>;
-/// Type alias for CssPropertyValue < LayoutMarginRight >
+/// Type alias for `CssPropertyValue<LayoutMarginRight>`
 pub type LayoutMarginRightValue = CssPropertyValue<LayoutMarginRight>;
-/// Type alias for CssPropertyValue < LayoutBorderTopWidth >
+/// Type alias for `CssPropertyValue<LayoutBorderTopWidth>`
 pub type LayoutBorderTopWidthValue = CssPropertyValue<LayoutBorderTopWidth>;
-/// Type alias for CssPropertyValue < LayoutBorderLeftWidth >
+/// Type alias for `CssPropertyValue<LayoutBorderLeftWidth>`
 pub type LayoutBorderLeftWidthValue = CssPropertyValue<LayoutBorderLeftWidth>;
-/// Type alias for CssPropertyValue < LayoutBorderRightWidth >
+/// Type alias for `CssPropertyValue<LayoutBorderRightWidth>`
 pub type LayoutBorderRightWidthValue = CssPropertyValue<LayoutBorderRightWidth>;
-/// Type alias for CssPropertyValue < LayoutBorderBottomWidth >
+/// Type alias for `CssPropertyValue<LayoutBorderBottomWidth>`
 pub type LayoutBorderBottomWidthValue = CssPropertyValue<LayoutBorderBottomWidth>;
-/// Type alias for CssPropertyValue < LayoutOverflow >
+/// Type alias for `CssPropertyValue<LayoutOverflow>`
 pub type LayoutOverflowValue = CssPropertyValue<LayoutOverflow>;
-/// Type alias for CssPropertyValue < LayoutFlexDirection >
+/// Type alias for `CssPropertyValue<LayoutFlexDirection>`
 pub type LayoutFlexDirectionValue = CssPropertyValue<LayoutFlexDirection>;
-/// Type alias for CssPropertyValue < LayoutFlexWrap >
+/// Type alias for `CssPropertyValue<LayoutFlexWrap>`
 pub type LayoutFlexWrapValue = CssPropertyValue<LayoutFlexWrap>;
-/// Type alias for CssPropertyValue < LayoutFlexGrow >
+/// Type alias for `CssPropertyValue<LayoutFlexGrow>`
 pub type LayoutFlexGrowValue = CssPropertyValue<LayoutFlexGrow>;
-/// Type alias for CssPropertyValue < LayoutFlexShrink >
+/// Type alias for `CssPropertyValue<LayoutFlexShrink>`
 pub type LayoutFlexShrinkValue = CssPropertyValue<LayoutFlexShrink>;
-/// Type alias for CssPropertyValue < LayoutFlexBasis >
+/// Type alias for `CssPropertyValue<LayoutFlexBasis>`
 pub type LayoutFlexBasisValue = CssPropertyValue<LayoutFlexBasis>;
-/// Type alias for CssPropertyValue < LayoutJustifyContent >
+/// Type alias for `CssPropertyValue<LayoutJustifyContent>`
 pub type LayoutJustifyContentValue = CssPropertyValue<LayoutJustifyContent>;
-/// Type alias for CssPropertyValue < LayoutAlignItems >
+/// Type alias for `CssPropertyValue<LayoutAlignItems>`
 pub type LayoutAlignItemsValue = CssPropertyValue<LayoutAlignItems>;
-/// Type alias for CssPropertyValue < LayoutAlignContent >
+/// Type alias for `CssPropertyValue<LayoutAlignContent>`
 pub type LayoutAlignContentValue = CssPropertyValue<LayoutAlignContent>;
-/// Type alias for CssPropertyValue < LayoutColumnGap >
+/// Type alias for `CssPropertyValue<LayoutColumnGap>`
 pub type LayoutColumnGapValue = CssPropertyValue<LayoutColumnGap>;
-/// Type alias for CssPropertyValue < LayoutRowGap >
+/// Type alias for `CssPropertyValue<LayoutRowGap>`
 pub type LayoutRowGapValue = CssPropertyValue<LayoutRowGap>;
-/// Type alias for CssPropertyValue < GridTemplate >
+/// Type alias for `CssPropertyValue<GridTemplate>`
 pub type LayoutGridTemplateColumnsValue = CssPropertyValue<GridTemplate>;
-/// Type alias for CssPropertyValue < GridTemplate >
+/// Type alias for `CssPropertyValue<GridTemplate>`
 pub type LayoutGridTemplateRowsValue = CssPropertyValue<GridTemplate>;
-/// Type alias for CssPropertyValue < GridAutoTracks >
+/// Type alias for `CssPropertyValue<GridAutoTracks>`
 pub type LayoutGridAutoColumnsValue = CssPropertyValue<GridAutoTracks>;
-/// Type alias for CssPropertyValue < GridAutoTracks >
+/// Type alias for `CssPropertyValue<GridAutoTracks>`
 pub type LayoutGridAutoRowsValue = CssPropertyValue<GridAutoTracks>;
-/// Type alias for CssPropertyValue < GridPlacement >
+/// Type alias for `CssPropertyValue<GridPlacement>`
 pub type LayoutGridColumnValue = CssPropertyValue<GridPlacement>;
-/// Type alias for CssPropertyValue < GridPlacement >
+/// Type alias for `CssPropertyValue<GridPlacement>`
 pub type LayoutGridRowValue = CssPropertyValue<GridPlacement>;
 /// CSS property value wrapper (`CssPropertyValue<LayoutGridTemplateAreas>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `LayoutGridTemplateAreas` value.
 pub type LayoutGridTemplateAreasValue = CssPropertyValue<GridTemplateAreas>;
-/// Type alias for CssPropertyValue < LayoutWritingMode >
+/// Type alias for `CssPropertyValue<LayoutWritingMode>`
 pub type LayoutWritingModeValue = CssPropertyValue<LayoutWritingMode>;
-/// Type alias for CssPropertyValue < LayoutClear >
+/// Type alias for `CssPropertyValue<LayoutClear>`
 pub type LayoutClearValue = CssPropertyValue<LayoutClear>;
-/// Type alias for CssPropertyValue < LayoutGridAutoFlow >
+/// Type alias for `CssPropertyValue<LayoutGridAutoFlow>`
 pub type LayoutGridAutoFlowValue = CssPropertyValue<LayoutGridAutoFlow>;
-/// Type alias for CssPropertyValue < LayoutJustifySelf >
+/// Type alias for `CssPropertyValue<LayoutJustifySelf>`
 pub type LayoutJustifySelfValue = CssPropertyValue<LayoutJustifySelf>;
-/// Type alias for CssPropertyValue < LayoutJustifyItems >
+/// Type alias for `CssPropertyValue<LayoutJustifyItems>`
 pub type LayoutJustifyItemsValue = CssPropertyValue<LayoutJustifyItems>;
-/// Type alias for CssPropertyValue < LayoutGap >
+/// Type alias for `CssPropertyValue<LayoutGap>`
 pub type LayoutGapValue = CssPropertyValue<LayoutGap>;
-/// Type alias for CssPropertyValue < LayoutAlignSelf >
+/// Type alias for `CssPropertyValue<LayoutAlignSelf>`
 pub type LayoutAlignSelfValue = CssPropertyValue<LayoutAlignSelf>;
-/// Type alias for CssPropertyValue < StyleFontFamilyVec >
+/// Type alias for `CssPropertyValue<StyleFontFamilyVec>`
 pub type StyleFontValue = CssPropertyValue<StyleFontFamilyVec>;
-/// Type alias for CssPropertyValue < PageBreak >
+/// Type alias for `CssPropertyValue<PageBreak>`
 pub type PageBreakValue = CssPropertyValue<PageBreak>;
-/// Type alias for CssPropertyValue < BreakInside >
+/// Type alias for `CssPropertyValue<BreakInside>`
 pub type BreakInsideValue = CssPropertyValue<BreakInside>;
-/// Type alias for CssPropertyValue < Widows >
+/// Type alias for `CssPropertyValue<Widows>`
 pub type WidowsValue = CssPropertyValue<Widows>;
-/// Type alias for CssPropertyValue < Orphans >
+/// Type alias for `CssPropertyValue<Orphans>`
 pub type OrphansValue = CssPropertyValue<Orphans>;
-/// Type alias for CssPropertyValue < BoxDecorationBreak >
+/// Type alias for `CssPropertyValue<BoxDecorationBreak>`
 pub type BoxDecorationBreakValue = CssPropertyValue<BoxDecorationBreak>;
-/// Type alias for CssPropertyValue < ColumnCount >
+/// Type alias for `CssPropertyValue<ColumnCount>`
 pub type ColumnCountValue = CssPropertyValue<ColumnCount>;
-/// Type alias for CssPropertyValue < ColumnWidth >
+/// Type alias for `CssPropertyValue<ColumnWidth>`
 pub type ColumnWidthValue = CssPropertyValue<ColumnWidth>;
-/// Type alias for CssPropertyValue < ColumnSpan >
+/// Type alias for `CssPropertyValue<ColumnSpan>`
 pub type ColumnSpanValue = CssPropertyValue<ColumnSpan>;
-/// Type alias for CssPropertyValue < ColumnFill >
+/// Type alias for `CssPropertyValue<ColumnFill>`
 pub type ColumnFillValue = CssPropertyValue<ColumnFill>;
-/// Type alias for CssPropertyValue < ColumnRuleWidth >
+/// Type alias for `CssPropertyValue<ColumnRuleWidth>`
 pub type ColumnRuleWidthValue = CssPropertyValue<ColumnRuleWidth>;
-/// Type alias for CssPropertyValue < ColumnRuleStyle >
+/// Type alias for `CssPropertyValue<ColumnRuleStyle>`
 pub type ColumnRuleStyleValue = CssPropertyValue<ColumnRuleStyle>;
-/// Type alias for CssPropertyValue < ColumnRuleColor >
+/// Type alias for `CssPropertyValue<ColumnRuleColor>`
 pub type ColumnRuleColorValue = CssPropertyValue<ColumnRuleColor>;
-/// Type alias for CssPropertyValue < FlowInto >
+/// Type alias for `CssPropertyValue<FlowInto>`
 pub type FlowIntoValue = CssPropertyValue<FlowInto>;
-/// Type alias for CssPropertyValue < FlowFrom >
+/// Type alias for `CssPropertyValue<FlowFrom>`
 pub type FlowFromValue = CssPropertyValue<FlowFrom>;
 /// CSS property value wrapper (`CssPropertyValue<WrapThrough>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `WrapThrough` value.
 pub type WrapThroughValue = CssPropertyValue<WrapThrough>;
@@ -727,37 +727,37 @@ pub type WrapThroughValue = CssPropertyValue<WrapThrough>;
 pub type WrapFlowValue = CssPropertyValue<WrapFlow>;
 /// CSS property value wrapper (`CssPropertyValue<RegionFragment>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `RegionFragment` value.
 pub type RegionFragmentValue = CssPropertyValue<RegionFragment>;
-/// Type alias for CssPropertyValue < ShapeOutside >
+/// Type alias for `CssPropertyValue<ShapeOutside>`
 pub type ShapeOutsideValue = CssPropertyValue<ShapeOutside>;
-/// Type alias for CssPropertyValue < ShapeInside >
+/// Type alias for `CssPropertyValue<ShapeInside>`
 pub type ShapeInsideValue = CssPropertyValue<ShapeInside>;
-/// Type alias for CssPropertyValue < ClipPath >
+/// Type alias for `CssPropertyValue<ClipPath>`
 pub type ClipPathValue = CssPropertyValue<ClipPath>;
-/// Type alias for CssPropertyValue < ShapeMargin >
+/// Type alias for `CssPropertyValue<ShapeMargin>`
 pub type ShapeMarginValue = CssPropertyValue<ShapeMargin>;
-/// Type alias for CssPropertyValue < ShapeImageThreshold >
+/// Type alias for `CssPropertyValue<ShapeImageThreshold>`
 pub type ShapeImageThresholdValue = CssPropertyValue<ShapeImageThreshold>;
-/// Type alias for CssPropertyValue < LayoutTableLayout >
+/// Type alias for `CssPropertyValue<LayoutTableLayout>`
 pub type LayoutTableLayoutValue = CssPropertyValue<LayoutTableLayout>;
-/// Type alias for CssPropertyValue < StyleBorderCollapse >
+/// Type alias for `CssPropertyValue<StyleBorderCollapse>`
 pub type StyleBorderCollapseValue = CssPropertyValue<StyleBorderCollapse>;
-/// Type alias for CssPropertyValue < LayoutBorderSpacing >
+/// Type alias for `CssPropertyValue<LayoutBorderSpacing>`
 pub type LayoutBorderSpacingValue = CssPropertyValue<LayoutBorderSpacing>;
-/// Type alias for CssPropertyValue < StyleCaptionSide >
+/// Type alias for `CssPropertyValue<StyleCaptionSide>`
 pub type StyleCaptionSideValue = CssPropertyValue<StyleCaptionSide>;
-/// Type alias for CssPropertyValue < StyleEmptyCells >
+/// Type alias for `CssPropertyValue<StyleEmptyCells>`
 pub type StyleEmptyCellsValue = CssPropertyValue<StyleEmptyCells>;
-/// Type alias for CssPropertyValue < Content >
+/// Type alias for `CssPropertyValue<Content>`
 pub type ContentValue = CssPropertyValue<Content>;
-/// Type alias for CssPropertyValue < CounterReset >
+/// Type alias for `CssPropertyValue<CounterReset>`
 pub type CounterResetValue = CssPropertyValue<CounterReset>;
-/// Type alias for CssPropertyValue < CounterIncrement >
+/// Type alias for `CssPropertyValue<CounterIncrement>`
 pub type CounterIncrementValue = CssPropertyValue<CounterIncrement>;
-/// Type alias for CssPropertyValue < StyleListStyleType >
+/// Type alias for `CssPropertyValue<StyleListStyleType>`
 pub type StyleListStyleTypeValue = CssPropertyValue<StyleListStyleType>;
-/// Type alias for CssPropertyValue < StyleListStylePosition >
+/// Type alias for `CssPropertyValue<StyleListStylePosition>`
 pub type StyleListStylePositionValue = CssPropertyValue<StyleListStylePosition>;
-/// Type alias for CssPropertyValue < StringSet >
+/// Type alias for `CssPropertyValue<StringSet>`
 pub type StringSetValue = CssPropertyValue<StringSet>;
 /// CSS property value wrapper (`CssPropertyValue<StyleZoom>`) supporting `auto`, `none`, `initial`, `inherit`, or an exact `StyleZoom` value.
 pub type StyleZoomValue = CssPropertyValue<StyleZoom>;
