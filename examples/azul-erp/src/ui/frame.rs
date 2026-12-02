@@ -155,12 +155,9 @@ fn frame(s: &mut Erp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     );
     // the kit's one phone rule, asked while the DOM is built; the handlers read the answer
     let phone = shell::is_phone();
-    if !s.laid_out || s.phone != phone {
-        // where the window starts in this form: a phone with the drawer shut, a desktop with the
-        // modules showing (also where a resize across the width changes the form)
-        s.sidebar = shell::initial_sidebar(phone);
-        s.laid_out = true;
-    }
+    // where the window starts in this form (a phone with the drawer shut, a desktop with the modules
+    // showing): at the first layout and wherever a resize crosses between the two
+    shell::follow_form_factor(&mut s.form_seen, &mut s.sidebar, phone);
     s.phone = phone;
 
     // The sidebar first: the shell lays the tab strip out around it and keeps the frame clear of

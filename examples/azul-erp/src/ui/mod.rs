@@ -108,8 +108,9 @@ pub struct Erp {
     /// Whether the window is a phone's, as the last layout pass read the kit's rule
     /// (`azul_appkit::shell::is_phone`, which is only given while a DOM is built).
     pub phone: bool,
-    /// Whether a layout pass has run: the first one sets where the sidebar starts for the form.
-    pub laid_out: bool,
+    /// The form the sidebar was last set for (`azul_appkit::shell::follow_form_factor`): none before
+    /// the first layout pass.
+    pub form_seen: Option<bool>,
     /// The sidebar: the rail, expanded, or the 16 px handle.
     pub sidebar: SidebarState,
     /// Whether the module's section of the sidebar is open.
@@ -153,7 +154,7 @@ impl Erp {
             asking: false,
             reference_query: None,
             phone: false,
-            laid_out: false,
+            form_seen: None,
             // a touch platform starts as a phone does until the window is measured
             sidebar: azul_appkit::shell::initial_sidebar(azul_appkit::shell::draws_under_the_bars()),
             module_open: true,
