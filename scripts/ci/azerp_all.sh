@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
-# wp_d_all.sh: the gate of AzERP (scripts/ci/wp_d_gate.sh), the host job (scripts/ci/wp_d_host.sh: the desktop QA build, the scenario files, the
+# azerp_all.sh: the gate of AzERP (scripts/ci/azerp_gate.sh), the host job (scripts/ci/azerp_host.sh: the desktop QA build, the scenario files, the
 # flows) and, on request, the two end-to-end drivers of the other apps that use the DataTable (AzDashboard, AzMonitor) in ONE runner job: one
 # wait in the queue, one build cache. The exit code is 0 only when every part that ran passed.
 #
-#   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/wp_d_all.sh' --codegen \
+#   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/azerp_all.sh' --codegen \
 #     --artifacts '*.txt
 # api.json
 # api.diff
-# demo-out/wp-d/**/*.png
-# demo-out/wp-d/*.txt
+# demo-out/azerp/**/*.png
+# demo-out/azerp/*.txt
 # demo-out/drivers/*.txt
 # demo-out/results/*'
 #
-# WPD_GATE names the gate's steps (default: the engine's tests and clippy, autofix - api.json before the app compiles against it -, check, apps,
-# apps_clippy, doc_check), WPD_ONLY the host's (default: build, scenarios, flows); `none` skips the part. The artifacts include api.json and
+# AZERP_GATE names the gate's steps (default: the engine's tests and clippy, autofix - api.json before the app compiles against it -, check, apps,
+# apps_clippy, doc_check), AZERP_ONLY the host's (default: build, scenarios, flows); `none` skips the part. The artifacts include api.json and
 # api.diff: what the autofix step made of api.json is what the branch commits.
 #
-# WPD_DRIVERS=1 adds the drivers: the QA builds of AzDashboard and AzMonitor (the engine's debug server linked in), then
+# AZERP_DRIVERS=1 adds the drivers: the QA builds of AzDashboard and AzMonitor (the engine's debug server linked in), then
 # scripts/azdashboard_e2e.py and scripts/azmonitor_e2e.py, each with its own exit code and its log in demo-out/drivers/<app>.txt. They are not in
 # the CI matrix; they read the DataTable's DOM (its header and rows are the DOM of the table's VirtualView), so whoever changes that shape runs them.
-# A drivers-only job: WPD_GATE=none WPD_ONLY=none WPD_DRIVERS=1.
-# WPD_TEST_APPS='AzERP AzDashboard AzMonitor' also runs the unit tests of the other two apps that use the DataTable (the gate's `apps` step).
+# A drivers-only job: AZERP_GATE=none AZERP_ONLY=none AZERP_DRIVERS=1.
+# AZERP_TEST_APPS='AzERP AzDashboard AzMonitor' also runs the unit tests of the other two apps that use the DataTable (the gate's `apps` step).
 set -uo pipefail
 # a runner is disposable: the room the debug builds of the gate and the QA build of the host both need
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
@@ -28,19 +28,19 @@ if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
 fi
 
 gate=0
-if [ "${WPD_GATE:-}" != "none" ]; then
-  WPD_GATE="${WPD_GATE:-engine_tests,engine_clippy,autofix,check,apps,apps_clippy,doc_check}" bash scripts/ci/wp_d_gate.sh
+if [ "${AZERP_GATE:-}" != "none" ]; then
+  AZERP_GATE="${AZERP_GATE:-engine_tests,engine_clippy,autofix,check,apps,apps_clippy,doc_check}" bash scripts/ci/azerp_gate.sh
   gate=$?
 fi
 
 host=0
-if [ "${WPD_ONLY:-}" != "none" ]; then
-  WPD_ONLY="${WPD_ONLY:-build,scenarios,flows}" bash scripts/ci/wp_d_host.sh
+if [ "${AZERP_ONLY:-}" != "none" ]; then
+  AZERP_ONLY="${AZERP_ONLY:-build,scenarios,flows}" bash scripts/ci/azerp_host.sh
   host=$?
 fi
 
 drivers=0
-if [ "${WPD_DRIVERS:-}" = "1" ]; then
+if [ "${AZERP_DRIVERS:-}" = "1" ]; then
   mkdir -p demo-out/drivers
   # the QA variants of the two apps (the shipped dist features plus the engine's debug server), linked against the QA library
   bash scripts/ci/desktop_e2e_build.sh linux AzDashboard AzMonitor 2>&1 | tee demo-out/drivers/build.txt

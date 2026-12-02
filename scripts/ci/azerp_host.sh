@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
-# wp_d_host.sh: AzERP on the HOST in one runner job (WP-D of the UI refactor): the desktop QA build of AzERP
+# azerp_host.sh: AzERP on the HOST in one runner job: the desktop QA build of AzERP
 # (scripts/ci/desktop_e2e_build.sh: the shipped libazul plus the engine's debug server and e2e executor, the app linked
 # against it as AzERP-e2e-linux) and what runs on it, every step with its REAL exit code.
 #
-#   scripts/remote.sh run <full sha> ubuntu-22.04 'WPD_ONLY=build,scenarios bash scripts/ci/wp_d_host.sh' --codegen --artifacts 'demo-out/wp-d/**/*.png
-#   demo-out/wp-d/*.txt
+#   scripts/remote.sh run <full sha> ubuntu-22.04 'AZERP_ONLY=build,scenarios bash scripts/ci/azerp_host.sh' --codegen --artifacts 'demo-out/azerp/**/*.png
+#   demo-out/azerp/*.txt
 #   demo-out/results/*'
 #
-# Steps (WPD_ONLY names them, comma separated; none named = all of them; a step needs the build before it):
+# Steps (AZERP_ONLY names them, comma separated; none named = all of them; a step needs the build before it):
 #   build      desktop_e2e_build.sh linux AzERP (about 25 minutes cold for the library, a cache of the run before makes it less)
 #   scenarios  every examples/azul-erp/e2e/*.json in the app's binary, one process per file: AZ_E2E=<file>, the headless backend; the
-#              engine's frames of each file in demo-out/wp-d/scenarios/<file stem>/ (AZ_E2E_SHOT_DIR) and the report in
-#              demo-out/wp-d/scenarios/<file stem>.txt. WPD_FILES names files (stems, space separated) to run only those.
+#              engine's frames of each file in demo-out/azerp/scenarios/<file stem>/ (AZ_E2E_SHOT_DIR) and the report in
+#              demo-out/azerp/scenarios/<file stem>.txt. AZERP_FILES names files (stems, space separated) to run only those.
 #   flows      scripts/azerp_e2e.py: the flows with files (new asset, check-out, maintenance, delete, export, reports, run, restart + import)
-#              over the debug server; its pictures in demo-out/wp-d/flows/
+#              over the debug server; its pictures in demo-out/azerp/flows/
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the
 # script is 0 only when every step that ran passed.
 set -uo pipefail
-only="${WPD_ONLY:-}"
+only="${AZERP_ONLY:-}"
 names=()
 codes=()
-out=demo-out/wp-d
+out=demo-out/azerp
 app=demo-out/apps/AzERP-e2e-linux
 mkdir -p "$out"
 
@@ -55,8 +55,8 @@ scenarios() {
   for f in examples/azul-erp/e2e/*.json; do
     [ -f "$f" ] || continue
     stem="$(basename "$f" .json)"
-    if [ -n "${WPD_FILES:-}" ]; then
-      case " $WPD_FILES " in
+    if [ -n "${AZERP_FILES:-}" ]; then
+      case " $AZERP_FILES " in
         *" $stem "*) ;;
         *) continue ;;
       esac
@@ -86,7 +86,7 @@ run flows flows
 echo
 bad=0
 if [ "${#names[@]}" -eq 0 ]; then
-  echo "no step ran: WPD_ONLY=$only names none"
+  echo "no step ran: AZERP_ONLY=$only names none"
   exit 1
 fi
 for i in "${!names[@]}"; do

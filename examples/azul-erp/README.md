@@ -73,7 +73,7 @@ AZ_E2E=examples/azul-erp/e2e/erp_first_launch_desktop.json AZ_BACKEND=headless \
 ```
 
 `scripts/azerp_e2e.py` drives the flows that need files (new asset, check-out, maintenance, delete, export, reports,
-the depreciation run, restart and CSV import) over the debug server. `scripts/wp_d_scenarios.py` generates the scenario
+the depreciation run, restart and CSV import) over the debug server. `scripts/azerp_scenarios.py` generates the scenario
 files.
 
 ## Not here yet

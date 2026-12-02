@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes AzERP's scenario files, examples/azul-erp/e2e/*.json, from one description of the steps.
 
-    python3 scripts/wp_d_scenarios.py [--check]
+    python3 scripts/azerp_scenarios.py [--check]
 
 The files are what the e2e matrix (scripts/ci/e2e_matrix.py: the desktop host, the Android emulator, the iOS Simulator) and the QA
 harness run unchanged on every platform; AzERP is `e2e = true` in scripts/demo_apps.toml, so its folder's files have their host app.
@@ -384,7 +384,7 @@ def main():
             bad.append(name)
     if check:
         if bad:
-            print("not what scripts/wp_d_scenarios.py writes:", ", ".join(bad))
+            print("not what scripts/azerp_scenarios.py writes:", ", ".join(bad))
             return 1
         print("examples/azul-erp/e2e: %d files, as the generator writes them" % len(FILES))
         return 0

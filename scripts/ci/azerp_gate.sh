@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# wp_d_gate.sh: the gate of AzERP (examples/azul-erp) on one Ubuntu runner (or the box), every step with its REAL exit code.
+# azerp_gate.sh: the gate of AzERP (examples/azul-erp) on one Ubuntu runner (or the box), every step with its REAL exit code.
 #
-#   scripts/remote.sh run <full sha> ubuntu-22.04 'WPD_GATE=apps,apps_clippy bash scripts/ci/wp_d_gate.sh' --codegen \
+#   scripts/remote.sh run <full sha> ubuntu-22.04 'AZERP_GATE=apps,apps_clippy bash scripts/ci/azerp_gate.sh' --codegen \
 #     --artifacts '*.txt
 # api.json
 # api.diff'
 #
-# Steps (WPD_GATE names them, comma separated; none named = all of them):
+# Steps (AZERP_GATE names them, comma separated; none named = all of them):
 #   srcgate      the repository's source rules alone (cargo test -p azul-srcgate): no libazul
 #   demo_apps    scripts/demo_apps.py check and scripts/test_demo_apps.py (python only)
 #   engine_tests the DataTable's tests of this branch (the long press, the text size) in azul-layout, with the CI's feature list
@@ -14,7 +14,7 @@
 #   check        codegen, then `cargo check --lib --tests` and clippy -D warnings of the app over the bindings: no libazul is built, so this is the
 #                fast loop (the step `apps` below links the app's tests against a built libazul and runs them)
 #   apps         the app over the bindings: cargo check --lib --tests and the app's own unit tests; libazul is built once in a
-#                folder of its own (the apps link it over the C ABI, as the CI's lib tests do); WPD_TEST_APPS (space separated) names
+#                folder of its own (the apps link it over the C ABI, as the CI's lib tests do); AZERP_TEST_APPS (space separated) names
 #                the apps whose check and unit tests run instead (AzERP AzDashboard AzMonitor: the three that use the DataTable)
 #   apps_clippy  clippy -D warnings of the app alone (--no-deps: the path dependencies are not this app's to lint)
 #   autofix      api.json through azul-doc (when this branch adds API): `autofix add` of the functions listed in this script, patches
@@ -26,8 +26,8 @@
 set -uo pipefail
 names=()
 codes=()
-only="${WPD_GATE:-}"
-apps="${WPD_APPS:-AzERP}"
+only="${AZERP_GATE:-}"
+apps="${AZERP_APPS:-AzERP}"
 
 compile_failed=0
 run() {
@@ -172,8 +172,8 @@ apps() {
   cabi="$(mktemp -d)"
   cp target/debug/libazul.so "$cabi/"
   export AZ_LINK_PATH="$cabi"
-  # WPD_TEST_APPS adds the apps whose tests read the DataTable's DOM (AzDashboard, AzMonitor): their unit tests run here, their lints are not this branch's
-  local tested="${WPD_TEST_APPS:-$apps}"
+  # AZERP_TEST_APPS adds the apps whose tests read the DataTable's DOM (AzDashboard, AzMonitor): their unit tests run here, their lints are not this branch's
+  local tested="${AZERP_TEST_APPS:-$apps}"
   for p in $tested; do packages+=(-p "$p"); done
   cargo check "${packages[@]}" --lib --tests || code=1
   for p in $tested; do
@@ -206,7 +206,7 @@ run doc_check doc_check
 echo
 bad=0
 if [ "${#names[@]}" -eq 0 ]; then
-  echo "no step ran: WPD_GATE=$only names none"
+  echo "no step ran: AZERP_GATE=$only names none"
   exit 1
 fi
 for i in "${!names[@]}"; do
