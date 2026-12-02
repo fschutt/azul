@@ -9,7 +9,7 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 
 ## tasks_desktop_file_location
 0. File tab: the location of the window, the crumb over the name of the shown list
-1. The `...` opened: File's old items as a menu under the button
+1. The `...` pressed: File's old items are the system's menu on a desktop (a headless host draws none, so the picture shows the window under it)
 
 ## tasks_desktop_first_look
 0. Desktop, light, flora: the sidebar with the smart lists and the lists (counts), the tasks of Today with their check boxes, the Preview with the first task, the status line at the foot
@@ -88,3 +88,23 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 1. Text size 1.3
 2. Text size 2.0
 3. The drawer at text size 2.0
+
+## tasks_phone_month
+0. The planned month on a phone: the bar with the month, the weekdays, a day's number over a dot per task, today on the accent, and under the grid today's tasks as rows
+1. A busy day tapped: the day is picked (its box on the selection) and its tasks stand under the grid
+2. Previous month: the grid of the month before, the day list names its first day (or today where the month has it)
+
+## tasks_phone_board
+0. The board on a phone: the switch of the three columns, To do chosen, its title and count, a card per task
+1. Doing chosen: nothing is started, the column says to press and hold a task and choose Start
+2. Done chosen: the completed cards of the list
+
+## tasks_phone_board_sheet
+0. A long press on a card: the task's sheet with Complete, Start, Flag, the dues and Delete (red, last)
+1. Start chosen, Doing shown: the card moved to the Doing column
+
+## tasks_device_month_and_board
+0. The planned month on the phone itself: the day grid with its dots, today on the accent, today's tasks under it
+1. A busy day tapped with a finger's tap: its tasks under the grid
+2. The board on the phone itself: the switch of the three columns, one column with its count and cards
+3. Doing chosen

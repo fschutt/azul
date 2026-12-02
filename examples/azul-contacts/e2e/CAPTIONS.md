@@ -95,6 +95,7 @@ Merge duplicates (and the status line's link) opens the merge screen at the firs
 2. The next pair
 3. Merged: one contact fewer, the status line names the one that stayed
 4. Not a duplicate: the pair is dismissed for good
+5. (the second test of the file, a fresh window) The status line's link clicked: the merge screen at the first pair
 
 ## contacts_desktop_import_a_vcard_file
 
@@ -122,7 +123,7 @@ Every file that arrives is answered: a picture named picture.vcf opens the impor
 
 On the File tab the ... beside the location's name opens File's old items (Import contacts, Export list, Print list, Settings, Keyboard shortcuts, About, Close) as a menu under it; the settings page replaces the window (Mod+, opens it, Escape closes it).
 
-1. The ... of the location: File's old items as a menu under the button
+1. The ... of the location pressed: File's old items are the system's menu on a desktop (a headless host draws none, so the picture shows the window under it)
 2. The settings page (Mod+,) replaces the window
 3. Escape: the window again
 

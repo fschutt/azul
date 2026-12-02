@@ -94,7 +94,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The ... of the location: File's old items as a menu under the button"
+        "text": "SHOT The ... of the location pressed: File's old items are the system's menu on a desktop (a headless host draws none, so the picture shows the window under it)"
       },
       {
         "op": "take_screenshot"
