@@ -10,8 +10,8 @@
 #
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/startup_push_gate.sh dll'    --codegen --artifacts 'out/gate-*.log'
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/startup_push_gate.sh layout' --codegen --artifacts 'out/gate-*.log'
-#   while master's docs lints are red: CLIPPY_ALLOW='clippy::doc_markdown clippy::too_long_first_doc_paragraph clippy::missing_safety_doc'
-#   in front of `bash` (the layout half then reads clippy's JSON: scripts/ci/clippy_gate.py)
+#   while master's docs lints are red: CLIPPY_ALLOW='doc_markdown too_long_first_doc_paragraph missing_safety_doc missing_errors_doc'
+#   in front of `bash` (the layout half then runs clippy through scripts/ci/clippy_filtered.py)
 #
 # The exit status of the script is the verdict: 0 only when every step of the half exited 0 (a step that ran no test at all is
 # no pass: scripts/zero_test_guard.sh). The last lines are `GATE <step>: exit <n>` for each step, so a log is read once.
@@ -85,13 +85,18 @@ layout)
     features="azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater"
     # --keep-going: every target is linted and every finding reported in ONE run (the lib failing first hides the test targets)
     if [ -n "${CLIPPY_ALLOW:-}" ]; then
-        # CLIPPY_ALLOW="clippy::doc_markdown clippy::too_long_first_doc_paragraph clippy::missing_safety_doc": the lints master is red for
-        # (the docs rewrite of 2026-12-01; the clippy agent lands them crate by crate). The verdict is read from cargo's JSON stream
-        # (scripts/ci/clippy_gate.py): red for any finding of another lint, and the findings of the allowed ones are LISTED
-        # (out/clippy-allowed*.txt) so that they can be held against the lines of one's own diff.
-        allow="${CLIPPY_ALLOW// /,}"
-        step clippy-features bash -c "set -o pipefail; cargo clippy --keep-going -p azul-core -p azul-css -p azul-layout --all-targets --features '$features' --message-format json | python3 scripts/ci/clippy_gate.py --allow '$allow' --report out/clippy-allowed-features.txt"
-        step clippy bash -c "set -o pipefail; cargo clippy --keep-going -p azul-core -p azul-css -p azul-layout --all-targets --message-format json | python3 scripts/ci/clippy_gate.py --allow '$allow' --report out/clippy-allowed.txt"
+        # CLIPPY_ALLOW="doc_markdown,too_long_first_doc_paragraph,missing_safety_doc,missing_errors_doc": the lints master is red for (the docs
+        # rewrite of 2026-12-01; the clippy agent lands them crate by crate). `-A` on the command line does nothing here: the crates set
+        # `#![warn(clippy::pedantic)]` in their lib.rs, which outranks it. scripts/ci/clippy_filtered.py caps the lints to warnings and sorts
+        # them: any other lint fails, an allowed one fails only on a line this branch changed against master.
+        base=()
+        if git fetch -q --depth=1 origin master && git rev-parse -q --verify FETCH_HEAD > /dev/null; then
+            base=(--base FETCH_HEAD)
+        else
+            echo "clippy: could not fetch origin master: the allowed lints are not checked on the changed lines"
+        fi
+        step clippy-features python3 scripts/ci/clippy_filtered.py --allow "${CLIPPY_ALLOW// /,}" "${base[@]}" -- -p azul-core -p azul-css -p azul-layout --all-targets --features "$features"
+        step clippy python3 scripts/ci/clippy_filtered.py --allow "${CLIPPY_ALLOW// /,}" "${base[@]}" -- -p azul-core -p azul-css -p azul-layout --all-targets
     else
         step clippy-features cargo clippy --keep-going -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings
         step clippy cargo clippy --keep-going -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings
