@@ -28692,7 +28692,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new TimerCallbackReturn with the given update and terminate flags."
+                                    "Creates a new `TimerCallbackReturn` with the given update and terminate flags."
                                 ],
                                 "fn_args": [
                                     {
@@ -53221,7 +53221,7 @@
                             },
                             "node_count": {
                                 "doc": [
-                                    "Returns the total number of nodes in this StyledDom."
+                                    "Returns the total number of nodes in this `StyledDom`."
                                 ],
                                 "fn_args": [
                                     {
@@ -53343,7 +53343,7 @@
                             },
                             "swap_with_default": {
                                 "doc": [
-                                    "Replaces this StyledDom with default and returns the old value."
+                                    "Replaces this `StyledDom` with default and returns the old value."
                                 ],
                                 "fn_args": [
                                     {
@@ -84021,6 +84021,7 @@
                     "SystemAnimations": {
                         "doc": [
                             "Configuration for platform-driven animations, including momentum scrolling physics and caret/selection tweens.",
+                            "",
                             "A duration of `0` disables a tween; caret blinking is paused while a caret tween is active."
                         ],
                         "external": "azul_core::resources::SystemAnimations",
@@ -165981,7 +165982,7 @@
                     },
                     "GlVoidPtrConst": {
                         "doc": [
-                            "Passing *const c_void is not easily possible when generating APIs, so this wrapper struct is for easier API generation"
+                            "Passing `*const c_void` is not easily possible when generating APIs, so this wrapper struct is for easier API generation"
                         ],
                         "external": "azul_core::gl::GlVoidPtrConst",
                         "is_boxed_object": true,
@@ -178360,7 +178361,7 @@
                             },
                             "pop_debug_group_khr": {
                                 "doc": [
-                                    "Pops the active KHR_debug marker group (`glPopDebugGroupKHR`)."
+                                    "Pops the active `KHR_debug` marker group (`glPopDebugGroupKHR`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -180399,7 +180400,7 @@
                             "get_bytes_ptr": {
                                 "doc": [
                                     "Get a pointer to the raw bytes for debugging/profiling purposes",
-                                    "Returns a unique pointer for this ImageRef's data"
+                                    "Returns a unique pointer for this `ImageRef`'s data"
                                 ],
                                 "fn_args": [
                                     {
@@ -183090,7 +183091,7 @@
                             },
                             "get_hash": {
                                 "doc": [
-                                    "Returns the hash of the FontRef (fast)"
+                                    "Returns the hash of the `FontRef` (fast)"
                                 ],
                                 "fn_args": [
                                     {
@@ -183534,7 +183535,7 @@
                                 "name": {
                                     "type": "String",
                                     "doc": [
-                                        "The font family name to use in CSS (e.g. \"Roboto\", \"MyCustomFont\")"
+                                        "The font family name to use in CSS (e.g. `\"Roboto\"`, `\"MyCustomFont\"`)"
                                     ]
                                 },
                                 "bytes": {
@@ -184968,7 +184969,7 @@
                         "constructors": {
                             "line": {
                                 "doc": [
-                                    "Creates a line path element from a SvgLine"
+                                    "Creates a line path element from a `SvgLine`"
                                 ],
                                 "priority": 85.0,
                                 "fn_args": [
@@ -184991,7 +184992,7 @@
                             },
                             "quadratic_curve": {
                                 "doc": [
-                                    "Creates a quadratic curve path element from a SvgQuadraticCurve"
+                                    "Creates a quadratic curve path element from a `SvgQuadraticCurve`"
                                 ],
                                 "priority": 74.0,
                                 "fn_args": [
@@ -185014,7 +185015,7 @@
                             },
                             "cubic_curve": {
                                 "doc": [
-                                    "Creates a cubic curve path element from a SvgCubicCurve"
+                                    "Creates a cubic curve path element from a `SvgCubicCurve`"
                                 ],
                                 "priority": 75.0,
                                 "fn_args": [
@@ -185443,7 +185444,7 @@
                         "constructors": {
                             "create": {
                                 "doc": [
-                                    "Creates a new SvgPath from a vector of path elements"
+                                    "Creates a new `SvgPath` from a vector of path elements"
                                 ],
                                 "fn_args": [
                                     {
@@ -251823,7 +251824,11 @@
                             },
                             "parse": {
                                 "doc": [
-                                    "Parses a keyboard shortcut string (such as `\"CmdOrCtrl+Shift+Space\"` or `\"F13\"`) for the host platform (see `parse_for`)."
+                                    "Parses a keyboard shortcut string (such as `\"CmdOrCtrl+Shift+Space\"` or `\"F13\"`) for the host platform (see `parse_for`).",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "Returns `GlobalHotkeyError::InvalidAccelerator` if parsing or validation fails (see `parse_for`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -251845,7 +251850,12 @@
                             },
                             "from_combo": {
                                 "doc": [
-                                    "Converts a `VirtualKeyCodeCombo` into a platform `GlobalHotkey` (see `from_combo_for`)."
+                                    "Converts a `VirtualKeyCodeCombo` into a platform `GlobalHotkey` (see `from_combo_for`).",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "Returns `GlobalHotkeyError::InvalidAccelerator` if zero or multiple keys are present, or if",
+                                    "`GlobalHotkey::validate` rejects the combination (see `from_combo_for`)."
                                 ],
                                 "fn_args": [
                                     {
@@ -265792,7 +265802,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -265847,7 +265857,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -265910,7 +265920,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -265957,7 +265967,7 @@
                         "constructors": {
                             "downcast": {
                                 "doc": [
-                                    "Downcast the `result` RefAny delivered to a ResumeCallback."
+                                    "Downcast the `result` `RefAny` delivered to a `ResumeCallback`."
                                 ],
                                 "fn_args": [
                                     {
@@ -272157,7 +272167,11 @@
                         "constructors": {
                             "parse": {
                                 "doc": [
-                                    "Parses a URL string, returning `Url` or a `UrlParseError`."
+                                    "Parses a URL string, returning `Url` or a `UrlParseError`.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "Returns a `UrlParseError` carrying the parser's message if `s` is not a valid absolute URL."
                                 ],
                                 "fn_args": [
                                     {
