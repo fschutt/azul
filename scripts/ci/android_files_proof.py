@@ -479,7 +479,9 @@ class Proof:
 
     def export(self):
         self.say("11. save as: the answer comes after the bytes are written where the person chose")
-        self.dev.sh("rm -f /sdcard/Download/selftest-export.azt /sdcard/Documents/selftest-export.azt")
+        # the save dialog opens in the folder the person used last (the step before granted Documents/AzProof): the file is looked for
+        # anywhere under the shared storage, and an earlier one anywhere is removed first
+        self.dev.sh("find /sdcard -name 'selftest-export*' -exec rm -f {} + 2>/dev/null")
         self.start_row("files.export", tap=False)
         focus = self.wait_focus(r"(?i)documentsui|PickActivity|picker|create", seconds=40)
         self.expect(bool(focus), "the system's save dialog is on the screen", focus.strip()[:160])
@@ -495,8 +497,8 @@ class Proof:
         self.expect(row is not None and row.get("verdict") == "PASS", "the row was answered after the write", json.dumps(row)[:300] if row else "no verdict")
         data = share_one_bytes()
         found = ""
-        for path in ("/sdcard/Download/selftest-export.azt", "/sdcard/Documents/selftest-export.azt"):
-            size = (self.dev.sh(f"stat -c %s {path}") or "").strip()
+        for path in [p.strip() for p in (self.dev.sh("find /sdcard -name 'selftest-export*' 2>/dev/null") or "").splitlines() if p.strip()]:
+            size = (self.dev.sh(f"stat -c %s '{path}'") or "").strip()
             if size == str(len(data)):
                 found = path
         self.expect(bool(found), "the file is where the person chose, with the length of the bytes the app gave", found or "not found")
