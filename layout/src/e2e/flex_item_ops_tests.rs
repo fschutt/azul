@@ -138,3 +138,77 @@ fn diag_row_items_with_a_width_and_a_basis() {
     }
     eprintln!("{out}");
 }
+
+// ---- DIAGNOSTIC 2 (temporary, never lands): the Raw HTML card of the AzWidgets page at 411 dp: a wrapping row of two column wrappers ----
+
+fn diag_card(c1_css: &str, row_css: &str) -> String {
+    let caption = |text: &str| {
+        Dom::create_span_with_text(text)
+            .with_css("font-size: 11px; font-weight: bold; letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 6px;")
+    };
+    let wrapper = "display: flex; flex-direction: column; margin-bottom: 16px;";
+    let control = |h: u32, w: u32| Dom::create_div().with_css(&format!("height: {h}px; width: {w}px;"));
+    let captioned = |label: &str, c: Dom| Dom::create_div().with_css(wrapper).with_child(caption(label)).with_child(c);
+    let items = vec![
+        captioned("type=text", control(48, 251)),
+        captioned("type=email", control(48, 251)),
+        captioned("type=range, min 0, max 10, value 7", control(20, 120)),
+        captioned("type=color", control(16, 20)),
+        captioned("type=date", control(27, 140)),
+        captioned("type=checkbox, checked", control(21, 120)),
+        captioned("type=radio, one name", control(92, 120)),
+        captioned("favourite food \u{b7} <select> with two <optgroup>s", control(56, 200)),
+        captioned("type=submit and type=reset", control(48, 160)),
+    ];
+    let c1 = Dom::create_div().with_class(AzString::from("c1")).with_css(c1_css).with_children(azul_core::dom::DomVec::from_vec(items));
+    let w1 = Dom::create_div().with_class(AzString::from("w1")).with_css(wrapper).with_child(caption("Built in Rust (Dom::create_input)")).with_child(c1);
+    let xml_items = vec![
+        captioned("type=month", control(30, 327)),
+        captioned("type=week", control(30, 327)),
+        captioned("type=time", control(60, 327)),
+        captioned("type=datetime-local", control(90, 327)),
+    ];
+    let c2 = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; min-width: 0px;")
+        .with_children(azul_core::dom::DomVec::from_vec(xml_items));
+    let w2 = Dom::create_div().with_class(AzString::from("w2")).with_css(wrapper).with_child(caption("Parsed from XML (Dom::create_from_parsed_xml)")).with_child(c2);
+    let row = Dom::create_div().with_class(AzString::from("row")).with_css(row_css).with_child(w1).with_child(w2);
+    let column = Dom::create_div().with_css("margin-left: 42px; width: 327px; display: flex; flex-direction: column;").with_child(row);
+    let mut dom = Dom::create_body().with_child(column);
+    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 411px; height: 914px; }");
+    let styled = StyledDom::create(&mut dom, css);
+    let test: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "diag_card",
+        "config": { "continue_on_failure": true },
+        "setup": { "window_width": 411, "window_height": 914, "dpi": 96 },
+        "steps": [
+            { "op": "wait_frame" },
+            { "op": "get_node_layout", "selector": ".row" },
+            { "op": "get_node_layout", "selector": ".w1" },
+            { "op": "get_node_layout", "selector": ".c1" },
+            { "op": "get_node_layout", "selector": ".w2" },
+        ],
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let result = run_e2e_test_with_dom(&test, Some(styled));
+    let mut out = String::new();
+    for (i, what) in [(1, "row"), (2, "w1"), (3, "c1"), (4, "w2")] {
+        let response = result.steps.get(i).and_then(|s| s.response.as_ref()).map(ToString::to_string).unwrap_or_default();
+        let size = response.find("\"size\"").map_or(response.clone(), |at| response[at..].chars().take(60).collect::<String>());
+        out.push_str(&format!("DIAG2   {what}: {size}\n"));
+    }
+    out
+}
+
+#[test]
+fn diag_raw_card_band() {
+    let row = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 32px;";
+    let c1 = "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 260px; min-width: 0px;";
+    let mut out = String::from("DIAG2 the children sum to 556 + 9 x 16 = 700; a band is c1 above 700\n");
+    out.push_str(&format!("DIAG2 V0 as in the page (basis 260, grow 1):\n{}", diag_card(c1, row)));
+    out.push_str(&format!("DIAG2 V1 no basis (grow 1):\n{}", diag_card("display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; min-width: 0px;", row)));
+    out.push_str(&format!("DIAG2 V2 basis 260, no grow:\n{}", diag_card("display: flex; flex-direction: column; flex-grow: 0; flex-shrink: 1; flex-basis: 260px; min-width: 0px;", row)));
+    out.push_str(&format!("DIAG2 V3 plain column (no flex properties):\n{}", diag_card("display: flex; flex-direction: column;", row)));
+    out.push_str(&format!("DIAG2 V4 as in the page, the row with align-items: flex-start:\n{}", diag_card(c1, "display: flex; flex-direction: row; flex-wrap: wrap; gap: 32px; align-items: flex-start;")));
+    eprintln!("{out}");
+}

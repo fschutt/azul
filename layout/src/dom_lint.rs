@@ -1311,25 +1311,32 @@ mod semantic_and_a11y_lint_tests {
         azul_core::diagnostics::clear();
     }
 
-    /// A live region with no name is no finding: it starts empty and is announced by what it comes to say (a chart's tooltip); a
-    /// control that is a live region and has no name still is.
+    /// A live region with no name is no finding: it starts empty and is announced by what it comes to say (a chart's tooltip); the
+    /// same node that is no live region is.
     #[test]
     fn a_live_region_is_not_reported_as_anonymous() {
         let _g = azul_core::diagnostics::test_lock().lock();
         azul_core::diagnostics::clear();
 
-        let region = |role| {
+        let region = |live| {
             let info = azul_core::a11y::AccessibilityInfo {
-                role,
-                is_live_region: true,
+                role: azul_core::a11y::AccessibilityRole::Tooltip,
+                is_live_region: live,
                 ..Default::default()
             };
             styled(Dom::create_body().with_child(Dom::create_div().with_accessibility_info(info)))
         };
-        warn_a11y_shape_in(&region(azul_core::a11y::AccessibilityRole::Tooltip), 4103);
+        warn_a11y_shape_in(&region(true), 4103);
         assert!(
             !azul_core::diagnostics::any_contains("neither an `accessibility_name`"),
             "a live region needs no name: {:?}",
+            azul_core::diagnostics::recorded()
+        );
+        // the same node that is no live region is the finding: the check above looks for a message the lint does say
+        warn_a11y_shape_in(&region(false), 4104);
+        assert!(
+            azul_core::diagnostics::any_contains("neither an `accessibility_name`"),
+            "a node of the same shape that is no live region still has no name: {:?}",
             azul_core::diagnostics::recorded()
         );
         azul_core::diagnostics::clear();

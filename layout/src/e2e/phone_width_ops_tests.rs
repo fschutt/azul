@@ -11,6 +11,10 @@ use super::{runner::run_e2e_test_with_dom, E2eTest, E2eTestResult};
 use crate::widgets::{
     pagination::Pagination,
     segmented::Segmented,
+    shells::{
+        settings_dialog::settings_dialog_fixtures,
+        settings_layout::{CATEGORIES_CLASS, SECTIONS_CLASS},
+    },
     standard_dialogs::{FindReplaceDialog, MessageBox, MessageBoxKind},
     themes::UiTheme,
 };
@@ -37,6 +41,8 @@ fn page(window: f32, column: f32, widget: Dom) -> StyledDom {
 struct Node {
     id: u64,
     classes: Vec<String>,
+    left: f64,
+    top: f64,
     right: f64,
     width: f64,
     height: f64,
@@ -80,7 +86,15 @@ fn lay_out(name: &str, window: u16, column: f32, widget: Dom) -> (E2eTestResult,
                 .map(|list| list.iter().filter_map(|c| c.as_str().map(str::to_owned)).collect())
                 .unwrap_or_default();
             let id = n.get("node_id").and_then(serde_json::Value::as_u64)?;
-            Some(Node { id, classes, right: number("x")? + number("width")?, width: number("width")?, height: number("height")? })
+            Some(Node {
+                id,
+                classes,
+                left: number("x")?,
+                top: number("y")?,
+                right: number("x")? + number("width")?,
+                width: number("width")?,
+                height: number("height")?,
+            })
         })
         .collect();
     (result, nodes)
@@ -183,5 +197,44 @@ fn a_segmented_bar_wraps_where_its_segments_are_wider_than_the_room() {
         assert!(bar.width <= 140.5, "{theme:?}: the bar is no wider than its column: {}", bar.width);
         assert!(farthest(&narrow) <= f64::from(COLUMN_LEFT) + 140.5, "{theme:?}: no segment crosses the column's edge: {}", farthest(&narrow));
         assert!(bar.height > one_line.height * 1.5, "{theme:?}: the segments wrap onto a second line: {} against {}", bar.height, one_line.height);
+    }
+}
+
+fn settings_dialog(theme: UiTheme) -> Dom {
+    settings_dialog_fixtures::dialog().with_theme(theme).dom()
+}
+
+#[test]
+fn the_settings_dialogs_panes_stand_over_each_other_in_a_window_of_a_phones_width() {
+    // beside the categories (200 px) a dialog of 327 dp kept about 70 dp for its sections: a setting's label stood one word to a line
+    let edge = f64::from(COLUMN_LEFT + PHONE_COLUMN);
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let (result, phone) = lay_out("settings_phone", 411, PHONE_COLUMN, settings_dialog(theme));
+        assert_ran(&result);
+        let rail = phone.iter().find(|n| n.has(CATEGORIES_CLASS)).expect("the categories are laid out");
+        let sections = phone.iter().find(|n| n.has(SECTIONS_CLASS)).expect("the sections are laid out");
+        assert!(
+            sections.top >= rail.top + rail.height - 0.5,
+            "{theme:?}: the sections stand under the categories: sections at {}, categories {}..{}",
+            sections.top,
+            rail.top,
+            rail.top + rail.height
+        );
+        assert!(sections.width >= f64::from(PHONE_COLUMN) * 0.9, "{theme:?}: the sections take the width of the dialog: {}", sections.width);
+        assert!(rail.width >= f64::from(PHONE_COLUMN) * 0.9, "{theme:?}: so do the categories: {}", rail.width);
+        assert!(farthest(&phone) <= edge + 0.5, "{theme:?}: nothing of the dialog crosses its column's edge ({edge}): {}", farthest(&phone));
+    }
+}
+
+#[test]
+fn the_settings_dialogs_panes_stand_side_by_side_in_a_window_wider_than_a_phone() {
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let (result, wide) = lay_out("settings_desktop", 900, 700.0, settings_dialog(theme));
+        assert_ran(&result);
+        let rail = wide.iter().find(|n| n.has(CATEGORIES_CLASS)).expect("the categories are laid out");
+        let sections = wide.iter().find(|n| n.has(SECTIONS_CLASS)).expect("the sections are laid out");
+        assert!(sections.left >= rail.right - 0.5, "{theme:?}: the sections stand beside the categories: {} against {}", sections.left, rail.right);
+        assert!((sections.top - rail.top).abs() < 1.0, "{theme:?}: on one row: {} against {}", sections.top, rail.top);
+        assert!(rail.width > 150.0 && rail.width < 260.0, "{theme:?}: the categories keep the theme's 200 px: {}", rail.width);
     }
 }
