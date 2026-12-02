@@ -927,6 +927,105 @@ impl Renderer {
         self.device.max_texture_size()
     }
 
+    /// EXPERIMENT (the Android GPU root-cause hunt, never for master): for a draw that samples a texture cache texture in colour slot 0
+    /// (RGBA8, up to 2048 x 2048), a note for the draw probe: the texture's GL name, size and category, how many of its texels are not all
+    /// zero and the box they lie in, read through a framebuffer of the texture just before the draw.
+    fn probe_sampled_texture(&mut self, textures: &BatchTextures) {
+        let TextureSource::TextureCache(id, _) = textures.input.colors[0] else {
+            return;
+        };
+        let Some(item) = self.texture_resolver.texture_cache_map.get(&id) else {
+            return;
+        };
+        let size = item.texture.get_dimensions();
+        if item.texture.get_format() != ImageFormat::RGBA8 || size.width > 2048 || size.height > 2048 {
+            return;
+        }
+        let name = item.texture.debug_id();
+        let category = item.category;
+        let pixels = self.device.debug_read_texture_rgba8(&item.texture);
+        let (mut count, mut x0, mut y0, mut x1, mut y1) = (0_usize, i32::MAX, i32::MAX, -1_i32, -1_i32);
+        for (index, texel) in pixels.chunks_exact(4).enumerate() {
+            if texel.iter().any(|v| *v != 0) {
+                count += 1;
+                let (x, y) = ((index as i32) % size.width, (index as i32) / size.width);
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+        let boxed = if count == 0 {
+            "empty".to_owned()
+        } else {
+            format!("box ({x0},{y0})-({x1},{y1})")
+        };
+        self.device.probe_note(format!(
+            "sampled gl {name} RGBA8 {}x{} {category:?}: {count} texels not zero, {boxed}",
+            size.width, size.height
+        ));
+    }
+
+    /// EXPERIMENT (the Android GPU root-cause hunt, never for master): for every RGBA8 and R8 texture of the texture cache (up to 4096 x 4096),
+    /// after a frame: how many texels are not zero when read through a framebuffer of the texture, and how many of a 64 x 64 grid over the
+    /// whole texture are not zero when a plain program of the device's own samples it (`Device::debug_raw_texture_sample`): whether the
+    /// texture's content is what a sampler sees.
+    pub fn debug_target_probe(&mut self) -> Vec<String> {
+        let _ = self.device.begin_frame();
+        let mut ids: Vec<CacheTextureId> = self.texture_resolver.texture_cache_map.keys().copied().collect();
+        ids.sort_by_key(|id| id.0);
+        let mut lines = Vec::new();
+        for id in ids {
+            let Some(item) = self.texture_resolver.texture_cache_map.get(&id) else {
+                continue;
+            };
+            let size = item.texture.get_dimensions();
+            let format = item.texture.get_format();
+            if !matches!(format, ImageFormat::RGBA8 | ImageFormat::R8) || size.width > 4096 || size.height > 4096 {
+                continue;
+            }
+            let name = item.texture.debug_id();
+            let category = item.category;
+            let pixels = self.device.debug_read_texture_rgba8(&item.texture);
+            let fbo_count = pixels
+                .chunks_exact(4)
+                .filter(|t| if format == ImageFormat::R8 { t[0] != 0 } else { t.iter().any(|v| *v != 0) })
+                .count();
+            let target = self.device.create_texture(
+                ImageBufferKind::Texture2D,
+                ImageFormat::RGBA8,
+                64,
+                64,
+                TextureFilter::Linear,
+                Some(RenderTargetInfo { has_depth: false }),
+            );
+            self.device
+                .bind_draw_target(DrawTarget::from_texture(&target, false));
+            self.device.clear_target(Some([0.0, 0.0, 0.0, 0.0]), None, None);
+            let sampled = match self.texture_resolver.texture_cache_map.get(&id) {
+                Some(entry) => match self.device.debug_raw_texture_sample(&entry.texture, 64, 64) {
+                    Ok(()) => {
+                        let out = self.device.debug_read_texture_rgba8(&target);
+                        let count = out
+                            .chunks_exact(4)
+                            .filter(|t| if format == ImageFormat::R8 { t[0] != 0 } else { t.iter().any(|v| *v != 0) })
+                            .count();
+                        format!("{count} of 4096")
+                    }
+                    Err(why) => format!("did not run: {why}"),
+                },
+                None => "gone".to_owned(),
+            };
+            self.device.delete_texture(target);
+            lines.push(format!(
+                "gl {name} {format:?} {}x{} {category:?}: {fbo_count} texels not zero through its framebuffer; a plain program samples {sampled} grid points not zero",
+                size.width, size.height
+            ));
+        }
+        self.device.end_frame();
+        lines
+    }
+
     /// EXPERIMENT (the Android GPU root-cause hunt, never for master): three pixels of each of the first picture cache tile textures
     /// (centre, a quarter and three quarters of the way across and down), and how many textures the cache holds of each category: whether
     /// the passes of a frame wrote anything into the tiles the composite reads.
@@ -1312,9 +1411,9 @@ impl Renderer {
         result
     }
 
-    /// EXPERIMENT: switches single device behaviours off (the depth test; the framebuffer invalidation).
-    pub fn debug_set_experiments(&mut self, depth_off: bool, no_invalidate: bool) {
-        self.device.set_experiments(depth_off, no_invalidate);
+    /// EXPERIMENT: switches single device behaviours (the words of `AZ_GPU_EXPERIMENT`, see `device::Experiments`).
+    pub fn debug_set_experiments(&mut self, words: &str) {
+        self.device.set_experiments(crate::device::Experiments::from_words(words));
     }
 
     /// EXPERIMENT: switches the device's per-draw read-back on or off.
@@ -2457,6 +2556,9 @@ impl Renderer {
         stats: &mut RendererStats,
     ) {
         self.bind_textures(textures);
+        if self.device.draw_probe_active() {
+            self.probe_sampled_texture(textures);
+        }
 
         // If we end up with an empty draw call here, that means we have
         // probably introduced unnecessary batch breaks during frame

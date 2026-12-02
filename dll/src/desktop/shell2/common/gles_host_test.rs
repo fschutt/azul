@@ -345,6 +345,9 @@ impl<'a> GpuSession<'a> {
             renderer.debug_set_draw_probe(false);
             eprintln!("[probe] {}", renderer.debug_probe_textures());
             eprintln!("[probe] {}", renderer.debug_gpu_cache_probe());
+            for line in renderer.debug_target_probe() {
+                eprintln!("[probe] target: {line}");
+            }
             eprintln!("[probe] {}", renderer.debug_composite_probe());
             for line in renderer.debug_texture_matrix() {
                 eprintln!("[probe] texture matrix: {line}");

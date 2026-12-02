@@ -813,6 +813,9 @@ impl ProgramSourceInfo {
                 device.build_shader_string(&self.features, kind, self.base_filename, |s| {
                     src.push_str(s)
                 });
+                if device.experiments.changes_text() {
+                    src = device.experiments.apply_to_text(&src);
+                }
                 src
             }
         }
@@ -1112,6 +1115,125 @@ impl StrideAlignment {
 // precision problems.
 const RESERVE_DEPTH_BITS: i32 = 2;
 
+/// EXPERIMENT (the Android GPU root-cause hunt, never for master): single behaviours of the device that can be switched at run time
+/// (`Device::set_experiments`, the words of `AZ_GPU_EXPERIMENT`), to find which of them a driver's wrong picture depends on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Experiments {
+    /// The depth test is never switched on, whatever the renderer asks.
+    pub depth_off: bool,
+    /// `glInvalidateFramebuffer` is never called.
+    pub no_invalidate: bool,
+    /// Every instanced draw call is made twice.
+    pub redraw: bool,
+    /// The textures are bound again before every draw, whatever the device's own record says is bound.
+    pub bind_always: bool,
+    /// Render target textures are made with nearest filtering.
+    pub nearest_targets: bool,
+    /// `glFinish` before and after every draw call.
+    pub finish_each_draw: bool,
+    /// The shader text loses the `#extension` lines of the external image extensions.
+    pub txt_ext_lines: bool,
+    /// The shader text loses the `#ifdef WR_FEATURE_TEXTURE_EXTERNAL*` blocks (directives and their comments).
+    pub txt_ext_blocks: bool,
+    /// The shader text names `sampler2D` where it says `samplerExternalOES` or `__samplerExternal2DY2YEXT`.
+    pub txt_sampler_decls: bool,
+    /// The shader text loses the comment lines that mention the external image words.
+    pub txt_comments: bool,
+    /// The fragment shaders of the textured quad sample at the interpolated UV without clamping it to its bounds.
+    pub txt_no_clamp: bool,
+    /// The vertex stage of the sampled textures uses a texture size of 2048 x 2048 instead of `textureSize()`.
+    pub txt_size_2048: bool,
+}
+
+impl Experiments {
+    /// The experiments the words ask for (`depth_off`, `redraw`, `txt_all` ...; unknown words are ignored).
+    pub fn from_words(words: &str) -> Self {
+        let mut e = Experiments::default();
+        for word in words.split(',').map(str::trim) {
+            match word {
+                "depth_off" => e.depth_off = true,
+                "no_invalidate" => e.no_invalidate = true,
+                "redraw" => e.redraw = true,
+                "bind_always" => e.bind_always = true,
+                "nearest_targets" => e.nearest_targets = true,
+                "finish_each_draw" => e.finish_each_draw = true,
+                "txt_ext_lines" => e.txt_ext_lines = true,
+                "txt_ext_blocks" => e.txt_ext_blocks = true,
+                "txt_sampler_decls" => e.txt_sampler_decls = true,
+                "txt_comments" => e.txt_comments = true,
+                "txt_all" => {
+                    e.txt_ext_blocks = true;
+                    e.txt_ext_lines = true;
+                    e.txt_sampler_decls = true;
+                    e.txt_comments = true;
+                }
+                "txt_no_clamp" => e.txt_no_clamp = true,
+                "txt_size_2048" => e.txt_size_2048 = true,
+                _ => {}
+            }
+        }
+        e
+    }
+
+    /// Whether any switch changes the shader text.
+    fn changes_text(&self) -> bool {
+        self.txt_ext_lines
+            || self.txt_ext_blocks
+            || self.txt_sampler_decls
+            || self.txt_comments
+            || self.txt_no_clamp
+            || self.txt_size_2048
+    }
+
+    /// The shader source with the text switches applied.
+    fn apply_to_text(&self, source: &str) -> String {
+        const WORDS: [&str; 3] = ["samplerExternal", "image_external", "YUV_target"];
+        let mut out = String::with_capacity(source.len());
+        let mut skipping_block = false;
+        for line in source.lines() {
+            let trimmed = line.trim_start();
+            if skipping_block {
+                if trimmed.starts_with("#endif") {
+                    skipping_block = false;
+                }
+                continue;
+            }
+            if self.txt_ext_blocks
+                && (trimmed.starts_with("#ifdef WR_FEATURE_TEXTURE_EXTERNAL_BT709")
+                    || trimmed.starts_with("#ifdef WR_FEATURE_TEXTURE_EXTERNAL_ESSL1")
+                    || trimmed.starts_with("#ifdef WR_FEATURE_TEXTURE_EXTERNAL"))
+            {
+                skipping_block = true;
+                continue;
+            }
+            if self.txt_ext_lines
+                && (trimmed.starts_with("#extension GL_OES_EGL_image_external")
+                    || trimmed.starts_with("#extension GL_EXT_YUV_target"))
+            {
+                continue;
+            }
+            if self.txt_comments && trimmed.starts_with("//") && WORDS.iter().any(|w| trimmed.contains(w)) {
+                continue;
+            }
+            let mut text = line.to_owned();
+            if self.txt_sampler_decls && trimmed.starts_with("uniform ") {
+                text = text
+                    .replace("samplerExternalOES", "sampler2D")
+                    .replace("__samplerExternal2DY2YEXT", "sampler2D");
+            }
+            if self.txt_no_clamp && trimmed.starts_with("vec2 uv = clamp(v_uv0, v_uv0_sample_bounds.xy, v_uv0_sample_bounds.zw);") {
+                text = "    vec2 uv = v_uv0;".to_owned();
+            }
+            if self.txt_size_2048 && trimmed.starts_with("vec2 texture_size = vec2(TEX_SIZE(sColor0));") {
+                text = "    vec2 texture_size = vec2(2048.0);".to_owned();
+            }
+            out.push_str(&text);
+            out.push('\n');
+        }
+        out
+    }
+}
+
 /// EXPERIMENT (the Android GPU root-cause hunt, never for master): what each draw call of a frame changed in the framebuffer it drew to.
 struct DrawProbe {
     lines: Vec<String>,
@@ -1124,10 +1246,8 @@ pub struct Device {
     /// EXPERIMENT: the per-draw read-back, off unless the engine switched it on (`set_draw_probe`).
     draw_probe: RefCell<Option<DrawProbe>>,
 
-    /// EXPERIMENT (`set_experiments`): the depth test is never switched on, whatever the renderer asks.
-    experiment_depth_off: bool,
-    /// EXPERIMENT (`set_experiments`): `glInvalidateFramebuffer` is never called.
-    experiment_no_invalidate: bool,
+    /// EXPERIMENT (`set_experiments`): single behaviours of the device, switched at run time.
+    experiments: Experiments,
 
     /// The context is OpenGL ES. Read once: `GenericGlContext::get_type` asks the driver for `GL_VERSION` and builds a
     /// string on every call. The GLES-only branches (see `clear_target`) test this, so the desktop GL code is
@@ -2059,8 +2179,7 @@ impl Device {
             requires_null_terminated_shader_source,
             requires_texture_external_unbind,
             draw_probe: RefCell::new(None),
-            experiment_depth_off: false,
-            experiment_no_invalidate: false,
+            experiments: Experiments::default(),
             is_software_webrender,
             required_pbo_stride,
             dump_shader_source,
@@ -2313,7 +2432,11 @@ impl Device {
     ) {
         debug_assert!(self.inside_frame);
 
-        if self.bound_textures[slot.0] != id || set_swizzle.is_some() || image_rendering.is_some() {
+        if self.bound_textures[slot.0] != id
+            || set_swizzle.is_some()
+            || image_rendering.is_some()
+            || self.experiments.bind_always
+        {
             self.gl.active_texture(gl::TEXTURE0 + slot.0 as gl::GLuint);
             // The android emulator gets confused if you don't explicitly unbind any texture
             // from GL_TEXTURE_EXTERNAL_OES before binding to GL_TEXTURE_2D. See bug 1636085.
@@ -2693,6 +2816,12 @@ impl Device {
         render_target: Option<RenderTargetInfo>,
     ) -> Texture {
         debug_assert!(self.inside_frame);
+        // EXPERIMENT: render targets with nearest filtering.
+        let filter = if render_target.is_some() && self.experiments.nearest_targets {
+            TextureFilter::Nearest
+        } else {
+            filter
+        };
 
         if width > self.max_texture_size || height > self.max_texture_size {
             error!(
@@ -2887,7 +3016,7 @@ impl Device {
     /// Notifies the device that the contents of a render target are no longer
     /// needed.
     pub fn invalidate_render_target(&mut self, texture: &Texture) {
-        if self.capabilities.supports_render_target_invalidate && !self.experiment_no_invalidate {
+        if self.capabilities.supports_render_target_invalidate && !self.experiments.no_invalidate {
             let (fbo, attachments) = if texture.supports_depth() {
                 (
                     &texture.fbo_with_depth,
@@ -2916,7 +3045,7 @@ impl Device {
     /// to allow tiled GPUs to avoid writing the contents back to memory.
     pub fn invalidate_depth_target(&mut self) {
         assert!(self.depth_available);
-        if self.experiment_no_invalidate {
+        if self.experiments.no_invalidate {
             return;
         }
         let attachments = if self.bound_draw_fbo == self.default_draw_fbo {
@@ -4088,10 +4217,9 @@ impl Device {
         )
     }
 
-    /// EXPERIMENT: switches single device behaviours off (the depth test; the framebuffer invalidation).
-    pub fn set_experiments(&mut self, depth_off: bool, no_invalidate: bool) {
-        self.experiment_depth_off = depth_off;
-        self.experiment_no_invalidate = no_invalidate;
+    /// EXPERIMENT: switches single device behaviours (see `Experiments`).
+    pub fn set_experiments(&mut self, experiments: Experiments) {
+        self.experiments = experiments;
     }
 
     /// EXPERIMENT: switches the per-draw read-back on or off.
@@ -4100,6 +4228,18 @@ impl Device {
             lines: Vec::new(),
             draws: 0,
         });
+    }
+
+    /// EXPERIMENT: whether the per-draw read-back is on.
+    pub fn draw_probe_active(&self) -> bool {
+        self.draw_probe.borrow().is_some()
+    }
+
+    /// EXPERIMENT: a line of the draw probe's own (about the draw that follows).
+    pub fn probe_note(&self, line: String) {
+        if let Some(probe) = self.draw_probe.borrow_mut().as_mut() {
+            probe.lines.push(line);
+        }
     }
 
     /// EXPERIMENT: the lines the draw probe wrote since the last call.
@@ -4315,6 +4455,9 @@ impl Device {
         };
 
         let probe = self.probe_read();
+        if self.experiments.finish_each_draw {
+            self.gl.finish();
+        }
         self.gl.draw_elements_instanced(
             gl::TRIANGLES,
             index_count,
@@ -4322,6 +4465,18 @@ impl Device {
             0,
             instance_count,
         );
+        if self.experiments.redraw {
+            self.gl.draw_elements_instanced(
+                gl::TRIANGLES,
+                index_count,
+                gl::UNSIGNED_SHORT,
+                0,
+                instance_count,
+            );
+        }
+        if self.experiments.finish_each_draw {
+            self.gl.finish();
+        }
         self.probe_report(probe, "draw_indexed_triangles_instanced_u16", index_count, instance_count);
     }
 
@@ -4408,7 +4563,7 @@ impl Device {
             self.depth_available,
             "Enabling depth test without depth target"
         );
-        if self.experiment_depth_off {
+        if self.experiments.depth_off {
             self.gl.disable(gl::DEPTH_TEST);
             return;
         }

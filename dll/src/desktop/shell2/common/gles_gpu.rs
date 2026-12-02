@@ -1011,6 +1011,9 @@ impl GlesGpu {
         if self.presents == 0 && pictures_requested() {
             if let Some(renderer) = ctx.common.renderer.as_mut() {
                 log_info!(LogCategory::Rendering, "[render] {}", renderer.debug_gpu_cache_probe());
+                for line in renderer.debug_target_probe() {
+                    log_info!(LogCategory::Rendering, "[render] target: {}", line);
+                }
             }
         }
         if self.presents == 0 && composite_probe_requested() {

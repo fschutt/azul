@@ -94,7 +94,7 @@ for entry in $stacks; do
   done
   # the page test once per single WebRender option (the same switches as AZ_GPU_EXPERIMENT on a phone): which of them makes the page draw like the CPU's
   if [ "$name" = swiftshader ]; then
-    for exp in ${AZ_SW_EXPERIMENTS:-storage_off swizzle_off instancing_off upload_immediate no_program_cache clear_scissor_on clear_quads_off depth_off no_invalidate markers_off scatter_off disable_batching disable_clip}; do
+    for exp in ${AZ_SW_EXPERIMENTS:-redraw bind_always nearest_targets finish_each_draw txt_no_clamp txt_size_2048 depth_off no_invalidate}; do
       echo "=== $name / page with AZ_GPU_EXPERIMENT=$exp"
       runner=""; command -v xvfb-run >/dev/null 2>&1 && runner="xvfb-run -a"
       env -u EGL_PLATFORM AZ_REQUIRE_GLES=1 AZ_GLES_HOST_TESTS=1 AZ_GPU_EXPERIMENT="$exp" AZ_GPU_PIXELS_DIR="$PWD/$out/pixels-$name" \
