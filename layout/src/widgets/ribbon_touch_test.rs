@@ -140,8 +140,14 @@ fn the_desktop_pills_are_a_scrolling_row_between_the_application_button_and_the_
         assert!(in_bar(RIBBON_STRIP_END_CLASS), "the strip's end");
         assert!(in_bar(TAB_SCROLL), "the row");
         // The row is the one that scrolls, with no bar, and takes the room the button and the end leave.
-        // (written as CSS text: `iter_inline_properties` reads the node's own declarations whatever way they were given)
-        let own: Vec<&azul_css::props::property::CssProperty> = row.root.style.iter_inline_properties().map(|(p, _)| p).collect();
+        // (written as CSS text: `Dom::with_css` keeps it in the node's scoped sheet, `NodeData::set_css` in its own style)
+        let own: Vec<&azul_css::props::property::CssProperty> = row
+            .css
+            .as_slice()
+            .iter()
+            .chain(core::iter::once(&row.root.style))
+            .flat_map(|sheet| sheet.iter_inline_properties().map(|(p, _)| p))
+            .collect();
         let has = |want: &dyn Fn(&azul_css::props::property::CssProperty) -> bool| own.iter().any(|p| want(p));
         use azul_css::props::{layout::LayoutOverflow, property::CssProperty as P};
         assert!(has(&|p| matches!(p, P::OverflowX(v) if v.get_property() == Some(&LayoutOverflow::Auto))), "scrolls sideways");
