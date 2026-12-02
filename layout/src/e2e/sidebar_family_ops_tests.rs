@@ -587,8 +587,6 @@ fn escape_gives_the_edit_up() {
     assert_eq!(location_kinds(&told).first().map(|k| k.0), Some(LocationEventKind::EditCancelled), "{}", told_text(&told));
 }
 
-// ---- DIAGNOSTIC (temporary): what the engine says about the slop and the field ----
-
 // ---- the rail's geometry ----
 
 #[test]
