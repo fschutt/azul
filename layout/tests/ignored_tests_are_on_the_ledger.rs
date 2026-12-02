@@ -214,6 +214,22 @@ const LEDGER: &[Row] = &[
         reason: "known gap: a structural change falls back to FULL damage",
     },
     Row {
+        file: "dll/src/desktop/shell2/headless/tests/the_cost_of_one_changed_node_by_what_it_changed.rs",
+        test: "one_changed_node_of_a_page_of_2702_nodes_for_a_profiler",
+        kind: Kind::Diagnostic,
+        id: None,
+        owner: "engine-perf (E78)",
+        reason: "one change of a page of 2,702 nodes and ONE rebuild, alone, for callgrind: bash scripts/ci/one_node_callgrind.sh",
+    },
+    Row {
+        file: "dll/src/desktop/shell2/headless/tests/the_cost_of_one_changed_node_by_what_it_changed.rs",
+        test: "the_table_of_what_one_changed_node_costs",
+        kind: Kind::Diagnostic,
+        id: None,
+        owner: "engine-perf (E78)",
+        reason: "prints the table of what a rebuild costs by what it changed (release build, --include-ignored --nocapture): bash scripts/ci/one_node_table.sh",
+    },
+    Row {
         file: "dll/tests/speech_builtin_engine.rs",
         test: "the_real_engine_turns_a_recorded_english_and_german_sentence_into_timed_words",
         kind: Kind::Hardware,
@@ -386,7 +402,8 @@ const COUNTS: &[(Kind, usize)] = &[
     (Kind::Stale, 12),
     // + the halo dilation's timing (layout/src/cpurender/raster.rs): 4 -> 5.
     // + the CPU brush's timing, old against new (core/src/resources_brush_test.rs): 5 -> 6.
-    (Kind::Diagnostic, 6),
+    // + the table of what one changed node costs and its callgrind twin (dll/src/desktop/shell2/headless/tests/the_cost_of_one_changed_node_by_what_it_changed.rs): 6 -> 8.
+    (Kind::Diagnostic, 8),
     // + the built-in speech recogniser's real-engine test (dll/tests/speech_builtin_engine.rs): 11 -> 12.
     // + the two real-network tests of iroh's local discovery (extra/iroh/engine_test.rs, bonjour_test.rs): 12 -> 14.
     // + the listing of the endpoints of the local network over real mDNS (extra/iroh/engine_test.rs): 14 -> 15.

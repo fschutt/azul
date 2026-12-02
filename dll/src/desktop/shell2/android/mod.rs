@@ -340,21 +340,30 @@ impl AndroidWindow {
     /// Drains queued TalkBack accessibility actions on the event-loop thread and dispatches them
     /// through `LayoutWindow::process_accessibility_action` (Java UI thread `performAction` cannot
     /// mutate `LayoutWindow` directly).
+    ///
+    /// Answers whether an action ran: the caller then runs an event pass, which sees what the actions
+    /// moved (the focus, the scroll offsets, the selection) and reports the weight of it.
     #[cfg(feature = "a11y")]
-    pub fn process_accessibility_actions(&mut self) {
+    pub fn process_accessibility_actions(&mut self) -> bool {
         let mut actions = Vec::new();
         while let Some(action) = self.bridge.accessibility.poll_action() {
             actions.push(action);
         }
         if actions.is_empty() {
-            return;
+            return false;
         }
-        self.dispatch_accessibility_actions(actions);
-        // Unconditional, like every desktop backend's `request_redraw()`:
-        // Focus / Blur / the Scroll* family map to no callback and return an
-        // empty affected set while having genuinely changed the screen.
-        self.common
-            .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+        // Snapshot -> mutate -> pass, as every shell's change of the window's state.
+        self.snapshot_window_state_baseline("android.a11y_actions");
+        // The callbacks an action maps to run inside (and ask for a new DOM themselves when
+        // the app must rebuild: `dispatch_accessibility_actions`), the display list and the
+        // accessibility tree are marked dirty.
+        let _ = self.dispatch_accessibility_actions(actions);
+        // A repaint, unconditionally, like every desktop backend's `request_redraw()`:
+        // Focus / Blur / the Scroll* family map to no callback and return an empty affected
+        // set while having genuinely changed the screen. Not the app's whole `layout()`
+        // (E77: it ran after every TalkBack action).
+        self.needs_rerender = true;
+        true
     }
 
     /// Rebuilds the virtual-view tree snapshot and invalidates the Java accessibility provider.
@@ -875,7 +884,12 @@ pub fn android_main(app: AndroidApp) {
 
         // Apply TalkBack accessibility actions queued from the Java UI thread.
         #[cfg(feature = "a11y")]
-        window.process_accessibility_actions();
+        if window.process_accessibility_actions() {
+            // The pass sees what the actions moved (a focus that needs its `:focus` look, a selection) and
+            // reports it at the weight it has; the app's `layout()` runs only when a callback asked for it.
+            let r = window.process_window_events(0);
+            follow_ui_result(&mut window, r);
+        }
 
         // Drain queued Java-thread theme changes via snapshot -> mutate -> pass.
         drain_pending_theme(&mut window);
@@ -1250,22 +1264,42 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                 // <= 0 from its start. Normalised to a byte offset, the shape Wayland and Win32 give.
                 let byte_len = text.len() as i32;
                 let caret = if cursor > 0 { byte_len } else { 0 };
+                window.snapshot_window_state_baseline("android.ime_composing");
                 if let Some(lw) = window.common.layout_window.as_mut() {
                     lw.text_edit_manager.set_preedit(text, caret, caret);
+                    // As every desktop shell: the composed glyphs are shaped into the editing node and
+                    // its display list follows. This step edits ONE text field; it asked for the app's
+                    // whole `layout()` and a whole solve per keystroke of the soft keyboard (E77).
+                    if let Some((dom_id, node_id)) = lw
+                        .text_edit_manager
+                        .get_editing_dom_id()
+                        .zip(lw.text_edit_manager.get_editing_node_id())
+                    {
+                        lw.apply_preedit_to_text_cache(dom_id, node_id);
+                    }
                 }
-                window
-                    .common
-                    .request_regeneration(RelayoutReason::RefreshDom);
+                let r = window.process_window_events(0);
+                follow_ui_result(window, r);
+                window.needs_rerender = true;
             }
             UiEvent::FinishComposing => {
+                window.snapshot_window_state_baseline("android.ime_finish_composing");
                 if let Some(lw) = window.common.layout_window.as_mut() {
                     // clear_preedit records CompositionEnd on its own, so a cancelled composition
                     // still tells the app to close its overlay.
                     lw.text_edit_manager.clear_preedit();
+                    // The composed glyphs go out of the editing node's shaping (a no-op when none was shaped).
+                    if let Some((dom_id, node_id)) = lw
+                        .text_edit_manager
+                        .get_editing_dom_id()
+                        .zip(lw.text_edit_manager.get_editing_node_id())
+                    {
+                        lw.apply_preedit_to_text_cache(dom_id, node_id);
+                    }
                 }
-                window
-                    .common
-                    .request_regeneration(RelayoutReason::RefreshDom);
+                let r = window.process_window_events(0);
+                follow_ui_result(window, r);
+                window.needs_rerender = true;
             }
             UiEvent::DeleteSurrounding { before, after } => {
                 // InputConnection.deleteSurroundingText counts UTF-16 code units; convert to char counts
@@ -1285,6 +1319,7 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                         usize::try_from(before).unwrap_or(0),
                         usize::try_from(after).unwrap_or(0),
                     ));
+                window.snapshot_window_state_baseline("android.ime_delete_surrounding");
                 if let Some(lw) = window.common.layout_window.as_mut() {
                     if let Some(focused) = lw.focus_manager.get_focused_node().copied() {
                         for _ in 0..backward {
@@ -1295,9 +1330,11 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
                         }
                     }
                 }
-                window
-                    .common
-                    .request_regeneration(RelayoutReason::RefreshDom);
+                // The deletion rebuilt the node's display list itself (the path of Backspace, which
+                // iOS follows the same way): the pass tells the app, the frame shows the field.
+                let r = window.process_window_events(0);
+                follow_ui_result(window, r);
+                window.needs_rerender = true;
             }
             UiEvent::SelectionAction(action) => {
                 // Cut targets the focused node; skip if no node is focused.
@@ -2729,7 +2766,10 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
     // Apply pen samples. Run *after* the motion-state diff so the
     // mouse-pipe view of the world (left_down, cursor_position) is
     // already up-to-date by the time gesture-detection in the callback
-    // reads it.
+    // reads it. A sample is a repaint (the stroke under the pen), not a rebuild of
+    // the DOM: the app's `layout()` ran for each of the 60 to 240 samples a second
+    // (E77). The pen's callbacks run in the pass below, with the sample just written.
+    let pen_sampled = !pen_updates.is_empty();
     for sample in pen_updates {
         let in_contact = matches!(sample.action, MotionAction::Down | MotionAction::Move);
         if let Some(lw) = window.common.layout_window.as_mut() {
@@ -2746,10 +2786,12 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             } else {
                 lw.gesture_drag_manager.clear_pen_state();
             }
-            window
-                .common
-                .request_regeneration(RelayoutReason::RefreshDom);
         }
+    }
+    if pen_sampled {
+        window.needs_rerender = true;
+        let r = window.process_window_events(0);
+        follow_ui_result(window, r);
     }
 
     // Apply collected key updates.
