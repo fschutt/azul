@@ -147,9 +147,14 @@ fn the_catcher_asks_the_app_for_the_rail() {
         .dom();
     let catcher = first(&dom, FRAME_CATCHER_CLASS).expect("a catcher");
     let cbs = catcher.root.get_callbacks().as_ref();
-    assert_eq!(cbs.len(), 1);
-    let mut data = cbs[0].refany.clone();
-    assert!(data.downcast_ref::<CatcherRef>().is_some());
+    // the tap, and Escape (what the engine's BACK runs): both ask for the rail
+    assert_eq!(cbs.len(), 2);
+    assert_eq!(cbs[0].event, EventFilter::Hover(HoverEventFilter::Click));
+    assert_eq!(cbs[1].event, EventFilter::Window(WindowEventFilter::VirtualKeyDown));
+    for cb in cbs {
+        let mut data = cb.refany.clone();
+        assert!(data.downcast_ref::<CatcherRef>().is_some());
+    }
 }
 
 #[test]

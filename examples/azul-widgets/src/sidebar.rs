@@ -244,6 +244,8 @@ fn the_location(data: &RefAny, demo: &SidebarDemo, theme: UiTheme) -> Dom {
         .with_parent(LocationCrumb::create("assets", 2))
         .with_editing(demo.editing, demo.text.as_str())
         .with_placeholder("Type a name to filter the folder")
+        // the field is where the user types what to narrow the list to: it opens empty and typing replaces
+        .with_name_as_placeholder(true)
         .with_more(true)
         .with_form(form_of(demo))
         .with_theme(theme)

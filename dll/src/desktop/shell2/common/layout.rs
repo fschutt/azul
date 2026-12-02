@@ -698,8 +698,10 @@ pub fn regenerate_layout(
             || (old_dims.height - new_dims.height).abs() > SIZE_CHANGE_THRESHOLD
     };
     // Safe-area changes (e.g. phone status bars or rotation) alter the root layout box even when
-    // the app DOM fingerprint is unchanged.
-    let safe_area_moved_precheck = layout_window.safe_area_moved_since_layout(current_window_state);
+    // the app DOM fingerprint is unchanged; so does the environment a node reads with `env()` (the soft
+    // keyboard a dialog's sheet stands on comes up after the dialog opened: the DOM is the same).
+    let safe_area_moved_precheck = layout_window.safe_area_moved_since_layout(current_window_state)
+        || layout_window.env_moved_since_layout(current_window_state);
     // Theme mode changes require re-cascading `@theme` and UA defaults even if the DOM structure matches.
     let theme_changed_precheck =
         layout_window.current_window_state.mode != current_window_state.mode;

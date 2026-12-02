@@ -847,6 +847,13 @@ pub enum CallbackChange {
         node_id: NodeId,
         extend_selection: bool,
     },
+    /// Select all the text of the editing host that contains the node (Ctrl+A).
+    SelectAllText {
+        dom_id: DomId,
+        node_id: NodeId,
+    },
+    /// The system's BACK, as the shell's `PlatformWindow::press_back` handles it (the e2e op `back`).
+    PressBack,
 
     // Multi-Cursor Operations
     /// Add an additional cursor at the specified position (Ctrl+Click from C API)
@@ -7376,6 +7383,20 @@ impl CallbackInfo {
         }
     }
 
+    /// Returns whether the key event being handled is the system's BACK (Android's Back key or gesture, a pushed view's
+    /// back swipe, the e2e op `back`), which reaches the app as an Escape.
+    ///
+    /// A widget that gives Escape a meaning of its own (a terminal's ESC byte, a field that clears itself) leaves a BACK
+    /// alone, so the app's handlers and the window's BACK handling (a popup closes, a pushed view pops) see it.
+    ///
+    /// # Returns
+    ///
+    /// `true` during the key pass of a BACK, `false` for a keyboard's Escape and outside a key callback.
+    #[must_use]
+    pub const fn is_system_back(&self) -> bool {
+        self.get_layout_window().is_back_key_pass()
+    }
+
     /// Returns intermediate high-rate touch samples captured since the previous frame, ordered oldest first.
     ///
     /// # Returns
@@ -8999,6 +9020,30 @@ impl CallbackInfo {
             node_id: target.node.into_crate_internal().unwrap_or(NodeId::ZERO),
             extend_selection,
         });
+    }
+
+    /// The system's BACK after the callback returns: the app's key handlers, a popup, a pushed view, in that order
+    /// (`PlatformWindow::press_back`). What the e2e op `back` asks for; the shell never leaves the app for it.
+    pub(crate) fn press_back(&mut self) {
+        self.push_change(CallbackChange::PressBack);
+    }
+
+    /// Selects all the text of the editing host that contains `target` after the callback returns (Ctrl+A).
+    ///
+    /// Typing then replaces the text of an editable field. A `target` outside any editing host selects the
+    /// selectable text inside `target` itself. To open a field with its text selected, focus it first and select
+    /// in the same callback: the changes are applied in order.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Node inside the text to select (`DomNodeId`, passed as `DomNodeId`).
+    pub fn select_all_text(&mut self, target: DomNodeId) {
+        if let Some(node_id) = target.node.into_crate_internal() {
+            self.push_change(CallbackChange::SelectAllText {
+                dom_id: target.dom,
+                node_id,
+            });
+        }
     }
 
     /// Queues a backward character deletion (Backspace) on `target` after the callback returns.

@@ -55,10 +55,9 @@ use azul_core::{
     a11y::{AccessibilityInfo, AccessibilityRole},
     callbacks::{CoreCallback, CoreCallbackData, Update},
     dom::{
-        Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec, OptionDom, TabIndex,
+        Dom, DomNodeId, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec, OptionDom, TabIndex,
     },
-    events::FocusEventFilter,
-    geom::CursorNodePosition,
+    events::{FocusEventFilter, WindowEventFilter},
     refany::{OptionRefAny, RefAny},
     transient::TransientAnchor,
     window::VirtualKeyCode,
@@ -71,6 +70,7 @@ use azul_css::{
 pub use super::sidebar_layout::PreviewDock;
 use super::{
     dialog::{Dialog, DialogClosedBy},
+    pointer::{ancestor_with_class, on_screen_rect, window_point},
     sidebar::SidebarSurface,
     sidebar_layout::{
         chrome_text_cap, clamp_pane_height, clamp_preview_width, dragged_pane_height, dragged_preview_width_at,
@@ -632,10 +632,15 @@ struct DragState {
     /// Whether the pointer has moved past the slop since the press: a press that has not is a
     /// TAP (it toggles the peek and the half).
     moved: bool,
-    /// The pointer's place along the drag axis at the press, container coordinates.
+    /// The pointer's place along the drag axis at the press, window coordinates.
     start_main: f32,
     /// The pane's size at the press.
     start_size: f32,
+    /// The container's width and height at the press, px: what the drag is held to.
+    container: (f32, f32),
+    /// The container node, found at the press: where the moves and the release write the size (the press hits the grip or the body,
+    /// and a window-level event hits whatever is under the pointer).
+    root: Option<DomNodeId>,
 }
 
 impl DragState {
@@ -651,10 +656,10 @@ impl DragState {
     }
 
     /// The pointer's place along the drag axis.
-    const fn main_of(&self, pos: CursorNodePosition) -> f32 {
+    const fn main_of(&self, x: f32, y: f32) -> f32 {
         match self.dock {
-            PreviewDock::Bottom => pos.y,
-            _ => pos.x,
+            PreviewDock::Bottom => y,
+            _ => x,
         }
     }
 
@@ -682,16 +687,12 @@ const fn size_type(dock: PreviewDock) -> CssPropertyType {
     }
 }
 
-/// While the pointer or a key is moving the pane: a cascade-only write of its size (the override
-/// channel, cheap enough for every move of a drag; [`size_settled`] hands it back at rest).
-///
-/// An override of a layout property (a height) was NOT laid out through the touch path of the
-/// shells and of the e2e runner (WP-P found it: the restyle diff of the override was thrown away,
-/// so only a :hover / :active restyle ever staged the relayout: mouse yes, touch never); the fix
-/// is the engine's (`LayoutWindow::stage_css_dirty`, WP-P's branch), not this widget's: the
-/// widget keeps the intended channel and does not write around the bug.
-fn size_while_moving(info: &mut CallbackInfo, pane: azul_core::dom::DomNodeId, dock: PreviewDock, px: f32) {
-    info.override_css_property(pane, size_property(dock, px));
+/// A step of a drag: the live size, written like any restyle (laid out at once, by a mouse and by a finger; the override it pins
+/// follows the node through a rebuild while the pointer is down and is handed back at rest, [`size_settled`]). The override channel
+/// alone (`override_css_property`) is the per-frame animation path: the engine did not lay it out after a touch (WP-P fixes that in
+/// the engine; a restyle is laid out in every path, so the drag does not wait for it).
+fn size_while_moving(info: &mut CallbackInfo, pane: DomNodeId, dock: PreviewDock, px: f32) {
+    info.set_css_property(pane, size_property(dock, px));
 }
 
 /// When the size is settled: written into the pane's own style, and the override of the drag
@@ -699,7 +700,7 @@ fn size_while_moving(info: &mut CallbackInfo, pane: azul_core::dom::DomNodeId, d
 /// what the app builds, so one left behind would hold the pane at the dragged size when the app
 /// later moves it by itself (a command, a new selection): the pane keeps the size until the
 /// app's next build, and from then on what the app builds is the truth again.
-fn size_settled(info: &mut CallbackInfo, pane: azul_core::dom::DomNodeId, dock: PreviewDock, px: f32) {
+fn size_settled(info: &mut CallbackInfo, pane: DomNodeId, dock: PreviewDock, px: f32) {
     info.set_css_property(pane, size_property(dock, px));
     info.override_css_property(pane, CssProperty::initial(size_type(dock)));
 }
@@ -718,29 +719,43 @@ fn report(state: &mut DragState, info: CallbackInfo, kind: PreviewEventKind) -> 
 }
 
 /// The pane of the container the callback is on: the body is its first child, the pane the next.
-fn pane_of(info: &CallbackInfo, container: azul_core::dom::DomNodeId) -> Option<azul_core::dom::DomNodeId> {
+fn pane_of(info: &CallbackInfo, container: DomNodeId) -> Option<DomNodeId> {
     info.get_first_child(container).and_then(|body| info.get_next_sibling(body))
 }
 
-extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(pos) = info.get_cursor_relative_to_node().into_option() else {
+/// The container the drag in flight writes to: the one found at the press while it is still the Preview's root (a rebuild may have
+/// moved the node), else the Preview's root the event hit; `None` when neither is (the drag is over).
+fn live_root(info: &CallbackInfo, st: &DragState) -> Option<DomNodeId> {
+    st.root
+        .filter(|root| super::roving::has_class(info, *root, PREVIEW_CLASS))
+        .or_else(|| ancestor_with_class(info, info.get_hit_node(), PREVIEW_CLASS))
+}
+
+/// The press: it lands on the container (a hover event of the root), and begins a drag where it is on the pane's grab zone. What
+/// follows is window-level (see `build`): the pointer may leave the border, a finger may outrun the pane.
+extern "C" fn on_press(mut data: RefAny, info: CallbackInfo) -> Update {
+    let Some((x, y)) = window_point(&info) else {
         return Update::DoNothing;
     };
-    let Some(rect) = info.get_hit_node_rect() else {
+    let Some(root) = ancestor_with_class(&info, info.get_hit_node(), PREVIEW_CLASS) else {
+        return Update::DoNothing;
+    };
+    let Some(rect) = on_screen_rect(&info, root) else {
         return Update::DoNothing;
     };
     let Some(mut st) = data.downcast_mut::<DragState>() else {
         return Update::DoNothing;
     };
-    if !st.grabs(pos.x, pos.y, rect.size.width, rect.size.height) {
+    if !st.grabs(x - rect.origin.x, y - rect.origin.y, rect.size.width, rect.size.height) {
+        st.dragging = false;
         return Update::DoNothing;
     }
     st.dragging = true;
     st.moved = false;
-    st.start_main = st.main_of(pos);
+    st.start_main = st.main_of(x, y);
     st.start_size = st.size;
-    let container = info.get_hit_node();
-    info.capture_pointer(container);
+    st.container = (rect.size.width, rect.size.height);
+    st.root = Some(root);
     Update::DoNothing
 }
 
@@ -751,79 +766,81 @@ extern "C" fn on_move(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if !st.dragging {
         return Update::DoNothing;
     }
-    let Some(pos) = info.get_cursor_relative_to_node().into_option() else {
+    let Some((x, y)) = window_point(&info) else {
         return Update::DoNothing;
     };
-    let Some(rect) = info.get_hit_node_rect() else {
+    let Some(root) = live_root(&info, &st) else {
+        // the Preview is not where the press found it: the drag is over
+        st.dragging = false;
         return Update::DoNothing;
     };
-    let main = st.main_of(pos);
+    let main = st.main_of(x, y);
     if !st.moved && (main - st.start_main).abs() <= GRIP_SLOP {
         // still a press, not yet a drag: the pane stays where it is
         return Update::DoNothing;
     }
     st.moved = true;
-    let size = st.size_at(main, rect.size.width, rect.size.height);
+    let size = st.size_at(main, st.container.0, st.container.1);
     if !size.is_finite() {
         return Update::DoNothing;
     }
     st.size = size;
-    let container = info.get_hit_node();
-    if let Some(pane) = pane_of(&info, container) {
+    if let Some(pane) = pane_of(&info, root) {
         size_while_moving(&mut info, pane, st.dock, size);
     }
     report(&mut st, info, PreviewEventKind::Resized)
 }
 
-extern "C" fn on_release(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(mut st) = data.downcast_mut::<DragState>() else {
-        return Update::DoNothing;
-    };
+/// The pointer is up (`leaving`: it left with the button already up, or the system took the touch: a release that never came). A
+/// drag ends where it is, a bottom pane settling on a detent it is near; a press that did not move is a TAP on a bottom pane's grip
+/// (the peek and the half toggle) and nothing on a right dock's border; a tap that merely left is nothing.
+fn finish(st: &mut DragState, mut info: CallbackInfo, leaving: bool) -> Update {
     if !st.dragging {
         return Update::DoNothing;
     }
     st.dragging = false;
-    let container = info.get_hit_node();
-    if st.dock == PreviewDock::Bottom {
-        if let Some(rect) = info.get_hit_node_rect() {
-            // a tap (no drag) toggles the peek and the half, a drag settles on a detent it is near
-            st.size = if st.moved {
-                settle_pane_height(st.size, rect.size.height)
-            } else {
-                toggle_pane_height(st.size, rect.size.height)
-            };
+    let Some(root) = live_root(&info, st) else {
+        return Update::DoNothing;
+    };
+    if st.moved {
+        if st.dock == PreviewDock::Bottom {
+            st.size = settle_pane_height(st.size, st.container.1);
         }
-    } else if !st.moved {
-        // a press on the border that did not move is nothing
+    } else if st.dock == PreviewDock::Bottom && !leaving {
+        st.size = toggle_pane_height(st.size, st.container.1);
+    } else {
         return Update::DoNothing;
     }
-    if let Some(pane) = pane_of(&info, container) {
+    if let Some(pane) = pane_of(&info, root) {
         size_settled(&mut info, pane, st.dock, st.size);
     }
-    report(&mut st, info, PreviewEventKind::Settled)
+    report(st, info, PreviewEventKind::Settled)
 }
 
-/// A leave with the button already up is a release that never came: the drag ends where it is
-/// (the override of the drag is dropped, the size stays in the pane's own style).
-extern "C" fn on_leave(mut data: RefAny, mut info: CallbackInfo) -> Update {
+extern "C" fn on_release(mut data: RefAny, info: CallbackInfo) -> Update {
+    let Some(mut st) = data.downcast_mut::<DragState>() else {
+        return Update::DoNothing;
+    };
+    finish(&mut st, info, false)
+}
+
+/// A leave with the button already up is a release that never came.
+extern "C" fn on_leave(mut data: RefAny, info: CallbackInfo) -> Update {
     if info.get_current_mouse_state().left_down {
         return Update::DoNothing;
     }
     let Some(mut st) = data.downcast_mut::<DragState>() else {
         return Update::DoNothing;
     };
-    if !st.dragging {
+    finish(&mut st, info, true)
+}
+
+/// The system took the touch (a swipe from the edge, an incoming call): the drag ends where it is.
+extern "C" fn on_cancel(mut data: RefAny, info: CallbackInfo) -> Update {
+    let Some(mut st) = data.downcast_mut::<DragState>() else {
         return Update::DoNothing;
-    }
-    st.dragging = false;
-    if !st.moved {
-        return Update::DoNothing;
-    }
-    let container = info.get_hit_node();
-    if let Some(pane) = pane_of(&info, container) {
-        size_settled(&mut info, pane, st.dock, st.size);
-    }
-    report(&mut st, info, PreviewEventKind::Settled)
+    };
+    finish(&mut st, info, true)
 }
 
 /// The arrow keys on the focused grip (the APG window splitter): by 16 px, 64 with Ctrl / Cmd,
@@ -872,7 +889,7 @@ extern "C" fn on_grip_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 /// The pane a grip belongs to: the grip's parent (the right dock's strip) or its grandparent (the
 /// bottom dock's grip is a layer of the header bar).
-fn grip_pane(info: &CallbackInfo, grip: azul_core::dom::DomNodeId, bottom: bool) -> Option<azul_core::dom::DomNodeId> {
+fn grip_pane(info: &CallbackInfo, grip: DomNodeId, bottom: bool) -> Option<DomNodeId> {
     let parent = info.get_parent(grip)?;
     if bottom {
         info.get_parent(parent)
@@ -936,6 +953,8 @@ pub extern "C" fn merge_preview_state(mut new_data: RefAny, mut old_data: RefAny
                 new_g.moved = old_g.moved;
                 new_g.start_main = old_g.start_main;
                 new_g.start_size = old_g.start_size;
+                new_g.container = old_g.container;
+                new_g.root = old_g.root;
                 new_g.size = old_g.size;
             }
         }
@@ -1130,6 +1149,8 @@ fn build(i: Preview) -> Dom {
         moved: false,
         start_main: 0.0,
         start_size: size,
+        container: (0.0, 0.0),
+        root: None,
     });
 
     // the popovers open towards the room there is: left of a right pane, above a bottom one
@@ -1269,13 +1290,16 @@ fn build(i: Preview) -> Dom {
     )
         .with_callbacks(
             alloc::vec![
+                // the press must land on the Preview; everything after it is followed wherever the pointer goes (`MouseMove`:
+                // the pointer moved; `MouseOver` is the entry of a node and does not come again while the pointer stays in it)
                 cb(EventFilter::Hover(HoverEventFilter::MouseDown), state.clone(), on_press),
-                cb(EventFilter::Hover(HoverEventFilter::MouseOver), state.clone(), on_move),
-                cb(EventFilter::Hover(HoverEventFilter::MouseUp), state.clone(), on_release),
-                cb(EventFilter::Hover(HoverEventFilter::MouseLeave), state.clone(), on_leave),
                 cb(EventFilter::Hover(HoverEventFilter::TouchStart), state.clone(), on_press),
-                cb(EventFilter::Hover(HoverEventFilter::TouchMove), state.clone(), on_move),
-                cb(EventFilter::Hover(HoverEventFilter::TouchEnd), state.clone(), on_release),
+                cb(EventFilter::Window(WindowEventFilter::MouseMove), state.clone(), on_move),
+                cb(EventFilter::Window(WindowEventFilter::TouchMove), state.clone(), on_move),
+                cb(EventFilter::Window(WindowEventFilter::MouseUp), state.clone(), on_release),
+                cb(EventFilter::Window(WindowEventFilter::TouchEnd), state.clone(), on_release),
+                cb(EventFilter::Window(WindowEventFilter::TouchCancel), state.clone(), on_cancel),
+                cb(EventFilter::Hover(HoverEventFilter::MouseLeave), state.clone(), on_leave),
             ]
             .into(),
         )

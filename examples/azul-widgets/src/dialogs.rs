@@ -24,8 +24,11 @@ const NOTE_CSS: &str = "font-size: 12px; color: system:secondary-text; margin: 0
 /// A box of fixed height for a page or a dialog body.
 const BOX_CSS: &str = "display: flex; flex-direction: column; height: 300px; border: 1px solid \
                        system:separator;";
-/// Two boxes side by side.
-const ROW_CSS: &str = "display: flex; flex-direction: row; gap: 12px; align-items: stretch;";
+/// Two boxes side by side where there is room for both (each wants 320 px), one under the other where there is not (a phone).
+const ROW_CSS: &str = "display: flex; flex-direction: row; flex-wrap: wrap; gap: 12px; align-items: stretch;";
+/// One of the two boxes of a row.
+const HALF_CSS: &str =
+    "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 320px; min-width: 0px;";
 
 const MB: u64 = 1024 * 1024;
 
@@ -151,9 +154,7 @@ fn boxed(content: Dom) -> Dom {
 
 fn side_by_side(a: Dom, b: Dom) -> Dom {
     let half = |content: Dom| {
-        Dom::create_div()
-            .with_css("display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; min-width: 0px;")
-            .with_child(content)
+        Dom::create_div().with_css(HALF_CSS).with_child(content)
     };
     Dom::create_div()
         .with_css(ROW_CSS)

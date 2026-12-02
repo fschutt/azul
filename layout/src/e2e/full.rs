@@ -3370,6 +3370,16 @@ pub enum DebugEvent {
     /// app opened). An overlay is part of the window's own document: address its content with
     /// `selector` like any other node - the rows of a menu are `.__azul-menu-item`.
     ListPopups,
+    /// Press the system's BACK: Android's Back key or gesture, a pushed view's back swipe.
+    ///
+    /// `{ "op": "back" }`
+    ///
+    /// The window does what it does for the real key, in this order: the app's key handlers hear an Escape,
+    /// then the top popup closes, then the top pushed view (a second window of the app on a window with one
+    /// surface) closes through its close protocol. Where nothing takes it the shell would leave the app; the op
+    /// never does, so a script can press it on any host. Without a window stack or popups (the in-process runner)
+    /// it does what Escape does.
+    Back,
     /// Get the raw node hierarchy (for debugging DOM structure issues).
     /// Address a child DOM (a `VirtualView` / transient-window document) with
     /// the envelope's `dom_id`, like every other node-addressing op.
@@ -20190,6 +20200,11 @@ fn serve_debug_event(
                     "popups": popups,
                 }))),
             );
+        }
+
+        DebugEvent::Back => {
+            callback_info.press_back();
+            send_ok(request, None, None);
         }
 
         DebugEvent::GetDomTree => {
