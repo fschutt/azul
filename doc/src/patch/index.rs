@@ -518,7 +518,7 @@ impl WorkspaceIndex {
     /// Build a complete index of the workspace with optional quiet mode
     pub fn build_with_verbosity(project_root: &Path, verbose: bool) -> Result<Self> {
         if verbose {
-            println!("[SEARCH] Building workspace index...");
+            println!("[search] Building workspace index...");
         }
 
         let mut index = WorkspaceIndex {

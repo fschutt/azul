@@ -219,7 +219,7 @@ pub fn handle_mobile_command(
                 let p = dir.join(entry);
                 println!(
                     "  {} {}",
-                    if p.is_file() { "ok  " } else { "MISS" },
+                    if p.is_file() { "ok  " } else { "miss" },
                     p.display()
                 );
             }
@@ -438,7 +438,7 @@ fn print_help() {
     println!("                                            app. Full op vocabulary. Needs the");
     println!("                                            dispatcher in the APK, which --e2e");
     println!("                                            arranges for you.");
-    println!("                                   host   — replays the INPUT ops through adb /");
+    println!("                                   host   — replays the input ops through adb /");
     println!("                                            baguette, proving the real UIKit /");
     println!("                                            GestureDetector path. Names every op");
     println!("                                            it cannot express instead of passing");

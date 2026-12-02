@@ -1108,7 +1108,7 @@ pub fn parse_schema(project_root: &Path) -> Result<Schema> {
     for a in &asserts {
         if scanner_missed_params(&src, a) {
             eprintln!(
-                "!! [gen-e2e] `{}` reads `params` in full.rs but the schema scan extracted NONE — \
+                "!! [gen-e2e] `{}` reads `params` in full.rs but the schema scan extracted none — \
                  the prompt will advertise it as `(no params)` and the model cannot narrow it. \
                  Extend gene2e.rs::eval_fn_params.",
                 a.name
@@ -2265,7 +2265,7 @@ fn check_node_ids(
         };
         let wrong = |what: &str| -> Result<()> {
             bail!(
-                "step {i}: `{op}` {key} {id} is {}, {what}. A numeric id counts EVERY node of the \
+                "step {i}: `{op}` {key} {id} is {}, {what}. A numeric id counts every node of the \
                  mounted document (`<html>` is 0, `<body>` is 1, each newline or indent between \
                  two tags is a whitespace text node of its own), so the number you counted is \
                  rarely the box you mean. {advice}. Elements: {}",
@@ -2456,11 +2456,11 @@ pub fn validate(schema: &Schema, json: &str) -> Result<()> {
         match classify(op) {
             OpClass::Allowed => {}
             OpClass::Denied(why) => {
-                bail!("step {i}: op `{op}` is DENIED for generated behaviour tests — {why}");
+                bail!("step {i}: op `{op}` is denied for generated behavior tests — {why}");
             }
             OpClass::Unclassified => {
                 bail!(
-                    "step {i}: op `{op}` is UNCLASSIFIED — it exists in DebugEvent but no row of \
+                    "step {i}: op `{op}` is unclassified — it exists in DebugEvent but no row of \
                      gene2e.rs::OP_POLICY covers it. Classify it (allow or deny, with a reason) \
                      before it may appear in a test."
                 );
@@ -2495,7 +2495,7 @@ pub fn validate(schema: &Schema, json: &str) -> Result<()> {
                     let known: Vec<&str> = def.params.iter().map(|(p, _)| p.as_str()).collect();
                     bail!(
                         "step {i}: op `{op}` has no param `{key}` (known: {}). An unknown param \
-                         is dropped by the runner, so the step would assert LESS than it says.",
+                         is dropped by the runner, so the step would assert less than it says.",
                         if known.is_empty() {
                             "(none)".to_string()
                         } else {
@@ -3129,16 +3129,16 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     // Not offered to the generator, rejected by the gate, shouted about here.
     if !zombies.is_empty() {
         eprintln!(
-            "\n!! [gen-e2e] {} ZOMBIE OP(S): declared in DebugEvent but with NO MATCH ARM in the \
+            "\n!! [gen-e2e] {} zombie op(S): declared in DebugEvent but with no match ARM in the \
              dispatch. The catch-all logs \"Unhandled\" and answers `ok`, so a test using one \
-             PASSES WHILE DOING NOTHING:",
+             passes while doing nothing:",
             zombies.len()
         );
         for o in &zombies {
             eprintln!("!!   {o}");
         }
         eprintln!(
-            "!! They are NOT shown to the generator and are REJECTED by the gate. Implement them \
+            "!! They are NOT shown to the generator and are rejected by the gate. Implement them \
              in {FULL_RS} (or delete the variant); they light up again automatically — this scan \
              is derived from the code, not from a list.\n"
         );
@@ -3149,14 +3149,14 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     let unclassified = schema.unclassified();
     if !unclassified.is_empty() {
         eprintln!(
-            "\n!! [gen-e2e] {} UNCLASSIFIED OP(S) in DebugEvent — no OP_POLICY row covers them:",
+            "\n!! [gen-e2e] {} unclassified op(S) in DebugEvent — no OP_POLICY row covers them:",
             unclassified.len()
         );
         for o in &unclassified {
             eprintln!("!!   {o}");
         }
         eprintln!(
-            "!! They are NOT shown to the generator and are REJECTED by the gate. Add a row to \
+            "!! They are NOT shown to the generator and are rejected by the gate. Add a row to \
              gene2e.rs::OP_POLICY (allow, or deny with a one-line reason).\n"
         );
     }
@@ -3230,7 +3230,7 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         println!("[gen-e2e] nothing left to do — every line already generated and valid.");
         if opts.review_batch.is_some() {
             println!(
-                "[gen-e2e] --review-batch reviews the batch it GENERATED, and this run generated \
+                "[gen-e2e] --review-batch reviews the batch it generated, and this run generated \
                  nothing — use --redo (or a corpus with outstanding lines) to get a batch to \
                  review."
             );
@@ -4299,17 +4299,17 @@ fn review_batch(g: &Generator<'_>, work: &[Work], outcomes: &[Option<String>]) -
     if agent.as_deref().is_some_and(|a| verdict_of(a).is_none()) {
         eprintln!(
             "!! [review] the reviewer did not open with `VERDICT: ACCEPT|REJECT` — the report is \
-             written, but READ IT before assuming this batch is good."
+             written, but read it before assuming this batch is good."
         );
     }
 
     let bar = "=".repeat(78);
     println!(
-        "\n{bar}\n  STOP — DELIBERATE REVIEW GATE. Nothing more will be generated.\n{bar}\n\
-         \n  This loop walks the corpus SLOWLY on purpose: a small batch, actually run, actually \
+        "\n{bar}\n  stop — deliberate review GATE. Nothing more will be generated.\n{bar}\n\
+         \n  This loop walks the corpus slowly on purpose: a small batch, actually run, actually \
          reviewed, prompt improved, rebuilt — instead of mass-generating thousands of files and \
          sifting the wreckage afterwards.\n\
-         \n  1. READ    {report}\n\
+         \n  1. read    {report}\n\
          \x20 2. EDIT    `build_prompt` in doc/src/gene2e.rs — apply the proposals YOU agree with.\n\
          \x20            The review never edits it: the prompt lives in Rust source so that every \
          change to it is reviewed, committed and blameable.\n\
@@ -4322,14 +4322,14 @@ fn review_batch(g: &Generator<'_>, work: &[Work], outcomes: &[Option<String>]) -
 
     if agent.is_none() {
         bail!(
-            "gen-e2e: the batch ran but the REVIEW agent produced nothing usable — the facts \
+            "gen-e2e: the batch ran but the review agent produced nothing usable — the facts \
              section of {} is complete, the analysis is missing. Re-run to retry just the review.",
             report_path.display()
         );
     }
     if rejected {
         bail!(
-            "gen-e2e: the reviewer REJECTED this batch — do not generate more until the prompt is \
+            "gen-e2e: the reviewer rejected this batch — do not generate more until the prompt is \
              fixed. See {}",
             report_path.display()
         );
