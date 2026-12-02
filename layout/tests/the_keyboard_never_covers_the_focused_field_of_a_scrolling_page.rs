@@ -221,7 +221,7 @@ fn with_the_animations_off_the_page_jumps_whatever_the_shell_asks_for() {
 fn a_reveal_with_the_keyboard_up_aims_above_it() {
     let mut lw = phone_with_a_field_at(200.0);
     lw.set_safe_area_insets(keyboard(120.0), now(), false);
-    lw.scroll_node_into_view(field(), ScrollIntoViewOptions::nearest(), now());
+    lw.scroll_node_into_view(field(), ScrollIntoViewOptions::nearest().with_instant(), now());
     assert!(field_bottom_on_screen(&lw, 200.0) <= 180.0 + 0.5);
 }
 
