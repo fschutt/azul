@@ -2205,9 +2205,20 @@ impl Runner {
             // The headless runner drives the same physics timer, so a wheel
             // gesture closes here exactly as it does in a shell — otherwise an
             // e2e scenario would never see `ScrollEnd` and could not pin it.
+            // The end is told by a pass at once, as the shells' arm does: the physics timer that closes a wheel
+            // gesture runs none, and the end would wait for the next input.
             CallbackChange::SettleScrollGesture => {
                 self.layout_window.scroll_manager.settle_scroll_gesture();
-                ProcessEventResult::DoNothing
+                if self
+                    .layout_window
+                    .scroll_manager
+                    .pending_scroll_phase
+                    .is_empty()
+                {
+                    ProcessEventResult::DoNothing
+                } else {
+                    self.process_window_events(0)
+                }
             }
 
             // The headless runner drives the same state machine as a shell,

@@ -5993,11 +5993,18 @@ pub trait PlatformWindow {
             }
 
             CallbackChange::SettleScrollGesture => {
-                if let Some(lw) = self.get_layout_window_mut() {
+                // EventProvider drains `ScrollEnd` on a pass, and the physics timer that closes a wheel gesture runs
+                // none: the end waited for the next input (a pointer move), and a list that renders the rows in
+                // view once a scroll settles showed blank rows until then. A gesture that was not open owes nothing.
+                let owes_the_end = self.get_layout_window_mut().is_some_and(|lw| {
                     lw.scroll_manager.settle_scroll_gesture();
+                    !lw.scroll_manager.pending_scroll_phase.is_empty()
+                });
+                if owes_the_end {
+                    self.process_window_events(0)
+                } else {
+                    ProcessEventResult::DoNothing
                 }
-                // EventProvider drains `ScrollEnd` on the next pass; no repaint needed here alone.
-                ProcessEventResult::DoNothing
             }
 
             // Re-invoking a VirtualView only updates its child display list; repaint the host window without rebuilding the root list.

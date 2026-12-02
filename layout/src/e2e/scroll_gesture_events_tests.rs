@@ -118,6 +118,16 @@ fn glide() -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// What was heard of the START of a gesture: the glide may end while the frames of the scenario run,
+/// and its end is told too.
+fn starts(heard: &[&'static str]) -> Vec<&'static str> {
+    heard
+        .iter()
+        .copied()
+        .filter(|name| name.ends_with(" start"))
+        .collect()
+}
+
 /// A wheel over the box starts a gesture for the box under the pointer and for the root above
 /// it, innermost first - and for no other box.
 #[test]
@@ -127,7 +137,7 @@ fn a_wheel_over_a_box_starts_a_gesture_for_that_box_and_its_ancestors() {
         { "op": "wheel", "x": 40.0, "y": 30.0, "delta_x": 0.0, "delta_y": -120.0 },
         { "op": "wait_frame" }
     ]));
-    assert_eq!(heard, vec!["box start", "root start"]);
+    assert_eq!(starts(&heard), vec!["box start", "root start"], "{heard:?}");
 }
 
 /// The pointer over the other box: that box and the root hear it, this one does not.
@@ -138,11 +148,15 @@ fn a_wheel_over_another_box_does_not_reach_this_one() {
         { "op": "wheel", "x": 40.0, "y": 250.0, "delta_x": 0.0, "delta_y": -120.0 },
         { "op": "wait_frame" }
     ]));
-    assert_eq!(heard, vec!["other start", "root start"]);
+    assert_eq!(starts(&heard), vec!["other start", "root start"], "{heard:?}");
+    assert!(
+        heard.iter().all(|name| !name.starts_with("box ")),
+        "the box the pointer is not over heard something: {heard:?}"
+    );
 }
 
-/// The glide ends, the gesture ends: the box that heard it start hears it end, each listener once,
-/// as soon as an event pass tells it (a pointer move here).
+/// The glide ends, the gesture ends: the box that heard it start hears it end, and so does every
+/// ancestor, each listener once - and a pointer move after it tells nothing again.
 #[test]
 fn the_end_of_the_gesture_reaches_the_box_that_heard_it_start() {
     let mut steps = vec![
@@ -156,6 +170,27 @@ fn the_end_of_the_gesture_reaches_the_box_that_heard_it_start() {
         serde_json::json!({ "op": "mouse_move", "x": 41.0, "y": 31.0 }),
         serde_json::json!({ "op": "wait_frame" }),
     ]);
+    let heard = run(serde_json::Value::Array(steps));
+    assert_eq!(
+        heard,
+        vec!["box start", "root start", "box end", "root end"]
+    );
+}
+
+/// The end is told when the glide ends, not at the next input: the physics timer that closes a
+/// wheel gesture runs no event pass of its own, so the arm that closes it runs one. Nothing after
+/// the glide - no pointer move, no key - and the box has heard it.
+#[test]
+fn the_end_of_a_wheel_gesture_is_told_when_its_glide_ends() {
+    let mut steps = vec![
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "wheel", "x": 40.0, "y": 30.0, "delta_x": 0.0, "delta_y": -120.0 }),
+        serde_json::json!({ "op": "wait_frame" }),
+    ];
+    steps.extend(glide());
+    steps.push(
+        serde_json::json!({ "op": "assert_scroll", "selector": "#box", "y": 120.0, "tolerance": 3.0 }),
+    );
     let heard = run(serde_json::Value::Array(steps));
     assert_eq!(
         heard,
