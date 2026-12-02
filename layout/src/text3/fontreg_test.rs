@@ -278,7 +278,7 @@ fn a_variable_face_registered_at_runtime_is_drawn_as_a_static_instance() {
     use azul_core::{dom::Dom, styled_dom::StyledDom};
 
     use crate::{
-        solver3::getters::{collect_font_stacks_from_styled_dom, resolve_font_chains_with_registry},
+        solver3::getters::{collect_font_stacks_from_styled_dom, resolve_font_chains_with_memory_faces},
         text3::cache::{FontChainKeyOrRef, FontManager},
     };
 
@@ -317,10 +317,9 @@ fn a_variable_face_registered_at_runtime_is_drawn_as_a_static_instance() {
         let styled = StyledDom::create(&mut dom, azul_css::css::Css::empty());
         let collected =
             collect_font_stacks_from_styled_dom(&styled, &azul_css::system::Platform::current());
-        let resolved = resolve_font_chains_with_registry(
+        let resolved = resolve_font_chains_with_memory_faces(
             &collected,
             &fonts.fc_cache,
-            None,
             Some(&[]),
             &fonts.memory_families,
             &fonts.settings,

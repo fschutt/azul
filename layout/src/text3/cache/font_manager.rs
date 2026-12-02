@@ -334,13 +334,6 @@ pub struct FontManager<T> {
     /// Accumulated across DOMs. Used by font collection and text shaping to
     /// resolve compact cache hashes without `get_property_slow`.
     pub font_hash_to_families: HashMap<u64, azul_css::props::basic::font::StyleFontFamilyVec>,
-    /// Optional link back to the live `FcFontRegistry`. When present,
-    /// chain resolution uses
-    /// [`rust_fontconfig::registry::FcFontRegistry::request_and_resolve_with_scripts`]
-    /// which lazy-parses system fonts as the DOM requests them
-    /// (scout-on-demand). `None` falls back to querying whatever is
-    /// already in the shared cache.
-    pub registry: Option<Arc<rust_fontconfig::registry::FcFontRegistry>>,
     /// The host's wait for the system's fonts ([`SystemFontsGate`]): this window's own, not shared by
     /// [`Self::clone_shared`]. `None` never waits.
     pub system_fonts_gate: Option<Arc<dyn SystemFontsGate>>,
@@ -356,16 +349,12 @@ pub struct FontManager<T> {
     /// mock test fonts): normalized family name → the `FontMatch` the
     /// resolver should emit for it.
     ///
-    /// WHY THIS EXISTS (architectural, see `resolve_font_chains_fast`):
-    /// the fast chain resolver in rust-fontconfig 4.4
-    /// (`FcFontRegistry::request_fonts_fast`) resolves families purely
-    /// against `known_paths` — i.e. fonts that exist as FILES ON DISK.
-    /// In-memory fonts are invisible to it, so a family registered with
-    /// `FcFontCache::with_memory_fonts` could never be matched by name
-    /// on the production path (which always has a live registry): it
-    /// silently fell back to a system font. This index is consulted
-    /// FIRST, before the disk probe, so a memory-registered family wins
-    /// exactly as CSS says it should.
+    /// WHY THIS EXISTS (architectural): the cache's own resolver finds a
+    /// family by name among the faces it parsed from FILES. A family
+    /// registered with `FcFontCache::with_memory_fonts` is not one of
+    /// them and would silently fall back to a system font. This index is
+    /// consulted FIRST (`split_memory_matches`), before the cache, so a
+    /// memory-registered family wins exactly as CSS says it should.
     pub memory_families: HashMap<String, Vec<MemoryFace>>,
     /// [`Self::get_loaded_fonts`]' snapshot, with the size and fingerprint of
     /// the pool it was taken from. Shared like `parsed_fonts`: a face added
@@ -381,7 +370,7 @@ pub struct FontManager<T> {
     /// registry, so a face registered through one window is seen by all of them. [`Self::new`]
     /// makes a registry of its own (a window built alone, a test, a text image);
     /// [`Self::with_registered_fonts`] and [`Self::set_registered_fonts`] hand a manager one that
-    /// others hold too. Not [`Self::registry`], rust-fontconfig's scanner of the system's fonts.
+    /// others hold too. Not rust-fontconfig's scanner of the system's fonts.
     pub registered_fonts: Arc<RegisteredFonts>,
     /// What this manager's text is shaped, traced and drawn under
     /// ([`crate::settings::TextSettings`]): the traces of the font resolution and its garbage
@@ -401,7 +390,7 @@ pub struct FontManager<T> {
 impl<T: ParsedFontTrait> FontManager<T> {
     /// A second manager sharing this one's font pool.
     ///
-    /// `fc_cache`, `parsed_fonts` and `registry` are shared handles — a font
+    /// `fc_cache` and `parsed_fonts` are shared handles — a font
     /// parsed through either manager is visible to both — and the resolved
     /// chain/name caches are copied. Use this to lay out the same content
     /// OUTSIDE the window pipeline (e.g. DOM→PDF from a callback) with
@@ -429,7 +418,6 @@ impl<T: ParsedFontTrait> FontManager<T> {
             embedded_fonts: Arc::clone(&self.embedded_fonts),
             condemned_embedded_fonts: Arc::clone(&self.condemned_embedded_fonts),
             font_hash_to_families: self.font_hash_to_families.clone(),
-            registry: self.registry.clone(),
             // A window's own: what it waited for is its report, and its host installs it again.
             system_fonts_gate: None,
             // Deliberately reset: the sig gates a chain-resolver skip that is
@@ -492,7 +480,6 @@ impl<T: ParsedFontTrait> FontManager<T> {
             embedded_fonts: Arc::new(Mutex::new(HashMap::new())),
             condemned_embedded_fonts: Arc::default(),
             font_hash_to_families: HashMap::new(),
-            registry: None,
             system_fonts_gate: None,
             last_resolved_font_stacks_sig: None,
             memory_families: HashMap::new(),
@@ -799,18 +786,6 @@ impl<T: ParsedFontTrait> FontManager<T> {
         parsed_fonts: Arc<Mutex<HashMap<FontId, T>>>,
     ) -> Result<Self, LayoutError> {
         Ok(Self::from_parts(fc_cache, parsed_fonts, Arc::default()))
-    }
-
-    /// Attach a `FcFontRegistry` to this `FontManager` so subsequent
-    /// chain-resolution calls use the on-demand path
-    /// ([`rust_fontconfig::registry::FcFontRegistry::request_and_resolve_with_scripts`]).
-    #[must_use]
-    pub fn with_registry(
-        mut self,
-        registry: Arc<rust_fontconfig::registry::FcFontRegistry>,
-    ) -> Self {
-        self.registry = Some(registry);
-        self
     }
 
     /// This manager with the text settings `settings` ([`Self::settings`]): what the
@@ -1280,7 +1255,6 @@ impl<T: ParsedFontTrait> FontManager<T> {
     {
         let loaded = self.get_loaded_fonts();
         let fc_cache = self.fc_cache.clone();
-        let registry = self.registry.clone();
         let additions = {
             let cache = &self.font_chain_cache;
             missing_coverage_faces(
@@ -1294,7 +1268,6 @@ impl<T: ParsedFontTrait> FontManager<T> {
                     )
                 },
                 &fc_cache,
-                registry.as_deref(),
                 &loaded,
                 self.system_fonts_gate.as_deref(),
             )

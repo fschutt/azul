@@ -349,7 +349,6 @@ fn a_run_of_typed_text_no_face_of_its_chain_draws_asks_before_its_face_is_looked
             content,
             &mut |k| (k == &key).then(|| chain.clone()),
             &manager.fc_cache,
-            None,
             &*loaded,
             manager.system_fonts_gate.as_deref(),
         )

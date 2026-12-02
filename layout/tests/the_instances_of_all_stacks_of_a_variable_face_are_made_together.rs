@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use azul_layout::{
-    solver3::getters::{font_coordinates, resolve_font_chains_with_registry, CollectedFontStacks},
+    solver3::getters::{font_coordinates, resolve_font_chains_with_memory_faces, CollectedFontStacks},
     text3::cache::{FontChainKeyOrRef, FontRequest, FontSelector},
 };
 
@@ -40,7 +40,7 @@ fn resolve(
 ) -> Vec<(FontRequest, rust_fontconfig::FontFallbackChain)> {
     let settings = azul_layout::settings::TextSettings::default();
     let resolved =
-        resolve_font_chains_with_registry(stacks, cache, None, Some(&[]), &HashMap::new(), &settings);
+        resolve_font_chains_with_memory_faces(stacks, cache, Some(&[]), &HashMap::new(), &settings);
     resolved
         .chains
         .iter()
