@@ -998,6 +998,7 @@ impl Renderer {
                 break;
             }
         }
+        self.device.end_frame();
         lines
     }
 
