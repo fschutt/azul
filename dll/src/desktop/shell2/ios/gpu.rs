@@ -80,17 +80,12 @@ enum WarmUp {
     Pending,
     /// Compiling: since when, and how many ticks so far.
     Running { since: Instant, ticks: u32 },
-    /// Every program of the list is compiled, or the warm-up is off: WebRender draws the frames.
+    /// Every program of the list is compiled: WebRender draws the frames.
     Done,
 }
 
 /// How long a display tick compiles: programs are compiled until this has passed (a program that was started is finished).
 const WARM_UP_SLICE: Duration = Duration::from_millis(40);
-
-/// The warm-up is off with `AZ_GPU_WARMUP=0`: the first frame compiles everything, as before.
-fn warm_up_disabled() -> bool {
-    azul_css::env::EnvSource::var(&crate::env::ProcessEnv::new(), "AZ_GPU_WARMUP").is_some_and(|value| value == "0")
-}
 
 /// What an iOS window keeps while it runs on the GPU. `None` in [`IOSWindow`] for a window that draws on the CPU.
 pub(super) struct IosGpu {
@@ -583,7 +578,7 @@ impl IOSWindow {
         }
         self.common.app.startup().mark("webrender_ready");
         if let Some(gpu) = self.gpu.as_mut() {
-            gpu.warm = if warm_up_disabled() { WarmUp::Done } else { WarmUp::Pending };
+            gpu.warm = WarmUp::Pending;
         }
         Ok(())
     }
