@@ -1525,3 +1525,5 @@ mod the_system_gesture_regions_and_the_rects_an_app_excludes;
 mod the_keyboard_never_covers_the_focused_field_of_a_scrolling_page;
 #[path = "a_window_that_resizes_by_the_keyboard_ends_its_root_above_it.rs"]
 mod a_window_that_resizes_by_the_keyboard_ends_its_root_above_it;
+#[path = "a_caret_that_follows_typing_stays_above_the_keyboard.rs"]
+mod a_caret_that_follows_typing_stays_above_the_keyboard;
