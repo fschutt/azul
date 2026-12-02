@@ -382,7 +382,7 @@ impl Default for ListView {
     }
 }
 
-/// Row of the ListView
+/// Row of the `ListView`
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct ListViewRow {

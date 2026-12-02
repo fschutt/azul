@@ -18,6 +18,27 @@ Usage:
   python3 scripts/rewrite_api_docs.py verify       # verify rewritten copy matches REWORDINGS + style checks
   python3 scripts/rewrite_api_docs.py build-editor # generate interactive HTML editor
   python3 scripts/rewrite_api_docs.py apply-source # dry-run (or --write) sync REWORDINGS into Rust /// comments
+  python3 scripts/rewrite_api_docs.py lint         # the documentation lints of the CI's clippy job on REWORDINGS (add --clippy to run clippy)
+
+The documentation is linted by the CI's clippy job. REWORDINGS reach the Rust sources (`apply-source --write`) and api.json, and
+`azul-doc autofix` mirrors the sources back into api.json, so after ANY edit of a doc comment or of REWORDINGS this must pass
+(on a runner or the Linux box, not on the 8 GB Mac: `scripts/remote.sh run <pushed sha> ubuntu-22.04 '<command>'`):
+
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets \\
+      --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater -- -D warnings
+
+followed by the drift gate (`azul-doc autofix`, `autofix explain`, `patch safe`, `patch`, `normalize`: api.json must not change).
+What bites in documentation:
+  clippy::doc_markdown                   an identifier, a path (`::`), a snake_case or CamelCase word, `name()`: in backticks. A product,
+                                         platform or file-format name that is prose (SQLite, AppKit, ...): `doc-valid-idents` in clippy.toml.
+  clippy::too_long_first_doc_paragraph   the first paragraph of a module-level item (fn, struct, enum, mod, macro) is at most 200
+                                         characters: a one-sentence summary, an empty doc line, the rest. A `pub mod x;` whose file starts
+                                         with `//!` needs an empty `///` after its summary line (rustdoc joins the two otherwise).
+  clippy::missing_errors_doc / missing_safety_doc
+                                         a `pub fn` that returns a Result needs `# Errors`, a `pub unsafe fn` needs `# Safety`.
+`verify`, `lint` and `apply-source` run a quick pre-check of the first two on the text (`lint_doc_lines`, `check_doc_lints`); it is a
+pre-check, clippy is the authority.
 """
 
 from __future__ import annotations
@@ -5849,7 +5870,161 @@ def lint_doc_lines(lines: list[str]) -> list[str]:
     if RUSTDOC_LINK_RE.search(text):
         warnings.append("raw rustdoc link [`...`]")
 
+    # 4. clippy::doc_markdown: an identifier outside backticks fails the CI's clippy job once the text is in the Rust sources
+    words = clippy_doc_markdown_words(text)
+    if words:
+        warnings.append("identifier outside backticks (clippy::doc_markdown): " + ", ".join(words[:6]))
+
     return warnings
+
+
+# ---- the documentation lints of the CI's clippy job: a quick pre-check, clippy is the authority ------------------------------
+
+CLIPPY_FEATURES = "azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater"
+CLIPPY_COMMANDS = [
+    "cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings",
+    f"cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features {CLIPPY_FEATURES} -- -D warnings",
+]
+# clippy 1.91's own `doc-valid-idents` (clippy_config/src/conf.rs, DEFAULT_DOC_VALID_IDENTS); the repo's clippy.toml extends it
+CLIPPY_DEFAULT_VALID_IDENTS = {
+    "KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "MHz", "GHz", "THz", "AccessKit", "CoAP", "CoreFoundation", "CoreGraphics",
+    "CoreText", "DevOps", "Direct2D", "Direct3D", "DirectWrite", "DirectX", "ECMAScript", "GPLv2", "GPLv3", "GitHub", "GitLab",
+    "IPv4", "IPv6", "InfiniBand", "RoCE", "ClojureScript", "CoffeeScript", "JavaScript", "PostScript", "PureScript",
+    "TypeScript", "PowerPC", "WebAssembly", "NaN", "NaNs", "OAuth", "GraphQL", "OCaml", "OpenAL", "OpenDNS", "OpenGL", "OpenMP",
+    "OpenSSH", "OpenSSL", "OpenStreetMap", "OpenTelemetry", "OpenType", "WebGL", "WebGL2", "WebGPU", "WebRTC", "WebSocket",
+    "WebTransport", "WebP", "OpenExr", "YCbCr", "sRGB", "TensorFlow", "TrueType", "iOS", "macOS", "FreeBSD", "NetBSD",
+    "OpenBSD", "NixOS", "TeX", "LaTeX", "BibTeX", "BibLaTeX", "MinGW", "CamelCase",
+}
+CLIPPY_FIRST_PARAGRAPH_MAX = 200
+
+
+def clippy_valid_idents() -> set[str]:
+    """clippy's default `doc-valid-idents` plus the ones of the repo's clippy.toml."""
+    idents = set(CLIPPY_DEFAULT_VALID_IDENTS)
+    conf = REPO_ROOT / "clippy.toml"
+    if conf.is_file():
+        text = re.sub(r"(?m)#.*$", "", conf.read_text(encoding="utf-8"))
+        m = re.search(r"doc-valid-idents\s*=\s*\[(.*?)\]", text, re.S)
+        if m:
+            idents |= set(re.findall(r'"([^"]+)"', m.group(1))) - {".."}
+    return idents
+
+
+def _is_camel_case(word: str) -> bool:
+    """clippy's `is_camel_case` (doc/markdown.rs): two capitals, a lower-case letter, no plural `s`."""
+    if word[:1].isascii() and (word[:1].isdigit() or word[:1].islower()):
+        return False
+    stem = word[:-1] if word.endswith("s") else word
+    if word.endswith("es") and word[:-2].isascii() and word[:-2].isupper() and word[:-2][-1:] in ("S", "X"):
+        stem = word[:-2]
+    elif word.endswith("ified") and word[:-5].isascii() and word[:-5].isupper():
+        stem = word[:-5]
+    return (
+        stem.isalnum()
+        and sum(1 for c in stem if c.isupper()) > 1
+        and any(c.islower() for c in stem)
+    )
+
+
+def clippy_doc_markdown_words(text: str, valid: set[str] | None = None) -> list[str]:
+    """The words clippy::doc_markdown would ask backticks for (snake_case, `::` paths, CamelCase, `name()`), outside code spans,
+    fenced code, link targets and quoted lines. A port of clippy_lints/src/doc/markdown.rs (1.91), not of its Markdown parser."""
+    if valid is None:
+        valid = clippy_valid_idents()
+    text = re.sub(r"(?s)```.*?```|~~~.*?~~~", " ", text)
+    text = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith(">"))
+    text = re.sub(r"`[^`]*`", " ", text)
+    text = re.sub(r"\]\([^)]*\)", " ", text)
+    text = re.sub(r"<[A-Za-z/][^>\n]*>", " ", text)
+
+    def keep(c: str) -> bool:
+        return c.isalnum() or c == ":"
+
+    found: list[str] = []
+    for orig in re.split(r"[\s']+", text):
+        end = len(orig)
+        while end > 0 and not keep(orig[end - 1]):
+            end -= 1
+        word = orig[:end]
+        if orig[end : end + 2] == "()":
+            word = orig[: end + 2]
+        start = 0
+        while start < len(word) and not keep(word[start]):
+            start += 1
+        word = word[start:]
+        if word.startswith(":") and not word.startswith("::"):
+            word = word.lstrip(":")
+        if word.endswith(":") and not word.endswith("::"):
+            word = word.rstrip(":")
+        if not word or word in valid or set(word) == {":"}:
+            continue
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", word):
+            continue
+        has_underscore = word != "_" and "\\_" not in word and "_" in word
+        if has_underscore and "-" in word:
+            continue
+        if has_underscore or "::" in word or _is_camel_case(word) or word.endswith("()"):
+            found.append(word)
+    return found
+
+
+def first_paragraph_len(lines: list[str]) -> int:
+    """The length clippy::too_long_first_doc_paragraph measures: the first paragraph, up to the first empty doc line."""
+    para: list[str] = []
+    for line in lines:
+        if not line.strip():
+            break
+        para.append(line)
+    return len("\n".join(para))
+
+
+def check_doc_lints(lines: list[str], module_level: bool) -> list[str]:
+    """The documentation lints of one doc comment (the lines without their `/// `): identifiers outside backticks and, for
+    an item of a module (not a method) in a crate that enforces it (css, core), a first paragraph over 200 characters."""
+    problems: list[str] = []
+    words = clippy_doc_markdown_words("\n".join(lines))
+    if words:
+        problems.append("clippy::doc_markdown: " + ", ".join(words[:8]))
+    n = first_paragraph_len(lines)
+    if module_level and n > CLIPPY_FIRST_PARAGRAPH_MAX:
+        problems.append(
+            f"clippy::too_long_first_doc_paragraph: the first paragraph is {n} characters (limit {CLIPPY_FIRST_PARAGRAPH_MAX}): "
+            "a one-sentence summary, an empty doc line, the rest"
+        )
+    return problems
+
+
+def print_clippy_reminder() -> None:
+    print("\nThe documentation lints are enforced by the CI's clippy job: after this, on a runner or the Linux box (not on the 8 GB Mac):")
+    for c in CLIPPY_COMMANDS:
+        print("  " + c)
+    print("then `azul-doc autofix` (+ explain, patch safe, patch, normalize): api.json must not change.")
+
+
+def run_clippy_commands() -> int:
+    """`--clippy`: run the two clippy commands (heavy: for a runner or the Linux box)."""
+    rc = 0
+    for c in CLIPPY_COMMANDS:
+        print("$ " + c)
+        rc |= subprocess.run(c, shell=True, cwd=REPO_ROOT).returncode
+    return rc
+
+
+def cmd_lint(run_clippy: bool = False) -> int:
+    """The documentation lints on every REWORDINGS entry (a pre-check of clippy), then the clippy commands (run with --clippy)."""
+    valid = clippy_valid_idents()
+    bad = 0
+    for key, lines in REWORDINGS.items():
+        words = clippy_doc_markdown_words("\n".join(lines), valid)
+        if words:
+            bad += 1
+            print(f"  {key}: identifier outside backticks (clippy::doc_markdown): {', '.join(words[:6])}")
+    print(f"lint: {len(REWORDINGS)} rewordings, {bad} with an identifier outside backticks")
+    print_clippy_reminder()
+    rc = 1 if bad else 0
+    if run_clippy:
+        rc |= run_clippy_commands()
+    return rc
 
 
 def walk_api_docs(
@@ -6359,12 +6534,13 @@ def find_doc_span_above_fn(lines: list[str], fn_idx: int) -> tuple[int, int]:
     return doc_start, doc_end
 
 
-def cmd_apply_source(write: bool = False, keys_filter: set[str] | None = None) -> int:
+def cmd_apply_source(write: bool = False, keys_filter: set[str] | None = None, run_clippy: bool = False) -> int:
     """
     Locate matching Rust function definitions via external + fn_body and replace ONLY
     their `///` doc comment lines with REWORDINGS entries.
     Asserts that every removed/inserted line is strictly a `///` comment line.
-    Runs as dry-run unless `write=True`.
+    Runs as dry-run unless `write=True`. Ends with the documentation lints of the CI's clippy job on the text it wrote
+    (a pre-check) and the clippy commands to run (`run_clippy`: it runs them).
     """
     copy_path = ensure_copy(fresh=False)
     with open(copy_path, "r", encoding="utf-8") as f:
@@ -6377,6 +6553,7 @@ def cmd_apply_source(write: bool = False, keys_filter: set[str] | None = None) -
     pending_by_file: dict[Path, list[tuple[int, int, str, list[str], str, int]]] = {}
     matched = 0
     unmatched: list[str] = []
+    doc_lint_problems: list[str] = []
 
     targets = sorted(REWORDINGS.items(), key=lambda kv: by_key[kv[0]].index if kv[0] in by_key else 0)
     for key, new_doc in targets:
@@ -6456,6 +6633,10 @@ def cmd_apply_source(write: bool = False, keys_filter: set[str] | None = None) -
             for rline in replacement:
                 assert rline.lstrip().startswith("///"), f"Invalid replacement line: {rline!r}"
             lines[doc_start:doc_end] = replacement
+            # azul-layout allows too_long_first_doc_paragraph crate-wide (layout/src/lib.rs: the deferred docs pass); css and core do not
+            first_paragraph_enforced = indent == "" and fpath.relative_to(REPO_ROOT).parts[0] in ("css", "core")
+            for problem in check_doc_lints(new_doc, module_level=first_paragraph_enforced):
+                doc_lint_problems.append(f"{key} ({fpath.relative_to(REPO_ROOT)}:{fn_line}): {problem}")
             mode = "WROTE" if write else "DRY-RUN"
             print(
                 f"[{mode}] {key} -> {fpath.relative_to(REPO_ROOT)}:{fn_line} "
@@ -6472,7 +6653,15 @@ def cmd_apply_source(write: bool = False, keys_filter: set[str] | None = None) -
     )
     for u in unmatched[:20]:
         print(f"  unmatched: {u}")
-    return 0 if not unmatched else 1
+    # The documentation lints of the CI's clippy job: the text now in the sources must pass them (quick pre-check; clippy decides).
+    for problem in doc_lint_problems:
+        print(f"  doc lint: {problem}")
+    print(f"doc lints (pre-check of clippy::doc_markdown, too_long_first_doc_paragraph): {len(doc_lint_problems)} problem(s)")
+    print_clippy_reminder()
+    if write and run_clippy:
+        if run_clippy_commands() != 0:
+            return 1
+    return 0 if not unmatched and not doc_lint_problems else 1
 
 
 def cmd_build_editor() -> Path:
@@ -7048,12 +7237,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Manage and rewrite api.json documentation strings.")
     parser.add_argument(
         "command",
-        choices=["all", "list", "apply", "verify", "build-editor", "apply-source"],
+        choices=["all", "list", "apply", "verify", "build-editor", "apply-source", "lint"],
         help="Action to perform",
     )
     parser.add_argument("--fresh-copy", action="store_true", help="Re-copy api.json before processing")
     parser.add_argument("--write-real", action="store_true", help="Write directly to api.json (with apply)")
     parser.add_argument("--write", action="store_true", help="Modify Rust source files in apply-source")
+    parser.add_argument(
+        "--clippy",
+        action="store_true",
+        help="run the CI's clippy commands at the end of lint / apply-source --write (heavy: a runner or the Linux box, not the 8 GB Mac)",
+    )
     parser.add_argument("--file", type=Path, default=None, help="Target JSON file for verify")
     args = parser.parse_args()
 
@@ -7068,7 +7262,9 @@ def main() -> int:
         cmd_build_editor()
         return 0
     if args.command == "apply-source":
-        return cmd_apply_source(write=args.write)
+        return cmd_apply_source(write=args.write, run_clippy=args.clippy)
+    if args.command == "lint":
+        return cmd_lint(run_clippy=args.clippy)
     if args.command == "all":
         cmd_list(fresh_copy=True)
         rc = cmd_apply(fresh_copy=False, write_real=False)
@@ -7078,6 +7274,7 @@ def main() -> int:
         if rc != 0:
             return rc
         cmd_build_editor()
+        print_clippy_reminder()
         return 0
 
     return 1

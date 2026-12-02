@@ -129,7 +129,7 @@ impl From<Result<RefAny, String>> for ResultRefAnyString {
     }
 }
 
-/// Serialize this RefAny to JSON using its registered serialize function.
+/// Serialize this `RefAny` to JSON using its registered serialize function.
 ///
 /// Returns Some(Json) on success, or None if serialization is not supported.
 ///
