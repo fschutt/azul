@@ -880,6 +880,11 @@ impl RichTextEditor {
     /// Resulting `Dom` value from `RichTextEditor::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};
         let chrome = RichTextEditorChrome {
             toolbar: !self.read_only && !self.toolbar.is_empty(),
