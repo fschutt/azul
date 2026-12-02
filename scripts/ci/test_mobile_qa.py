@@ -1702,14 +1702,23 @@ class CodePanTests(unittest.TestCase):
         self.assertEqual(e.scrolled_column(["4 0"]), 0)
         self.assertIsNone(e.scrolled_column(["4 x"]))
 
-    def test_the_sideways_pan_is_an_optional_check_with_two_pictures_and_a_pan_back(self):
+    def test_the_sideways_pan_column_is_required_and_its_picture_is_the_second_witness(self):
         body = self.TEXT[self.TEXT.index("def s_script_code(s):"):self.TEXT.index('scripts = {"paint"')]
         self.assertIn('"code-before-pan-left"', body)
         self.assertIn('"code-after-pan-left"', body)
         self.assertIn("scrolled_column(panned)", body)
         pan = body[body.index("a swipe LEFT over the code pans it sideways"):]
-        self.assertIn("required=False", pan[:400])
+        column_check = pan[:pan.index("s.check(\"the picture of the code changed after the sideways pan\"")]
+        self.assertNotIn("required=False", column_check)                                                   # master 48e1448dae prints the column: the check is required now
+        picture_check = pan[pan.index("s.check(\"the picture of the code changed after the sideways pan\""):]
+        self.assertIn("required=False", picture_check[:300])                                               # the picture stays informational
         self.assertLess(body.index("dev.swipe(int(w * 0.85)"), body.index("dev.swipe(int(w * 0.25)"))       # left, then back right
+
+    def test_the_generic_adb_swipe_checks_of_e05_are_informational_for_the_short_code_sample(self):
+        body = self.TEXT[self.TEXT.index("def s_touch(s):"):self.TEXT.index('full_step("e05-touch"')]
+        self.assertIn('short_sample = args.script == "code" or', body)
+        self.assertIn('endswith("AzCode")', body)
+        self.assertEqual(body.count("required=not short_sample"), 2)                                       # the swipe up and the swipe back; every other app keeps them required
 
 
 class HeldPullProbeTests(unittest.TestCase):

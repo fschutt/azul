@@ -1158,7 +1158,8 @@ def e2e_session(args):
         s.check("a swipe over the code scrolls it (AZCODE_SCROLLED)", bool(scrolled), f"printed {scrolled}")
         s.check("a swipe over the code selects nothing and leaves the caret (no AZCODE_CARET)", not moved, f"printed {moved}")
         # a one-finger pan LEFT pans the code sideways (AzCode: rows AND columns pan past a slop; the long lines are reached that way; the line-number gutter is part of the view's own row and stays);
-        # the app's marker carries the first column from its next commit on: until then the pictures say it (tools/qa/region_diff.py: the gutter equal, the code region changed)
+        # the app's marker carries the first column since master 48e1448dae (`AZCODE_SCROLLED <first line> <first column>`): the column check is REQUIRED; the pictures stay as the second witness
+        # (tools/qa/region_diff.py: the gutter equal, the code region changed)
         mark = dev.now_mark()
         before_pan = device_shot(s, "code-before-pan-left")
         dev.swipe(int(w * 0.85), int(h * 0.30), int(w * 0.25), int(h * 0.30), 300)
@@ -1167,7 +1168,7 @@ def e2e_session(args):
         after_pan = device_shot(s, "code-after-pan-left")
         column = scrolled_column(panned)
         s.check("a swipe LEFT over the code pans it sideways (AZCODE_SCROLLED <line> <column>: the column is more than 0)", column is not None and column > 0,
-                f"printed {panned}" + ("" if column is not None else " (the app prints only the line so far)"), required=False)
+                f"printed {panned}" + ("" if column is not None else " (the app printed no column: a build before master 48e1448dae prints only the line)"))
         s.check("the picture of the code changed after the sideways pan", q.sig_diff(after_pan, before_pan) > q.SAME_BELOW, f"differs {q.sig_diff(after_pan, before_pan):.3f}", required=False)
         dev.swipe(int(w * 0.25), int(h * 0.30), int(w * 0.85), int(h * 0.30), 300)         # and back: the pictures after this step show the view the other steps expect
         dev.settle(1.0)
@@ -1287,15 +1288,18 @@ def e2e_session(args):
             # a real finger through the OS: up (the page scrolls down), then down again (it comes back)
             # the finger goes down in the page's MARGIN (x 4 % of the width: left of the cards), not at the middle of the screen: the page changed on 2 Dec 2026 and a swipe that starts at
             # (50 %, 70 %) lands on the Inputs card's SLIDER, which takes the touch (its thumb moved, the page did not: e05 failed in runs 46926669367 and 46948032295)
+            # AzCode (2 Dec 2026, its agent's note on run 46964421327): the sample is 23 lines, so a margin swipe moves it by a few lines (the picture differs 0.015 / 0.009, under SAME_BELOW); the app's own
+            # swipe check (AZCODE_SCROLLED, and the sideways pan with its column) is the REQUIRED one there: this generic picture check is informational for it
+            short_sample = args.script == "code" or str(getattr(args, "package", "") or "").endswith("AzCode")
             sx = w * 0.04
             dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
-            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}")
+            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}", required=not short_sample)
             dev.swipe(sx, h * 0.3, sx, h * 0.7, 350)
             dev.settle(1.5)
             back = device_shot(s, "after-adb-swipe-back")
-            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}")
+            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}", required=not short_sample)
 
     full_step("e05-touch", "in-process touch events as a swipe (and on Android a real one through adb)", s_touch)
 
