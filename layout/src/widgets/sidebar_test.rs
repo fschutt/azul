@@ -714,12 +714,49 @@ fn slides(dom: &Dom) -> bool {
 
 #[test]
 fn a_column_of_a_known_width_slides_between_the_rail_and_the_expanded_sidebar() {
-    for state in [SidebarState::Rail, SidebarState::Expanded] {
-        let dom = mail().with_state(state).dom();
+    // the rail is in px; the expanded sidebar of the default width is in rem (it grows with the text size), and an animation
+    // between two metrics runs in px; a width the app chose is in px
+    for (state, expanded_width, want) in [
+        (SidebarState::Rail, 0.0, SizeMetric::Px),
+        (SidebarState::Expanded, 0.0, SizeMetric::Rem),
+        (SidebarState::Expanded, 300.0, SizeMetric::Px),
+    ] {
+        let dom = mail().with_state(state).with_expanded_width(expanded_width).dom();
         assert!(slides(&dom), "{state:?}: the width is a transition");
         let (metric, _) = root_width(&dom).expect("a width");
-        assert_eq!(metric, SizeMetric::Px, "{state:?}: in px, so it can be tweened");
+        assert_eq!(metric, want, "{state:?} at {expanded_width}");
     }
+}
+
+/// The root's inline declaration of a width property, by `pick`.
+fn root_declares(dom: &Dom, pick: impl Fn(&CssProperty) -> bool) -> bool {
+    dom.root.style.iter_inline_properties().any(|(p, _)| pick(p))
+}
+
+#[test]
+fn the_default_expanded_width_is_in_rem_with_a_floor_in_px_and_a_share_of_the_frame_as_its_cap() {
+    let dom = mail().with_state(SidebarState::Expanded).dom();
+    let (metric, rem) = root_width(&dom).expect("a width");
+    assert_eq!((metric, rem), (SizeMetric::Rem, 15.0), "240 px at the default text size");
+    assert!(
+        root_declares(&dom, |p| matches!(p, CssProperty::MinWidth(v)
+            if v.get_property().is_some_and(|w| w.inner.metric == SizeMetric::Px && (w.inner.number.get() - 240.0).abs() < 0.01))),
+        "never narrower than 240 px"
+    );
+    assert!(
+        root_declares(&dom, |p| matches!(p, CssProperty::MaxWidth(v)
+            if v.get_property().is_some_and(|w| w.inner.metric == SizeMetric::Percent && (w.inner.number.get() - 45.0).abs() < 0.01))),
+        "never more than 45 % of the frame: the page keeps its room"
+    );
+}
+
+#[test]
+fn a_width_the_app_chose_stays_in_px_and_a_phones_drawer_is_not_in_rem() {
+    let chosen = mail().with_state(SidebarState::Expanded).with_expanded_width(300.0).dom();
+    assert_eq!(root_width(&chosen).expect("a width"), (SizeMetric::Px, 300.0));
+    assert!(!root_declares(&chosen, |p| matches!(p, CssProperty::MaxWidth(_))), "no cap on a chosen width");
+    let drawer = mail().with_form(FormFactor::Phone).with_state(SidebarState::Expanded).dom();
+    assert_ne!(root_width(&drawer).expect("a width").0, SizeMetric::Rem);
 }
 
 #[test]
