@@ -164,6 +164,18 @@ class Proof:
         self.expect(expect_word in str(detail), f"the detail names what was shown ({expect_word!r})", str(detail))
         self.stop()
 
+    def plain_row_step(self, number, title, row, picture):
+        """A row that raises no system screen (the app's own storage, the platform's answer about sharing): the row's verdict is the proof."""
+        self.say(f"{number}. {title}")
+        console, _pid = self.launch(f"row-{row.replace('.', '-')}", {"AZ_SELFTEST_ROWS": row, "AZ_LOG": "info"}, seconds=14)
+        self.shot(picture)
+        found = report_row(console, row)
+        verdict = (found or {}).get("verdict") or (found or {}).get("code") or ""
+        detail = (found or {}).get("detail", "")
+        self.expect(found is not None, f"the report has the row {row}", console[-300:].replace("\n", " | ") if found is None else "")
+        self.expect(str(verdict).upper().startswith("PASS"), f"{row} passes", f"{verdict}: {detail}")
+        self.stop()
+
     def idb_tap(self, label, seconds=20):
         """Taps the element of the screen whose label is `label` (idb's description of the screen): the way a person answers the system's
         alert. -> True when idb tapped it, False when there is no idb, no such element in `seconds`, or the tap failed."""
@@ -329,6 +341,8 @@ def main(argv):
             proof.link_step,
             proof.file_cold_step,
             proof.file_step,
+            lambda: proof.plain_row_step(6, "the app's own storage as a place: create, write, read, rename, delete by locator", "files.documents", "06-documents"),
+            lambda: proof.plain_row_step(7, "the platform says whether it can share", "files.share_status", "07-share-status"),
         ):
             try:
                 step()

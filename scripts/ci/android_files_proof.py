@@ -502,6 +502,22 @@ class Proof:
             digest = (self.dev.sh(f"sha256sum {found}") or "").split()
             self.expect(bool(digest) and digest[0] == sha256(data), "and with exactly those bytes", " ".join(digest)[:80])
 
+    def plain_row(self, number, title, row, picture):
+        """A row that raises no system screen (the app's own storage, the platform's answer about sharing): a cold start of the app that runs
+        it, the row's own verdict is the proof."""
+        self.say(f"{number}. {title}")
+        self.start_row(row)
+        verdict = self.row_verdict(row, seconds=60.0)
+        self.shot(picture)
+        self.expect(verdict is not None and verdict.get("verdict") == "PASS", f"{row} passes", json.dumps(verdict)[:500] if verdict else "no verdict")
+
+    def documents(self):
+        self.plain_row(12, "the app's own storage as a place: create, write, read, rename, delete by locator, and the failures that say what to do",
+                       "files.documents", "17-documents")
+
+    def share_status(self):
+        self.plain_row(13, "the platform says whether it can share (and why not, where it cannot)", "files.share_status", "18-share-status")
+
     def provider_is_closed(self):
         self.say("4. the provider serves only the share's files")
         info = self.dev.sh(f"dumpsys package {self.package}")
@@ -532,7 +548,7 @@ def main(argv):
     ap.add_argument("--package", default="")
     ap.add_argument("--activity", default="")
     ap.add_argument("--lab-apk", default="", help="a built ShareLab (default: built here with scripts/ci/sharelab/build.sh)")
-    ap.add_argument("--only", default="", help="comma list of steps: share_one,share_many,open_with,provider,open_running,open_cold,send_many,write_back,folder,export")
+    ap.add_argument("--only", default="", help="comma list of steps: share_one,share_many,open_with,provider,open_running,open_cold,send_many,write_back,folder,export,documents,share_status")
     args, _unknown = ap.parse_known_args(argv)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -560,11 +576,12 @@ def main(argv):
     proof = Proof(dev, out, package)
     proof.diagnostics(args.apk)
     steps = [s for s in (args.only.split(",") if args.only else
-                         ["share_one", "share_many", "open_with", "provider", "open_running", "open_cold", "send_many", "write_back", "folder", "export"]) if s]
+                         ["share_one", "share_many", "open_with", "provider", "open_running", "open_cold", "send_many", "write_back", "folder", "export", "documents", "share_status"]) if s]
     for step in steps:
         fn = {"share_one": proof.share_one, "share_many": proof.share_many, "open_with": proof.open_with,
               "provider": proof.provider_is_closed, "open_running": proof.open_running, "open_cold": proof.open_cold,
-              "send_many": proof.send_many, "write_back": proof.write_back, "folder": proof.folder, "export": proof.export}.get(step)
+              "send_many": proof.send_many, "write_back": proof.write_back, "folder": proof.folder, "export": proof.export,
+              "documents": proof.documents, "share_status": proof.share_status}.get(step)
         if fn is None:
             print(f"unknown step {step}")
             return 2
