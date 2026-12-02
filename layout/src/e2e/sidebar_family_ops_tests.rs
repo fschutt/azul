@@ -715,6 +715,15 @@ fn overhang_page(told: &RefAny, flags: u32) -> StyledDom {
     if flags & 2048 != 0 {
         group = group.with_css("scrollbar-width: none;");
     }
+    if flags & 4096 != 0 {
+        group = group.with_css("flex-basis: 0px;");
+    }
+    if flags & 8192 != 0 {
+        group = group.with_css("min-height: 0px;");
+    }
+    if flags & 16384 != 0 {
+        group = group.with_css("flex-shrink: 1;");
+    }
     if flags & 64 != 0 {
         group = group.with_accessibility_info(AccessibilityInfo::named("Places", AccessibilityRole::Outline));
     }
@@ -760,12 +769,17 @@ fn diag_overhang(flags: u32, x: f32) -> u32 {
 /// The real rail in pages of growing completeness: 1 the sidebar alone in a row, 2 beside a plain main view, 3 in an `AppFrame`, 4
 /// in an `AppFrame` with the Preview.
 fn rail_page(told: &RefAny, variant: u32) -> StyledDom {
+    let mut section = SidebarSection::create(AzString::from("Drives"))
+        .with_row(SidebarRow::create(AzString::from("This computer")).with_icon(AzString::from("computer")).with_tag(1))
+        .with_row(SidebarRow::create(AzString::from("Azul Drive")).with_icon(AzString::from("cloud")).with_tag(2));
+    // variants 7 to 9 have twelve more rows than a 200 px window holds
+    if (7..=9).contains(&variant) {
+        for i in 0..12usize {
+            section = section.with_row(SidebarRow::create(AzString::from(format!("Row {i}"))).with_icon(AzString::from("folder")).with_tag(10 + i));
+        }
+    }
     let sidebar = Sidebar::create()
-        .with_section(
-            SidebarSection::create(AzString::from("Drives"))
-                .with_row(SidebarRow::create(AzString::from("This computer")).with_icon(AzString::from("computer")).with_tag(1))
-                .with_row(SidebarRow::create(AzString::from("Azul Drive")).with_icon(AzString::from("cloud")).with_tag(2)),
-        )
+        .with_section(section)
         .with_label(AzString::from("Places"))
         .with_state(SidebarState::Rail)
         .with_form(FormFactor::Desktop)
@@ -780,6 +794,15 @@ fn rail_page(told: &RefAny, variant: u32) -> StyledDom {
         dom
     };
     let content = match variant {
+        7 => Dom::create_div()
+            .with_css("display: flex; flex-direction: row; width: 300px; height: 200px;")
+            .with_child(sidebar_dom("flex-basis: auto;")),
+        8 => Dom::create_div()
+            .with_css("display: flex; flex-direction: row; width: 300px; height: 200px;")
+            .with_child(sidebar_dom("min-height: auto;")),
+        9 => Dom::create_div()
+            .with_css("display: flex; flex-direction: row; width: 300px; height: 200px;")
+            .with_child(sidebar_dom("")),
         5 => Dom::create_div()
             .with_css("display: flex; flex-direction: row; width: 300px; height: 300px;")
             .with_child(sidebar_dom("scrollbar-width: auto;")),
@@ -814,7 +837,7 @@ fn rail_page(told: &RefAny, variant: u32) -> StyledDom {
 #[test]
 fn diag_rail_pages() {
     let mut out = String::new();
-    for (variant, settle) in [(1u32, false), (5, false), (6, false)] {
+    for (variant, settle) in [(1u32, false), (7, false), (8, false), (9, false)] {
         let counts: Vec<String> = [8.0f32, 18.0, 30.0]
             .iter()
             .map(|x| {
@@ -825,8 +848,15 @@ fn diag_rail_pages() {
                     steps.push(frame());
                 }
                 steps.extend([mouse("mouse_move", *x, 19.0), frame(), mouse("mouse_down", *x, 19.0), frame(), mouse("mouse_up", *x, 19.0), frame()]);
-                let (_, told) = run_page("diag_rail", (300, 300), &steps, |t| rail_page(t, variant));
-                format!("x={x}: {}", told.sidebar.iter().filter(|e| e.kind == SidebarEventKind::RowClicked).count())
+                steps.push(serde_json::json!({ "op": "get_node_layout", "selector": ".__azul-native-sidebar-toggle" }));
+                let (result, told) = run_page("diag_rail", (300, 300), &steps, |t| rail_page(t, variant));
+                let toggle_y = result
+                    .steps
+                    .last()
+                    .and_then(|s| s.response.as_ref())
+                    .map(|r| r.pointer("/value/position/y").map(ToString::to_string).unwrap_or_default())
+                    .unwrap_or_default();
+                format!("x={x}: {} (toggle y {toggle_y})", told.sidebar.iter().filter(|e| e.kind == SidebarEventKind::RowClicked).count())
             })
             .collect();
         out.push_str(&format!("variant {variant} settle={settle}: {}\n", counts.join("  ")));
@@ -837,7 +867,7 @@ fn diag_rail_pages() {
 #[test]
 fn diag_overhang_clicks() {
     let mut out = String::new();
-    for flags in [8u32, 8 | 1024, 8 | 2048, 8 | 512] {
+    for flags in [8u32, 8 | 4096, 8 | 8192, 8 | 16384, 8 | 1024] {
         let counts: Vec<String> = [8.0, 18.0, 30.0].iter().map(|x| format!("x={x}: {}", diag_overhang(flags, *x))).collect();
         out.push_str(&format!("flags={flags:2}: {}\n", counts.join("  ")));
     }
