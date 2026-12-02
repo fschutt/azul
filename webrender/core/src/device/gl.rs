@@ -1401,7 +1401,20 @@ impl Experiments {
                         13 => "transform.m[3][2] / 16.0 + 0.5, transform.m[1][0] + 0.5, transform.m[0][1] + 0.5",
                         _ => "0.0, 0.0, 0.0",
                     };
-                    out.push_str(&format!("    v_dbg = vec4({values}, 1.0);\n"));
+                    // 14 and 15 are assigned further down, where `device_pixel_scale` and the vertex info exist
+                    if self.dbg < 14 {
+                        out.push_str(&format!("    v_dbg = vec4({values}, 1.0);\n"));
+                    }
+                }
+                if trimmed.starts_with("v_color = prim.color;") {
+                    let values = match self.dbg {
+                        14 => "device_pixel_scale / 4.0, vi.local_pos.x / 1024.0, vi.local_pos.y / 512.0",
+                        15 => "float((qi.quad_flags & QF_IGNORE_DEVICE_SCALE) != 0), float((qi.quad_flags & QF_APPLY_DEVICE_CLIP) != 0), float(qi.quad_flags & 255) / 16.0",
+                        _ => "",
+                    };
+                    if !values.is_empty() {
+                        out.push_str(&format!("    v_dbg = vec4({values}, 1.0);\n"));
+                    }
                 }
             }
             // The debug outputs of the textured quad's vertex stage (`tf_quad`): declared once, assigned where the values exist.
