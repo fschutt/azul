@@ -1299,7 +1299,7 @@ impl Sidebar {
         self
     }
 
-    /// The expanded width on a desktop, px (held to 160 .. 420; 0 is 240).
+    /// The expanded width on a desktop, px (held to 160 .. 420; 0 is 15 rem: 240 px at the default text size, wider at a larger one, never more than 45 % of the frame).
     pub const fn set_expanded_width(&mut self, width: f32) {
         self.expanded_width = width;
     }
