@@ -803,6 +803,10 @@ def e2e_session(args):
         """AzClock with real touches: the floating + opens the alarm editor (a page, not a window), its label field takes the keyboard, the page's
         own Back leaves it; the bottom bar's places change the page; the alarm switches are heard from beyond their track; the first start
         shows no developer's line. The phone's own Back key comes LAST (it finishes the activity until the Android Back path lands)."""
+        # The notification right is asked for when the first alarm is armed (the sample's alarms arm at once) and its system dialog is a modal over the
+        # app: in the audit of run 46947688844 every touch of the hit-slop check landed on the dialog's scrim and the check failed for it. The script grants
+        # the right first, so what it checks is the app's; the dialog is the system's.
+        dev.sh(f"pm grant {dev.package} android.permission.POST_NOTIFICATIONS")
         dev.settle(4.0)
         before = device_shot(s, "clock-before")
         engine_frame(s, "clock-engine-frame")
