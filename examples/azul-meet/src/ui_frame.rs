@@ -280,7 +280,7 @@ fn frame(
     if let Some(bar) = ui::notice_bar(view, data, actions) {
         body.add_child(bar);
     }
-    body.add_child(screen(view, data, kit_ref, actions));
+    body.add_child(screen(view, data, kit_ref, actions, phone));
     let mut frame = AppFrame::create(header, body)
         .with_sidebar(sidebar)
         .with_dom_id(ids::FRAME)
@@ -295,9 +295,9 @@ fn frame(
 }
 
 /// The screen the view asks for, the body of the frame.
-fn screen(view: &CallView, data: &RefAny, kit_ref: &RefAny, actions: &Actions) -> Dom {
+fn screen(view: &CallView, data: &RefAny, kit_ref: &RefAny, actions: &Actions, phone: bool) -> Dom {
     match view.screen {
-        UiScreen::Lobby => ui::start_page(view, data, actions),
+        UiScreen::Lobby => ui::start_page(view, data, actions, phone),
         UiScreen::Room => ui::conversation(view, data, actions),
         UiScreen::Waiting => ui::waiting_room(view, data, actions),
         UiScreen::Call => ui::call(view, data, actions),

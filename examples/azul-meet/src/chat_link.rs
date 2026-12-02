@@ -147,7 +147,7 @@ pub(crate) fn next_jobs(s: &mut MeetState) -> Vec<HttpJob> {
     }
     let due = link
         .announced_at
-        .map_or(true, |at| link.ticks.wrapping_sub(at) >= every)
+        .is_none_or(|at| link.ticks.wrapping_sub(at) >= every)
         || link.announced_ticket != ticket;
     if due {
         // Only a member's device signs an announcement the others accept.

@@ -1090,7 +1090,7 @@ impl ChatRoom {
                 }
             } else if self
                 .last_sync
-                .map_or(true, |at| now_ms.saturating_sub(at) >= 1000)
+                .is_none_or(|at| now_ms.saturating_sub(at) >= 1000)
             {
                 // A key is sealed to the members as the Worker lists them now: read them first.
                 return Some(self.sync_call(me));
@@ -1108,7 +1108,7 @@ impl ChatRoom {
         let due = self.more
             || self
                 .last_sync
-                .map_or(true, |at| now_ms.saturating_sub(at) >= every);
+                .is_none_or(|at| now_ms.saturating_sub(at) >= every);
         due.then(|| self.sync_call(me))
     }
 
@@ -1660,7 +1660,7 @@ impl ChatRoom {
             .filter(|r| {
                 self.departed
                     .get(&r.device)
-                    .map_or(true, |seen| r.ts > *seen)
+                    .is_none_or(|seen| r.ts > *seen)
                     && self.signed_record(r)
             })
             .collect();
@@ -2196,7 +2196,7 @@ mod tests {
             let Some(r) = self.rooms.get(room) else {
                 return answer(404, json!({ "error": "not_found" }));
             };
-            if !r.members.get(caller).is_some_and(|m| m.state == "member") {
+            if r.members.get(caller).is_none_or(|m| m.state != "member") {
                 return answer(403, json!({ "error": "not_a_member" }));
             }
             let key_id = text(body, "key_id").unwrap();
@@ -2251,7 +2251,7 @@ mod tests {
             let Some(r) = self.room_mut(room) else {
                 return answer(404, json!({ "error": "not_found" }));
             };
-            if !r.members.get(caller).is_some_and(|m| m.state == "member") {
+            if r.members.get(caller).is_none_or(|m| m.state != "member") {
                 return answer(403, json!({ "error": "not_a_member" }));
             }
             let id = text(body, "id").unwrap();
@@ -3205,7 +3205,7 @@ mod tests {
             }
         }
         assert!(posted && ada.room.peers_only(), "the 410 says the chat is the peers' now");
-        assert!(ada.room.next_call(&ada.me, w.now + 50, 60_000).map_or(true, |c| !matches!(c.what, CallKind::PostMessage(_))));
+        assert!(ada.room.next_call(&ada.me, w.now + 50, 60_000).is_none_or(|c| !matches!(c.what, CallKind::PostMessage(_))));
     }
 
     /// The chat is listed by when each message was written (its id between equal times), not by
@@ -3241,7 +3241,7 @@ mod tests {
         writer.room.send(&writer.me, text, w.now).unwrap();
         settle(writer, w);
         for other in others.iter_mut() {
-            settle(&mut **other, w);
+            settle(other, w);
         }
         let mut records = writer.room.peer_records(&writer.me);
         assert_eq!(records.len(), 1, "{text:?} is sealed for the peers once its key is there");

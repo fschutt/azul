@@ -111,8 +111,24 @@
     "contains": "\"found\":true"
    },
    {
+    "op": "find_node_by_text",
+    "text": "None yet."
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Link"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":false"
+   },
+   {
     "op": "print",
-    "text": "picture: first start: the start page in the frame, no rooms, no Preview"
+    "text": "picture: first start: the start page in the frame, no rooms (the sidebar says so), no Preview"
    },
    {
     "op": "take_screenshot"

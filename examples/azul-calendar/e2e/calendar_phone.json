@@ -948,8 +948,8 @@
   ]
  },
  {
-  "name": "azcalendar_phone_the_editor_is_a_pushed_view",
-  "description": "Edit in the event's sheet opens the event editor as a full-screen pushed view over the day (the engine's window stack: create_window on a phone); the form is one column that fits 411 dp.",
+  "name": "azcalendar_phone_a_sheet_row_runs_its_command_and_a_delete_is_undoable",
+  "description": "A row of the event's sheet runs its command and closes the sheet: Delete This Occurrence skips the day of a repeating event and the notice offers Undo (a destructive action is undoable); Undo brings the occurrence back.",
   "only_on": [
    "android",
    "ios"
@@ -1023,12 +1023,136 @@
     "op": "wait_settled"
    },
    {
-    "op": "assert_exists",
-    "selector": ".__azul-native-action-sheet-item"
+    "op": "find_node_by_text",
+    "text": "Delete This Occurrence"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
    },
    {
     "op": "click",
-    "selector": ".__azul-native-action-sheet-item"
+    "text": "Delete This Occurrence"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-action-sheet"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Undo"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: the occurrence is skipped: the notice offers Undo"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "text": "Undo"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: Undo: the occurrence is back"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azcalendar_phone_the_editor_is_a_pushed_view",
+  "description": "Edit in the bottom pane's header opens the event editor as a full-screen pushed view over the day (the engine's window stack: create_window on a phone); the form is one column that fits 411 dp.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_select_event",
+    "title": "Team standup"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azcal_preview-edit"
+   },
+   {
+    "op": "click",
+    "selector": "#__azcal_preview-edit"
    },
    {
     "op": "wait_frame"

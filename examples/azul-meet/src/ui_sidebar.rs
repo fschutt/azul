@@ -56,6 +56,7 @@ pub(crate) fn sidebar(view: &CallView, app: &RefAny) -> Sidebar {
         people: &people,
         rooms_title: t("azmeet-sidebar-rooms"),
         people_title: t("azmeet-sidebar-people"),
+        no_rooms: t("azmeet-none-yet"),
     });
     let sections: Vec<SidebarSection> = plan
         .iter()
@@ -127,10 +128,12 @@ fn people_entries(view: &CallView) -> Vec<nav::PersonEntry> {
 /// A row of the plan as a row of the sidebar.
 fn sidebar_row(row: &NavRow) -> SidebarRow {
     let mut built = SidebarRow::create(row.label.as_str())
-        .with_icon(row.icon)
         .with_tag(row.tag)
         .with_selected(row.selected)
         .with_in_rail(row.in_rail);
+    if !row.icon.is_empty() {
+        built = built.with_icon(row.icon);
+    }
     if !row.badge.is_empty() {
         built = built.with_badge(row.badge.as_str());
     }
@@ -161,9 +164,15 @@ pub(crate) const fn pie_tone(tone: Tone) -> PieTone {
 /// What the status slot holds: how strong the link is, and the battery where the device has one.
 fn statuses(view: &CallView) -> Vec<SidebarStatus> {
     let link = view.link_strength;
-    let mut out = vec![SidebarStatus::create(t("azmeet-status-link"), link.percent as f32 / 100.0, pie_tone(link.tone))
-        .with_text(format!("{} %", link.percent).as_str())
-        .with_detail(t_args("azmeet-status-link-detail", &[("percent", Arg::from(link.percent))]).as_str())];
+    let mut out = Vec::new();
+    // the link's strength is the call's: out of one it is not 0 %, it is not a thing to measure
+    if view.screen == UiScreen::Call {
+        out.push(
+            SidebarStatus::create(t("azmeet-status-link"), link.percent as f32 / 100.0, pie_tone(link.tone))
+                .with_text(format!("{} %", link.percent).as_str())
+                .with_detail(t_args("azmeet-status-link-detail", &[("percent", Arg::from(link.percent))]).as_str()),
+        );
+    }
     if let Some(b) = view.battery {
         let tone = nav::battery_tone(b.percent, b.charging, b.low_power);
         let detail = t_args(

@@ -316,7 +316,7 @@ pub(crate) fn send_h264(
     let now = now_ms(s);
     // A new peer, or one that fell behind, starts at a keyframe.
     let resync = s.remotes.iter().any(|r| {
-        peers.contains(&r.handle) && r.sent.get(&key).map_or(true, |w| w.wants_keyframe())
+        peers.contains(&r.handle) && r.sent.get(&key).is_none_or(|w| w.wants_keyframe())
     });
     let opened = {
         let Some(out) = s.video_out.get_mut(&key) else {

@@ -53,8 +53,6 @@ pub const JOIN: AzString = AzString::from_const_str("__azmeet_join");
 pub const SCHEDULE_START: AzString = AzString::from_const_str("__azmeet_schedule_start");
 pub const SCHEDULE_MINUTES: AzString = AzString::from_const_str("__azmeet_schedule_minutes");
 pub const SCHEDULE: AzString = AzString::from_const_str("__azmeet_schedule");
-/// The start page's "None yet." line (the rooms themselves are the sidebar's rows).
-pub const ROOMS: AzString = AzString::from_const_str("__azmeet_rooms");
 
 // ==== The room view ====
 

@@ -91,7 +91,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
             && out
                 .id
                 .as_deref()
-                .map_or(true, |want| want.eq_ignore_ascii_case(node_id));
+                .is_none_or(|want| want.eq_ignore_ascii_case(node_id));
         if ours {
             out.handle = Some(handle);
             out.id = Some(node_id.to_string());

@@ -228,10 +228,6 @@
    },
    {
     "op": "assert_exists",
-    "selector": ".__azul-native-preview-help"
-   },
-   {
-    "op": "assert_exists",
     "selector": "#__azcal_preview-edit"
    },
    {
@@ -240,7 +236,39 @@
    },
    {
     "op": "print",
-    "text": "picture: the selected event in the Preview: when, where, calendar, repeat; (?) for the reminder, Edit and Delete as icons"
+    "text": "picture: the selected event in the Preview: when, where, repeat; Edit and Delete as icons"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azcal_select_event",
+    "title": "Dentist"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Dentist"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-preview-help"
+   },
+   {
+    "op": "print",
+    "text": "picture: an event with a reminder: the (?) in the Preview's header holds it"
    },
    {
     "op": "take_screenshot"

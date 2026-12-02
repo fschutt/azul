@@ -1,9 +1,10 @@
-//! The Preview (azul's `Preview`): the room ITSELF and nothing else. In a room's view it is the room
-//! - its status, when it is, its link with "Copy link" - and behind small (?) buttons in its header
-//! the participants (their safety codes, "Mark verified") and the security (this device's safety
-//! code, the room's key); in a call it is the call's chat (or the people, or the statistics, as the
-//! View tab chose), with the people and the invite link behind (?). What needs saying at once is the
-//! banner at the very top: the devices that ask to join, with "Admit" behind its own (?).
+//! The Preview (azul's `Preview`): the room ITSELF and nothing else. In a room's view it is the room:
+//! its status, when it is, its link with "Copy link", and Join call and Leave room; behind small (?)
+//! buttons in its header are the participants (their safety codes, "Mark verified") and the security
+//! (this device's safety code, the room's key). In a call it is the call's chat (or the people, or
+//! the statistics, as the View tab chose), with the people and the invite link behind (?). What
+//! needs saying at once is the banner at the very top: the devices that ask to join, with "Admit"
+//! behind its own (?).
 //!
 //! On a desktop the Preview is docked at the right of the screen; on a phone it is the bottom pane
 //! (four detents, a tap on its grip toggles the peek and the half). It stands where there is a room

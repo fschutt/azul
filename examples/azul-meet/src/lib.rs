@@ -703,7 +703,7 @@ impl RoomSession {
         let every = self.reannounce_polls.max(1);
         let due = self
             .announced_at
-            .map_or(true, |at| polls.wrapping_sub(at) >= every);
+            .is_none_or(|at| polls.wrapping_sub(at) >= every);
         self.busy = true;
         self.busy_polls = 0;
         match signer {
@@ -1703,7 +1703,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
             server_text: s.room.as_ref().map(|room| room.server_text.clone()).unwrap_or_default(),
             server_status: s.room.as_ref().map(|room| room.server_status.clone()).unwrap_or_default(),
             server_ok: s.room.as_ref().is_some_and(|room| room.server_ok),
-            server_unset: s.room.as_ref().map_or(true, |room| room.worker.is_empty()),
+            server_unset: s.room.as_ref().is_none_or(|room| room.worker.is_empty()),
             server_editable: s.room.as_ref().is_some_and(|room| room.stage == Stage::Start),
             relay_choice: s.room.as_ref().map_or(0, |room| {
                 if room.relay_custom {
@@ -2776,12 +2776,16 @@ fn shared_endpoint(endpoint: azlin_config::Endpoint) -> Option<(&'static str, St
 fn meeting_server() -> (String, String) {
     let saved = store::Prefs::read(saved_settings()).server;
     let flag = launch_args().switch("AZMEET_WORKER");
+    // the production server is set at build time: empty in a build without one, which is this
+    // constant's value here and not the answer of every build
+    #[allow(clippy::const_is_empty)]
+    let none_built_in = PRODUCTION_WORKER.is_empty();
     let shared = shared_endpoint(azlin_config::Endpoint::Meet).filter(|_| {
         // A meeting server built in at build time outranks a profile's.
         !matches!(
             azlin_endpoints().get(azlin_config::Endpoint::Meet).source,
             azlin_config::Source::Profile(_) | azlin_config::Source::BuiltIn
-        ) || PRODUCTION_WORKER.is_empty()
+        ) || none_built_in
     });
     let (url, source) = rooms::server_choice(
         flag,

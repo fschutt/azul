@@ -24,6 +24,7 @@ fn input<'a>(rooms: &'a [RoomEntry], people: &'a [PersonEntry]) -> NavInput<'a> 
         people,
         rooms_title: String::from("Rooms"),
         people_title: String::from("People"),
+        no_rooms: String::from("None yet."),
     }
 }
 
@@ -178,4 +179,19 @@ fn a_battery_is_fine_while_it_charges_and_a_warning_when_it_runs_low() {
     assert_eq!(battery_tone(14, false, false), Tone::Danger);
     assert_eq!(battery_tone(5, true, false), Tone::Good, "plugged in");
     assert_eq!(battery_tone(80, false, true), Tone::Warning, "low power mode");
+}
+
+#[test]
+fn no_rooms_is_said_in_a_line_that_names_no_target() {
+    let sections = plan(&input(&[], &[]));
+    assert_eq!(sections.len(), 1);
+    let rows = &sections[0].rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, "None yet.");
+    assert_eq!(target_of(rows[0].tag), None, "a press on it opens nothing");
+    assert!(!rows[0].in_rail && !rows[0].selected && rows[0].badge.is_empty());
+    // with a room there is no such line
+    let rooms = vec![room("Design", true, 0, false)];
+    assert_eq!(plan(&input(&rooms, &[]))[0].rows.len(), 1);
+    assert_eq!(plan(&input(&rooms, &[]))[0].rows[0].label, "Design");
 }

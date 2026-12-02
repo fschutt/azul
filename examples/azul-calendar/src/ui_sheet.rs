@@ -72,6 +72,11 @@ extern "C" fn on_sheet(mut data: RefAny, mut info: CallbackInfo, event: ActionSh
     let Some(kind) = kind else {
         return Update::RefreshDom;
     };
+    println!(
+        "AZCAL_SHEET {} {}",
+        if event.kind == ActionSheetEventKind::ItemChosen { "chosen" } else { "dismissed" },
+        event.tag
+    );
     if event.kind != ActionSheetEventKind::ItemChosen {
         return Update::RefreshDom;
     }

@@ -25,6 +25,9 @@ pub(crate) enum NavTarget {
     Person(usize),
 }
 
+/// The tag of the line that stands in for an empty list of rooms: it names no target.
+pub(crate) const NO_ROOMS_TAG: usize = 0;
+
 const ROOM_BASE: usize = 1_000;
 const PERSON_BASE: usize = 1_000_000;
 
@@ -106,6 +109,8 @@ pub(crate) struct NavInput<'a> {
     /// The section titles (resolved by the caller).
     pub rooms_title: String,
     pub people_title: String,
+    /// What the rooms' section says while there is no room ("None yet.").
+    pub no_rooms: String,
 }
 
 /// "3", and "99+" for what is more than a badge holds.
@@ -153,6 +158,20 @@ pub(crate) fn plan(input: &NavInput<'_>) -> Vec<NavSection> {
             }
         })
         .collect();
+    let mut rooms: Vec<NavRow> = rooms;
+    if rooms.is_empty() {
+        // a muted line, not a button: its tag names nothing, a press on it does nothing
+        rooms.push(NavRow {
+            label: input.no_rooms.clone(),
+            tag: NO_ROOMS_TAG,
+            icon: "",
+            badge: String::new(),
+            selected: false,
+            in_rail: false,
+            presence: None,
+            detail: String::new(),
+        });
+    }
     let mut sections = vec![NavSection {
         title: input.rooms_title.clone(),
         rows: rooms,

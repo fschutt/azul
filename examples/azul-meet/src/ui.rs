@@ -683,8 +683,11 @@ pub(crate) fn call(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
         .iter()
         .map(|t| tile(view, t, data, false))
         .collect();
-    let mut shell = CallShell::create(DomVec::from_vec(tiles), controls(view, data, actions))
-        .with_devices(devices(view, data, actions));
+    let mut shell = CallShell::create(DomVec::from_vec(tiles), controls(view, data, actions));
+    // the devices' column is the microphone's level (and its capture): nothing to show, no column
+    if view.mic {
+        shell = shell.with_devices(devices(view, data));
+    }
     if let Some(stage) = &view.stage {
         shell = shell.with_stage(tile(view, stage, data, true));
     }
@@ -1053,9 +1056,9 @@ pub(crate) fn statistics(view: &CallView) -> Dom {
     panel
 }
 
-/// The devices slot under the side panel: the microphone's level (and the hidden microphone
-/// widget that captures it) and the invite link.
-pub(crate) fn devices(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+/// The devices slot beside the tiles, while the microphone is on: its level and the hidden
+/// microphone widget that captures it. The invite link is the Preview's (behind its (?) in a call).
+pub(crate) fn devices(view: &CallView, data: &RefAny) -> Dom {
     let mut column =
         Dom::create_div().with_css("display: flex; flex-direction: column; padding: 8px;");
     if view.mic && !view.tone_mic {
@@ -1064,14 +1067,11 @@ pub(crate) fn devices(view: &CallView, data: &RefAny, actions: &Actions) -> Dom 
     if view.mic {
         column = column.with_child(level_meter(view, data));
     }
-    if !view.link.is_empty() {
-        column = column.with_child(link_row(&view.link, view.copied, data, actions));
-    }
     column
 }
 
-/// A meeting's link and "Copy link": the link gives way (an ellipsis), the button keeps its one
-/// line.
+/// A meeting's link and "Copy link" (the waiting room's): the link gives way (an ellipsis), the
+/// button keeps its one line.
 fn link_row(link: &str, copied: bool, data: &RefAny, actions: &Actions) -> Dom {
     link_row_with(link, copied, data, actions.copy_link, ids::COPY_LINK)
 }
@@ -1369,7 +1369,9 @@ pub(crate) fn controls(view: &CallView, data: &RefAny, actions: &Actions) -> Dom
 /// "Schedule", and a line when the meetings service cannot be used ("Connection settings"). The
 /// rooms are the sidebar's. Nothing is captured here: no camera, no microphone (the waiting room
 /// has the camera preview).
-pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
+pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions, phone: bool) -> Dom {
+    // a finger's floor: 48 dp for what is pressed or typed into
+    let touch = if phone { "min-height: 48px;" } else { "" };
     let mut card = Dom::create_div()
         .with_css(CARD)
         .with_child(text(&t("azmeet-lobby-title"), "font-size: 1.5rem; margin-bottom: 4px;"))
@@ -1383,7 +1385,7 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions) -> D
             .with_placeholder(label("azmeet-join-placeholder"))
             .with_on_text_input(data.clone(), actions.join_text)
             .dom()
-            .with_css(ROW_FIELD)
+            .with_css(format!("{ROW_FIELD} {touch}").as_str())
             .with_id(ids::JOIN_FIELD);
         let new_meeting = Button::with_type(
             label(if lobby.opening {
@@ -1395,20 +1397,28 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions) -> D
         )
         .with_on_click(data.clone(), actions.new_meeting)
         .dom()
-        .with_id(ids::NEW_MEETING);
+        .with_id(ids::NEW_MEETING)
+        .with_css(touch);
         let new_chat_room = Button::create(label("azmeet-new-chat-room"))
             .with_on_click(data.clone(), actions.new_chat_room)
             .dom()
-            .with_id(ids::NEW_CHAT_ROOM);
+            .with_id(ids::NEW_CHAT_ROOM)
+            .with_css(touch);
+        // a phone's start field keeps room for "2026-10-09 14:00" and the row wraps when it must
+        let (schedule_row, start_basis) = if phone {
+            (format!("{ROW} flex-wrap: wrap;"), "flex-basis: 9rem; min-width: 9rem;")
+        } else {
+            (ROW.to_string(), "")
+        };
         let schedule = Dom::create_div()
-            .with_css(ROW)
+            .with_css(schedule_row.as_str())
             .with_child(
                 TextInput::create()
                     .with_text(lobby.schedule_start.as_str())
                     .with_placeholder("2026-10-09 14:00")
                     .with_on_text_input(data.clone(), actions.schedule_start)
                     .dom()
-                    .with_css(ROW_FIELD)
+                    .with_css(format!("{ROW_FIELD} {start_basis} {touch}").as_str())
                     .with_id(ids::SCHEDULE_START),
             )
             .with_child(
@@ -1417,7 +1427,7 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions) -> D
                     .with_placeholder(label("azmeet-minutes"))
                     .with_on_text_input(data.clone(), actions.schedule_minutes)
                     .dom()
-                    .with_css("width: 80px; flex-shrink: 0; margin-right: 6px;")
+                    .with_css(format!("width: 80px; flex-shrink: 0; margin-right: 6px; {touch}").as_str())
                     .with_id(ids::SCHEDULE_MINUTES),
             )
             .with_child(
@@ -1425,7 +1435,7 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions) -> D
                     .with_on_click(data.clone(), actions.schedule)
                     .dom()
                     .with_id(ids::SCHEDULE)
-                    .with_css("flex-shrink: 0;"),
+                    .with_css(format!("flex-shrink: 0; {touch}").as_str()),
             );
         card = card
             .with_child(
@@ -1443,7 +1453,8 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions) -> D
                         Button::create(label("azmeet-join"))
                             .with_on_click(data.clone(), actions.join)
                             .dom()
-                            .with_id(ids::JOIN),
+                            .with_id(ids::JOIN)
+                            .with_css(touch),
                     ),
             ))
             .with_child(labelled(&t("azmeet-schedule-label"), schedule));
@@ -1460,15 +1471,12 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions) -> D
                             .with_on_click(data.clone(), actions.connection_settings)
                             .dom()
                             .with_id(ids::CONNECTION_SETTINGS)
-                            .with_css("flex-shrink: 0;"),
+                            .with_css(format!("flex-shrink: 0; {touch}").as_str()),
                     ),
             );
         }
         if !lobby.identity_ready {
             card = card.with_child(text(&t("azmeet-loading-key"), SECONDARY));
-        }
-        if lobby.rooms.is_empty() {
-            card = card.with_child(text(&t("azmeet-none-yet"), SECONDARY).with_id(ids::ROOMS));
         }
     }
     Dom::create_div()

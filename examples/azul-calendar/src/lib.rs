@@ -72,6 +72,7 @@
 //! `AZCAL_SAVED <file>` and `AZCAL_LINK <link>` when an event is saved, `AZCAL_DELETED <id>`,
 //! `AZCAL_SYNCED <link>` when a link's room is registered, `AZCAL_EDITOR <open|closed>`,
 //! `AZCAL_IMPORTED <count> <file>`, `AZCAL_EXPORTED <count> <file>`, `AZCAL_REMINDER <title>`,
+//! `AZCAL_SHEET <chosen|dismissed> <row tag>` when a phone's action sheet answered,
 //! `AZCAL_JOIN_PID <pid>` when "Join meeting" started AzMeet, `AZCAL_PRINT_PREVIEW <style>
 //! <pages>` when FILE > Print's preview was made, `AZCAL_PRINTED <style> <bytes>` when a
 //! printout was saved.
@@ -710,9 +711,12 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             on_app_mounted,
         )
         .with_child(ui_frame::window(s, &app, &info));
-    Dom::create_body()
-        .with_css(BODY)
-        .with_menu_bar(menu_bar(&app))
+    // A phone has no menu bar (the commands are the tabs, the sheets and the rail): the window-drawn
+    // fallback of a platform without a native one would stand over the tab row.
+    let phone = ui_frame::is_phone(s.form, info.get_window_width(), ui_frame::touch_platform());
+    let body = Dom::create_body().with_css(BODY);
+    let body = if phone { body } else { body.with_menu_bar(menu_bar(&app)) };
+    body
         .with_callback(
             EventFilter::Window(WindowEventFilter::VirtualKeyDown),
             app.clone(),
