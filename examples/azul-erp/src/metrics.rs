@@ -57,6 +57,39 @@ pub struct Room {
     pub footer: bool,
 }
 
+/// The least and the most the window follows the system's text size by (the engine's own bounds:
+/// a scale outside them is capped there, with a diagnostic).
+pub const SCALE_MIN: f32 = 0.5;
+/// See [`SCALE_MIN`].
+pub const SCALE_MAX: f32 = 4.0;
+
+/// The height of a desktop table's row at the default text size, px (the DataTable's own).
+pub const ROW_PX: f32 = 26.0;
+
+/// The height of a table's header at the default text size, px (the DataTable's own).
+pub const HEADER_PX: f32 = 30.0;
+
+/// The text scale the window lays out under: what the system reported, within [`SCALE_MIN`] and
+/// [`SCALE_MAX`]; 1.0 where it reported nothing or something that is no scale.
+///
+/// The engine multiplies every font size by it once (`px`, `em` and `rem` follow) and leaves a box
+/// sized in `px` alone: the DataTable lays its rows out in whole `px` rows, so the window hands it
+/// rows, a header and columns as many times taller and wider as the text is.
+#[must_use]
+pub fn text_scale_of(reported: Option<f32>) -> f32 {
+    match reported {
+        Some(scale) if scale.is_finite() && scale > 0.0 => scale.clamp(SCALE_MIN, SCALE_MAX),
+        _ => 1.0,
+    }
+}
+
+/// `px` at the text scale `scale` (a box that holds text): never smaller than `px`, so a text the
+/// user made smaller does not shrink a touch target.
+#[must_use]
+pub fn scaled(px: f32, scale: f32) -> f32 {
+    px * text_scale_of(Some(scale)).max(1.0)
+}
+
 /// A size that is a number of px: finite and positive, held to [`MAX_PX`]; anything else is 0.
 #[must_use]
 pub fn clean(px: f32) -> f32 {

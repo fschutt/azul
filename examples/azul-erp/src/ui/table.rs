@@ -40,9 +40,9 @@ use crate::{
 /// A phone's row: a touch target (Android's 48 dp).
 pub const PHONE_ROW_PX: f32 = 48.0;
 
-/// The DataTable columns of the view's columns.
+/// The DataTable columns of the view's columns, `scale` times as wide (the text is).
 #[must_use]
-pub fn data_columns(columns: &[ColumnSpec]) -> Vec<DataTableColumn> {
+pub fn data_columns(columns: &[ColumnSpec], scale: f32) -> Vec<DataTableColumn> {
     columns
         .iter()
         .map(|c| {
@@ -51,8 +51,12 @@ pub fn data_columns(columns: &[ColumnSpec]) -> Vec<DataTableColumn> {
                 ColumnType::Date => DataTableSortKind::Date,
                 ColumnType::Text | ColumnType::Status => DataTableSortKind::Text,
             };
-            DataTableColumn::create(AzString::from(c.title.as_str()), c.width, kind)
-                .with_sortable(c.sortable)
+            DataTableColumn::create(
+                AzString::from(c.title.as_str()),
+                metrics::scaled(c.width, scale),
+                kind,
+            )
+            .with_sortable(c.sortable)
         })
         .collect()
 }
@@ -94,6 +98,8 @@ pub struct TableSpec<'a> {
     /// The px it fills.
     pub size: (f32, f32),
     pub phone: bool,
+    /// The system's text scale: the rows, the header and the columns are as many times larger.
+    pub scale: f32,
 }
 
 /// A read-only DataTable over `grid`; a phone's has rows a finger hits and no filter row.
@@ -105,7 +111,7 @@ pub fn grid_table(
     on_event: DataTableOnEventCallbackType,
 ) -> Dom {
     let count = u32::try_from(grid.len()).unwrap_or(u32::MAX);
-    let mut table = DataTable::create(data_columns(made.columns), count)
+    let mut table = DataTable::create(data_columns(made.columns, made.scale), count)
         .with_id(made.id)
         .with_accessibility_name(made.name)
         .with_view(made.view)
@@ -117,10 +123,16 @@ pub fn grid_table(
         .with_data_source(RefAny::new(grid), cell as DataTableDataSourceCallbackType)
         .with_on_event(app.clone(), on_event);
     if made.phone {
-        table = table
-            .with_row_height(PHONE_ROW_PX)
-            .with_show_filter_row(false);
+        table = table.with_show_filter_row(false);
     }
+    // whole rows of `px`: a table of larger text needs taller rows, or its text runs out of them
+    let row = if made.phone {
+        PHONE_ROW_PX
+    } else {
+        metrics::ROW_PX
+    };
+    table = table.with_row_height(metrics::scaled(row, made.scale));
+    table.header_height = metrics::scaled(metrics::HEADER_PX, made.scale);
     table.dom()
 }
 
@@ -181,6 +193,7 @@ pub fn page(s: &mut Erp, app: &RefAny, view: &View, room: &Room, phone: bool) ->
             view: s.table.clone(),
             size: (width, height),
             phone,
+            scale: s.text_scale,
         },
         grid,
         app,

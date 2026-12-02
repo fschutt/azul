@@ -117,6 +117,9 @@ pub struct Erp {
     pub ribbon_tab: usize,
     /// The phone's action sheet is open for the selected record.
     pub sheet_open: bool,
+    /// The system's text scale as the last layout read it (1.0 at the start): the tables' rows,
+    /// header and columns are as many times taller and wider (`metrics::text_scale_of`).
+    pub text_scale: f32,
 }
 
 impl Erp {
@@ -148,6 +151,7 @@ impl Erp {
             preview_size: 0.0,
             ribbon_tab: 0,
             sheet_open: false,
+            text_scale: 1.0,
         }
     }
 

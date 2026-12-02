@@ -16,6 +16,38 @@ fn the_form_a_step_names_is_the_form_and_anything_else_leaves_it_to_the_window()
 }
 
 #[test]
+fn a_step_that_opens_a_page_names_the_path_and_may_name_an_asset_by_its_number() {
+    let s = erp();
+    let (path, params) =
+        open_asked(r#"{"path":"/assets/categories"}"#, &s.state.book).expect("a path");
+    assert_eq!(path, "/assets/categories");
+    assert!(params.is_empty());
+    let first = s
+        .state
+        .book
+        .asset_by_number("A-0003")
+        .expect("the sample's third asset")
+        .id
+        .clone();
+    let (path, params) = open_asked(
+        r#"{"path":"/accounting/assets/:id","number":"A-0003"}"#,
+        &s.state.book,
+    )
+    .expect("a path and an asset");
+    assert_eq!(path, "/accounting/assets/:id");
+    assert_eq!(params.get("id"), Some(&first));
+    assert!(
+        open_asked(r#"{"path":"/x","number":"Z-9999"}"#, &s.state.book).is_none(),
+        "no such asset"
+    );
+    assert!(
+        open_asked(r#"{"number":"A-0003"}"#, &s.state.book).is_none(),
+        "no path"
+    );
+    assert!(open_asked("not json", &s.state.book).is_none());
+}
+
+#[test]
 fn the_ops_are_described_for_list_app_ops() {
     let def: serde_json::Value =
         serde_json::from_str(&op_def(OP_RESET, "x", &serde_json::json!([]))).unwrap();

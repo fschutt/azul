@@ -99,16 +99,19 @@ pub(crate) struct Card {
 }
 
 /// Whether the window has a Preview: it is on (View > Preview), the records are in, no form is
-/// open, and the page is a table (a record's page, the reports, the run and the import are the
-/// body themselves).
+/// open, and the page is a table that lists records (a record's page, the reports, the run and
+/// the import are the body themselves; an empty list has nothing to show in a pane).
 #[must_use]
 pub(crate) fn shown(s: &Erp) -> bool {
     s.preview_open
         && s.state.loaded
         && s.state.form.is_none()
-        && s.state
-            .route()
-            .is_some_and(|r| r.view.kind == ViewKind::Table)
+        && s.state.route().is_some_and(|r| {
+            r.view.kind == ViewKind::Table
+                && r.view
+                    .kind_of_records()
+                    .is_some_and(|kind| s.state.book.count(kind) > 0)
+        })
 }
 
 /// The icon of a record page's tab behind a (?).

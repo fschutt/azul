@@ -9,12 +9,19 @@ use azul::{
     time::SystemTimeDiff, widgets::FormFactor,
 };
 
-use crate::ui::{frame, with_erp};
+use crate::{
+    store::Book,
+    ui::{frame, run_action, with_erp},
+    views::{spec::ActionKind, Params},
+};
 
 /// Back to a first start: every record's file deleted, the register shown.
 pub const OP_RESET: &str = "azerp_reset";
 /// The form factor: `phone`, `desktop`, or `auto` (the window and the platform decide).
 pub const OP_FORM: &str = "azerp_form";
+/// Goes to a page as a link of the views does: `{"path": "/assets/categories"}`, or a record's page
+/// by its number: `{"path": "/accounting/assets/:id", "number": "A-0003"}`.
+pub const OP_OPEN: &str = "azerp_open";
 
 /// The description `list_app_ops` shows for an op.
 #[must_use]
@@ -42,6 +49,14 @@ pub fn register_ops(config: &mut AppConfig) {
             "lay the window out as a phone's, a desktop's or as the platform decides",
             serde_json::json!([{ "name": "form", "type": "string" }]),
         ),
+        (
+            OP_OPEN,
+            "go to a page of the views (a record's page by its asset number)",
+            serde_json::json!([
+                { "name": "path", "type": "string" },
+                { "name": "number", "type": "string" }
+            ]),
+        ),
     ];
     for (name, summary, args) in &ops {
         let json = Json::parse(AzString::from(op_def(name, summary, args).as_str()))
@@ -62,6 +77,20 @@ pub fn form_asked(args: &str) -> FormFactor {
                 .map(str::to_string)
         });
     frame::form_of(named.as_deref())
+}
+
+/// The path an `azerp_open` step goes to and the parameters it fills: `:id` is the id of the asset
+/// whose number the step names (`None`: the number names no asset).
+#[must_use]
+pub fn open_asked(args: &str, book: &Book) -> Option<(String, Params)> {
+    let value = serde_json::from_str::<serde_json::Value>(args).ok()?;
+    let path = value.get("path")?.as_str()?.to_string();
+    let mut params = Params::new();
+    if let Some(number) = value.get("number").and_then(serde_json::Value::as_str) {
+        let asset = book.asset_by_number(number)?;
+        params.insert(String::from("id"), asset.id.clone());
+    }
+    Some((path, params))
 }
 
 extern "C" fn on_op(
@@ -86,6 +115,22 @@ extern "C" fn on_op(
                 s.sidebar = frame::initial_sidebar(form, frame::touch_platform());
             });
             answer(serde_json::json!({ "success": true }))
+        }
+        OP_OPEN => {
+            let mut asked = None;
+            let _ = with_erp(&mut data, &mut info, |s, _| {
+                asked = open_asked(args.as_str(), &s.state.book);
+                if let Some((path, params)) = &asked {
+                    run_action(s, &ActionKind::Link(path.clone()), params);
+                }
+            });
+            match asked {
+                Some((path, _)) => answer(serde_json::json!({ "success": true, "path": path })),
+                None => answer(serde_json::json!({
+                    "success": false,
+                    "error": "azerp_open needs a path, and a number that names an asset when it has one"
+                })),
+            }
         }
         _ => {
             return CustomE2eOpResult {

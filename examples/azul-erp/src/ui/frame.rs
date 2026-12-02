@@ -46,7 +46,7 @@ use super::{
     delete_question, dirty_check, form, metrics_room, on_guard, on_key, page, preview, ribbon,
     sheet, sidebar, status_bar, Erp,
 };
-use crate::ids;
+use crate::{ids, metrics};
 
 /// The environment variable that asks for the phone's layout (`phone`) or the desktop's
 /// (`desktop`) whatever the window is: what the scenarios and the pictures of a desktop window
@@ -212,6 +212,12 @@ fn frame(s: &mut Erp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let title = kit::title_insets(info);
     let insets = Insets::of(info);
     let root = insets.root_size((width, height));
+    // the user's text size: reading it makes a change of it build the window again
+    s.text_scale = metrics::text_scale_of(
+        info.get_accessibility_preferences()
+            .text_scale
+            .into_option(),
+    );
     let phone = is_phone(s.form, width, touch_platform());
 
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the

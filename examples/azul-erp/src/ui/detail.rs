@@ -150,6 +150,7 @@ fn embedded(
             view: s.inner_table.clone(),
             size: (width, height),
             phone,
+            scale: s.text_scale,
         },
         grid,
         app,

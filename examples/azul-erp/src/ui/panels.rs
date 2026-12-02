@@ -230,6 +230,7 @@ pub fn schedule(s: &Erp, app: &RefAny, asset: &Asset, room: &Room, phone: bool) 
             view: s.inner_table.clone(),
             size: (width, height),
             phone,
+            scale: s.text_scale,
         },
         grid,
         app,

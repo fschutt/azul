@@ -1088,6 +1088,23 @@ fn a_right_click_or_the_menu_key_asks_for_a_context_menu() {
     assert_eq!(key.kind, DataTableEventKind::ContextMenu);
 }
 
+/// A finger has no right button: a touch held on a row asks for the same
+/// menu the right click does (a phone's quick-action sheet), so the table
+/// listens for the long press as it listens for the right button's release.
+#[test]
+fn a_long_press_asks_for_the_context_menu_as_a_right_click_does() {
+    let callbacks = table_callbacks(&RefAny::new(()));
+    let listens = |filter: HoverEventFilter| callbacks.iter().any(|c| c.event == EventFilter::Hover(filter));
+    assert!(listens(HoverEventFilter::RightMouseUp), "the right button");
+    assert!(listens(HoverEventFilter::LongPress), "the finger held on a row");
+    // one handler each: the long press does not run twice for one touch
+    let long = callbacks
+        .iter()
+        .filter(|c| c.event == EventFilter::Hover(HoverEventFilter::LongPress))
+        .count();
+    assert_eq!(long, 1);
+}
+
 /// A file list's rows drag out: a press on a selected row keeps the
 /// selection until the release, a drag from a row carries the selected
 /// rows and tells the app.

@@ -90,6 +90,32 @@ fn a_small_phone_keeps_a_table_a_finger_can_use() {
 }
 
 #[test]
+fn the_text_scale_is_what_the_system_reported_within_the_engines_bounds() {
+    assert_eq!(text_scale_of(None), 1.0);
+    assert_eq!(text_scale_of(Some(1.0)), 1.0);
+    assert_eq!(text_scale_of(Some(1.3)), 1.3);
+    assert_eq!(text_scale_of(Some(2.0)), 2.0);
+    assert_eq!(text_scale_of(Some(0.1)), SCALE_MIN);
+    assert_eq!(text_scale_of(Some(9.0)), SCALE_MAX);
+    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(text_scale_of(Some(bad)), 1.0, "{bad}");
+    }
+}
+
+#[test]
+fn a_box_that_holds_text_grows_with_it_and_never_shrinks_below_its_floor() {
+    assert_eq!(scaled(26.0, 1.0), 26.0);
+    assert_eq!(scaled(26.0, 2.0), 52.0);
+    assert_eq!(scaled(48.0, 1.3), 48.0 * 1.3);
+    assert_eq!(
+        scaled(48.0, 0.7),
+        48.0,
+        "smaller text keeps the touch target"
+    );
+    assert_eq!(scaled(26.0, f32::NAN), 26.0);
+}
+
+#[test]
 fn the_table_is_the_body_less_a_header_and_the_hairlines() {
     let room = desktop();
     let (bw, bh) = body(&room);

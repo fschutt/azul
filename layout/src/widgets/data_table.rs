@@ -4078,6 +4078,12 @@ pub(crate) fn table_callbacks(shared: &RefAny) -> Vec<CoreCallbackData> {
             shared.clone(),
             on_table_right_up as usize
         ),
+        // a finger has no right button: a touch held on a row asks for the same menu
+        CoreCallbackData::create(
+            EventFilter::Hover(HoverEventFilter::LongPress),
+            shared.clone(),
+            on_table_long_press as usize
+        ),
     ]
 }
 
@@ -4094,6 +4100,12 @@ extern "C" fn on_table_right_up(mut data: RefAny, info: CallbackInfo) -> Update 
         return Update::DoNothing;
     };
     deliver(&mut data, &t, info, event)
+}
+
+/// A long press (a finger held on a row): the same as a right click - the row under the finger
+/// joins the selection, then the app shows its menu (a phone's quick-action sheet).
+extern "C" fn on_table_long_press(data: RefAny, info: CallbackInfo) -> Update {
+    on_table_right_up(data, info)
 }
 
 /// A row's drag payload: where it is shown.
