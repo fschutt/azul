@@ -5,11 +5,25 @@
 #   scripts/remote.sh run <sha> macos-15 'bash scripts/ci/ios_idb_probe.sh' --artifacts 'demo-out/idb-probe/**'
 # Result: demo-out/idb-probe/{install.log,list-targets.txt,*.png,compare.txt,verdict.txt}; the verdict line says IDB WORKS or why not.
 set -uxo pipefail
+# a macOS runner has no GNU `timeout`: a time limit in plain bash (the command's status, 124 when it was stopped at the limit)
+limit() {
+  local secs="$1"; shift
+  "$@" &
+  local pid=$!
+  ( sleep "$secs"; kill -TERM "$pid" 2>/dev/null; sleep 5; kill -KILL "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  local watcher=$!
+  wait "$pid" 2>/dev/null
+  local rc=$?
+  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+  if [ "$rc" -eq 143 ] || [ "$rc" -eq 137 ]; then rc=124; fi
+  return "$rc"
+}
 out=demo-out/idb-probe
 mkdir -p "$out"
 brew tap facebook/fb >"$out/brew-tap.log" 2>&1 || true
-brew install idb-companion >"$out/install.log" 2>&1 || { echo "idb-companion did not install" | tee "$out/verdict.txt"; tail -n 20 "$out/install.log"; exit 0; }
-pip3 install --user fb-idb >>"$out/install.log" 2>&1 || python3 -m pip install --user --break-system-packages fb-idb >>"$out/install.log" 2>&1 || true
+# a bottle installs in a minute; a build from source (no bottle for this macOS) would take long: stopped after 20 minutes, the verdict says so
+limit 1200 brew install idb-companion >"$out/install.log" 2>&1 || { echo "idb-companion did not install (status $?; a build from source takes more than 20 minutes: no bottle for this macOS)" | tee "$out/verdict.txt"; tail -n 20 "$out/install.log"; exit 0; }
+limit 300 pip3 install --user fb-idb >>"$out/install.log" 2>&1 || limit 300 python3 -m pip install --user --break-system-packages fb-idb >>"$out/install.log" 2>&1 || true
 export PATH="$HOME/Library/Python/3.12/bin:$HOME/Library/Python/3.13/bin:$HOME/Library/Python/3.11/bin:$HOME/.local/bin:$PATH"
 command -v idb >/dev/null 2>&1 || { echo "idb client not found" | tee "$out/verdict.txt"; exit 0; }
 # a Simulator: the newest iOS runtime, an iPhone 16 Pro when the runner's Xcode has it
