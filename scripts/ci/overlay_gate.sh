@@ -8,8 +8,8 @@
 #   tests      the tests of the work by name, in azul-core and azul-layout, with the CI's feature list
 #   teeth      the tests of the capture and override-dirt fixes must be red when the fix is taken out (a scratch copy)
 #   workspace  the CI's workspace test command of css, core, layout and webrender in full (the gate before a push)
-#   clippy     the CI's two clippy lines of the three crates, the test targets included, sorted by scripts/ci/clippy_filtered.py:
-#              master's own findings (doc lints, unnecessary qualifications) fail only on a line this branch changed
+#   clippy     the CI's two clippy lines of the three crates as the CI runs them: all targets, `-D warnings`, the default features and
+#              the feature set the tests compile
 #   autofix    api.json through azul-doc: patches until there are none, normalize; a SECOND round that must change nothing
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
 #   dll_check  codegen of the bindings, cargo check of azul-dll, the srcgate tests
@@ -134,25 +134,15 @@ workspace() {
 run workspace workspace
 
 clippy() {
-  local code=0 kind base
-  # The CI's two clippy runs of the three crates (the default features; the feature set the tests compile), the test targets
-  # included, as `scripts/ci/clippy_filtered.py` sorts them: the CI runs them with `-D warnings`, and origin/master is red under that
-  # for lines this branch did not write (36 `unnecessary qualification` in layout/src/window.rs; since the documentation rewrite of
-  # 2026-12-01 about 320 `doc_markdown` / `too_long_first_doc_paragraph` / `missing_safety_doc`). A level set in a crate's lib.rs
-  # outranks `-A` on the command line, so the lints are capped to warnings and sorted: an allowed lint fails only on a line THIS
-  # branch changed (`git diff -U0 <master> HEAD`), any other lint fails wherever it fires.
-  base=""
-  if git fetch -q --depth=1 origin master 2>/dev/null; then base="$(git rev-parse FETCH_HEAD)"; fi
-  echo "clippy: the base is master ${base:-not fetched, so an allowed lint is ignored everywhere}"
-  local allow="doc_markdown,too_long_first_doc_paragraph,missing_safety_doc,missing_errors_doc,unused_qualifications"
-  for kind in default features; do
-    echo "=== clippy ($kind) ==="
-    if [ "$kind" = features ]; then
-      python3 scripts/ci/clippy_filtered.py --allow "$allow" ${base:+--base "$base"} -- -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" || code=1
-    else
-      python3 scripts/ci/clippy_filtered.py --allow "$allow" ${base:+--base "$base"} -- -p azul-core -p azul-css -p azul-layout --all-targets || code=1
-    fi
-  done
+  local code=0
+  # The CI's two clippy runs of the three crates, as the CI runs them (`-D warnings`, the test targets included): the default
+  # features, then the feature set the tests compile. origin/master is clippy-green again (2026-12-02), so a finding is this branch's.
+  echo "=== clippy (default) ==="
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets -- -D warnings 2>&1 | tee overlay-clippy.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  echo "=== clippy (features) ==="
+  cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings 2>&1 | tee overlay-clippy-features.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   return "$code"
 }
 run clippy clippy
