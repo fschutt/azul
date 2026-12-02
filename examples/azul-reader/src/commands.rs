@@ -832,6 +832,8 @@ pub extern "C" fn on_chapter_ready(
         ready.chapter,
         ready.pages.page_count()
     );
+    // what the pagination made of the chapter, beside the layout key (the page size, the type, the theme) it made it for
+    println!("AZREADER_SPANS {} {} {}", ready.chapter, ready.layout_key, ready.pages.spans_text());
     let page = page_for(&ready, &target);
     let per_view = st.geometry().per_view;
     st.page = position::view_start(page, per_view);
