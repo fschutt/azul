@@ -67,6 +67,58 @@ class EngineKeyboardTests(unittest.TestCase):
         self.assertIsNone(kl.keyboard_from_engine([300], (0, 0)))
 
 
+class FakeDevice:
+    """A phone with a page that scrolls under a finger: the field's centre is at `y` on the screen (it moves with a swipe), the accessibility tree
+    shows it only while it is on the screen. What `Lab` calls of `q.Android`: `sh`, `swipe`, `settle`, `dims`."""
+
+    def __init__(self, y, width=1080, height=2400):
+        self.y, self.dims, self.swipes = y, (width, height), 0
+
+    def sh(self, command, timeout=90):
+        if not command.startswith("cat "):
+            return ""
+        if not (0 <= self.y <= self.dims[1]):
+            return '<hierarchy><node class="android.view.View" bounds="[0,0][1080,2400]"/></hierarchy>'
+        top, bottom = int(self.y) - 65, int(self.y) + 65
+        return (f'<hierarchy><node class="android.widget.EditText" content-desc="Full name" text="" focusable="true" '
+                f'bounds="[48,{top}][1032,{bottom}]"/></hierarchy>')
+
+    def swipe(self, x1, y1, x2, y2, ms=350):
+        self.swipes += 1
+        self.y += y2 - y1               # the finger moves down: the page moves down with it
+
+    def settle(self, seconds=2.0):
+        pass
+
+
+class LabTests(unittest.TestCase):
+    def test_a_field_below_the_fold_is_swiped_into_the_low_band(self):
+        dev = FakeDevice(y=3100)
+        box, swipes = kl.Lab(dev, "Full name").put_field_low()
+        self.assertIsNotNone(box)
+        self.assertLessEqual(swipes, 5)
+        cy = kl.centre(box)[1]
+        self.assertTrue(kl.LOW_FROM * 2400 <= cy <= kl.LOW_TO * 2400, cy)
+
+    def test_a_field_high_on_the_screen_is_swiped_down_into_the_band(self):
+        dev = FakeDevice(y=600)
+        box, _ = kl.Lab(dev, "Full name").put_field_low()
+        self.assertIsNotNone(box)
+        self.assertTrue(kl.LOW_FROM * 2400 <= kl.centre(box)[1] <= kl.LOW_TO * 2400)
+
+    def test_a_field_already_low_is_not_swiped(self):
+        dev = FakeDevice(y=0.80 * 2400)
+        box, swipes = kl.Lab(dev, "Full name").put_field_low()
+        self.assertIsNotNone(box)
+        self.assertEqual((swipes, dev.swipes), (0, 0))
+
+    def test_a_page_without_the_field_gives_up_after_the_tries(self):
+        dev = FakeDevice(y=-100000)
+        box, swipes = kl.Lab(dev, "Full name").put_field_low()
+        self.assertIsNone(box)
+        self.assertEqual(swipes, kl.SCROLL_TRIES)
+
+
 class PlanTests(unittest.TestCase):
     def test_a_field_in_the_low_band_needs_no_swipe(self):
         self.assertEqual(kl.swipe_for(0.80 * 2400, 2400), 0)
