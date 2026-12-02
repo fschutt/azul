@@ -1233,6 +1233,8 @@ fn field_input(app: &RefAny, field: Field, text: &str, name: &str, id: AzString)
             on_field_text as TextInputOnTextInputCallbackType,
         )
         .dom()
+        // seven characters of its own size, in em: the system's text size grows the field with its text (a field of px cut "42.195" at 2.0)
+        .with_css("min-width: 7em;")
         .with_id(id)
 }
 
@@ -1392,7 +1394,7 @@ fn convert_view(s: &CalcApp, app: &RefAny) -> Dom {
         .with_child(labelled(
             "azcalculator-from",
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; align-items: center;")
+                .with_css("display: flex; flex-direction: row; flex-wrap: wrap; row-gap: 4px; align-items: center;")
                 .with_child(field_input(app, Field::ConvertFrom, &from_text, "azcalculator-value-to-convert", ids::CONV_FROM_VALUE))
                 .with_child(unit_drop(c.from, ids::CONV_FROM_UNIT, "azcalculator-from-unit", on_convert_from_unit)),
         ))
@@ -1408,7 +1410,7 @@ fn convert_view(s: &CalcApp, app: &RefAny) -> Dom {
         .with_child(labelled(
             "azcalculator-to",
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; align-items: center;")
+                .with_css("display: flex; flex-direction: row; flex-wrap: wrap; row-gap: 4px; align-items: center;")
                 .with_child(field_input(app, Field::ConvertTo, &to_text, "azcalculator-converted-value", ids::CONV_TO_VALUE))
                 .with_child(unit_drop(c.to, ids::CONV_TO_UNIT, "azcalculator-to-unit", on_convert_to_unit)),
         ))
