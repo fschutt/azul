@@ -1,0 +1,144 @@
+[
+  {
+    "name": "azul_maps_layers_key_opens_the_styles_inside_the_window_phone_host",
+    "description": "In a Pixel 8 sized window (one surface) a tap on the layers key opens the map styles' popover inside the window and a style row picks a style and closes it. Pictures, in order: 1 the popover over the map, 2 the map in the colourful style.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 411.0,
+        "height": 914.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "wait",
+        "ms": 3000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_layers"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmaps_layers-menu"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_layers"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_layers-menu"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmaps_style-2"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azmaps_style-2"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"popup_count\":0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmaps_layers-menu"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
