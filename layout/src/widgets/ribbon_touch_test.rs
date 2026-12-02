@@ -16,6 +16,7 @@ use crate::widgets::{tab_flip::TabFlip, tab_strip::StatusBarBand, tabs::TabStyle
 const TAB_BAR: &str = "__azul-native-ribbon-tabbar";
 const CONTENT: &str = "__azul-native-ribbon-content";
 const TAB: &str = "__azul-native-ribbon-tab";
+const TAB_SCROLL: &str = "__azul-native-ribbon-tab-scroll";
 
 fn has_class(node: &Dom, name: &str) -> bool {
     node.root
@@ -63,9 +64,15 @@ fn child_with<'a>(dom: &'a Dom, class: &str) -> &'a Dom {
         .unwrap_or_else(|| panic!("a child with the class {class}"))
 }
 
-/// The tabs of a row: its children with the tab class.
+/// The tabs of a row: its children with the tab class - the children of the scrolling row of the desktop pills, else of the bar.
 fn pills_of(bar: &Dom) -> Vec<&Dom> {
-    bar.children
+    let row = bar
+        .children
+        .as_ref()
+        .iter()
+        .find(|c| has_class(c, TAB_SCROLL))
+        .unwrap_or(bar);
+    row.children
         .as_ref()
         .iter()
         .filter(|c| has_class(c, TAB))
@@ -81,6 +88,76 @@ fn the_touch_pills_are_a_row_of_tabs_with_a_padded_target_and_the_selected_one_a
     for (i, pill) in pills.iter().enumerate() {
         // The label, the hit area, and for the selected tab the marker.
         assert_eq!(pill.children.as_ref().len(), if i == 1 { 3 } else { 2 }, "pill {i}");
+    }
+}
+
+#[test]
+fn the_desktop_pills_are_a_scrolling_row_between_the_application_button_and_the_end() {
+    use azul_core::dom::{ComponentEventFilter, EventFilter};
+
+    let looks = [(TabStyle::Pills, true), (TabStyle::Rectangular, false), (TabStyle::TouchPills, false)];
+    for (style, scrolls) in looks {
+        let dom = Ribbon::new(tabs(4))
+            .with_tab_style(style)
+            .with_theme(UiTheme::Flat)
+            .with_app_button(RibbonAppButton::new(AzString::from("FILE")))
+            .with_strip_end(Dom::create_div())
+            .with_active_tab(2)
+            .dom_desktop();
+        let bar = child_with(&dom, TAB_BAR);
+        let row = bar.children.as_ref().iter().find(|c| has_class(c, TAB_SCROLL));
+        assert_eq!(row.is_some(), scrolls, "{style:?}: the desktop pills have a row of their own, no other look does");
+        let Some(row) = row else { continue };
+        // The tabs, then the filler: the row is what scrolls.
+        let kids = row.children.as_ref();
+        assert_eq!(kids.len(), 4 + 1, "four tabs and the filler");
+        assert!(kids[..4].iter().all(|k| has_class(k, TAB)), "the tabs come first");
+        assert!(has_class(&kids[4], "__azul-native-ribbon-tab-filler"), "the filler is the row's last");
+        // The selected tab, and only it, carries the marker that brings it into view.
+        let marked: Vec<usize> = kids[..4]
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| k.children.as_ref().iter().any(|c| has_class(c, "__azul-tabs-selected-marker")))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(marked, vec![2], "the selected tab, after its label");
+        for (i, tab) in kids[..4].iter().enumerate() {
+            let label = &tab.children.as_ref()[0];
+            assert!(!has_class(label, "__azul-tabs-selected-marker"), "tab {i}: the label stays the first child");
+        }
+        // The row hears its own resize (a window of another width brings the selected tab into view again).
+        let heard = row
+            .root
+            .get_callbacks()
+            .as_ref()
+            .iter()
+            .filter(|cb| matches!(cb.event, EventFilter::Component(ComponentEventFilter::NodeResized)))
+            .count();
+        assert_eq!(heard, 1);
+        // The button and the end stay in the bar, out of the row: they do not scroll away.
+        let in_bar = |class: &str| bar.children.as_ref().iter().any(|c| has_class(c, class));
+        assert!(in_bar("__azul-native-ribbon-appbutton"), "the application button");
+        assert!(in_bar(RIBBON_STRIP_END_CLASS), "the strip's end");
+        assert!(in_bar(TAB_SCROLL), "the row");
+        // The row is the one that scrolls, with no bar, and takes the room the button and the end leave.
+        // (written as CSS text: `Dom::with_css` keeps it in the node's scoped sheet, `NodeData::set_css` in its own style)
+        let own: Vec<&azul_css::props::property::CssProperty> = row
+            .css
+            .as_slice()
+            .iter()
+            .chain(core::iter::once(&row.root.style))
+            .flat_map(|sheet| sheet.iter_inline_properties().map(|(p, _)| p))
+            .collect();
+        let has = |want: &dyn Fn(&azul_css::props::property::CssProperty) -> bool| own.iter().any(|p| want(p));
+        use azul_css::props::{layout::LayoutOverflow, property::CssProperty as P};
+        assert!(has(&|p| matches!(p, P::OverflowX(v) if v.get_property() == Some(&LayoutOverflow::Auto))), "scrolls sideways");
+        assert!(has(&|p| matches!(p, P::OverflowY(v) if v.get_property() == Some(&LayoutOverflow::Hidden))), "not up and down");
+        assert!(
+            has(&|p| matches!(p, P::ScrollbarWidth(v) if v.get_property() == Some(&azul_css::props::style::LayoutScrollbarWidth::None))),
+            "no scrollbar"
+        );
+        assert!(has(&|p| matches!(p, P::FlexGrow(v) if v.get_property().is_some_and(|g| g.inner.get() >= 1.0))), "takes the room");
+        assert!(has(&|p| matches!(p, P::MinWidth(_))), "and shrinks below its tabs");
     }
 }
 
@@ -264,3 +341,25 @@ fn a_ribbon_leaves_room_at_the_left_of_its_content_band_for_a_rail() {
     assert_eq!(margin_left(0.0), None, "no inset, no margin");
     assert_eq!(margin_left(18.0), Some(18.0), "the rail's width");
 }
+
+/// The row of buttons is chrome: it takes at most 1.3 of the user's text size (`--azul-text-scale-max`, which inherits to the
+/// buttons and their icons), as the tab header's rows do. The ribbon's own row did not carry it: AzMail's icon pills (a ribbon
+/// with touch pills) had their glyphs cropped at a text size of 2.0 while the tab header's pills were fine.
+#[test]
+fn the_ribbons_rows_of_buttons_carry_the_chromes_text_size_cap() {
+    use azul_css::css::CssDeclaration;
+
+    let carries = |dom: &Dom| {
+        dom.root.style.rules.as_ref().iter().any(|rule| {
+            rule.declarations.as_ref().iter().any(|declaration| {
+                matches!(declaration, CssDeclaration::CustomProperty(property)
+                    if property.name.as_str() == "azul-text-scale-max" && property.value.as_str() == "1.3")
+            })
+        })
+    };
+    for (style, capped) in [(TabStyle::Pills, true), (TabStyle::TouchPills, true), (TabStyle::Rectangular, false)] {
+        let dom = Ribbon::new(tabs(3)).with_tab_style(style).with_theme(UiTheme::Flat).dom_desktop();
+        assert_eq!(carries(child_with(&dom, TAB_BAR)), capped, "{style:?}");
+    }
+}
+

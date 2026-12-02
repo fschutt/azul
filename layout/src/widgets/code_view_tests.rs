@@ -675,6 +675,121 @@ fn a_drag_extends_the_selection_from_the_press() {
 }
 
 #[test]
+fn a_tap_places_the_caret_and_holds_nothing_for_a_drag_or_a_thumb() {
+    // A finger's lift: the same caret a mouse press places, but no selection follows the finger (its pan is the
+    // wheel's, it scrolls) and a hit on the scroll bar carries no thumb.
+    let text = "abcdef\nghijkl";
+    let lines = VecLines::of(text);
+    let mut cv = over(text);
+    cv.view.char_width = 8.0;
+    let geo = geometry(&cv);
+    let mouse = press_event(&cv, &geo, &lines, Hit::Text(p(1, 2)), NONE, 0.0);
+    assert_eq!(mouse.view.drag, CodeViewDragKind::Select, "a mouse press starts a selection drag");
+    let tap = tap_event(&cv, &geo, &lines, Hit::Text(p(1, 2)), 0.0);
+    assert_eq!(tap.view.cursors.as_slice(), &[CodeViewCursor::create(p(1, 2))], "the caret is where the finger lifted");
+    assert_eq!(tap.view.drag, CodeViewDragKind::None, "a finger's tap leaves no drag to follow");
+    assert_eq!(tap.kind, CodeViewEventKind::Move);
+    // A tap on a line number selects the line, still without a drag.
+    let tap = tap_event(&cv, &geo, &lines, Hit::Gutter(0), 0.0);
+    assert_eq!(tap.view.primary(), CodeViewCursor::create_selection(p(0, 0), p(1, 0)));
+    assert_eq!(tap.view.drag, CodeViewDragKind::None);
+    // And one on the thumb: nothing to carry.
+    let text = hundred_lines();
+    let lines = VecLines::of(&text);
+    let mut cv = over(&text);
+    cv.view.char_width = 8.0;
+    let geo = geometry(&cv);
+    let bar = geo.vbar.expect("a scroll bar");
+    let tap = tap_event(&cv, &geo, &lines, Hit::Thumb, bar.thumb_start + 1.0);
+    assert_eq!(tap.view.drag, CodeViewDragKind::None, "a thumb is no handle for a finger");
+}
+
+#[test]
+fn a_finger_waits_for_its_lift_before_it_moves_the_caret_and_a_mouse_never_waits() {
+    let mut finger = Finger::default();
+    assert_eq!(finger.lifted(), None, "nothing landed");
+    finger.press(true, (30.0, 40.0));
+    assert!(finger.touch);
+    assert_eq!(finger.lifted(), Some((30.0, 40.0)), "the lift of a tap: where it landed");
+    assert_eq!(finger.lifted(), None, "once");
+    assert!(finger.touch, "a double tap after the lift still knows a finger pressed");
+
+    // the next press replaces what an earlier contact left; a mouse press takes effect at once: nothing waits
+    finger.press(true, (1.0, 2.0));
+    finger.press(true, (5.0, 6.0));
+    assert_eq!(finger.landed, Some((5.0, 6.0)));
+    finger.press(false, (7.0, 8.0));
+    assert_eq!((finger.touch, finger.landed), (false, None));
+
+    // the second tap of a double tap does not move the caret back when it lifts
+    finger.press(true, (9.0, 9.0));
+    finger.doubled();
+    assert_eq!(finger.lifted(), None);
+    assert!(finger.touch);
+}
+
+#[test]
+fn a_finger_past_its_slop_scrolls_by_whole_rows_and_is_no_tap() {
+    // The engine's pan scrolls the scroll boxes under a finger and the code view is not one: the view's own pan
+    // reads the touch points. Rows of 20 px, columns of 10.
+    let mut finger = Finger::default();
+    finger.press(true, (30.0, 40.0));
+    finger.touch_start((100.0, 500.0));
+    // a jitter inside the slop: nothing scrolls, the contact is still a tap
+    assert_eq!(finger.dragged((103.0, 504.0), 20.0, 10.0), (0, 0));
+    assert!(!finger.panned);
+    // past it the text follows the finger: a finger moving up scrolls DOWN the text, 60 px = 3 rows
+    assert_eq!(finger.dragged((103.0, 440.0), 20.0, 10.0), (3, 0));
+    assert!(finger.panned);
+    // the rest of a row is carried: 30 px up = 1 row and 10 px kept, 5 + 5 more complete the next
+    assert_eq!(finger.dragged((103.0, 410.0), 20.0, 10.0), (1, 0));
+    assert_eq!(finger.dragged((103.0, 405.0), 20.0, 10.0), (0, 0));
+    assert_eq!(finger.dragged((103.0, 400.0), 20.0, 10.0), (1, 0));
+    // back down scrolls back up; a finger moving left scrolls right by columns
+    assert_eq!(finger.dragged((103.0, 440.0), 20.0, 10.0), (-2, 0));
+    assert_eq!(finger.dragged((73.0, 440.0), 20.0, 10.0), (0, 2));
+    // the lift of a pan is no tap, whatever the shell's mouse does with it; the next finger starts clean
+    assert_eq!(finger.lifted(), None);
+    assert!(!finger.panned);
+    // a pan the shell cancelled never lifts as a release: the next contact's press must still be a tap
+    finger.touch_start((100.0, 500.0));
+    assert_eq!(finger.dragged((100.0, 300.0), 20.0, 10.0), (10, 0));
+    assert!(finger.panned);
+    finger.press(true, (1.0, 1.0));
+    assert!(!finger.panned);
+    assert_eq!(finger.lifted(), Some((1.0, 1.0)));
+    // a view whose cell size is not measured yet scrolls nothing
+    finger.touch_start((0.0, 0.0));
+    assert_eq!(finger.dragged((0.0, 100.0), 0.0, 0.0), (0, 0));
+    // and a move reported with no finger down on the view is nothing
+    finger.touch_end();
+    assert_eq!(finger.dragged((0.0, 300.0), 20.0, 10.0), (0, 0));
+}
+
+#[test]
+fn the_view_listens_to_the_mouse_and_to_the_touch_points_and_registers_each_handler_once() {
+    // The shells map the first finger to the mouse's left button: the press, move and release handlers are its
+    // finger's too (the caret and the keyboard on the lift of a tap); the touch points carry the pan. A touch reaches
+    // the node under the finger only, so the pan's move, end and cancel are the window's (a pan may leave the view).
+    let dom = sample().dom();
+    let events: Vec<EventFilter> = dom.root.callbacks.as_ref().iter().map(|c| c.event).collect();
+    assert_eq!(events.len(), 12);
+    for filter in [
+        HoverEventFilter::LeftMouseDown,
+        HoverEventFilter::MouseMove,
+        HoverEventFilter::MouseUp,
+        HoverEventFilter::DoubleClick,
+        HoverEventFilter::Scroll,
+        HoverEventFilter::TouchStart,
+    ] {
+        assert_eq!(events.iter().filter(|e| **e == EventFilter::Hover(filter)).count(), 1, "{filter:?}");
+    }
+    for filter in [WindowEventFilter::TouchMove, WindowEventFilter::TouchEnd, WindowEventFilter::TouchCancel] {
+        assert_eq!(events.iter().filter(|e| **e == EventFilter::Window(filter)).count(), 1, "{filter:?}");
+    }
+}
+
+#[test]
 fn a_double_click_selects_the_word() {
     let text = "let answer = 42;";
     let cv = over(text);
@@ -733,6 +848,48 @@ fn the_view_builds_its_lines_with_the_kind_classes_and_the_caret() {
     assert_eq!(text_of(lines[1]), "2    let answer = 42;", "the number, then the tab as spaces");
     assert_eq!(tc::find_all(&dom, CARET_CLASS_NAME).len(), 1, "one caret");
     assert!(tc::find(lines[1], CURRENT_LINE_CLASS_NAME).is_some() || tc::has_class(lines[1], CURRENT_LINE_CLASS_NAME));
+}
+
+#[test]
+fn the_scroll_bar_says_how_far_the_view_is_scrolled() {
+    // A scroll bar without its value is announced as "slider" and never how far along it is.
+    assert_eq!(
+        (scrolled_percent(0, 1000), scrolled_percent(500, 1000), scrolled_percent(999, 1000), scrolled_percent(5000, 1000)),
+        (0, 50, 100, 100),
+        "the first line, half way, the last line, past the last line"
+    );
+    assert_eq!((scrolled_percent(0, 0), scrolled_percent(3, 1), scrolled_percent(7, 0)), (0, 0, 0), "no line to scroll to");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let mut cv = generated(1000, &asked);
+    cv.view.top_line = 500;
+    let lines = lines_dom(resolve(cv));
+    let track = tc::find(&lines, TRACK_CLASS_NAME).expect("1000 lines in a 22-line view have a scroll bar");
+    let info = track.root.get_accessibility_info().expect("the bar declares accessibility");
+    assert_eq!(info.role, azul_core::a11y::AccessibilityRole::ScrollBar);
+    assert_eq!(info.accessibility_value.as_ref().map(|v| v.as_str()), Some("50"));
+}
+
+/// Whether a node's own style declares the grid's cap of the system's text size (`--azul-text-scale-max: 1`).
+fn pins_the_text_scale(style: &azul_css::css::Css) -> bool {
+    use azul_css::css::CssDeclaration;
+    style.rules.as_ref().iter().any(|rule| {
+        rule.declarations.as_ref().iter().any(|d| {
+            matches!(d, CssDeclaration::CustomProperty(c)
+                if c.name.as_str() == "azul-text-scale-max" && c.value.as_str() == "1")
+        })
+    })
+}
+
+/// The rows are boxes of a fixed px height and the columns a fixed px wide: text the user's text size made twice as tall would overlap
+/// the rows around it and leave the grid the caret, the selection and the pointer are computed on. The view's size is the app's own
+/// setting; the cap is on the view node and on the lines' root (the `VirtualView`'s DOM is one of its own), so the glyphs, the rows and
+/// the measured column all keep to the font size the view was given.
+#[test]
+fn the_view_pins_the_system_text_size_because_its_rows_and_columns_are_px_boxes() {
+    let view = sample().with_theme(UiTheme::Flat).dom();
+    assert!(pins_the_text_scale(&view.root.style), "the view node");
+    let lines = lines_dom(resolve(sample().with_theme(UiTheme::Flat)));
+    assert!(pins_the_text_scale(&lines.root.style), "the root of the lines, a DOM of its own");
 }
 
 #[test]

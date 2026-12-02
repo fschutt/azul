@@ -9,7 +9,6 @@ use crate::SyncState;
 fn running(id: usize) -> SyncState {
     SyncState::Running {
         thread: ThreadId { id },
-        account: String::from("ada"),
         status: String::new(),
         percent: 0.0,
     }

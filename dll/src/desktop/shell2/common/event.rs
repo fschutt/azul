@@ -4022,11 +4022,12 @@ pub trait PlatformWindow {
         result.max(work)
     }
 
-    /// Collects pending animation frame work from `LayoutWindow` and marks paint-only frames
+    /// Collects pending animation frame work from `LayoutWindow`, rebuilding the display list the frame owes
+    /// (`serve_animation_frame_work`: the shells present the list they have), and marks paint-only frames
     /// so headless `service_frame` paints without re-running layout.
     fn take_animation_frame_work(&mut self) -> ProcessEventResult {
         let work = match self.get_layout_window_mut() {
-            Some(lw) => lw.take_animation_frame_work(),
+            Some(lw) => lw.serve_animation_frame_work(),
             None => return ProcessEventResult::DoNothing,
         };
         if work == ProcessEventResult::ShouldReRenderCurrentWindow {
@@ -5262,6 +5263,18 @@ pub trait PlatformWindow {
                     }
                 }
 
+                // The ROOT stands on the insets it was last laid out for: the simulated device
+                // (`WindowFlags::display_preset`) and a window that starts or stops drawing under the bars
+                // (`extend_into_safe_area`) move them with no change of size, and the layout pass that puts the root
+                // where they leave it is owed - what the shells ask for when the system's insets arrive. (A flag alone
+                // carried no pass: the root stayed where the last one had left it until something else asked for one.)
+                let insets_moved = self
+                    .get_layout_window()
+                    .is_some_and(|lw| lw.safe_area_moved_since_layout(self.get_current_window_state()));
+                if insets_moved {
+                    self.request_regeneration(azul_core::callbacks::RelayoutReason::Resize);
+                }
+
                 // App-initiated theme mode change: run the same restyle/rebuild decision as an OS mode switch.
                 if theme_changed {
                     result = result.max(self.mode_change_tier());
@@ -5341,6 +5354,19 @@ pub trait PlatformWindow {
                     let mouse_pos = queued_state.mouse_state.cursor_position.get_position();
                     if let (Some(pos), false) = (mouse_pos, pointer_to_scrollbar) {
                         self.update_hit_test_at(pos);
+                    } else if matches!(
+                        queued_state.mouse_state.cursor_position,
+                        azul_core::window::CursorPosition::OutOfWindow(_)
+                    ) && !pointer_to_scrollbar
+                    {
+                        // The pointer left the window (a scripted tap ends so): nothing is under it, as the shells' leave
+                        // handlers clear the hover chain.
+                        if let Some(lw) = self.get_layout_window_mut() {
+                            lw.hover_manager.push_hit_test(
+                                azul_layout::managers::hover::InputPointId::Mouse,
+                                azul_core::hit_test::FullHitTest::empty(None),
+                            );
+                        }
                     }
                     // As in `ModifyWindowState`: an input session's press /
                     // move / release, as a device's is.

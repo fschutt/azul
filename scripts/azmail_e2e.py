@@ -379,6 +379,15 @@ class Run:
             raise Failure(finding)
         log(f'the lines {[p.strip() for p in prefixes]} stack')
 
+    def open_file(self, window=None):
+        """File's pages: the File tab shows the location, and the `...` beside it opens them."""
+        self.click_exact('File', window)
+        self.until('the location of the File tab',
+                   lambda: self.has_class('__azul-native-location-more', window), limit=20)
+        self.settle(window)
+        self.must('click', window, selector='.__azul-native-location-more')
+        self.frame(window)
+
     def click_exact(self, text, window=None, within=None):
         found = self.until(f'a node reading exactly "{text}"',
                            lambda: self.node_with_text(text, window, within), limit=20)
@@ -466,8 +475,10 @@ class Run:
     def check_empty_main_window(self):
         """With an empty data folder AzMail opens on its real window - the ribbon, the folder
         pane, the message list saying "No account yet" - with no wizard in front of it."""
-        for dom_id in (PREFIX + 'ribbon', PREFIX + 'folder_pane', PREFIX + 'no_account'):
+        for dom_id in (PREFIX + 'ribbon', PREFIX + 'no_account'):
             self.until(f'#{dom_id} in the first window', lambda d=dom_id: self.has_id(d), limit=40)
+        # the folder pane is azul's Sidebar now (no id of its own: its class)
+        self.until('the sidebar in the first window', lambda: self.has_class('__azul-native-sidebar'), limit=40)
         if self.has_id(PREFIX + 'acct_email'):
             raise Failure('the Add Account wizard stands in front of the window')
         for text in ('Home', 'Send / Receive', 'Folder', 'View', 'No account yet', 'Calendar'):
@@ -781,6 +792,8 @@ OUTLIVES_SUBJECT = 'Sent after the main window closed'
 # AzMail's DOM ids carry the app's prefix (ui ids module, `__azmail_`).
 PREFIX = '__azmail_'
 MAIN_SIZE = (1280, 860)
+# The phone preset of the frame (`--form phone`).
+PHONE_SIZE = (411, 760)
 COMPOSE_SIZE = (880, 700)
 NEWSLETTER = 'Garden Weekly: bulbs, frost and a sale'
 TASK = 'Order more tulip bulbs'
@@ -811,8 +824,14 @@ class SampleRun(Run):
             # The look every Azlin app shares (~/.azlin/config.json) stays out of the run.
             'AZLIN_CONFIG': 'off',
         }
+        # The phone's layout on a desktop window (`--form phone`): the frame's phone preset.
+        size = MAIN_SIZE
+        if getattr(self.args, 'form', None):
+            env['AZMAIL_FORM'] = self.args.form
+            if self.args.form == 'phone':
+                size = PHONE_SIZE
         # The checks read English words (the system may be German).
-        command = [binary, '--sample', '--size', f'{MAIN_SIZE[0]}x{MAIN_SIZE[1]}', '--mode',
+        command = [binary, '--sample', '--size', f'{size[0]}x{size[1]}', '--mode',
                    'light', '--language', 'en']
         if self.args.runner:
             command = [self.args.runner, '--cap-mb', '1500', '--seconds',
@@ -844,7 +863,9 @@ class SampleRun(Run):
                 if cls in (n.get('classes') or [])]
 
     def check_fills(self, window=None, size=MAIN_SIZE, what='the main window'):
-        bottom = self.bottom('.__azul-native-office-shell-status', window)
+        # the main window's status bar is the app frame's footer, a message window's the office shell's
+        bottom = self.bottom('.__azul-native-app-frame-footer' if window is None
+                             else '.__azul-native-office-shell-status', window)
         self.check(f'{what}: the status bar sits at the window\'s bottom edge',
                    abs(bottom - size[1]) <= 1.0, f'(its bottom is {bottom}, the window {size[1]})')
 
@@ -861,7 +882,7 @@ class SampleRun(Run):
         self.until('the newsletter in the reading pane', lambda: self.printed('AZMAIL_OPEN'))
         self.frame(None, 3)
         lists = self.widths('__azul-native-summary-list')
-        panes = self.widths('__azul-native-reading-pane')
+        panes = self.widths('__azul-native-preview-pane')
         # RED until the engine fix (MAILENG6): the split's panes collapse to 0 px after the
         # HTML mail with its table is opened (a resize lays them out right).
         self.check('the message list and the reading pane keep their widths with an HTML mail open',
@@ -998,7 +1019,7 @@ class SampleRun(Run):
         """File > Print with the newsletter open: azul's PDF writer makes the PDF, its first page
         comes back as the preview picture, Print writes it to exports/ in the AzMail folder."""
         try:
-            self.click_exact('File')
+            self.open_file()
             self.until('File > Info', lambda: self.has_id(PREFIX + 'page_info'), limit=20)
             self.click_exact('Print')
             self.until('the PDF of the open message', lambda: self.printed('AZMAIL_PRINT_PDF'),
@@ -1088,6 +1109,110 @@ class SampleRun(Run):
 # ---- the empty phase (MAIL10): no account - the real window, File's pages, the way back ----
 
 
+class FrameRun(SampleRun):
+    """The azul app frame's pictures (sample account): the sidebar expanded and as the 18 px rail,
+    the message in the Preview with its (?) open, the File tab's location, File's pages under the
+    tab strip; with `--form phone` the phone's: the rail under the tab row, the drawer pushing the
+    view, the bottom pane, the message sheet. PNGs in <run folder>/screenshots/frame-<form>-*.png."""
+
+    def shot(self, name):
+        self.settle()
+        self.frame(None, 2)
+        out = os.path.join(self.tmp, 'screenshots')
+        os.makedirs(out, exist_ok=True)
+        self.screenshot(os.path.join(out, f'frame-{self.form}-{name}.png'))
+        log(f'picture {name}')
+
+    def has_class(self, cls, window=None):
+        """Whether some node of the window carries the CSS class `cls`."""
+        answer = self.op('get_node_hierarchy', window)
+        nodes = (((answer or {}).get('data') or {}).get('value') or {}).get('nodes') or []
+        return any(cls in (n.get('classes') or []) for n in nodes)
+
+    def rect_of_text(self, text):
+        """The box of the first node whose text contains `text` (its nearest ancestor with a box)."""
+        answer = self.op('get_node_hierarchy')
+        nodes = (((answer or {}).get('data') or {}).get('value') or {}).get('nodes') or []
+        by_index = {n.get('index'): n for n in nodes}
+        for n in nodes:
+            if text in (n.get('text') or ''):
+                target = n
+                while target is not None and not target.get('rect'):
+                    target = by_index.get(target.get('parent'))
+                if target is not None:
+                    return target['rect']
+        raise Failure(f'no node reads {text!r}')
+
+    def tap(self, x, y):
+        """A click at the window's place (x, y)."""
+        self.settle()
+        self.must('click', x=x, y=y)
+        self.frame(None, 2)
+
+    def click_sel(self, selector):
+        self.settle()
+        self.must('click', selector=selector)
+        self.frame(None, 2)
+
+    def walk(self, mode):
+        """One pass over the frame in the theme's `mode`: the pictures carry the mode's name and the
+        pass leaves the window as it found it (the sidebar expanded, Home, no overlay)."""
+        # the whole subject: 'Garden Weekly' alone is also a name in Find a Contact's list, which
+        # comes first in the document
+        subject = NEWSLETTER
+        self.click(subject)
+        self.shot(f'{mode}-message-open')
+        if self.form == 'phone':
+            self.click_sel('.__azul-native-sidebar-toggle')
+            self.check('the drawer pushes the view', self.has_class('__azul-native-app-frame-catcher'))
+            self.shot(f'{mode}-drawer')
+            # a tap beside the drawer (the catcher lies under it: its middle is the drawer's)
+            self.tap(PHONE_SIZE[0] - 10, PHONE_SIZE[1] // 2)
+            self.shot(f'{mode}-rail-after-drawer')
+            # a long press on the row: the sheet (the e2e engine injects the gesture at a place)
+            rect = self.rect_of_text(subject)
+            self.must('long_press', x=rect['x'] + rect['width'] / 2, y=rect['y'] + rect['height'] / 2,
+                      duration_ms=700)
+            self.frame(None, 3)
+            self.check('the sheet is open', self.has_class('__azul-native-action-sheet-panel'))
+            self.shot(f'{mode}-sheet')
+            # a tap on the scrim above the sheet
+            self.tap(PHONE_SIZE[0] // 2, 40)
+            return
+        self.click_sel('.__azul-native-preview-help')
+        self.shot(f'{mode}-preview-details')
+        self.key('escape')
+        self.click_sel('.__azul-native-sidebar-toggle')
+        self.check('the rail is 18 px wide', self.widths('__azul-native-sidebar-rail') == [18],
+                   f"{self.widths('__azul-native-sidebar-rail')}")
+        self.shot(f'{mode}-rail')
+        self.click_sel('.__azul-native-sidebar-toggle')
+        self.click_exact('File')
+        self.shot(f'{mode}-file-location')
+        self.click_sel('.__azul-native-location-more')
+        self.check('File opens the backstage', self.has_id(PREFIX + 'backstage'))
+        self.shot(f'{mode}-file-pages')
+        self.click_exact('Home')
+
+    def run(self):
+        self.form = self.args.form or 'desktop'
+        log(f'logs and data: {self.tmp}')
+        os.makedirs(self.data)
+        self.start_sample_app()
+        self.until('the sidebar', lambda: self.has_class('__azul-native-sidebar'), limit=40)
+        self.check('the sidebar is the folder pane', self.has_class('__azul-native-sidebar'))
+        self.must('set_theme', theme='flora')
+        for mode in ('light', 'dark'):
+            self.must('set_mode', mode=mode)
+            self.frame(None, 3)
+            self.shot(f'{mode}-start')
+            self.walk(mode)
+        self.must('set_mode', mode='light')
+        self.frame(None, 3)
+        if self.failures:
+            raise Failure(f'{len(self.failures)} check(s) failed: ' + '; '.join(self.failures))
+
+
 class EmptyRun(Run):
     """No servers, an empty data folder: the real window, File in the Outlook 2010 look (the
     ribbon's tab row stays, no back button), and every way back to the mail window."""
@@ -1101,7 +1226,7 @@ class EmptyRun(Run):
         self.start_app()
         self.check_empty_main_window()
         # File: the tab row stays on top, Info says there is no account and offers Add Account.
-        self.click_exact('File')
+        self.open_file()
         self.until('File > Info', lambda: self.has_id(PREFIX + 'page_info'), limit=20)
         if not self.has_id(PREFIX + 'ribbon') or not self.shows('Home'):
             raise Failure("File hid the ribbon's tab row")
@@ -1124,7 +1249,7 @@ class EmptyRun(Run):
         self.until('the mail window after Home', lambda: not self.in_file() and self.has_id(
             PREFIX + 'no_account'), limit=20)
         # File > Info > Add Account: the wizard; its Cancel returns to File > Info.
-        self.click_exact('File')
+        self.open_file()
         self.until('File > Info', lambda: self.has_id(PREFIX + 'page_info'), limit=20)
         self.click_id(PREFIX + 'add_account')
         self.until('the wizard', lambda: self.has_id(PREFIX + 'acct_email'), limit=20)
@@ -1359,7 +1484,7 @@ class LocalRun(Run):
     def more_ways_to_write(self):
         """File > Info's New E-mail and Ctrl/Cmd+N: message windows too, the From line
         remembered."""
-        self.click_exact('File')
+        self.open_file()
         self.until('File > Info', lambda: self.has_id(PREFIX + 'page_info'), limit=20)
         self.click_id(PREFIX + 'info_new_mail')
         window = self.opened_new(2)
@@ -1375,7 +1500,7 @@ class LocalRun(Run):
 
     def options_window(self):
         """File > Options: a window of its own over File; Cancel closes it, File stays."""
-        self.click_exact('File')
+        self.open_file()
         self.until('File > Info', lambda: self.has_id(PREFIX + 'page_info'), limit=20)
         self.click_exact('Options')
         opened = self.until('the Options window', lambda: self.printed('AZMAIL_SETTINGS_OPEN'),
@@ -2059,8 +2184,11 @@ def main():
     parser.add_argument('--timeout', type=float, default=150)
     parser.add_argument('--runner', help='run_capped.sh (caps the app\'s memory and time)')
     parser.add_argument('--keep-logs', action='store_true')
+    parser.add_argument('--form', choices=('desktop', 'phone'),
+                        help="the frame's form: `phone` asks the app for the phone's layout "
+                             '(AZMAIL_FORM) in a phone-sized window')
     parser.add_argument('--phase', choices=('all', 'empty', 'local', 'sample', 'account',
-                                            'cancel', 'submission', 'azlin'),
+                                            'cancel', 'submission', 'azlin', 'frame'),
                         default='all',
                         help='empty: no account - the real window, File, the ways back (no '
                              'servers); cancel: Cancel All on a Send / Receive the IMAP '
@@ -2107,6 +2235,10 @@ def main():
         passed &= run_phase(SampleRun, args, 'sample: the window fills, ids, To-Do bar store, '
                                              'compose window, close guard, HTML mail, File > '
                                              'Print to PDF, zoom, restart')
+    if args.phase == 'frame':
+        passed &= run_phase(FrameRun, args, 'frame: the app frame\'s pictures (the sidebar, the '
+                                            'Preview, the File tab\'s location; --form phone: '
+                                            'the rail, the drawer, the sheet)')
     if args.phase in ('all', 'account'):
         passed &= run_phase(Run, args, 'account, Send/Receive, reply window, send through SMTP, '
                                        'Sent, draft')

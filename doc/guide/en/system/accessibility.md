@@ -304,6 +304,15 @@ The text in `.rail` and below uses the smaller of the user's scale and 1.3. A ca
 below 1.0 reads as 1.0 (it limits growth only; text the user made smaller stays
 small).
 
+A view that lays its text on a grid of boxes of a fixed size (the rows of a code
+view, the cells of a terminal) pins the scale the same way, with
+`--azul-text-scale-max: 1`: text twice as tall as its row would overlap the rows
+around it, and the caret, the selection and the pointer are computed on the grid.
+azul's `CodeView` and `TerminalView` do this. An app that wants its code larger
+for a user with a large text size gives the view the size itself
+(`with_font_size`, `with_line_height`, from `info.get_accessibility_preferences()`),
+as AzCode does.
+
 A subtree whose colours ARE the content (a hue strip, the series of a chart, a
 map, the frame of a photo) is left as written under increased contrast, with
 another custom property that inherits:

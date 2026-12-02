@@ -201,7 +201,7 @@ impl TabHeader {
             .with_ids_and_classes(IdOrClassVec::from_const_slice(ROW_STRIP_CLASSES))
             .with_css(&format!(
                 "display: flex; flex-direction: row; align-items: center; box-sizing: border-box; \
-                 width: 100%; height: {}px; overflow-x: auto; overflow-y: hidden; \
+                 width: 100%; min-height: {}px; overflow-x: auto; overflow-y: hidden; \
                  scrollbar-width: none; column-gap: {gap_px}px;",
                 row - rule
             ))
@@ -233,7 +233,7 @@ impl TabHeader {
         Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_vec(classes))
             .with_css(&format!(
-                "position: relative; box-sizing: border-box; width: 100%; height: {row}px; \
+                "position: relative; box-sizing: border-box; width: 100%; min-height: {row}px; \
                  flex-shrink: 0; overflow: hidden; {TEXT_SCALE_CAP_CSS}"
             ))
             .with_children(DomVec::from_vec(children))

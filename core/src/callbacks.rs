@@ -1098,6 +1098,11 @@ mod size_query_recorder {
     pub(super) fn record(q: SizeQuery) {
         RECORDED.with(|r| {
             let mut r = r.borrow_mut();
+            // The same question twice is one dependency: a layout callback that reads the size in a dozen places
+            // (a raw read records its two bounds each time) must not run into the cap by asking the same thing.
+            if r.0.contains(&q) {
+                return;
+            }
             if r.0.len() >= SIZE_QUERY_CAP {
                 r.1 = true; // overflowed: the drain must report "unbounded"
             } else {
@@ -1629,7 +1634,8 @@ impl LayoutCallbackInfo {
         unsafe { (*self.ref_data).window_id.clone() }
     }
 
-    /// Returns whether the window's logical viewport width exceeds `width_px` (layout callbacks re-run automatically when window size changes).
+    /// Returns whether the window's logical viewport width exceeds `width_px` (a recorded query, as
+    /// [`Self::window_width_greater_than`]: the layout callback is called again when a resize flips the answer).
     ///
     /// # Arguments
     ///
@@ -1640,7 +1646,7 @@ impl LayoutCallbackInfo {
     /// `true` if `viewport_bigger_than` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn viewport_bigger_than(&self, width_px: f32) -> bool {
-        self.window_size.dimensions.width > width_px
+        self.window_width_greater_than(width_px)
     }
 
     /// Returns safe-area insets (system bars, notches, and on-screen keyboard) in logical pixels for layout positioning.
@@ -2004,6 +2010,26 @@ impl LayoutCallbackInfo {
         answer
     }
 
+    /// Records that the DOM this callback returns depends on the EXACT size of one axis: the two bounds `value <= size <=
+    /// value` (as [`Self::window_width_between`] records them), so every size that differs from the one read flips an answer and
+    /// the callback is called again for it. Both answers are recorded as `true` whatever `value` is: a size that is no number
+    /// (`NaN`) answers `false` to both bounds at every other size, which flips them.
+    #[allow(clippy::unused_self)] // C-ABI-shaped method: receiver kept for API symmetry
+    fn record_exact_query(&self, axis: SizeQueryAxis, value: f32) {
+        record_size_query(SizeQuery {
+            axis,
+            op: SizeQueryOp::GreaterOrEqual,
+            threshold_px: value,
+            answer: true,
+        });
+        record_size_query(SizeQuery {
+            axis,
+            op: SizeQueryOp::LessOrEqual,
+            threshold_px: value,
+            answer: true,
+        });
+    }
+
     /// Returns whether the window width is narrower than `px` logical pixels.
     ///
     /// # Arguments
@@ -2103,24 +2129,38 @@ impl LayoutCallbackInfo {
             & self.record_height_query(SizeQueryOp::LessOrEqual, max_px, height <= max_px)
     }
 
-    /// Returns the current window width in pixels
+    /// Returns the current window width in pixels.
+    ///
+    /// A read of the exact size is a dependency of the DOM this callback returns, and the engine records it as one: the
+    /// callback is called again for EVERY width that differs from this one, not only for a width that crosses a breakpoint
+    /// or turns the window on its side (the two bounds `window_width_between(w, w)` records). That is what a layout that
+    /// computes with the size (a drawer's width, a sheet's height in px) needs, and it costs a rebuild for each step of a
+    /// resize drag. A callback that only decides between layouts (a phone's or a desktop's) asks
+    /// [`Self::window_width_less_than`] instead: the engine re-flows the DOM it has until an answer flips.
     ///
     /// # Returns
     ///
     /// The requested window width as `f32` (for example `1.0`).
     #[must_use]
-    pub const fn get_window_width(&self) -> f32 {
-        self.window_size.dimensions.width
+    pub fn get_window_width(&self) -> f32 {
+        let width = self.window_size.dimensions.width;
+        self.record_exact_query(SizeQueryAxis::Width, width);
+        width
     }
 
-    /// Returns the current window height in pixels
+    /// Returns the current window height in pixels.
+    ///
+    /// A read of the exact size is a dependency of the DOM this callback returns, and the engine records it as one: see
+    /// [`Self::get_window_width`]. A callback that only decides between layouts asks [`Self::window_height_less_than`].
     ///
     /// # Returns
     ///
     /// The requested window height as `f32` (for example `1.0`).
     #[must_use]
-    pub const fn get_window_height(&self) -> f32 {
-        self.window_size.dimensions.height
+    pub fn get_window_height(&self) -> f32 {
+        let height = self.window_size.dimensions.height;
+        self.record_exact_query(SizeQueryAxis::Height, height);
+        height
     }
 
     /// Returns the current window DPI scale factor (1.0 = 96 DPI, 2.0 = 192 DPI)

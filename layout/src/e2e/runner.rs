@@ -611,6 +611,16 @@ impl Runner {
                 ProcessEventResult::ShouldIncrementalRelayout
             });
         }
+        // The ROOT stands on the insets it was last laid out for: the simulated device (`display_preset`) or a
+        // window that starts or stops drawing under the bars (`extend_into_safe_area`) moves them with no change of
+        // size, and the layout pass that puts the root where they leave it is owed - what the shells ask for when
+        // the system's insets arrive (port of the check the DLL's `ModifyWindowState` arm makes).
+        if self
+            .layout_window
+            .safe_area_moved_since_layout(&self.window_state)
+        {
+            result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+        }
 
         self.layout_window.sync_frame_report();
         self.layout_window.frame_report.terminal_result = result as u8;
@@ -3247,9 +3257,18 @@ impl Runner {
                     // A pointer the scrollbar took is not over the content:
                     // no hover re-resolve for it, as on a physical thumb drag.
                     if !pointer_to_scrollbar {
-                        if let Some(pos) = queued_state.mouse_state.cursor_position.get_position()
-                        {
-                            self.update_hit_test_at(pos);
+                        use azul_core::window::CursorPosition;
+                        match queued_state.mouse_state.cursor_position {
+                            CursorPosition::InWindow(pos) => self.update_hit_test_at(pos),
+                            // The pointer left the window: nothing is under it, as the shells' leave handlers
+                            // (X11 `LeaveNotify`, Wayland `handle_pointer_leave`) clear the hover chain.
+                            CursorPosition::OutOfWindow(_) => {
+                                self.layout_window.hover_manager.push_hit_test(
+                                    azul_layout::managers::hover::InputPointId::Mouse,
+                                    azul_core::hit_test::FullHitTest::empty(None),
+                                );
+                            }
+                            CursorPosition::Uninitialized => {}
                         }
                     }
 

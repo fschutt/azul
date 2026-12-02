@@ -128,13 +128,16 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
     (job, AzlinSession::with_token(DRIVE, "dt_f.6.older"))
 }
 
+/// A drive under test: its name, the drive, and what keeps it alive.
+type Kind = (&'static str, Arc<dyn Drive>, Box<dyn std::any::Any>);
+
 /// The drives AzMail syncs: a folder on disk, and the encrypted drive over a bucket in memory (what
 /// `mail_drive::open` makes of an account's drive). What keeps them alive is the last of each.
-fn drives() -> Vec<(&'static str, Arc<dyn Drive>, Box<dyn std::any::Any>)> {
+fn drives() -> Vec<Kind> {
     let bucket_dir = TempDir::new("sync-drive-bucket");
     let folder: Arc<dyn Drive> = Arc::new(LocalDrive::without_manifest(bucket_dir.0.clone()));
     #[allow(unused_mut)]
-    let mut kinds: Vec<(&'static str, Arc<dyn Drive>, Box<dyn std::any::Any>)> =
+    let mut kinds: Vec<Kind> =
         vec![("a folder", folder, Box::new(bucket_dir))];
     #[cfg(feature = "encryption")]
     {
