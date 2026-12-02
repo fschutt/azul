@@ -252,11 +252,20 @@ def phone_files():
     # them): the engine's own soundness check - every pixel that differs from a full repaint lies inside the frame's damage.
     out["maps_phone_insets.json"] = [{
         "name": "azul_maps_phone_insets_arriving_leave_no_stale_pixels_host",
-        "description": "The system's insets arrive after the first frame (a display preset stands for them): everything that moved is "
-                       "repainted where it was and where it is, and nothing is left of the first layout (no pictures).",
+        "description": "The system's insets arrive after the first frame (a display preset stands for them): the layout MOVES with them (the "
+                       "sheet's box lies on the lower edge of the root before and after, 24 px higher once the navigation bar is there, and the "
+                       "search bar stands 48 px lower under the status bar: a pass by absence, no layout between the snapshot and the "
+                       "assert, fails the second boxes), and everything that moved is repainted where it was and where it is, nothing is left "
+                       "of the first layout (no pictures).",
         "only_on": DESKTOPS,
         "steps": [op("resize", width=411.0, height=914.0), op("set_display_preset", preset="off")] + settle()
+                 # before: the root is the window; the bar stands under the window's controls (44) or 8 px under the top
+                 + sheet_at(168.0, 0.0, 914.0)
+                 + [op("assert_layout", selector="#__azmaps_search-bar", property="y", expected=26.0, tolerance=19.0)]
                  + [op("snapshot_frame", **{"as": "first_layout"}), op("set_display_preset", preset="pixel8")] + settle()
+                 # after: the root starts under the status bar (48) and ends over the navigation bar (24)
+                 + sheet_at(168.0, 48.0, 914.0 - 48.0 - 24.0)
+                 + [op("assert_layout", selector="#__azmaps_search-bar", property="y", expected=74.0, tolerance=19.0)]
                  + [op("assert_damage_covers_changes", vs="first_layout")],
     }]
     out["maps_phone_device.json"] = [{
