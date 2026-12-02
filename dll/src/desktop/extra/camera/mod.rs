@@ -28,7 +28,7 @@ mod v4l2;
 mod windows;
 
 /// Registers the platform camera backend with the capture seam once (`OnceLock`),
-/// called from the per-frame layout pass (like [`super::audio::ensure_mic_backend`]).
+/// called by `App::run` with the App's services (`extra::ensure_platform_backends`), before the first window.
 /// Without a registered backend, `CameraWidget` shows its test pattern.
 pub fn ensure_camera_backend() {
     #[cfg(target_os = "linux")]

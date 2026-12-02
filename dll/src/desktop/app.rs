@@ -539,10 +539,11 @@ impl App {
         crate::desktop::extra::share::install(self.ptr.undo_manager.services());
         // The files and folders the user owns (`CallbackInfo::documents`): Android's storage framework; a desktop keeps its paths.
         crate::desktop::extra::documents::install(self.ptr.undo_manager.services());
-        // The phones' file picker (`FileDialog::open_file`, `open_folder`, `export_bytes`): installed with the services, before the first
-        // window, because a callback of the very first tick asks for a folder before the first layout pass (where the other backends are
-        // installed) and was answered "cancelled" with nobody asked.
-        crate::desktop::extra::file_picker::ensure_file_picker_backend();
+        // Every platform backend the widgets and dialogs look for (the phones' file picker, the capture sources, the map and video
+        // workers): installed with the services, before the first window, because a callback of the very first tick (the window's create
+        // callback, a timer) comes before the first layout pass, where they used to be installed, and found none of them (a folder
+        // request was answered "cancelled" with nobody asked).
+        crate::desktop::extra::ensure_platform_backends();
         crate::desktop::global_hotkey::choose_platform_backend();
         // The AppConfig's own set: the static list is declared now, the
         // derived callback runs at the loop's first hotkey pump - after the

@@ -83,6 +83,22 @@ pub mod zip;
 /// Non-destructive cross-subsystem capability probes ([`capability::Capability`]).
 pub mod capability;
 
+/// Installs every platform backend that `azul-layout` looks for at run time (the microphone, the camera, the screen capture, the frame
+/// scaler, the phones' file picker, the map tile fetcher, the video decoder), once per process: each installer is idempotent.
+///
+/// `App::run` calls it with the App's services, before the first window exists, so a callback of the very first tick (a timer, the
+/// window's create callback) finds every backend. The layout pass installs none: it comes after those callbacks, and a request they
+/// made before it met no backend. A new installer is named here, or the contract test of `dll/tests/` fails.
+pub fn ensure_platform_backends() {
+    audio::ensure_mic_backend();
+    camera::ensure_camera_backend();
+    screencap::ensure_screen_backend();
+    resample::ensure_frame_resampler();
+    file_picker::ensure_file_picker_backend();
+    map::ensure_map_tile_fetcher();
+    video_codec::ensure_video_decoder();
+}
+
 /// Scoped JNI local-reference frame popped on drop.
 ///
 /// Native threads attached via `AttachCurrentThread` (such as `android_main`) never return
