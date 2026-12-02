@@ -12,6 +12,9 @@ pub const SAMPLE_FOLDER: &str = "sample";
 /// The lines of `huge.rs`.
 pub const HUGE_LINES: usize = 100_000;
 
+/// The file a phone's first look opens: `src/main.rs`, the sample's code in colour.
+pub const FIRST_FILE: &str = "src/main.rs";
+
 /// `src/main.rs`.
 pub const MAIN_RS: &str = r#"//! A tiny program to edit.
 
@@ -88,8 +91,8 @@ pub fn huge_rs(lines: usize) -> String {
     while n < lines {
         let block = n / 10;
         let line = match n % 10 {
-            0 if block % 100 == 0 => format!("/* block {block}: a comment"),
-            1 if block % 100 == 0 => "   across two lines */".to_string(),
+            0 if block.is_multiple_of(100) => format!("/* block {block}: a comment"),
+            1 if block.is_multiple_of(100) => "   across two lines */".to_string(),
             0 | 1 => format!("// function {block}"),
             2 => format!("pub fn f{block}(x: u64) -> u64 {{"),
             3 => format!("    let y = x * {} + {};", block % 7 + 1, block % 13),
@@ -134,35 +137,5 @@ pub fn jobs() -> Vec<FileJob> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{buffer::TextBuffer, highlight::Highlighter, highlight::syntax_for};
-
-    #[test]
-    fn huge_rs_has_a_hundred_thousand_lines_and_reads_back() {
-        let text = huge_rs(HUGE_LINES);
-        let b = TextBuffer::from_text(&text);
-        assert_eq!(b.line_count(), HUGE_LINES + 1, "the last line is the empty one after the break");
-        assert_eq!(b.line(90_002), "pub fn f9000(x: u64) -> u64 {");
-        assert_eq!(prefix(), "code/sample/");
-        let keys: Vec<String> = jobs()
-            .into_iter()
-            .map(|j| match j {
-                FileJob::Put { key, .. } => key,
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        assert!(keys.contains(&"code/sample/huge.rs".to_string()));
-    }
-
-    #[test]
-    fn the_sample_sources_highlight_as_rust() {
-        let b = TextBuffer::from_text(MAIN_RS);
-        let mut h = Highlighter::new(syntax_for("main.rs", ""));
-        let text_of = |i: usize| b.line(i);
-        for line in 0..b.line_count() {
-            assert!(h.line_spans(line, &text_of).is_some());
-        }
-        assert_eq!(h.language(), "Rust");
-    }
-}
+#[path = "sample_test.rs"]
+mod tests;

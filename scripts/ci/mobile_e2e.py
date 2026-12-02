@@ -356,8 +356,9 @@ def e2e_session(args):
         s.check(f"{orient}: no text is a localisation key (a missing translation)", rk["count"] == 0,
                 f"{rk['count']}: " + ", ".join(repr(e['text']) for e in rk["top"][:4] if e.get("text")), required=False)
         sw = result["sideways_scroll"]
-        s.check(f"{orient}: no scroll container is wider than the window (the page does not scroll sideways)", sw["count"] == 0,
-                f"{sw['count']} do: " + ", ".join(f"{e['node']} {e['content_w']} dp in {e['container_w']}" for e in sw["top"][:3]), required=False)
+        pages = [e for e in sw["top"] if e.get("container_h", 0.0) > la.SIDEWAYS_ROW_MAX_SHARE * float(result["window_dp"][1])]
+        s.check(f"{orient}: the page does not scroll sideways (no tall scroll container is wider than the window; {sw.get('rows', 0)} rows that scroll by design are not counted)", not pages,
+                f"{len(pages)} do: " + ", ".join(f"{e['node']} {e['content_w']} dp in {e['container_w']}" for e in pages[:3]), required=False)
         return result
 
     def write_audit_report():
@@ -386,8 +387,15 @@ def e2e_session(args):
                 r = rects[0]
                 s.note(f"{orient}: the display list's first rect is ({r.get('x')}, {r.get('y')}) {r.get('width')} x {r.get('height')} dp in a window {width:.0f} dp wide; "
                        f"{len(items)} items; widest rect of the first 40: {max(float(i['width']) for i in rects[:40]):.0f} dp")
-                s.check(f"{orient}: the display list's first rect spans the window", abs(float(r.get("width")) - width) < 2.0,
-                        f"{r.get('width')} dp against {width:.0f}", required=False)
+                # the root is inset by the bars and the cutout (landscape: a display cutout at the side takes 49 dp): the window minus its safe area counts as spanning it too
+                try:
+                    safe = find_key(srv.op("get_display_features", timeout=30), "safe_area") or {}
+                    inset = float(safe.get("left", 0.0)) + float(safe.get("right", 0.0))
+                except Exception:  # noqa: BLE001
+                    inset = 0.0
+                w_first = float(r.get("width"))
+                s.check(f"{orient}: the display list's first rect spans the window (or the window minus its side insets)", abs(w_first - width) < 2.0 or abs(w_first - (width - inset)) < 2.0,
+                        f"{r.get('width')} dp against {width:.0f} (side insets {inset:.0f})", required=False)
             before = device_shot(s, f"band-before-redraw-{orient}")
             srv.op("redraw", timeout=30)
             srv.op("wait_frame", timeout=15)
@@ -826,6 +834,30 @@ def e2e_session(args):
         panel = q.marker_values(dev.adb("logcat", "-d", "-v", "threadtime", timeout=60), "AZCODE_PANEL_TAB", since=mark)
         device_shot(s, "code-sheet")
         s.check("the status bar's Problems opens the panel at Problems (AZCODE_PANEL_TAB problems)", bool(problems) and "problems" in panel, f"at {problems}, printed {panel}")
+
+        # the system BACK closes the topmost thing, ONE per press and never the app while something is open (the phone UI of the app, 2 Dec 2026: palette, drawer, sheet, find / go-to bars).
+        # Not required until a run on the phone UI has shown it: the nodes are named by the app's ids, `#__azcode_sheet` (the panel on a phone) and `#__azcode_drawer`.
+        def node_present(selector):
+            try:
+                answer = srv.op("get_node_layout", selector=selector, timeout=30)
+            except Exception:  # noqa: BLE001
+                return False
+            return isinstance(find_key(answer, "screen_rect") or find_key(answer, "rect"), dict)
+
+        sheet_up = node_present("#__azcode_sheet")
+        dev.back()
+        dev.settle(1.5)
+        device_shot(s, "code-after-back-sheet")
+        s.check("the system BACK closes the sheet: one press, its node is gone, the app is still in front", sheet_up and not node_present("#__azcode_sheet") and dev.alive(),
+                f"the sheet stood: {sheet_up}", required=False)
+        tap_node(s, "#__azcode_drawer-button")
+        dev.settle(2.0)
+        drawer_up = node_present("#__azcode_drawer")
+        dev.back()
+        dev.settle(1.5)
+        device_shot(s, "code-after-back-drawer")
+        s.check("the system BACK closes the drawer: one press, its node is gone, the app is still in front", drawer_up and not node_present("#__azcode_drawer") and dev.alive(),
+                f"the drawer stood: {drawer_up}", required=False)
 
     def s_script_notes(s):
         """AzNotes on a phone (a WRITING app on the widget family, WP-B): the first start has no data; the app's own op loads the sample (a phone has no

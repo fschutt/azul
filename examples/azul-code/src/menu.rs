@@ -1,7 +1,7 @@
 //! The menu bar, VSCode's: File (Open Folder..., Open File..., Open Recent,
 //! Save All, Close Editor, Close Folder), Edit (Undo, Redo, Find, Replace,
-//! Find in Files), View (Command Palette..., Explorer, Search, Toggle Side
-//! Bar, Terminal), Go (Go to File..., Go to Line...), Terminal (New
+//! Find in Files), View (Command Palette..., Explorer, Search, Source Control,
+//! Run, Toggle Side Bar, Terminal, Problems, Output), Go (Go to File..., Go to Line...), Terminal (New
 //! Terminal, Kill Terminal), Help (Keyboard Shortcuts, Settings, About).
 //! Every item runs a command of [`crate::actions`].
 //!
@@ -68,6 +68,10 @@ action_callbacks! {
     on_find_in_files => FindInFiles,
     on_command_palette => CommandPalette,
     on_show_explorer => ShowExplorer,
+    on_show_source_control => ShowSourceControl,
+    on_show_run => ShowRun,
+    on_show_problems => ShowProblems,
+    on_show_output => ShowOutput,
     on_toggle_side_bar => ToggleSideBar,
     on_toggle_terminal => ToggleTerminal,
     on_quick_open => QuickOpen,
@@ -91,7 +95,7 @@ macro_rules! recent_callbacks {
         )*
 
         /// The callbacks of the recent list's places, in order.
-        const RECENT_CALLBACKS: [CallbackType; RECENT_MAX] = [$($name),*];
+        static RECENT_CALLBACKS: [CallbackType; RECENT_MAX] = [$($name),*];
     };
 }
 
@@ -123,7 +127,7 @@ fn open_recent_menu(app: &RefAny, st: &AppState) -> MenuItem {
     let mut items: Vec<MenuItem> = st
         .recent
         .iter()
-        .zip(RECENT_CALLBACKS)
+        .zip(RECENT_CALLBACKS.iter().copied())
         .map(|(folder, callback)| {
             MenuItem::string(StringMenuItem::create(folder.as_str()).with_callback(app.clone(), callback))
         })
@@ -171,9 +175,13 @@ pub fn menu_bar(app: &RefAny, st: &AppState) -> Menu {
                 MenuItem::separator(),
                 item(app, Action::ShowExplorer),
                 item(app, Action::FindInFiles),
+                item(app, Action::ShowSourceControl),
+                item(app, Action::ShowRun),
                 item(app, Action::ToggleSideBar),
                 MenuItem::separator(),
                 item(app, Action::ToggleTerminal),
+                item(app, Action::ShowProblems),
+                item(app, Action::ShowOutput),
             ],
         ),
         menu("azcode-menu-go", vec![item(app, Action::QuickOpen), item(app, Action::GoToLine)]),
@@ -194,15 +202,5 @@ pub fn menu_bar(app: &RefAny, st: &AppState) -> Menu {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_command_has_a_menu_callback_of_its_own() {
-        let mut seen: Vec<usize> = Action::ALL.iter().map(|a| callback_of(*a) as usize).collect();
-        seen.sort_unstable();
-        seen.dedup();
-        assert_eq!(seen.len(), Action::ALL.len());
-        assert_eq!(RECENT_CALLBACKS.len(), RECENT_MAX);
-    }
-}
+#[path = "menu_test.rs"]
+mod tests;
